@@ -13,7 +13,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.SettingsChannelPlatform
 
 /** Why a channel operation did not succeed; [text] is shown when the computer gave no message of its own. */
-internal enum class BotChannelFailure(@StringRes val text: Int) {
+internal enum class BotChannelFailure(@param:StringRes val text: Int) {
     UNREACHABLE(R.string.b21_channels_error_unreachable),
     REFUSED(R.string.b21_channels_error_refused),
     UNEXPECTED_ANSWER(R.string.b21_channels_error_unexpected),
@@ -62,7 +62,16 @@ internal data class BotChannelConnection(
     val lastError: String?,
     val remoteRevokeWarning: String?,
     val linkedUsers: List<ChannelLinkedUser> = emptyList(),
+    /** What people without a linked account may do, when [workspaceAccess] lets them in. */
+    val workspaceMode: String? = null,
+    /** The only channels it listens to, or null when it listens to every channel it is in. */
+    val chosenScopeIds: List<String>? = null,
+    val files: ChannelFileSupport? = null,
+    val scopeReport: SlackScopeReport? = null,
+    /** Read through slack_channel from a computer without bot_channel, where sign-in and routing stay on the desktop. */
+    val legacySlack: Boolean = false,
 ) {
+    val isSettling: Boolean get() = status == SettingsChannelStatus.CONNECTING || status == SettingsChannelStatus.RECONNECTING
     val title: String? get() = displayName ?: botHandle ?: externalScopeId
 }
 
@@ -93,11 +102,27 @@ internal data class PendingChannelOAuth(
 internal class BotChannelOperationsClient(
     private val openUrl: (String) -> Boolean,
     private val clockMs: () -> Long,
+    private val pendingStore: PendingChannelOAuthStore? = null,
+    private val support: (environmentId: String) -> ChannelSupport? = { null },
     private val call: suspend (environmentId: String, method: String, params: JSONObject) -> CoreValueResult<String>,
 ) {
-    @Volatile
+    private var pendingLoaded = false
+
+    /** The sign-in the browser is finishing. One that outlived the app process is read back once, unless it expired. */
+    @get:Synchronized
     var pendingOAuth: PendingChannelOAuth? = null
-        private set
+        get() {
+            if (!pendingLoaded) {
+                pendingLoaded = true
+                field = pendingStore?.load()?.takeUnless { it.expiresAtMs in 1..clockMs() }
+            }
+            return field
+        }
+        @Synchronized private set(value) {
+            pendingLoaded = true
+            field = value
+            pendingStore?.save(value)
+        }
 
     /** The last return link that was answered, so reopening the page never plays it again into a newer sign-in. */
     private var answeredCallback: String? = null
@@ -105,6 +130,7 @@ internal class BotChannelOperationsClient(
 
     /** All connections, each with the people linked to it. */
     suspend fun connections(environmentId: String): BotChannelOutcome<List<BotChannelConnection>> {
+        if (supportOf(environmentId) != ChannelSupport.UNIFIED) return legacyConnections(environmentId)
         val listed = send(environmentId, op("list_connections")) { answer ->
             answer.takeIf { it.kind == "connections" }?.optJSONArray("connections")?.objects()?.mapNotNull(::parseConnection)
         }
@@ -116,6 +142,23 @@ internal class BotChannelOperationsClient(
             },
         )
     }
+
+    /** A computer that has not said yet is asked with the current command, as before. */
+    fun supportOf(environmentId: String): ChannelSupport = support(environmentId) ?: ChannelSupport.UNIFIED
+
+    private suspend fun legacyConnections(environmentId: String): BotChannelOutcome<List<BotChannelConnection>> {
+        if (supportOf(environmentId) == ChannelSupport.NONE) return BotChannelOutcome.Ok(emptyList())
+        return sendSlack(environmentId, op("get_settings")) { answer ->
+            val config = answer.optJSONObject("config")
+            if (config == null) emptyList() else listOfNotNull(parseLegacySlack(answer))
+        }
+    }
+
+    private suspend fun <T : Any> sendSlack(environmentId: String, request: JSONObject, parse: (JSONObject) -> T?): BotChannelOutcome<T> =
+        send(environmentId, request, method = "slack_channel", resultKey = "slackChannel", parse = parse)
+
+    private suspend fun legacyOp(environmentId: String, name: String, connection: BotChannelConnection, fill: JSONObject.() -> Unit = {}) =
+        sendSlack(environmentId, op(name).put("connectionId", connection.connectionId).apply(fill), ::parseLegacySlack)
 
     /** Asks the computer for a sign-in address and opens it. Nothing is connected until [completeOAuth] succeeds. */
     suspend fun connect(
@@ -213,8 +256,8 @@ internal class BotChannelOperationsClient(
     }
 
     suspend fun ping(environmentId: String, connection: BotChannelConnection): BotChannelOutcome<ChannelPing> =
-        send(environmentId, op("test_ping", connection)) { answer ->
-            answer.takeIf { it.kind == "ping" }?.optJSONObject("ping")?.let {
+        sendFor(environmentId, "test_ping", connection) { answer ->
+            answer.takeIf { it.kind == "ping" || connection.legacySlack }?.optJSONObject("ping")?.let {
                 ChannelPing(
                     ok = it.optBoolean("ok", false),
                     message = redactChannelSecrets(it.optString("message").trim()),
@@ -224,18 +267,29 @@ internal class BotChannelOperationsClient(
         }
 
     suspend fun reconnect(environmentId: String, connection: BotChannelConnection) =
-        connectionOp(environmentId, op("reconnect", connection))
+        if (connection.legacySlack) legacyOp(environmentId, "reconnect", connection)
+        else connectionOp(environmentId, op("reconnect", connection))
+
+    private suspend fun <T : Any> sendFor(
+        environmentId: String,
+        name: String,
+        connection: BotChannelConnection,
+        parse: (JSONObject) -> T?,
+    ): BotChannelOutcome<T> =
+        if (connection.legacySlack) sendSlack(environmentId, op(name).put("connectionId", connection.connectionId), parse)
+        else send(environmentId, op(name, connection), parse = parse)
 
     suspend fun issueLinkCode(environmentId: String, connection: BotChannelConnection): BotChannelOutcome<ChannelLinkCode> =
-        send(environmentId, op("issue_link_code", connection)) { answer ->
-            answer.takeIf { it.kind == "link_code" }?.optJSONObject("linkCode")?.let { code ->
+        sendFor(environmentId, "issue_link_code", connection) { answer ->
+            answer.takeIf { it.kind == "link_code" || connection.legacySlack }?.optJSONObject("linkCode")?.let { code ->
                 val value = code.text("code") ?: return@let null
                 ChannelLinkCode(value, code.optString("expiresAt"), code.text("deepLinkUrl")?.takeIf(::isTelegramUrl))
             }
         }
 
     suspend fun unlinkUser(environmentId: String, connection: BotChannelConnection, externalUserId: String) =
-        connectionOp(environmentId, op("unlink_user", connection).put("externalUserId", externalUserId))
+        if (connection.legacySlack) legacyOp(environmentId, "unlink_user", connection) { put("slackUserId", externalUserId) }
+        else connectionOp(environmentId, op("unlink_user", connection).put("externalUserId", externalUserId))
 
     suspend fun updateBindings(environmentId: String, connection: BotChannelConnection, bindings: List<ChannelBotBinding>) =
         connectionOp(
@@ -384,8 +438,54 @@ private fun parseConnection(c: JSONObject): BotChannelConnection? {
         toolOptIns = c.optJSONObject("slackToolOptIns")?.let(::parseToolOptIns),
         lastError = c.text("lastError")?.let(::redactChannelSecrets),
         remoteRevokeWarning = c.text("remoteRevokeWarning")?.let(::redactChannelSecrets),
+        workspaceMode = c.text("unlinkedRuntimeModeCeiling"),
+        chosenScopeIds = c.strings("allowedScopeIds").takeIf { c.optString("channelScope") == "listed" },
+        files = c.optJSONObject("attachmentCapability")?.let {
+            ChannelFileSupport(
+                it.optBoolean("inboundDirect", false),
+                it.optBoolean("outboundDirect", false),
+                it.text("note")?.let(::redactChannelSecrets),
+            )
+        },
+        scopeReport = c.optJSONObject("scopeReport")?.let(::parseScopeReport),
     )
 }
+
+/** slack.rs SlackChannelResult: the one Slack connection of a computer without the unified channel command. */
+private fun parseLegacySlack(answer: JSONObject): BotChannelConnection? {
+    val c = answer.optJSONObject("config") ?: return null
+    return BotChannelConnection(
+        connectionId = c.text("connectionId") ?: return null,
+        platform = SettingsChannelPlatform.SLACK,
+        byob = true,
+        status = SettingsChannelStatus.entries.firstOrNull { it.name.equals(c.optString("status"), ignoreCase = true) }
+            ?: SettingsChannelStatus.DISABLED,
+        displayName = null,
+        botHandle = null,
+        externalScopeId = c.text("teamId"),
+        workspaceAccess = c.optString("authMode") == "workspace",
+        hasUserToken = c.optBoolean("hasUserToken", false),
+        bindings = c.optJSONArray("botBindings").objects().mapNotNull { b ->
+            ChannelBotBinding(b.text("channelId") ?: return@mapNotNull null, b.text("botId") ?: return@mapNotNull null)
+        },
+        toolOptIns = c.optJSONObject("toolOptIns")?.let(::parseToolOptIns),
+        lastError = c.text("lastError")?.let(::redactChannelSecrets),
+        remoteRevokeWarning = null,
+        linkedUsers = answer.optJSONArray("linkedUsers").objects().mapNotNull { u ->
+            ChannelLinkedUser(u.text("slackUserId") ?: return@mapNotNull null, null, u.optString("goatAccountId"))
+        },
+        workspaceMode = c.text("unlinkedRuntimeModeCeiling"),
+        chosenScopeIds = c.strings("allowedChannelIds").takeIf { c.optString("channelScope") == "listed" },
+        scopeReport = c.optJSONObject("scopeReport")?.let(::parseScopeReport),
+        legacySlack = true,
+    )
+}
+
+private fun parseScopeReport(report: JSONObject) = SlackScopeReport(
+    checked = report.optJSONArray("granted") != null,
+    missingRequired = report.strings("missingRequired"),
+    missingFeature = report.strings("missingFeature"),
+)
 
 private fun parseToolOptIns(t: JSONObject): SlackToolOptIns {
     val ids = t.optJSONArray("historyChannelIds")
@@ -404,6 +504,11 @@ private fun parseLinkedUser(u: JSONObject): ChannelLinkedUser? {
 
 private fun SlackToolOptIns.toJson() = JSONObject().put("members", members).put("history", history)
     .put("historyChannelIds", JSONArray(historyChannelIds)).put("search", search)
+
+private fun JSONObject.strings(key: String): List<String> {
+    val values = optJSONArray(key) ?: return emptyList()
+    return (0 until values.length()).mapNotNull { values.optString(it).trim().takeIf(String::isNotEmpty) }
+}
 
 private val JSONObject.kind: String get() = optString("kind")
 

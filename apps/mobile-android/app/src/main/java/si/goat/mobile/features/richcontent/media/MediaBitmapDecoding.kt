@@ -237,11 +237,10 @@ private fun LockedDownStaticWebView(
                     override fun shouldInterceptRequest(
                         view: WebView?,
                         request: WebResourceRequest?,
-                    ): WebResourceResponse = WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        ByteArrayInputStream(ByteArray(0)),
-                    )
+                    ): WebResourceResponse? =
+                        // A data: address carries its own bytes; everything else is answered with nothing.
+                        if (request?.url?.scheme.equals("data", ignoreCase = true) && request?.isForMainFrame == false) null
+                        else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 webViewHolder[0] = this
                 if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {

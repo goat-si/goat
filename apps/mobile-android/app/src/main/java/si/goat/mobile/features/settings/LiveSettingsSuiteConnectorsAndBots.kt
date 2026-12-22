@@ -14,6 +14,8 @@ import si.goat.mobile.R
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
+import si.goat.mobile.features.settings.bot.ChannelSupport
+import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.BotProfileDraft
 import si.goat.mobile.features.settings.bot.botHasPatch
 import kotlinx.coroutines.delay
@@ -66,9 +68,19 @@ internal fun LiveSettingsSuiteService.openBrowserUrl(url: String): Boolean =
         }.getOrDefault(false)
     } ?: false
 
+/** Reads the channel list from the bot's own computer, whichever computer the page shows. */
+internal suspend fun LiveSettingsSuiteService.refreshChannelsImpl() {
+    val home = channelsHomeComputer()?.takeIf { it.direct } ?: return
+    // Any other computer is asked, and one without the command just refuses it.
+    if (channels.supportOf(home.environmentId) == ChannelSupport.SLACK_ONLY) return
+    val request = JSONObject().put("request", JSONObject().put("op", "list_connections"))
+    val answer = performScopedRpc(home.environmentId, "bot_channel", request) as? CoreValueResult.Success ?: return
+    LiveSettingsSuiteParsers.parseChannelsResponse(answer.value)?.let { cachedChannelsByEnv[home.environmentId] = it }
+}
+
 /** Starts a channel sign-in. The reloaded snapshot shows a connection only once the computer reports one. */
-internal suspend fun LiveSettingsSuiteService.connectChannelImpl(envId: String?, platformName: String): M4CResult<SettingsSuiteSnapshot> {
-    val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+internal suspend fun LiveSettingsSuiteService.connectChannelImpl(platformName: String): M4CResult<SettingsSuiteSnapshot> {
+    val target = channelsHomeComputer()?.takeIf { it.direct }?.environmentId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
     val platform = SettingsChannelPlatform.entries.firstOrNull { it.name.equals(platformName, ignoreCase = true) }
         ?: return M4CResult.Failure(M4CServiceError.NotFound("Channel platform"))
     return when (val started = channels.connect(target, platform)) {

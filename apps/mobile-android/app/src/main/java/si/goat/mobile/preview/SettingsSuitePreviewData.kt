@@ -8,6 +8,7 @@ import si.goat.mobile.features.settings.SettingsAccountState
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.SettingsColorScheme
 import si.goat.mobile.features.settings.SettingsConfirmation
+import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.SettingsDefaultPermissions
 import si.goat.mobile.features.settings.SettingsDefaultWorkspace
@@ -169,9 +170,9 @@ internal fun previewApplyStep(snapshot: SettingsSuiteSnapshot, id: String, value
     fun inRange(range: IntRange) = if (value in range) null else previewOutOfRange(id)
     inRange(
         when (id) {
-            SettingsControlIds.APPEARANCE_TEXT_SIZE -> 11..22
+            SettingsControlIds.APPEARANCE_TEXT_SIZE -> SettingsAppearanceModel.TEXT_SIZE_RANGE
             SettingsControlIds.APPEARANCE_TERMINAL_SIZE -> 6..14
-            SettingsControlIds.APPEARANCE_CODE_SIZE -> 8..18
+            SettingsControlIds.APPEARANCE_CODE_SIZE -> SettingsAppearanceModel.CODE_SIZE_RANGE
             SettingsControlIds.THREAD_INACTIVE_DAYS -> 1..90
             else -> return previewUnknown(id)
         },

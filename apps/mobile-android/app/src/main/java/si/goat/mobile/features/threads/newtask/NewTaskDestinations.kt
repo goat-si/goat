@@ -59,14 +59,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.media.HostCallError
-import si.goat.mobile.core.media.HostCallResult
-import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.devtools.files.FilesBrowserScreen
 import si.goat.mobile.features.richcontent.media.AttachmentFileScreen
-import si.goat.mobile.features.richcontent.media.NewTaskAttachmentSource
-import si.goat.mobile.features.richcontent.media.PasteInlineResult
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -148,38 +143,14 @@ fun GoatDestinationRegistry.registerNewTaskDestinations(coreClient: GoatCoreClie
     register(GoatRouteName.NewTaskModelPicker) { NewTaskModelPickerScreen(rememberNewTaskFlow(coreClient)) }
     register(GoatRouteName.NewTaskAttachment) { route ->
         val flow = rememberNewTaskFlow(coreClient)
-        val source = remember(coreClient, flow) {
-            object : NewTaskAttachmentSource {
-                override suspend fun load(attachmentId: String): HostCallResult<HostMediaPayload> {
-                    val activeDraft = flow.store.activeRequestId?.let { flow.store.get(it) }
-                    val envId = activeDraft?.project?.environmentId
-                        ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
-                        ?: coreClient.workspace.value.hosts.firstOrNull()?.id
-                        ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
-                    return coreClient.loadThreadAttachment(envId, null, attachmentId)
-                }
-
-                override fun canPasteInline(attachmentId: String): Boolean =
-                    flow.store.activeRequestId != null
-
-                override fun pasteInline(attachmentId: String, text: String): PasteInlineResult {
-                    val reqId = flow.store.activeRequestId ?: return PasteInlineResult.Unavailable
-                    val trimmed = text.trim()
-                    if (trimmed.isEmpty()) return PasteInlineResult.Unavailable
-                    val existing = flow.store.get(reqId).text
-                    val merged = if (existing.isBlank()) trimmed else "$existing\n\n$trimmed"
-                    flow.controller.setText(reqId, merged)
-                    flow.controller.removeAttachment(reqId, attachmentId)
-                    return PasteInlineResult.Pasted
-                }
-
-                override fun removeFromDraft(attachmentId: String) {
-                    val reqId = flow.store.activeRequestId ?: return
-                    flow.controller.removeAttachment(reqId, attachmentId)
-                }
-            }
+        val attachment = route as GoatRoute.NewTaskAttachment
+        val context = LocalContext.current
+        val navigator = LocalGoatNavigator.current
+        val source = remember(coreClient, flow, attachment.attachmentId) {
+            val requestId = newTaskAttachmentRequestId(navigator.stack, flow.store, attachment.attachmentId)
+            NewTaskDraftAttachmentSource(context, coreClient, flow.store, flow.controller, requestId)
         }
-        AttachmentFileScreen(route as GoatRoute.NewTaskAttachment, source)
+        AttachmentFileScreen(attachment, source)
     }
     register(GoatRouteName.NewTaskFiles) {
         val navigator = LocalGoatNavigator.current

@@ -60,6 +60,8 @@ data class SettingsSuiteUiState(
     val memoryV2HistoryLoading: Boolean = false,
     val memoryV2SearchHits: List<SettingsMemoryV2SearchHit> = emptyList(),
     val memoryV2Searching: Boolean = false,
+    /** The query the hits belong to. Null before the first answer. */
+    val memoryV2SearchedQuery: String? = null,
     val memoryV2Editor: SettingsMemoryV2FileDraft? = null,
     val memoryV2Config: SettingsMemoryV2Config = SettingsMemoryV2Config(),
     val memoryV2ConfigOverrides: Map<String, SettingsMemoryV2Config> = emptyMap(),

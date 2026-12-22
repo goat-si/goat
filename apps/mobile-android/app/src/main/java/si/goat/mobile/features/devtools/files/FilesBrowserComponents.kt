@@ -42,7 +42,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,15 +59,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.features.devtools.FilePreviewResult
 import si.goat.mobile.features.devtools.FileTreeEntryItem
-import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
-import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.goatFloatingSurface
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -395,9 +396,13 @@ fun FilePreviewPanelCard(
     highlightedLine: Int? = null,
     richMediaState: WorkspaceRichMediaState = WorkspaceRichMediaState.Idle,
     onRetryRichMedia: (() -> Unit)? = null,
+    /** The whole file, when the host sent it; [preview] holds one page of its lines. */
+    fileText: WorkspaceFileText? = null,
 ) {
     val colors = GoatTheme.colors
+    var wordWrap by rememberSaveable { mutableStateOf(false) }
     val richKind = remember(preview.meta.path) { WorkspaceFileRichSupport.classify(preview.meta.path) }
+    val rendersText = WorkspaceFileRichSupport.supportsRichTextRender(richKind) && highlightedLine == null
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -427,6 +432,13 @@ fun FilePreviewPanelCard(
                         color = colors.foregroundMuted,
                     )
                 }
+                FileSourceMenu(
+                    path = preview.meta.path,
+                    contents = remember(preview, fileText) { copyableText(preview, fileText) },
+                    truncated = fileText?.truncated == true,
+                    wordWrap = wordWrap,
+                    onToggleWordWrap = if (preview.slice != null) { { wordWrap = !wordWrap } } else null,
+                )
                 IconButton(onClick = onClose, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = colors.foregroundMuted)
                 }
@@ -444,27 +456,17 @@ fun FilePreviewPanelCard(
                     message = richMediaState.message,
                     onRetry = { onRetryRichMedia?.invoke() },
                 )
+                preview.slice == null && !preview.isBinaryBlocked && fileText != null && rendersText -> RenderedFileText(richKind, preview, fileText) {
+                    OversizedNotice(preview)
+                }
                 preview.isBinaryBlocked -> FailClosedPreviewNotice(
                     title = "Binary file preview blocked",
                     detail = "Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive.",
                 )
-                preview.isOversizedBlocked -> FailClosedPreviewNotice(
-                    title = "File exceeds mobile preview limit",
-                    detail = "This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host.",
-                )
+                preview.isOversizedBlocked -> OversizedNotice(preview)
                 preview.slice != null -> {
                     val slice = preview.slice
                     val sourceBlock: @Composable () -> Unit = {
-                        val language = remember(preview.meta.path) { resolveHighlightLanguage(path = preview.meta.path) }
-                        val rawJoined = remember(slice.lines) { slice.lines.joinToString("\n") { it.text } }
-                        val highlighted = remember(rawJoined, language, colors.isDark) {
-                            SyntaxHighlighter.highlightLines(
-                                code = rawJoined,
-                                language = language,
-                                isDark = colors.isDark,
-                                enabled = language != null,
-                            )
-                        }
                         val showPagination = slice.startLine > 1 || slice.hasMore
                         if (preview.meta.truncated || showPagination) {
                             Row(
@@ -483,53 +485,7 @@ fun FilePreviewPanelCard(
                             }
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                         }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.groupedCard)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            slice.lines.forEachIndexed { idx, line ->
-                                val isHighlighted = highlightedLine != null && line.lineNumber == highlightedLine
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = if (isHighlighted) {
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .background(colors.navSelectedIndicator, RoundedCornerShape(4.dp))
-                                    } else {
-                                        Modifier
-                                    },
-                                ) {
-                                    Text(
-                                        text = line.lineNumber.toString(),
-                                        style = GoatTokens.MonoStyle,
-                                        color = if (isHighlighted) colors.foreground else colors.foregroundMuted,
-                                        fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier.width(38.dp),
-                                    )
-                                    val styledLine = highlighted.getOrNull(idx)
-                                    if (styledLine != null) {
-                                        Text(
-                                            text = styledLine,
-                                            style = GoatTokens.MonoStyle,
-                                            color = colors.foreground,
-                                            softWrap = false,
-                                        )
-                                    } else {
-                                        Text(
-                                            text = line.text,
-                                            style = GoatTokens.MonoStyle,
-                                            color = colors.foreground,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        FileSourceLines(preview.meta.path, slice.lines, highlightedLine, wordWrap)
                         if (showPagination) {
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                             val canPrev = slice.startLine > 1 && onLoadPrevious != null
@@ -575,20 +531,9 @@ fun FilePreviewPanelCard(
                             }
                         }
                     }
-                    if (WorkspaceFileRichSupport.supportsRichTextRender(richKind) && highlightedLine == null) {
-                        val fullText = remember(slice.lines) { slice.lines.joinToString("\n") { it.text } }
-                        val truncatedNotice = if (preview.meta.truncated || slice.hasMore) {
-                            "Showing lines ${slice.startLine}–${slice.endLine} of ${slice.totalLines}. Switch to Source for pagination."
-                        } else {
-                            null
-                        }
-                        WorkspaceRichTextPreviewBody(
-                            kind = richKind,
-                            path = preview.meta.path,
-                            text = fullText,
-                            truncatedNotice = truncatedNotice,
-                            sourceContent = sourceBlock,
-                        )
+                    if (rendersText) {
+                        val whole = fileText ?: WorkspaceFileText(slice.lines.joinToString("\n") { it.text }, preview.meta.truncated || slice.hasMore)
+                        RenderedFileText(richKind, preview, whole, sourceBlock)
                     } else {
                         sourceBlock()
                     }
@@ -597,6 +542,29 @@ fun FilePreviewPanelCard(
         }
     }
 }
+
+@Composable
+private fun RenderedFileText(
+    kind: WorkspaceFileRichKind,
+    preview: FilePreviewResult,
+    file: WorkspaceFileText,
+    source: @Composable () -> Unit,
+) {
+    val part = remember(file) { renderedPart(file) }
+    WorkspaceRichTextPreviewBody(
+        kind = kind,
+        path = preview.meta.path,
+        text = part.text,
+        truncatedNotice = if (part.truncated) stringResource(R.string.b22_files_rendered_part) else null,
+        sourceContent = source,
+    )
+}
+
+@Composable
+private fun OversizedNotice(preview: FilePreviewResult) = FailClosedPreviewNotice(
+    title = "File exceeds mobile preview limit",
+    detail = "This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host.",
+)
 
 @Composable
 private fun FailClosedPreviewNotice(title: String, detail: String) {

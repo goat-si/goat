@@ -6,7 +6,7 @@
 //! [`apply_linux`] is compiled on Linux only.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
@@ -37,6 +37,10 @@ pub const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
 // Linux Landlock IPC/signal scopes (UAPI ABI v6, Linux 6.12+).
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
 pub const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
+
+/// Why `allow_local_ports` is refused on Linux: the program has no loopback to the host.
+pub(crate) const LOCAL_PORTS_NEED_FORWARDER: &str = "Linux gives the program its own network, and GOAT \
+     has no forwarder that bridges `allow_local_ports` into it; use network mode `deny`";
 
 /// Minimum required Linux Landlock ABI version.
 ///
@@ -246,6 +250,9 @@ pub struct LinuxSandboxPlan {
 
 /// Bubblewrap (`bwrap`) mount-namespace credential masking & `/proc/self/fd` fd-passing.
 pub mod bwrap;
+/// Read-only repository control files through a private mount namespace.
+#[cfg(target_os = "linux")]
+pub(crate) mod protect_ns;
 /// Syscall numbers per supported Linux architecture.
 pub mod syscalls;
 
@@ -268,6 +275,8 @@ pub fn build_linux_plan_for_pid(
     self_pid: Option<u32>,
 ) -> Result<LinuxSandboxPlan, SandboxError> {
     policy.validate()?;
+    crate::policy::verify_approved_paths(policy)?;
+    let _ = crate::workspace_protect::resolve_workspace_protection(policy)?;
 
     let read_access = if policy.allow_exec {
         LANDLOCK_FS_READ_ONLY | LANDLOCK_ACCESS_FS_EXECUTE
@@ -322,9 +331,15 @@ pub fn build_linux_plan_for_pid(
         let norm_path = PathBuf::from(normalize_lexical_unix(raw));
         if seen.insert(norm_path.clone()) {
             let writable = write_set.contains(&norm_path);
+            // Git and shells open it for writing even to discard output; macOS allows that too.
+            let discard = if norm_path == Path::new("/dev/null") {
+                LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE
+            } else {
+                0
+            };
             path_rules.push(LandlockPathRule {
                 path: norm_path,
-                allowed_access: if writable { write_access } else { read_access },
+                allowed_access: if writable { write_access } else { read_access } | discard,
                 writable,
             });
         }
@@ -353,8 +368,17 @@ pub fn build_linux_plan_for_pid(
             Vec::new(),
         ),
         NetworkPolicy::ProxyOnly {
+            allow_local_ports, ..
+        } if !allow_local_ports.is_empty() => {
+            return Err(SandboxError::EnforcementFailed {
+                stage: "linux_network",
+                detail: LOCAL_PORTS_NEED_FORWARDER.to_string(),
+            });
+        }
+        NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(sock),
+            ..
         } => {
             let raw = sock.to_str().ok_or_else(|| SandboxError::InvalidPath {
                 field: "network.proxy_socket",
@@ -396,12 +420,13 @@ pub fn build_linux_plan_for_pid(
         NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: None,
+            ..
         } => {
             return Err(SandboxError::InvalidNetworkPolicy(
                 "proxy_only requires a proxy_socket on Linux".to_string(),
             ));
         }
-        NetworkPolicy::LoopbackOnly => {
+        NetworkPolicy::LoopbackOnly { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_network",
                 detail: "Linux Landlock/seccomp cannot enforce loopback-only egress without \
@@ -605,6 +630,9 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
 
     let plan = build_linux_plan_for_pid(policy, arch, Some(std::process::id()))?;
 
+    // 0. Protect repository control files while this process may still mount.
+    protect_ns::protect_workspaces(policy)?;
+
     // 1. Set NO_NEW_PRIVS (required by both Landlock and unprivileged seccomp).
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(SandboxError::Io {
@@ -691,12 +719,25 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
                 reason: "path contains NUL byte",
             }
         })?;
+        let approved = crate::policy::is_approved_path(policy, &rule.path);
+        if approved && resolved != rule.path {
+            return Err(SandboxError::InvalidPath {
+                field: "filesystem_ask",
+                path: rule.path.to_string_lossy().into_owned(),
+                reason: "the approved path now resolves somewhere else",
+            });
+        }
         let open_flags = if rule.writable {
             libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW
         } else {
             libc::O_PATH | libc::O_CLOEXEC
         };
-        let raw_fd = unsafe { libc::open(c_path.as_ptr(), open_flags) };
+        // The rule holds the very descriptor the checks looked at.
+        let raw_fd = if approved {
+            bwrap::open_pinned_mount_fd(&resolved)?.0
+        } else {
+            unsafe { libc::open(c_path.as_ptr(), open_flags) }
+        };
         if raw_fd < 0 {
             return Err(SandboxError::Io {
                 stage: "linux_landlock_open_path",

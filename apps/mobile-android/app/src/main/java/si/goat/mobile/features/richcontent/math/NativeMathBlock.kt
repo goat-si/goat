@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.code.HighlightedCodeBlock
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 
 /**
  * Renders a display LaTeX formula natively with Compose [TextMeasurer] and [Canvas].
@@ -68,6 +69,8 @@ fun NativeMathBlock(
     }
 }
 
+private val DISPLAY_FORMULA_STYLE = TextStyle(fontSize = 18.sp)
+
 @Composable
 internal fun NativeMathCanvas(
     ast: MathNode,
@@ -78,7 +81,8 @@ internal fun NativeMathCanvas(
     val ink = colors.foreground
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val baseFontSizePx = with(density) { 18.sp.toPx() }
+    val fontSize = LocalGoatTextAppearance.current.text(DISPLAY_FORMULA_STYLE).fontSize
+    val baseFontSizePx = with(density) { fontSize.toPx() }
 
     val layout = remember(ast, baseFontSizePx, density) {
         layoutMath(ast, baseFontSizePx, composeMathTextMeasurer(textMeasurer, density, ink))

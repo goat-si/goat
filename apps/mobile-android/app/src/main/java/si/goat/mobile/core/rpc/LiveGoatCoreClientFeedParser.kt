@@ -15,6 +15,8 @@ import si.goat.mobile.features.threads.WorkStallNoticePayload
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -131,6 +133,12 @@ internal object LiveGoatCoreClientFeedParser {
             }
         }
 
+        val threadId = ThreadLogFactsStore.threadIdOf(root, array)
+        val deliveries = ThreadLogFactsStore.record(threadId, (0 until array.length()).mapNotNull(array::optJSONObject))
+        ThreadLogFactsStore.outcomesFor(threadId).let { known ->
+            suppressedInputIds += known.withdrawnInputIds
+            known.readAtMsByInputId.forEach(readAtMsByInputId::putIfAbsent)
+        }
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
         var minSeq = Long.MAX_VALUE
@@ -146,7 +154,7 @@ internal object LiveGoatCoreClientFeedParser {
             }
             if (tag == "request.resolved") { applyRequestResolution(obj, result); continue }
             parseLogLine(obj, i, hostRequestIdByItemId, runStartMsById, inputHumanByInputId, readAtMsByInputId)?.let {
-                insertOrDeduplicateDecisionItem(it, result, prepend = false)
+                insertOrDeduplicateDecisionItem(it.withDelivery(deliveries), result, prepend = false)
             }
         }
 

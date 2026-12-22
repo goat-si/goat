@@ -370,6 +370,7 @@ class AndroidLiveVoiceAudioEngine(
     private val playbackFactory: (sampleRateHz: Int) -> LiveVoicePlaybackHardware? = AndroidAudioTrackPlaybackHardware::open,
     private val audioFocus: LiveVoiceAudioFocusController,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val audioRouter: LiveVoiceAudioRouter? = null,
 ) : LiveVoiceAudioBridge {
 
     constructor(
@@ -379,6 +380,7 @@ class AndroidLiveVoiceAudioEngine(
         permissionChecker = AndroidLiveVoicePermissionChecker(context.applicationContext),
         audioFocus = AndroidAudioFocusController(context.applicationContext),
         ioDispatcher = ioDispatcher,
+        audioRouter = AndroidLiveVoiceAudioRouter(context.applicationContext),
     )
 
     private val lock = Any()
@@ -400,6 +402,17 @@ class AndroidLiveVoiceAudioEngine(
     private var playbackChannel: Channel<QueuedPcmChunk>? = null
     private var playbackJob: Job? = null
     private var focusHeld: Boolean = false
+
+    @Volatile
+    private var routeListener: LiveVoiceAudioRouteListener? = null
+
+    override fun setRouteListener(listener: LiveVoiceAudioRouteListener) {
+        routeListener = listener
+    }
+
+    override fun setSpeakerOn(on: Boolean) {
+        controlScope.launch { audioRouter?.setSpeakerOn(on) }
+    }
 
     override suspend fun requestCapturePermission(): Boolean =
         permissionChecker.requestRecordAudioPermission()
@@ -424,6 +437,8 @@ class AndroidLiveVoiceAudioEngine(
         val targetRate = sampleRateHz.takeIf { it in 8_000..48_000 } ?: LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ
         synchronized(lock) {
             stopCaptureLocked()
+            // Call mode comes first: the recorder and the player take their device from it.
+            routeListener?.let { listener -> audioRouter?.start({ work -> controlScope.launch { work() } }, listener) }
             val hw = captureFactory(targetRate) ?: return false
             val aec = runCatching { echoCancelerFactory(hw.audioSessionId) }.getOrNull()
             try {
@@ -578,6 +593,7 @@ class AndroidLiveVoiceAudioEngine(
             }
             finishStopPlayback(detachedPlayback)
             prevScope.cancel()
+            audioRouter?.stop()
         }
     }
 

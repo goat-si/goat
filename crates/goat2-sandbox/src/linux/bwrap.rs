@@ -21,17 +21,17 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::credentials::{CredentialMaskKind, unix_credential_targets_for_home};
+use crate::credentials::{CredentialMaskKind, unix_credential_targets_for_home_os};
 use crate::error::SandboxError;
 use crate::linux::{SeccompArch, compile_seccomp_plan_for_bwrap};
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
 use crate::safety_gate::ImmutableSafetyGate;
-#[cfg(unix)]
-use crate::unix_paths::{canonicalize_unix_os_path, validate_unix_write_os_path};
-#[cfg(not(unix))]
-use crate::unix_paths::{canonicalize_unix_path, validate_unix_write_path};
 use crate::unix_paths::{
-    is_same_or_ancestor_bytes, normalize_lexical_unix, normalize_lexical_unix_bytes,
+    canonicalize_unix_os_path, is_same_or_ancestor_bytes, normalize_lexical_unix,
+    normalize_lexical_unix_bytes, validate_unix_write_os_path,
+};
+use crate::workspace_protect::{
+    Placeholder, ProtectedState, SELF_COMMON_DIR, resolve_workspace_protection,
 };
 
 #[cfg(target_os = "linux")]
@@ -118,22 +118,8 @@ struct MountSpec {
     canonical: PathBuf,
 }
 
-fn os_bytes(path: &Path) -> Result<&[u8], SandboxError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Ok(path.as_os_str().as_bytes())
-    }
-    #[cfg(not(unix))]
-    {
-        path.to_str()
-            .map(str::as_bytes)
-            .ok_or_else(|| SandboxError::InvalidPath {
-                field: "path",
-                path: "<non-utf8-path>".to_string(),
-                reason: "path must be valid UTF-8 on non-Unix platforms",
-            })
-    }
+fn os_bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_encoded_bytes()
 }
 
 fn path_from_unix_bytes(bytes: Vec<u8>) -> Result<PathBuf, SandboxError> {
@@ -155,17 +141,14 @@ fn path_from_unix_bytes(bytes: Vec<u8>) -> Result<PathBuf, SandboxError> {
 }
 
 fn diag_path(path: &Path) -> String {
-    path.to_str()
+    let bytes = os_bytes(path);
+    std::str::from_utf8(bytes)
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("<non-utf8-unix-path len={}>", path.as_os_str().len()))
+        .unwrap_or_else(|_| format!("<non-utf8-unix-path len={}>", bytes.len()))
 }
 
 fn normalize_unix_path_os(field: &'static str, path: &Path) -> Result<PathBuf, SandboxError> {
-    let bytes = os_bytes(path).map_err(|_| SandboxError::InvalidPath {
-        field,
-        path: diag_path(path),
-        reason: "path must be valid UTF-8 on non-Unix platforms",
-    })?;
+    let bytes = os_bytes(path);
     if bytes.is_empty() || bytes[0] != b'/' {
         return Err(SandboxError::InvalidPath {
             field,
@@ -183,27 +166,11 @@ fn normalize_unix_path_os(field: &'static str, path: &Path) -> Result<PathBuf, S
     path_from_unix_bytes(normalize_lexical_unix_bytes(bytes))
 }
 
-fn canonicalize_mount_os(field: &'static str, norm: &Path) -> Result<PathBuf, SandboxError> {
-    #[cfg(unix)]
-    {
-        canonicalize_unix_os_path(field, norm)
-    }
-    #[cfg(not(unix))]
-    {
-        let raw = norm.to_str().ok_or_else(|| SandboxError::InvalidPath {
-            field,
-            path: diag_path(norm),
-            reason: "path must be valid UTF-8",
-        })?;
-        canonicalize_unix_path(field, raw, raw).map(PathBuf::from)
-    }
-}
-
 fn canonical_unix_or_lexical_os(norm: &Path) -> PathBuf {
     match std::fs::canonicalize(norm) {
         Ok(canon) => {
-            if let Ok(bytes) = os_bytes(&canon)
-                && bytes.first() == Some(&b'/')
+            let bytes = os_bytes(&canon);
+            if bytes.first() == Some(&b'/')
                 && let Ok(p) = path_from_unix_bytes(normalize_lexical_unix_bytes(bytes))
             {
                 return p;
@@ -215,10 +182,7 @@ fn canonical_unix_or_lexical_os(norm: &Path) -> PathBuf {
 }
 
 fn is_goat_worktree_path_os(path: &Path) -> bool {
-    let Ok(bytes) = os_bytes(path) else {
-        return false;
-    };
-    let segments: Vec<&[u8]> = bytes
+    let segments: Vec<&[u8]> = os_bytes(path)
         .split(|&b| b == b'/')
         .filter(|s| !s.is_empty())
         .collect();
@@ -228,10 +192,7 @@ fn is_goat_worktree_path_os(path: &Path) -> bool {
 }
 
 fn path_is_same_or_under_os(ancestor: &Path, candidate: &Path) -> bool {
-    let (Ok(a), Ok(c)) = (os_bytes(ancestor), os_bytes(candidate)) else {
-        return false;
-    };
-    is_same_or_ancestor_bytes(a, c)
+    is_same_or_ancestor_bytes(os_bytes(ancestor), os_bytes(candidate))
 }
 
 fn remap_under_bind_os(
@@ -239,9 +200,9 @@ fn remap_under_bind_os(
     bind_canon: &Path,
     target_canon: &Path,
 ) -> Option<PathBuf> {
-    let bind_lex_b = os_bytes(bind_lexical).ok()?;
-    let bind_can_b = os_bytes(bind_canon).ok()?;
-    let target_can_b = os_bytes(target_canon).ok()?;
+    let bind_lex_b = os_bytes(bind_lexical);
+    let bind_can_b = os_bytes(bind_canon);
+    let target_can_b = os_bytes(target_canon);
     if !is_same_or_ancestor_bytes(bind_can_b, target_can_b) {
         return None;
     }
@@ -375,6 +336,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
     bind_mode: BwrapBindMode,
 ) -> Result<BubblewrapPlan, SandboxError> {
     policy.validate()?;
+    crate::policy::verify_approved_paths(policy)?;
     // Enforce the immutable safety gate directly on Bubblewrap plans (never rely on Landlock).
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
@@ -382,11 +344,20 @@ pub fn build_bwrap_plan_for_homes_with_options(
     let (unshare_net, proxy_socket_bind) = match &policy.network {
         NetworkPolicy::Deny => (true, None),
         NetworkPolicy::ProxyOnly {
+            allow_local_ports, ..
+        } if !allow_local_ports.is_empty() => {
+            return Err(SandboxError::EnforcementFailed {
+                stage: "linux_bwrap_network",
+                detail: super::LOCAL_PORTS_NEED_FORWARDER.to_string(),
+            });
+        }
+        NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(sock),
+            ..
         } => {
             let norm = normalize_unix_path_os("network.proxy_socket", sock)?;
-            let canon = canonicalize_mount_os("network.proxy_socket", &norm)?;
+            let canon = canonicalize_unix_os_path("network.proxy_socket", &norm)?;
             (
                 true,
                 Some(MountSpec {
@@ -409,12 +380,13 @@ pub fn build_bwrap_plan_for_homes_with_options(
         NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: None,
+            ..
         } => {
             return Err(SandboxError::InvalidNetworkPolicy(
                 "proxy_only requires a proxy_socket on Linux".to_string(),
             ));
         }
-        NetworkPolicy::LoopbackOnly => {
+        NetworkPolicy::LoopbackOnly { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_bwrap_network",
                 detail: "Linux Bubblewrap refuses loopback_only; use `deny` or `proxy_only` with a proxy_socket"
@@ -441,20 +413,8 @@ pub fn build_bwrap_plan_for_homes_with_options(
     let mut worktree_writes: Vec<MountSpec> = Vec::new();
     for path in &policy.write_paths {
         let norm = normalize_unix_path_os("write_paths", path)?;
-        let canon = canonicalize_mount_os("write_paths", &norm)?;
-        #[cfg(unix)]
+        let canon = canonicalize_unix_os_path("write_paths", &norm)?;
         validate_unix_write_os_path("write_paths", &norm, &canon, homes)?;
-        #[cfg(not(unix))]
-        {
-            let raw = path.to_str().ok_or_else(|| SandboxError::InvalidPath {
-                field: "write_paths",
-                path: diag_path(path),
-                reason: "path must be valid UTF-8",
-            })?;
-            let norm_s = norm.to_str().unwrap_or(raw);
-            let canon_s = canon.to_str().unwrap_or(norm_s);
-            validate_unix_write_path("write_paths", raw, norm_s, canon_s)?;
-        }
         if write_set.insert(norm.clone()) {
             let spec = MountSpec {
                 lexical: norm,
@@ -473,7 +433,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
     for path in &policy.read_paths {
         let norm = normalize_unix_path_os("read_paths", path)?;
         if !write_set.contains(&norm) && seen_reads.insert(norm.clone()) {
-            let canon = canonicalize_mount_os("read_paths", &norm)?;
+            let canon = canonicalize_unix_os_path("read_paths", &norm)?;
             read_binds.push(MountSpec {
                 lexical: norm,
                 canonical: canon,
@@ -504,15 +464,13 @@ pub fn build_bwrap_plan_for_homes_with_options(
             }
             let norm_home = PathBuf::from(normalize_lexical_unix(home));
             let canon_home = canonical_unix_or_lexical_os(&norm_home);
-            let mut home_variants: Vec<String> = vec![normalize_lexical_unix(home)];
-            if canon_home != norm_home
-                && let Some(canon_str) = canon_home.to_str()
-            {
-                home_variants.push(canon_str.to_owned());
+            let mut home_variants: Vec<PathBuf> = vec![norm_home];
+            if !home_variants.contains(&canon_home) {
+                home_variants.push(canon_home);
             }
 
             for home_variant in &home_variants {
-                for target in unix_credential_targets_for_home(home_variant, false) {
+                for target in unix_credential_targets_for_home_os(home_variant, false) {
                     let target_path = target.path;
                     let target_canon = canonical_unix_or_lexical_os(&target_path);
                     let mut bound_destinations: Vec<PathBuf> = Vec::new();
@@ -560,7 +518,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
 
         // Explicit `policy.masked_paths` (never silently skip non-UTF-8 Unix paths!).
         for extra in &policy.masked_paths {
-            let bytes = os_bytes(extra)?;
+            let bytes = os_bytes(extra);
             if bytes.first() != Some(&b'/') {
                 continue;
             }
@@ -584,6 +542,63 @@ pub fn build_bwrap_plan_for_homes_with_options(
         }
     }
 
+    // Repository control files and the folders above them, at every place a write bind shows them.
+    let protection = resolve_workspace_protection(policy)?;
+    let write_binds: Vec<&MountSpec> = regular_writes.iter().chain(&worktree_writes).collect();
+    let shown_at = |path: &Path| -> BTreeSet<PathBuf> {
+        write_binds
+            .iter()
+            .filter_map(|bind| remap_under_bind_os(&bind.lexical, &bind.canonical, path))
+            .collect()
+    };
+    let mut protected_mounts: Vec<(MountSpec, bool)> = Vec::new();
+    let mut protected_placeholders: Vec<(PathBuf, Placeholder)> = Vec::new();
+    for dir in &protection.pinned_dirs {
+        for lexical in shown_at(dir) {
+            let canonical = dir.clone();
+            protected_mounts.push((MountSpec { lexical, canonical }, false));
+        }
+    }
+    for entry in &protection.read_only {
+        match entry.state {
+            ProtectedState::Present => {
+                for lexical in shown_at(&entry.path) {
+                    let canonical = entry.path.clone();
+                    protected_mounts.push((MountSpec { lexical, canonical }, true));
+                }
+            }
+            ProtectedState::Missing(Some(placeholder)) => protected_placeholders.extend(
+                shown_at(&entry.path)
+                    .into_iter()
+                    .map(|at| (at, placeholder)),
+            ),
+            ProtectedState::Missing(None) => {}
+            ProtectedState::Link | ProtectedState::DanglingTarget => {
+                return Err(SandboxError::EnforcementFailed {
+                    stage: "linux_bwrap_workspace_protect",
+                    detail: format!(
+                        "Bubblewrap cannot protect the linked path {}",
+                        diag_path(&entry.path)
+                    ),
+                });
+            }
+        }
+    }
+    // A folder mounted again would show a credential below it again.
+    if let Some(masked) = masked_dirs.iter().chain(&masked_files).find(|masked| {
+        protected_mounts
+            .iter()
+            .any(|(spec, _)| path_is_same_or_under_os(&spec.lexical, masked))
+    }) {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "linux_bwrap_workspace_protect",
+            detail: format!(
+                "credential mask {} lies in a protected folder",
+                diag_path(masked)
+            ),
+        });
+    }
+
     // Capture ancestor `(dev, ino)` chains for every existing mount source when `existing_only` is true.
     let mut mount_ancestor_chains: Vec<Vec<AncestorIdentity>> = Vec::new();
     if existing_only {
@@ -591,6 +606,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
             .iter()
             .chain(regular_writes.iter())
             .chain(worktree_writes.iter())
+            .chain(protected_mounts.iter().map(|(spec, _)| spec))
             .chain(proxy_socket_bind.iter())
         {
             mount_ancestor_chains.push(capture_ancestor_chain(&spec.canonical)?);
@@ -684,6 +700,43 @@ pub fn build_bwrap_plan_for_homes_with_options(
             spec,
             false,
         )?;
+    }
+
+    // Repository control files come AFTER every write bind they lie in, folders first.
+    for (spec, read_only) in &protected_mounts {
+        emit_bwrap_mount(
+            &mut args,
+            &mut fd_bindings,
+            &mut next_fd,
+            avoid_fd,
+            bind_mode,
+            spec,
+            *read_only,
+        )?;
+    }
+    // Only in plans: the launcher creates placeholders on disk before it plans.
+    for (at, placeholder) in &protected_placeholders {
+        let payload = match placeholder {
+            Placeholder::EmptyDir => {
+                push_os(&mut args, "--tmpfs");
+                push_os(&mut args, at);
+                push_os(&mut args, "--remount-ro");
+                push_os(&mut args, at);
+                continue;
+            }
+            Placeholder::EmptyFile => Vec::new(),
+            Placeholder::SelfCommonDir => SELF_COMMON_DIR.to_vec(),
+        };
+        let fd = alloc_bwrap_fd(&mut next_fd, avoid_fd);
+        push_os(&mut args, "--ro-bind-data");
+        push_os(&mut args, fd.to_string());
+        push_os(&mut args, at);
+        fd_bindings.push(BwrapFdBinding {
+            fd,
+            proc_fd_path: proc_self_fd_path(fd)?,
+            kind: BwrapFdKind::MaskedFileData { target: at.clone() },
+            payload,
+        });
     }
 
     // Explicit `policy.masked_paths` come AFTER worktree binds so explicit masks inside a worktree

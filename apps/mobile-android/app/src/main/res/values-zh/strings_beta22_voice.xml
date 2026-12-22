@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">首次通话前</string>
+    <string name="b22_voice_privacy_thread">你的语音和此对话的近期消息会发送给语音服务商。你说的话可能会作为聊天消息发送。</string>
+    <string name="b22_voice_privacy_bot">实时语音会与语音服务商共享最近的对话。你的话可能会直接发送到此聊天。</string>
+    <string name="b22_voice_start_call">开始通话</string>
+    <string name="b22_voice_not_now">暂不</string>
+    <string name="b22_voice_close">关闭</string>
+    <string name="b22_voice_call_again">再次通话</string>
+    <string name="b22_voice_call_ended">通话已结束 · %1$s</string>
+    <string name="b22_voice_nothing_said">本次通话没有对话内容。</string>
+    <string name="b22_voice_open_thread">打开对话</string>
+    <string name="b22_voice_open_settings">打开设置</string>
+    <string name="b22_voice_type">输入</string>
+    <string name="b22_voice_type_hint">用文字与通话交流</string>
+    <string name="b22_voice_send">发送</string>
+    <string name="b22_voice_stop_typing">停止输入</string>
+    <string name="b22_voice_type_failed">发送失败，请重试。</string>
+    <string name="b22_voice_viewing">正在查看：%1$s</string>
+    <string name="b22_voice_move_here">将通话移到这里</string>
+    <string name="b22_voice_headset_lost">耳机已断开，麦克风已静音</string>
+    <string name="b22_voice_use_speaker">使用扬声器</string>
+    <string name="b22_voice_use_earpiece">使用听筒</string>
+    <string name="b22_voice_use_headset">使用耳机</string>
+    <string name="b22_voice_dictation_has_mic">听写正在使用麦克风。请先完成听写，再开始通话。</string>
+    <string name="b22_voice_call_has_mic">实时通话正在使用麦克风。结束通话后即可听写。</string>
+    <string name="b22_voice_dictation_controls">听写控件</string>
+</resources>

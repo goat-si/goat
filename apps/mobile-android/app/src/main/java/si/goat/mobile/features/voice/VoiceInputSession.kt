@@ -67,7 +67,11 @@ internal class HostedVoiceInputSession(
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         if (registry.isAnotherSessionActive(this)) return
         // A live call owns the microphone (RN `VoiceInputProvider.tsx:78,86`).
-        if (LiveVoiceCallStore.Default.call.value != null) return
+        if (LiveVoiceCallStore.Default.call.value?.controller?.snapshot?.value?.isActive == true) {
+            currentTarget = target
+            enterErrorWithoutActiveLock(VoiceInputMessages.CALL_HAS_MICROPHONE, VoiceErrorAction.RETRY)
+            return
+        }
         clearPendingSend()
 
         val initiating = registry.resolveDraft(target.ownerKey)?.capture()
@@ -291,7 +295,7 @@ internal class HostedVoiceInputSession(
             )
         }
         publishState()
-        if (active == null || target == null) {
+        if (active == null) {
             clearPendingSend()
             if (isCurrent(op)) enterError(VoiceInputMessages.FINISH_FAILED, VoiceErrorAction.RETRY)
             return

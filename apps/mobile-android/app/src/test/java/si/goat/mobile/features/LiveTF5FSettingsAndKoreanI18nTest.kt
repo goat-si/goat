@@ -579,7 +579,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
 
         // Local preference read-backs
         assertFalse(snap.threadBehavior.useLastProject)
-        assertEquals(14, snap.threadBehavior.inactiveDays)
+        assertEquals("The computer owns this value, so the phone must not store its own", 7, snap.threadBehavior.inactiveDays)
         assertEquals(SettingsToolCallVisibility.ZEN, snap.threadBehavior.toolCalls)
         assertEquals(SettingsFollowUpBehavior.QUEUE, snap.followUp)
         assertEquals(SettingsProjectGrouping.SEPARATE, snap.grouping)

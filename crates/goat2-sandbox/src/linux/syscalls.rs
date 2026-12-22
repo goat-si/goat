@@ -29,6 +29,15 @@ pub fn dangerous_syscalls(arch: SeccompArch) -> &'static [u32] {
             425, // io_uring_setup
             426, // io_uring_enter
             427, // io_uring_register
+            304, // open_by_handle_at
+            428, // open_tree
+            429, // move_mount
+            430, // fsopen
+            431, // fsconfig
+            432, // fsmount
+            433, // fspick
+            442, // mount_setattr
+            467, // open_tree_attr
         ],
         SeccompArch::Aarch64 => &[
             117, // ptrace
@@ -57,6 +66,15 @@ pub fn dangerous_syscalls(arch: SeccompArch) -> &'static [u32] {
             425, // io_uring_setup
             426, // io_uring_enter
             427, // io_uring_register
+            265, // open_by_handle_at
+            428, // open_tree
+            429, // move_mount
+            430, // fsopen
+            431, // fsconfig
+            432, // fsmount
+            433, // fspick
+            442, // mount_setattr
+            467, // open_tree_attr
         ],
     }
 }

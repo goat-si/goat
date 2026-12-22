@@ -83,6 +83,7 @@ pub struct ImmutableSafetyGate {
     require_safety_classifier_ceiling: bool,
     require_core_dumps_disabled: bool,
     require_no_auto_escalate_on_reject: bool,
+    require_workspace_protection: bool,
 }
 
 impl ImmutableSafetyGate {
@@ -96,6 +97,7 @@ impl ImmutableSafetyGate {
             require_safety_classifier_ceiling: true,
             require_core_dumps_disabled: true,
             require_no_auto_escalate_on_reject: true,
+            require_workspace_protection: true,
         }
     }
 
@@ -123,6 +125,8 @@ impl ImmutableSafetyGate {
                 || other.require_core_dumps_disabled,
             require_no_auto_escalate_on_reject: self.require_no_auto_escalate_on_reject
                 || other.require_no_auto_escalate_on_reject,
+            require_workspace_protection: self.require_workspace_protection
+                || other.require_workspace_protection,
         }
     }
 
@@ -154,6 +158,10 @@ impl ImmutableSafetyGate {
         self.require_no_auto_escalate_on_reject
     }
 
+    pub const fn requires_workspace_protection(&self) -> bool {
+        self.require_workspace_protection
+    }
+
     /// Verify that `policy` does not attempt to weaken any invariant sealed in `self`.
     pub fn enforce_sandbox_policy(&self, policy: &SandboxPolicy) -> Result<(), SandboxError> {
         if self.require_credential_masking && !policy.mask_credentials {
@@ -177,6 +185,14 @@ impl ImmutableSafetyGate {
                 detail:
                     "core dump suppression cannot be disabled while ImmutableSafetyGate is active"
                         .to_string(),
+            });
+        }
+        if self.require_workspace_protection && !policy.protect_workspace_control_paths {
+            return Err(SandboxError::SafetyGateDenied {
+                invariant: "workspace_protection",
+                detail: "repository control file protection cannot be disabled while \
+                         ImmutableSafetyGate is active"
+                    .to_string(),
             });
         }
         for key in policy.env.allow_keys.iter().chain(policy.env.set.keys()) {
@@ -327,6 +343,20 @@ mod tests {
             gate.enforce_sandbox_policy(&no_exec_guard),
             Err(SandboxError::SafetyGateDenied {
                 invariant: "exec_hijack_block",
+                ..
+            })
+        ));
+
+        // Attempting to disable repository control file protection fails closed.
+        let unprotected = SandboxPolicy {
+            protect_workspace_control_paths: false,
+            ..Default::default()
+        };
+        assert!(gate.requires_workspace_protection());
+        assert!(matches!(
+            gate.enforce_sandbox_policy(&unprotected),
+            Err(SandboxError::SafetyGateDenied {
+                invariant: "workspace_protection",
                 ..
             })
         ));

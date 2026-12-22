@@ -285,6 +285,16 @@ internal class RustProjectedThreadBoardBinding(
             }
         }
 
+        override suspend fun readPlan(boardId: String): BoardPlanView? {
+            val rpc = liveRpc ?: return null
+            val action = JSONObject().put("action", "plan_read").put("input", JSONObject().put("boardId", boardId))
+            val answer = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(action), freshCid())
+                as? CoreValueResult.Success ?: return null
+            val result = extractActionResult(answer.value)
+            val plan = result.optJSONObject("plan") ?: result.takeIf { it.has("revision") } ?: return null
+            return MobileWireBoardProjector.decodePlan(plan, snapshot.plan.readOnly, snapshot.plan.tombstoned)
+        }
+
         override fun reload(boardId: String) {
             val scope = activeScopes.firstOrNull() ?: return
             scope.launch { loadAndSubscribe(connectedViewModels.toList()) }

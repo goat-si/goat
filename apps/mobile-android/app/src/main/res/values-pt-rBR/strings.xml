@@ -397,11 +397,11 @@
     <string name="palette_hint_project">Projeto</string>
     <string name="palette_hint_environment">Ambiente</string>
     <string name="palette_hint_branch">Branch</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">Conversa copiada</string>
+    <string name="adaptive_copy_thread_failure">Não foi possível copiar a conversa</string>
+    <string name="adaptive_copy_pr_success">Link do PR copiado</string>
+    <string name="adaptive_copy_pr_failure">Não foi possível copiar o link do PR</string>
+    <string name="adaptive_copy_try_again">Tente novamente.</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">Segredo de assinatura do webhook</string>

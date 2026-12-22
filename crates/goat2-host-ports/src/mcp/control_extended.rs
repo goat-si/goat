@@ -184,6 +184,12 @@ pub struct WorkflowRunArgs {
     pub allow_workspace_write: Option<bool>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Loopback ports the script may use; needs `network: "loopback_only"`.
+    #[serde(default)]
+    pub allow_local_ports: Option<Vec<u16>>,
+    /// Paths outside the workspace a person must approve for this run.
+    #[serde(default)]
+    pub filesystem_ask: Option<Vec<goat2_host_projects::sandbox::FilesystemAskRule>>,
 }
 
 /// `skill.list` arguments.

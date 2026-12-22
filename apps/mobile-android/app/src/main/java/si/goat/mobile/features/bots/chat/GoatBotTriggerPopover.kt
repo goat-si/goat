@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -400,7 +401,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     environmentId = slice.environmentId,
                     threadId = slice.activeThreadId,
                     contextRecords = contextRecords,
-                    overrideText = if (typed is GoatBotTypedAddress.Bot) outgoingText else null,
+                    overrideText = if (typed is GoatBotTypedAddress.Bot) ComposerContextWireCodec.expandCapabilityMentionsForSend(outgoingText) else null,
                 )
             } else {
                 GoatBotSendContextBridge.clear(

@@ -564,7 +564,7 @@
     "name": "goat_workflow_run",
     "summary": "Execute a SHA-256 verified dynamic workflow script inside the fail-closed OS sandbox.",
     "description": "Run a dynamic workflow script (file with mandatory expectedSha256 or inline script) strictly inside the host OS sandbox with scrubbed environment, immutable read-only script staging (TOCTOU-safe), and hard 1 MiB input payload and streaming output caps.",
-    "guide": "Run a dynamic workflow inside this thread's workspace under fail-closed OS sandbox confinement. File scripts require a 64-hex expectedSha256 digest and reject symlinks or concurrent TOCTOU changes. Input scripts, JSON payloads, and combined stdout+stderr output are hard-capped at 1 MiB. Network defaults to deny (optional loopback_only). Requires thread caller and approval outside full-access.",
+    "guide": "Run a dynamic workflow inside this thread's workspace under fail-closed OS sandbox confinement. File scripts require a 64-hex expectedSha256 digest and reject symlinks or concurrent TOCTOU changes. Input scripts, JSON payloads, and combined stdout+stderr output are hard-capped at 1 MiB. Network defaults to deny (optional loopback_only, limited to allowLocalPorts). filesystemAsk names paths outside the workspace; a person approves them for this one call in every runtime mode, so call again with the same arguments and clientRequestId after they answer. Repository control files (.git/hooks, .git/config) and .goat2, .claude and .cursor folders stay read-only. Requires thread caller and approval outside full-access.",
     "effect": "write",
     "capability": "terminal.operate",
     "requires": "thread",
@@ -623,6 +623,28 @@
           "minimum": 100,
           "maximum": 300000,
           "description": "Wall-clock execution timeout in milliseconds (default 30000, max 300000)."
+        },
+        "allowLocalPorts": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "description": "Loopback TCP ports the script may use instead of all of them (needs network loopback_only; macOS only)."
+        },
+        "filesystemAsk": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Absolute path of an existing file or folder." },
+              "access": { "type": "string", "enum": ["read", "write"], "description": "write includes read." },
+              "recursive": { "type": "boolean", "description": "Required for a folder: the grant covers everything in it." }
+            },
+            "required": ["path", "access"]
+          },
+          "description": "Paths outside the workspace this script needs. A person must approve them."
         }
       },
       "required": ["clientRequestId", "interpreter"]

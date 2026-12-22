@@ -104,10 +104,12 @@ internal fun classifyMessageAttachmentRow(attachment: MessageAttachmentRef): Mes
     else -> MessageAttachmentRowKind.FILE_ROW
 }
 
+/** [fitUncropped] shows every image whole. Images a tool returned are always shown whole ([isToolOutputImageName]). */
 @Composable
 fun MessageAttachmentList(
     attachments: List<MessageAttachmentRef>,
     modifier: Modifier = Modifier,
+    fitUncropped: Boolean = false,
 ) {
     if (attachments.isEmpty()) return
 
@@ -135,6 +137,7 @@ fun MessageAttachmentList(
                 decodedTiles = decodedTiles,
                 onOpenIndex = { index -> galleryStartIndex = index },
                 modifier = Modifier.padding(top = 4.dp),
+                fitUncropped = fitUncropped || imageAttachments.all { isToolOutputImageName(it.name) },
             )
         }
 
