@@ -1,19 +1,18 @@
-//! The whole transport with nothing faked between a sender and SQLite but the daemon process: a served relay, the
-//! node's uplink and bridge, and this Hub's adapter over its attached connection.
+//! This Hub's adapter over an attached connection, against a relay that keeps its routes in memory. A host crate never
+//! depends on the relay, so the relay here speaks only the attach messages of goat2-pen-proto and checks what the real one
+//! checks about a move. The real relay and daemon run together in goat2-pen-cli's webhook_attach tests.
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 use goat2_host_core::gateway::store::PublicWebhookRoute;
-use goat2_pen_net::clock::Cancel;
-use goat2_pen_net::socket::NetEnv;
-use goat2_pen_net::uplink::{Uplink, UplinkOptions, WebhookBridge, serve_attached};
-use goat2_pen_relay::policy::entitlement::{Entitlement, sign_entitlement};
-use goat2_pen_relay::serve::server::{EntitlementOptions, ServeOptions, TlsMode, listen, serve_on};
-use goat2_pen_relay::webhook_ingress::WebhookListenerConfig;
-use goat2_pen_relay::{CoreRelayFactory, NoHooks};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use goat2_pen_proto::webhook::{
+    AckReason, Answer, Delivery, EdgeAck, HostCommand, HostEvent, Refusal, Registration, Request,
+    ToNode, ToRelay, attach_len, encode_attach,
+};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -35,77 +34,273 @@ async fn step<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     tokio::task::block_in_place(f)
 }
 
-struct LiveRelay {
-    url: String,
-    hooks: SocketAddr,
-    _task: JoinHandle<()>,
+/// What became of a sender's request.
+#[derive(Debug, PartialEq, Eq)]
+enum Sent {
+    /// The Hub's own answer.
+    Hub(EdgeAck, Option<AckReason>),
+    UnknownToken,
+    /// Held for a move.
+    Migrating,
+    /// No Hub is attached for the route.
+    Offline,
 }
 
-/// The relay as relay serve runs it, with a webhook listener.
-async fn relay(state: &Path) -> LiveRelay {
-    let ln = listen("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", ln.local_addr().unwrap());
-    let mut opts = ServeOptions::new("", TlsMode::Plain);
-    opts.config.webhook_ingress = Some(WebhookListenerConfig::new(
-        "127.0.0.1:0".into(),
-        HOST.into(),
-        state.join("relay-webhooks.json"),
-    ));
-    let signer = PenIdentity::from_seeds([1; 32], [2; 32]).unwrap();
-    opts.entitlement = Some(EntitlementOptions {
-        keys: [("k1".to_owned(), *signer.sign_pub())].into(),
-        ..EntitlementOptions::default()
-    });
-    opts.getenv = Some(Arc::new(|_: &str| String::new()));
-    let (tx, hooks) = tokio::sync::oneshot::channel();
-    opts.webhook_ready = Some(Box::new(move |addr| tx.send(addr).unwrap()));
-    let task = tokio::spawn(async move {
-        let forever = std::future::pending::<()>();
-        serve_on(
-            opts,
-            ln,
-            forever,
-            |_| {},
-            Arc::new(NoHooks),
-            &CoreRelayFactory,
-        )
-        .await
-        .unwrap();
-    });
-    LiveRelay {
-        url,
-        hooks: hooks.await.unwrap(),
-        _task: task,
+const STORED: Sent = Sent::Hub(EdgeAck::Stored, None);
+
+struct Bound {
+    registration: Registration,
+    moving_to: Option<String>,
+}
+
+impl Bound {
+    /// Whether a sender's address ends in this route's segment.
+    fn serves(&self, segment: &str) -> bool {
+        segment.eq(&self.registration.opaque_token)
     }
 }
 
-fn entitlement(node_id: &str) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    let ent = Entitlement {
-        account_id: "acct-1".into(),
-        jti: format!("jti-{node_id}"),
-        node_id: node_id.into(),
-        relay_allowed: true,
-        issued_at: now - 10,
-        expires_at: now + 3600,
-        ..Entitlement::default()
-    };
-    sign_entitlement(&[1; 32], "k1", &ent).unwrap()
+struct Attached {
+    sign_pub: [u8; 32],
+    events: mpsc::UnboundedSender<HostEvent>,
+}
+
+#[derive(Default)]
+struct RelayState {
+    hubs: HashMap<String, Attached>,
+    /// By webhook id: every Hub here is in one account.
+    routes: HashMap<String, Bound>,
+    waiting: HashMap<u32, oneshot::Sender<Sent>>,
+    last_delivery: u32,
+}
+
+#[derive(Clone, Default)]
+struct TestRelay(Arc<Mutex<RelayState>>);
+
+impl RelayState {
+    fn signed_by(&self, node: &str, message: &[u8], sig: &str) -> bool {
+        URL_SAFE_NO_PAD
+            .decode(sig)
+            .is_ok_and(|sig| verify_ed25519(&self.hubs[node].sign_pub, message, &sig).is_ok())
+    }
+
+    fn change(&mut self, node: &str, request: Request) -> Result<Answer, Refusal> {
+        match request {
+            Request::Register { registration } => {
+                registration.validate().map_err(|_| Refusal::Invalid)?;
+                if registration.hub_node_id != node {
+                    return Err(Refusal::WrongNode);
+                }
+                if let Some(held) = self.routes.get(&registration.webhook_id) {
+                    if held.registration == registration && held.moving_to.is_none() {
+                        return Ok(Answer::Done);
+                    }
+                    if held.registration.hub_node_id != node {
+                        return Err(Refusal::WrongNode);
+                    }
+                    if held.moving_to.is_some() {
+                        return Err(Refusal::Migrating);
+                    }
+                    if held.registration.hub_epoch >= registration.hub_epoch {
+                        return Err(Refusal::StaleEpoch);
+                    }
+                }
+                let bound = Bound {
+                    registration,
+                    moving_to: None,
+                };
+                self.routes
+                    .insert(bound.registration.webhook_id.clone(), bound);
+            }
+            Request::Binding { webhook_id } => {
+                return Ok(match self.routes.get(&webhook_id) {
+                    None => Answer::Unknown,
+                    Some(b) => Answer::Binding {
+                        hub_epoch: b.registration.hub_epoch,
+                        hub_node_id: b.registration.hub_node_id.clone(),
+                        migrating: b.moving_to.is_some(),
+                    },
+                });
+            }
+            Request::Hold {
+                webhook_id,
+                target_node_id,
+                proof,
+            } => {
+                if proof.node_id != node
+                    || !self.signed_by(node, &proof.signing_bytes(), &proof.sig)
+                {
+                    return Err(Refusal::BadSignature);
+                }
+                self.own(node, &webhook_id, proof.hub_epoch)?.moving_to = Some(target_node_id);
+            }
+            Request::Release {
+                webhook_id,
+                hub_epoch,
+            } => self.own(node, &webhook_id, hub_epoch)?.moving_to = None,
+            Request::Revoke {
+                webhook_id,
+                hub_epoch,
+            } => {
+                self.own(node, &webhook_id, hub_epoch)?;
+                self.routes.remove(&webhook_id);
+            }
+            Request::PublishBindUpdate { update } => {
+                if !self.signed_by(node, &update.signing_bytes(), &update.sig) {
+                    return Err(Refusal::BadSignature);
+                }
+                let bound = self
+                    .routes
+                    .get_mut(&update.webhook_id)
+                    .ok_or(Refusal::WrongNode)?;
+                match &bound.moving_to {
+                    None => return Err(Refusal::NotMigrating),
+                    Some(to) if to != node => return Err(Refusal::WrongNode),
+                    Some(_) => {}
+                }
+                if update.hub_epoch != bound.registration.hub_epoch + 1 {
+                    return Err(Refusal::StaleEpoch);
+                }
+                bound.registration.hub_epoch = update.hub_epoch;
+                bound.registration.hub_node_id = node.to_owned();
+                bound.moving_to = None;
+            }
+        }
+        Ok(Answer::Done)
+    }
+
+    /// The caller's own binding at this epoch.
+    fn own(&mut self, node: &str, id: &str, epoch: u64) -> Result<&mut Bound, Refusal> {
+        let bound = self.routes.get_mut(id).ok_or(Refusal::WrongNode)?;
+        if bound.registration.hub_node_id != node {
+            return Err(Refusal::WrongNode);
+        }
+        if bound.registration.hub_epoch != epoch {
+            return Err(Refusal::StaleEpoch);
+        }
+        Ok(bound)
+    }
+}
+
+impl TestRelay {
+    fn state(&self) -> std::sync::MutexGuard<'_, RelayState> {
+        self.0.lock().unwrap()
+    }
+
+    /// Serves one attached Hub, as the daemon and the relay behind it would, until its connection ends.
+    async fn serve(self, id: ([u8; 32], String), stream: DuplexStream) {
+        let (sign_pub, node) = id;
+        let (events, mut out) = mpsc::unbounded_channel();
+        let say = |id, message| {
+            let _ = events.send(HostEvent::Message {
+                link: 1,
+                id,
+                message,
+            });
+        };
+        say(
+            0,
+            ToNode::Welcome {
+                account_id: "acct-1".into(),
+                public_host: HOST.into(),
+                max_body_bytes: 640 << 10,
+            },
+        );
+        let attached = Attached {
+            sign_pub,
+            events: events.clone(),
+        };
+        self.state().hubs.insert(node.clone(), attached);
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let tell = async {
+            while let Some(event) = out.recv().await {
+                let bytes = encode_attach(&event).unwrap();
+                if writer.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        };
+        let hear = async {
+            let mut header = [0; 4];
+            while reader.read_exact(&mut header).await.is_ok() {
+                let mut body = vec![0; attach_len(header).unwrap()];
+                reader.read_exact(&mut body).await.unwrap();
+                let command: HostCommand = serde_json::from_slice(&body).unwrap();
+                match command.message {
+                    ToRelay::Ready { .. } => panic!("the daemon says ready, never the host"),
+                    ToRelay::Ack { ack, reason } => {
+                        if let Some(sender) = self.state().waiting.remove(&command.id) {
+                            let _ = sender.send(Sent::Hub(ack, reason));
+                        }
+                    }
+                    ToRelay::Request { request } => {
+                        let answer = self
+                            .state()
+                            .change(&node, request)
+                            .unwrap_or_else(|reason| Answer::Refused { reason });
+                        say(command.id, ToNode::Answer { answer });
+                    }
+                }
+            }
+        };
+        tokio::select! {
+            () = tell => {}
+            () = hear => {}
+        }
+        self.state().hubs.remove(&node);
+    }
+
+    /// A sender's request to an address: what the Hub that holds the route answers.
+    fn post(&self, segment: &str, request: &InboundWebhookRequest) -> JoinHandle<Sent> {
+        let mut state = self.state();
+        let state = &mut *state;
+        let now = |sent| tokio::spawn(std::future::ready(sent));
+        let Some(bound) = state.routes.values().find(|bound| bound.serves(segment)) else {
+            return now(Sent::UnknownToken);
+        };
+        if bound.moving_to.is_some() {
+            return now(Sent::Migrating);
+        }
+        let Some(hub) = state.hubs.get(&bound.registration.hub_node_id) else {
+            return now(Sent::Offline);
+        };
+        let delivery = Delivery {
+            webhook_id: bound.registration.webhook_id.clone(),
+            hub_epoch: bound.registration.hub_epoch,
+            url_secret: None,
+            headers: request
+                .headers
+                .iter()
+                .filter(|(name, _)| !name.starts_with("x-goat-internal-"))
+                .map(|(name, value)| (name.to_lowercase(), value.clone()))
+                .collect(),
+            path: format!("/v1/hooks/{}", bound.registration.webhook_id),
+            query: String::new(),
+            body_b64: URL_SAFE_NO_PAD.encode(&request.body),
+            peer_ip: "198.51.100.7".into(),
+            received_at_ms: START_MS,
+        };
+        state.last_delivery += 1;
+        let id = state.last_delivery;
+        let (tx, rx) = oneshot::channel();
+        state.waiting.insert(id, tx);
+        let _ = hub.events.send(HostEvent::Message {
+            link: 1,
+            id,
+            message: ToNode::Deliver { delivery },
+        });
+        tokio::spawn(async move { rx.await.unwrap_or(Sent::Offline) })
+    }
 }
 
 struct Hub {
     control: LivePenWebhookRelayControl,
     attached: JoinHandle<()>,
-    cancel: Cancel,
 }
 
 impl Drop for Hub {
     fn drop(&mut self) {
         self.attached.abort();
-        self.cancel.cancel();
     }
 }
 
@@ -113,86 +308,36 @@ impl Hub {
     async fn start(
         dir: &Path,
         store: &Arc<GatewayStore>,
-        id: PenIdentity,
-        relay: &LiveRelay,
+        id: &PenIdentity,
+        relay: &TestRelay,
     ) -> Self {
         let pen = dir.join("pen");
         std::fs::create_dir_all(&pen).unwrap();
         std::fs::write(
             pen.join(goat2_pen_proto::node_identity::FILE),
-            serde_json::to_vec(&goat2_pen_proto::node_identity::IdentityFile::from_identity(&id))
+            serde_json::to_vec(&goat2_pen_proto::node_identity::IdentityFile::from_identity(id))
                 .unwrap(),
         )
         .unwrap();
-        let bridge = WebhookBridge::new();
-        let token = entitlement(&id.node_id());
-        let uplink = Uplink::new(
-            &relay.url,
-            Arc::new(id),
-            NetEnv::system(),
-            UplinkOptions {
-                entitlement: Some(Arc::new(move || token.clone())),
-                webhooks: Some(Arc::clone(&bridge)),
-                ..UplinkOptions::default()
-            },
-        );
-        let cancel = Cancel::new();
-        let until = cancel.clone();
-        tokio::spawn(async move { uplink.run(&until).await });
-
         let control = LivePenWebhookRelayControl::new(dir, Arc::clone(store));
         let ingress = control.ingress(Arc::default()).unwrap();
         let (host, daemon) = tokio::io::duplex(1 << 20);
-        let (events, commands) = bridge.attach().unwrap();
+        let served = relay.clone().serve((*id.sign_pub(), id.node_id()), daemon);
+        tokio::spawn(served);
         let me = control.clone();
         let attached = tokio::spawn(async move {
-            let (mut reader, mut writer) = tokio::io::split(daemon);
             tokio::select! {
-                _ = serve_attached(events, commands, &mut reader, &mut writer, Duration::from_secs(5)) => {}
                 _ = me.serve(host, &ingress) => {}
                 () = me.keep_in_step() => {}
             }
         });
-        let hub = Hub {
-            control,
-            attached,
-            cancel,
-        };
+        let hub = Hub { control, attached };
         eventually("the relay's welcome", || hub.control.welcomed_relays() == 1).await;
         hub
     }
 }
 
-/// Posts a GitHub-signed delivery to the webhook's public address.
-fn post(
-    relay: &LiveRelay,
-    route: &PublicWebhookRoute,
-    delivery: &InboundWebhookRequest,
-) -> JoinHandle<(u16, String)> {
-    let mut head = format!(
-        "POST /v1/hooks/{} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nContent-Length: {}\r\n",
-        route.token,
-        delivery.body.len()
-    );
-    for (name, value) in &delivery.headers {
-        if !name.starts_with("x-goat-internal-") {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-    }
-    head.push_str("\r\n");
-    let (addr, body) = (relay.hooks, delivery.body.clone());
-    tokio::spawn(async move {
-        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
-        c.write_all(head.as_bytes()).await.unwrap();
-        c.write_all(&body).await.unwrap();
-        let mut text = String::new();
-        c.read_to_string(&mut text).await.unwrap();
-        let status = text.split(' ').nth(1).unwrap().parse().unwrap();
-        (status, text)
-    })
-}
-
-async fn registered(relay: &LiveRelay, hub: &Hub, world: &World) -> PublicWebhookRoute {
+async fn registered(hub: &Hub, world: &World) -> PublicWebhookRoute {
     let route = world
         .source_gateway
         .open_public_route("hook", true, false)
@@ -204,7 +349,7 @@ async fn registered(relay: &LiveRelay, hub: &Hub, world: &World) -> PublicWebhoo
         }
         tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep pause of a bounded poll
     }
-    panic!("the route never reached {}", relay.url);
+    panic!("the route never reached the relay");
 }
 
 fn pending(store: &GatewayStore) -> usize {
@@ -212,37 +357,34 @@ fn pending(store: &GatewayStore) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sender_gets_200_only_after_the_commit_and_503_without_a_hub() {
+async fn a_delivery_is_acknowledged_only_after_the_commit() {
     let world = World::new();
-    let relay = relay(&world.source_dir).await;
-    let id = PenIdentity::from_seeds([11; 32], [12; 32]).unwrap();
-    let hub = Hub::start(&world.source_dir, &world.source_gateway, id, &relay).await;
-    let route = registered(&relay, &hub, &world).await;
+    let relay = TestRelay::default();
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let route = registered(&hub, &world).await;
 
     // While something else holds SQLite's write lock the delivery can not commit, and its sender waits.
     let blocker = rusqlite::Connection::open(world.source_dir.join("gateway.sqlite")).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let sent = post(&relay, &route, &world.request("github-delivery-1"));
+    let sent = relay.post(&route.token, &world.request("github-delivery-1"));
     tokio::time::sleep(Duration::from_millis(400)).await; // discipline-allow: test-fixed-sleep proves that no answer comes yet; the answer itself is awaited
     assert!(!sent.is_finished(), "answered before the commit");
     blocker.execute_batch("COMMIT").unwrap();
-    let (status, text) = sent.await.unwrap();
-    assert_eq!(status, 200, "{text}");
+    assert_eq!(sent.await.unwrap(), STORED);
     assert_eq!(pending(&world.source_gateway), 1);
-    let again = post(&relay, &route, &world.request("github-delivery-1"));
-    assert_eq!(again.await.unwrap().0, 409);
+    let again = relay.post(&route.token, &world.request("github-delivery-1"));
+    assert_eq!(again.await.unwrap(), Sent::Hub(EdgeAck::Duplicate, None));
 
     let mut forged = world.request("github-delivery-2");
     forged.body.push(b' ');
-    assert_eq!(post(&relay, &route, &forged).await.unwrap().0, 401);
+    let refused = Sent::Hub(EdgeAck::Rejected(401), None);
+    assert_eq!(relay.post(&route.token, &forged).await.unwrap(), refused);
 
     // Given up: the relay forgets the address.
     world.source_gateway.close_public_route("hook").unwrap();
     for _ in 0..200 {
-        let (status, _) = post(&relay, &route, &world.request("github-delivery-3"))
-            .await
-            .unwrap();
-        if status == 404
+        let sent = relay.post(&route.token, &world.request("github-delivery-3"));
+        if sent.await.unwrap() == Sent::UnknownToken
             && world
                 .source_gateway
                 .public_route_tasks(HOST)
@@ -261,17 +403,12 @@ async fn a_sender_gets_200_only_after_the_commit_and_503_without_a_hub() {
             .is_empty()
     );
 
-    let route = registered(&relay, &hub, &world).await;
+    let route = registered(&hub, &world).await;
     hub.attached.abort();
     eventually("the host's detach", || hub.control.welcomed_relays() == 0).await;
-    let (status, text) = post(&relay, &route, &world.request("github-delivery-4"))
-        .await
-        .unwrap();
-    assert_eq!(status, 503, "{text}");
-    assert!(
-        text.contains("hub_offline") && text.contains("retry-after: 5"),
-        "{text}"
-    );
+    eventually("the relay's side", || relay.state().hubs.is_empty()).await;
+    let sent = relay.post(&route.token, &world.request("github-delivery-4"));
+    assert_eq!(sent.await.unwrap(), Sent::Offline);
     assert_eq!(
         step(|| hub.control.binding("hook")).await,
         Err(TransferError::RelayUnavailable)
@@ -334,11 +471,16 @@ impl Move<'_> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_webhook_moves_between_two_hubs_and_keeps_its_address() {
     let world = World::new();
-    let relay = relay(&world.source_dir).await;
-    let id = |a, b| PenIdentity::from_seeds([a; 32], [b; 32]).unwrap();
-    let source = Hub::start(&world.source_dir, &world.source_gateway, id(11, 12), &relay).await;
-    let target = Hub::start(&world.target_dir, &world.target_gateway, id(21, 22), &relay).await;
-    let route = registered(&relay, &source, &world).await;
+    let relay = TestRelay::default();
+    let source = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let target = Hub::start(
+        &world.target_dir,
+        &world.target_gateway,
+        &world.target,
+        &relay,
+    )
+    .await;
+    let route = registered(&source, &world).await;
     let mv = Move {
         world: &world,
         source,
@@ -348,10 +490,8 @@ async fn a_webhook_moves_between_two_hubs_and_keeps_its_address() {
     // Given up after the bundle left: the relay's release decides, and the target can no longer bind.
     let bundle = step(|| mv.export("transfer-given-up")).await.unwrap();
     step(|| mv.stage(&bundle)).await.unwrap();
-    let (status, text) = post(&relay, &route, &world.request("github-held"))
-        .await
-        .unwrap();
-    assert!(status == 503 && text.contains("migrating"), "{text}");
+    let held = relay.post(&route.token, &world.request("github-held"));
+    assert_eq!(held.await.unwrap(), Sent::Migrating);
     let control = &mv.source.control;
     let given_up = step(|| {
         abort_portable_export(
@@ -372,10 +512,8 @@ async fn a_webhook_moves_between_two_hubs_and_keeps_its_address() {
             .unwrap()
             .is_empty()
     );
-    let back = post(&relay, &route, &world.request("github-back"))
-        .await
-        .unwrap();
-    assert_eq!(back.0, 200, "{}", back.1);
+    let back = relay.post(&route.token, &world.request("github-back"));
+    assert_eq!(back.await.unwrap(), STORED);
     assert_eq!(pending(&world.source_gateway), 1);
 
     // The real move, with a recovery pass on both sides in its middle.
@@ -399,10 +537,8 @@ async fn a_webhook_moves_between_two_hubs_and_keeps_its_address() {
         (route.token.as_str(), 2)
     );
 
-    let after = post(&relay, &route, &world.request("github-after"))
-        .await
-        .unwrap();
-    assert_eq!(after.0, 200, "{}", after.1);
+    let after = relay.post(&route.token, &world.request("github-after"));
+    assert_eq!(after.await.unwrap(), STORED);
     assert_eq!(
         pending(&world.target_gateway),
         2,

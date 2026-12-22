@@ -8,9 +8,11 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::webhook::{
-    Answer, EdgeAck, HostCommand, HostEvent, Registration, Request, ToNode, ToRelay, attach_len,
-    encode_attach,
+    Answer, BindUpdate, EdgeAck, HostCommand, HostEvent, LeaseRevoked, Refusal, Registration,
+    Request, ToNode, ToRelay, attach_len, encode_attach,
 };
 use goat2_pen_relay::serve::server::{EntitlementOptions, ServeOptions, TlsMode, listen, serve_on};
 use goat2_pen_relay::webhook_ingress::WebhookListenerConfig;
@@ -92,6 +94,93 @@ impl Host {
     async fn say(&mut self, link: u64, id: u32, message: ToRelay) {
         let bytes = encode_attach(&HostCommand { link, id, message }).unwrap();
         self.0.write_all(&bytes).await.unwrap();
+    }
+}
+
+/// A daemon with its own identity on the relay, and the host attached to it.
+struct Machine {
+    host: Host,
+    link: u64,
+    id: PenIdentity,
+    daemon: Running,
+    _home: Scratch,
+}
+
+impl Machine {
+    async fn start(url: &String, signer: &Signer) -> Machine {
+        let home = scratch(std::slice::from_ref(url));
+        let id = home.identity();
+        let mut opts = link_options(None);
+        let token = TestToken::default();
+        *token.0.lock().unwrap() = signer.token(&id.node_id(), 3600);
+        opts.entitlement = Some(Arc::new(token));
+        let daemon = start(options(&home, false, &Logs::default()), &[&lane(opts)]).await;
+        until("uplink up", || daemon.core.relays().uplink_state() == "up").await;
+        let mut host = Host::attach(&home.sock()).await;
+        let (link, _, welcome) = host.message().await;
+        assert!(matches!(welcome, ToNode::Welcome { .. }), "{welcome:?}");
+        Machine {
+            host,
+            link,
+            id,
+            daemon,
+            _home: home,
+        }
+    }
+
+    async fn ask(&mut self, request: Request) -> Answer {
+        self.host
+            .say(self.link, 9, ToRelay::Request { request })
+            .await;
+        match self.host.message().await {
+            (_, 9, ToNode::Answer { answer }) => answer,
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    fn sign(&self, message: &[u8]) -> String {
+        let sig = self.id.sign_ed25519(message).unwrap();
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig)
+    }
+
+    async fn hold_for(&mut self, target: &str) -> Answer {
+        let mut proof = LeaseRevoked {
+            hub_epoch: 1,
+            node_id: self.id.node_id(),
+            revoked_at_ms: 1,
+            sig: String::new(),
+        };
+        proof.sig = self.sign(&proof.signing_bytes());
+        self.ask(Request::Hold {
+            webhook_id: "hook".into(),
+            target_node_id: target.into(),
+            proof,
+        })
+        .await
+    }
+
+    async fn bind(&mut self) -> Answer {
+        let mut update = BindUpdate {
+            webhook_id: "hook".into(),
+            hub_epoch: 2,
+            hub_node_id: self.id.node_id(),
+            issued_at_ms: 2,
+            sig: String::new(),
+        };
+        update.sig = self.sign(&update.signing_bytes());
+        self.ask(Request::PublishBindUpdate { update }).await
+    }
+
+    /// Stores the next delivery and returns the epoch it was framed for.
+    async fn store_next(&mut self) -> u64 {
+        let (link, id, message) = self.host.message().await;
+        let ToNode::Deliver { delivery } = message else {
+            panic!("unexpected message {message:?}");
+        };
+        let ack = EdgeAck::Stored;
+        let done = ToRelay::Ack { ack, reason: None };
+        self.host.say(link, id, done).await;
+        delivery.hub_epoch
     }
 }
 
@@ -181,4 +270,52 @@ async fn one_host_attaches_and_answers_deliveries_until_it_leaves() {
     let mut host = Host::attach(&s.sock()).await;
     assert!(matches!(host.message().await.2, ToNode::Welcome { .. }));
     d.stop().await;
+}
+
+/// A signed move between two real daemons through the served relay: a release beats the late bind, then the target binds
+/// at the next epoch and the same address reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_moves_between_two_daemons_and_keeps_its_address() {
+    let state = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let (url, hooks) = relay(state.path(), &signer).await;
+    let mut old = Machine::start(&url, &signer).await;
+    let mut new = Machine::start(&url, &signer).await;
+    let target = new.id.node_id();
+    let path = format!("/v1/hooks/whpub_{}", "B".repeat(43));
+    let registration = Registration {
+        account_id: "acct-p2c".into(),
+        verified_custom_domain_host: None,
+        normalized_host: HOST.into(),
+        opaque_token: path.rsplit('/').next().unwrap().into(),
+        webhook_id: "hook".into(),
+        hub_node_id: old.id.node_id(),
+        hub_epoch: 1,
+        max_body_bytes: 1000,
+        portable: true,
+        hosted_relay_bearer_opt_in: false,
+    };
+    let register = Request::Register { registration };
+    assert_eq!(old.ask(register).await, Answer::Done);
+
+    assert_eq!(old.hold_for(&target).await, Answer::Done);
+    assert_eq!(http(hooks, "POST", &path).await, 503, "held");
+    let release = Request::Release {
+        webhook_id: "hook".into(),
+        hub_epoch: 1,
+    };
+    assert_eq!(old.ask(release.clone()).await, Answer::Done);
+    let reason = Refusal::NotMigrating;
+    assert_eq!(new.bind().await, Answer::Refused { reason });
+    let (sent, epoch) = tokio::join!(http(hooks, "POST", &path), old.store_next());
+    assert_eq!((sent, epoch), (200, 1));
+
+    assert_eq!(old.hold_for(&target).await, Answer::Done);
+    assert_eq!(new.bind().await, Answer::Done);
+    let reason = Refusal::WrongNode;
+    assert_eq!(old.ask(release).await, Answer::Refused { reason });
+    let (sent, epoch) = tokio::join!(http(hooks, "POST", &path), new.store_next());
+    assert_eq!((sent, epoch), (200, 2));
+    old.daemon.stop().await;
+    new.daemon.stop().await;
 }

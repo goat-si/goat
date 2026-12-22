@@ -150,10 +150,17 @@ On the tree merged with `goat2` (`f88490eb91` and the fixes above), `CARGO_BUILD
 | `pnpm --filter @goat2/web test src/settings/`, `@goat2/client` `webhookAddress` | 1044 and 8 passed |
 | Playwright `public-webhook-address`, `agent-browser-settings` | light and dark, 4 passed |
 
-End to end: `live_tests.rs` runs the served relay, a node uplink, the Hub adapter and SQLite together. A sender waits while
-another connection holds SQLite's write lock and gets `200` after the commit; a detached host is `503` with
-`Retry-After: 5`; a webhook moves between two Hubs with its address, after an abandoned first move. `webhook_attach.rs` runs
-the real daemon's control socket.
+End to end, in two halves that meet at the attach messages of `goat2-pen-proto`, because no host crate may depend on
+`goat2-pen-relay` (D10; `ci-select-rust-crates.test.py` enforces it, also for dev-dependencies):
+
+- `goat2-pen-cli/tests/webhook_attach.rs` runs the served relay with real daemons and their control sockets. A sender gets
+  `200` after the attached host's acknowledgement and `503` once it left, and a route moves between two daemons with signed
+  proofs, after a released hold refused the late bind.
+- `goat2-host-bot`'s `live_tests.rs` runs the Hub adapter and SQLite against an in-memory relay that speaks the same
+  messages. A delivery is acknowledged only after the commit, shown while another connection holds SQLite's write lock, and
+  a webhook moves between two Hubs with its address, after an abandoned first move.
+
+No single test spans a sender, the real relay and SQLite.
 
 NOT RUN: 6 `goat2-pen-cli` login tests, 1 `goat2-pen-node` account test and the Go parity suites. They build `pen/`, which
 needs Go 1.26, and this machine has 1.22. None covers code changed here.
