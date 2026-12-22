@@ -122,8 +122,6 @@ public struct GoatBotRouteScreen: View {
         )
         model.deferHomeLoad = true
         model.seed(from: workspace.snapshot)
-        model.syncWorkspaceContext(from: workspace.snapshot, includesHomeWork: false)
-        model.triggerSources = Self.triggerSources(workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
                 return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)

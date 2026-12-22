@@ -13,7 +13,7 @@ final class ThreadsProjectionPacer {
     static let maxInterval: Duration = .seconds(3)
     /// Rest at least this many times as long as the last pass took.
     static let restPerWork = 8
-    /// The host's answer to something the person just asked for is shown without waiting for the interval.
+    /// What a search, a filter or a row action brings back is shown without waiting for the interval.
     static let interactionGrace: Duration = .seconds(3)
     /// The host page only adds rows the live cards lack, so live changes ask for it less often than they redraw.
     static let pageReloadInterval: Duration = .seconds(3)
@@ -27,6 +27,9 @@ final class ThreadsProjectionPacer {
 
     var pageReloadBaseline: PageReloadBaseline?
 
+    /// A pass is on the projector queue. It is left to finish; its result reaches the screen.
+    private(set) var isProjecting = false
+    private var skipsNextRest = false
     private var lastStartedAt: ContinuousClock.Instant?
     private var lastDuration: Duration = .zero
     private var lastInteractionAt: ContinuousClock.Instant?
@@ -36,15 +39,27 @@ final class ThreadsProjectionPacer {
 
     func noteInteraction() { lastInteractionAt = .now }
 
-    func answersRecentInteraction(_ key: ThreadsBackgroundProjectionKey, after previous: ThreadsBackgroundProjectionKey) -> Bool {
-        guard key.pagerThreadsRevision != previous.pagerThreadsRevision, let lastInteractionAt else { return false }
-        return ContinuousClock.now - lastInteractionAt < Self.interactionGrace
+    var followsRecentInteraction: Bool {
+        lastInteractionAt.map { .now - $0 < Self.interactionGrace } ?? false
     }
 
-    func projectionStarted() { lastStartedAt = .now }
+    /// The queued request answers the person: project it right after the pass in flight.
+    func skipNextRest() { skipsNextRest = true }
+
+    func projectionStarted() {
+        lastStartedAt = .now
+        isProjecting = true
+        skipsNextRest = false
+    }
 
     func projectionFinished() {
+        isProjecting = false
         if let lastStartedAt { lastDuration = .now - lastStartedAt }
+    }
+
+    func projectionCancelled(keepingQueue: Bool = false) {
+        isProjecting = false
+        if !keepingQueue { queued = nil }
     }
 
     static func interval(afterPassOf duration: Duration) -> Duration {
@@ -52,9 +67,12 @@ final class ThreadsProjectionPacer {
     }
 
     func remainingRest() -> Duration {
-        guard let lastStartedAt else { return .zero }
+        guard !skipsNextRest, let lastStartedAt else { return .zero }
         return max(.zero, Self.interval(afterPassOf: lastDuration) - (.now - lastStartedAt))
     }
+
+    func forgetInteractionForTesting() { lastInteractionAt = nil }
+    func forgetPageReloadForTesting() { lastPageReloadAt = nil }
 
     func pageReloaded() { lastPageReloadAt = .now }
 
@@ -65,7 +83,8 @@ final class ThreadsProjectionPacer {
 }
 
 extension ThreadsBackgroundProjectionKey {
-    /// True when nothing the person controls differs, only what the machines sent.
+    /// True when nothing the person controls differs, only what the machines sent. Priority holds the list adds for
+    /// rows it just showed, and the loading state of launch groups, follow live data too.
     func differsOnlyInLiveData(from other: Self) -> Bool {
         pagerScope == other.pagerScope
             && isSearchPresented == other.isSearchPresented
@@ -75,15 +94,12 @@ extension ThreadsBackgroundProjectionKey {
             && showsTerminals == other.showsTerminals
             && selectedThreadID == other.selectedThreadID
             && shelves == other.shelves
-            && priorityHolds == other.priorityHolds
+            && other.priorityHolds.allSatisfy { priorityHolds[$0.key] == $0.value }
             && hidesGoatBotThreads == other.hidesGoatBotThreads
             && pageLimit == other.pageLimit
             && expandedLaunchGroups == other.expandedLaunchGroups
             && launchGroupLimits == other.launchGroupLimits
             && routeCollapsed == other.routeCollapsed
-            && fetchedLaunchChildrenRevision == other.fetchedLaunchChildrenRevision
-            && loadingLaunchGroupParentIDs == other.loadingLaunchGroupParentIDs
-            && failedLaunchGroupParentIDs == other.failedLaunchGroupParentIDs
             && clockTick == other.clockTick
     }
 }

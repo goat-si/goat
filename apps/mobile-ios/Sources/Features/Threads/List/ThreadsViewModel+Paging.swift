@@ -187,7 +187,14 @@ extension ThreadsViewModel {
 
     private var pageLoading: Bool { pager.isPending || pageIsStale }
 
+    /// A row action, a retry and pull to refresh ask for the page here, so what they changed skips the live interval.
     public func loadPage(fetch: ThreadListPager.Fetch) async {
+        projectionPacer.noteInteraction()
+        await reloadPage(fetch: fetch)
+        projectionPacer.noteInteraction()
+    }
+
+    private func reloadPage(fetch: ThreadListPager.Fetch) async {
         let requestedKey = pageRequestKey
         let didCommit = await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
         if didCommit,
@@ -211,7 +218,7 @@ extension ThreadsViewModel {
            lastLoadedPageRequestKey == pageRequestKey {
             return
         }
-        await loadPage(fetch: fetch)
+        await reloadPage(fetch: fetch)
     }
 
     /// The threads the list partitions: the host page overlaid with fresher live `ThreadSummary` entries from

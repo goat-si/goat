@@ -175,6 +175,7 @@ final class Build22ThermalInvariantTests: XCTestCase {
         await vm.waitForBackgroundProjectionIdle()
         XCTAssertEqual(vm.perfBackgroundProjectionCount, 1)
 
+        vm.projectionPacer.forgetInteractionForTesting()
         threads[0] = thread("env-mac::t0", status: .working, updatedAt: Date())
         render()
         XCTAssertNotNil(vm.projectionPacer.queued, "A live change is queued")
@@ -187,6 +188,79 @@ final class Build22ThermalInvariantTests: XCTestCase {
         await vm.waitForBackgroundProjectionIdle()
         XCTAssertEqual(vm.perfBackgroundProjectionCount, 2)
         XCTAssertLessThan(ContinuousClock.now - touchedAt, .milliseconds(600), "A search never waits for the interval")
+    }
+
+    /// A row the person settled, pinned or renamed must not wait for the live interval.
+    @MainActor
+    func testWhatARowActionBringsBackSkipsTheInterval() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b22a.\(UUID().uuidString)")!)
+        )
+        var threads = (0..<400).map { thread("env-mac::t\($0)", updatedAt: Date(timeIntervalSince1970: Double($0))) }
+        func render() {
+            _ = vm.resolveRenderSnapshot(active: true, workspaceThreads: threads, machines: [], bots: [], selectedThreadID: nil)
+        }
+        render()
+        await vm.waitForBackgroundProjectionIdle()
+        // Only live data from here on, with no recent touch.
+        vm.projectionPacer.forgetInteractionForTesting()
+        threads[0] = thread("env-mac::t0", status: .working, updatedAt: Date())
+        render()
+        XCTAssertGreaterThan(vm.projectionPacer.remainingRest(), .zero)
+
+        let page = Array(threads.prefix(50))
+        let actedAt = ContinuousClock.now
+        await vm.loadPage { _ in ThreadPageResult(items: page, nextCursor: nil, hasMore: false, totalCount: 50) }
+        render()
+        await vm.waitForBackgroundProjectionIdle()
+        XCTAssertEqual(vm.perfBackgroundProjectionCount, 2)
+        XCTAssertLessThan(ContinuousClock.now - actedAt, .milliseconds(600))
+    }
+
+    /// Two live changes before the page check runs: the first needs the host page again, the second alone would not.
+    @MainActor
+    func testAReplacedPageCheckStillReloadsForTheEarlierChange() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b22p.\(UUID().uuidString)")!)
+        )
+        var threads = (0..<400).map { thread("env-mac::t\($0)", status: .working, updatedAt: Date(timeIntervalSince1970: 1)) }
+        vm.noteWorkspaceThreads(threads)
+        await vm.waitForBackgroundProjectionIdle()
+        vm.projectionPacer.forgetPageReloadForTesting()
+        let before = vm.hostRevision
+        threads[0] = thread("env-mac::t0", status: .ready, updatedAt: Date(timeIntervalSince1970: 2))
+        vm.noteWorkspaceThreads(threads)
+        threads[1] = thread("env-mac::t1", status: .working, updatedAt: Date(timeIntervalSince1970: 3))
+        vm.noteWorkspaceThreads(threads)
+        await vm.waitForBackgroundProjectionIdle()
+        XCTAssertEqual(vm.hostRevision, before + 1)
+    }
+
+    /// Leaving the list while a change waits must not lose it.
+    @MainActor
+    func testHidingTheListWhileAChangeWaitsShowsItOnReturn() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b22h.\(UUID().uuidString)")!)
+        )
+        vm.backReturnSettleDelayNanoseconds = 0
+        var threads = (0..<400).map { thread("env-mac::t\($0)", updatedAt: Date(timeIntervalSince1970: Double($0))) }
+        let page = Array(threads.prefix(50))
+        await vm.loadPage { _ in ThreadPageResult(items: page, nextCursor: nil, hasMore: false, totalCount: 50) }
+        func render() {
+            _ = vm.resolveRenderSnapshot(active: true, workspaceThreads: threads, machines: [], bots: [], selectedThreadID: nil)
+        }
+        render()
+        await vm.waitForBackgroundProjectionIdle()
+        vm.projectionPacer.forgetInteractionForTesting()
+        threads[0] = thread("env-mac::t0", status: .working, updatedAt: Date())
+        render()
+        vm.setTabActive(false)
+        XCTAssertNil(vm.backgroundProjectionTask)
+        XCTAssertNil(vm.projectionPacer.queued)
+        vm.setTabActive(true)
+        render()
+        await vm.waitForBackgroundProjectionIdle()
+        XCTAssertEqual(vm.projectedRenderSnapshot?.threads.first { $0.id == "env-mac::t0" }?.status, .working)
     }
 
     // MARK: - GOAT Bot route

@@ -133,7 +133,8 @@ struct GoatBotHomeWorkSectionView: View {
         let expanded = viewModel.showAllFinishedWork
         let visible = partition.visibleRows(expanded: expanded, revealLimit: revealLimit)
         let primaryItems = visible.items
-        let hasFoldControl = visible.hiddenCount > 0 || expanded
+        let canCollapse = expanded && partition.visibleRows(expanded: false).hiddenCount > 0
+        let hasFoldControl = visible.hiddenCount > 0 || canCollapse
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 8) {
@@ -179,14 +180,12 @@ struct GoatBotHomeWorkSectionView: View {
                                     }
                                 }
                             }
-                            if expanded {
+                            if canCollapse {
                                 foldButton(GoatBotHomeL10n.showLess(locale: effectiveLocale)) {
-                                    revealLimit = GoatBotHomeWorkPartition.revealStep
                                     viewModel.toggleFinishedWork()
                                 }
                             }
                         }
-                        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                     }
                     if !partition.snoozed.isEmpty {
                         if !primaryItems.isEmpty || hasFoldControl { hairline }
@@ -200,6 +199,9 @@ struct GoatBotHomeWorkSectionView: View {
             .goatBotHomeCard(palette)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .onChange(of: expanded) { _, isExpanded in
+            if !isExpanded { revealLimit = GoatBotHomeWorkPartition.revealStep }
+        }
     }
 
     private func foldButton(_ title: String, action: @escaping () -> Void) -> some View {
