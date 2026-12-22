@@ -6,7 +6,6 @@ import si.goat.mobile.features.prs.data.PullRequestPermissionSignals
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import si.goat.mobile.features.prs.data.applyLivePrChangeToDetail
 import si.goat.mobile.features.prs.data.findMatchingLivePrChange
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -22,11 +21,9 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskProjectRef
-import si.goat.mobile.core.rpc.hostCallNotAttached
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
-import si.goat.mobile.features.prs.data.PullRequestForgeActionKind
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
 import si.goat.mobile.features.prs.data.PullRequestReactionInput
@@ -64,6 +61,7 @@ class PullRequestDetailViewModel(
     val state: StateFlow<PullRequestDetailUiState> = _state.asStateFlow()
     private val activeTarget: PullRequestTarget get() = _state.value.target
 
+    internal val forgeActions = PullRequestForgeActionRunner(_state, coreClient, scope, dispatcher)
     private var draftStore: ThreadDraftStore = draftStore
     private val previousPrompts = mutableMapOf<String, String>()
     private var liveChecksJob: Job? = null
@@ -230,36 +228,6 @@ class PullRequestDetailViewModel(
                         PullRequestRefreshSignals.changed(curTarget)
                     }
                 }
-            } finally {
-                _state.update { it.copy(actionBusy = false) }
-            }
-        }
-    }
-
-    /** Asks before [kind] runs on the head on screen; nothing happens when it does not apply any more. */
-    fun requestForgeAction(kind: PullRequestForgeActionKind, locale: Locale = Locale.getDefault()) = _state.update { cur ->
-        val pr = cur.detail
-        if (pr == null || cur.actionBusy || kind !in cur.forgeActions) cur
-        else cur.copy(pendingForgeAction = PullRequestForgeActionStrings.confirmation(pr, kind, locale))
-    }
-
-    fun confirmForgeAction(locale: Locale = Locale.getDefault()) {
-        val pending = _state.value.pendingForgeAction ?: return
-        if (_state.value.actionBusy) return
-        _state.update { it.copy(pendingForgeAction = null, actionBusy = true) }
-        scope.launch(dispatcher) {
-            try {
-                val curTarget = activeTarget
-                // A route opened from a link may not carry the host the pull request is on.
-                val ref = curTarget.ref.let { it.copy(host = it.host ?: changeRequestHost(_state.value.detail?.url)) }
-                val result = pullRequestForgeCallsFor(coreClient)?.runAction(ref, pending.action) ?: hostCallNotAttached()
-                if (result is CoreValueResult.Failure) {
-                    val message = result.message.ifBlank { PullRequestForgeActionStrings.tryAgain(locale) }
-                    _state.update { it.copy(alert = PullRequestAlert(PullRequestForgeActionStrings.actionFailed(locale), message)) }
-                }
-                // Also after a failure: the queue or the head may have moved, which is what the computer refused.
-                coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
-                PullRequestRefreshSignals.changed(curTarget)
             } finally {
                 _state.update { it.copy(actionBusy = false) }
             }

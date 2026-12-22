@@ -196,8 +196,8 @@ fun PullRequestDetailRouteScreen(
     PullRequestDetailScreen(
         state = state,
         forgeControls = forgeControls,
-        onForgeAction = { kind -> viewModel.requestForgeAction(kind, locale) },
-        onConfirmForgeAction = { viewModel.confirmForgeAction(locale) },
+        onForgeAction = { kind -> viewModel.forgeActions.request(kind, locale) },
+        onConfirmForgeAction = { viewModel.forgeActions.confirm(locale) },
         filesSection = filesSection,
         pendingReviewCommentCount = pendingReviewCount,
         canDrawReview = canDrawReview,
