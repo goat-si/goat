@@ -110,6 +110,8 @@ internal class PhoneAlertPoster(
         val viaPush = frame.opt("viaPush") as? Boolean ?: return
         if (viaPush && pushRegistered()) return
         val thread = frame.id("threadId")
+        // A thread id that is there but unusable is a broken frame, not an alert without a thread (RN phoneAlerts.ts:86).
+        if (thread == null && frame.has("threadId") && !frame.isNull("threadId")) return
         val kind = frame.optString("kind").trim().lowercase()
         val hasNonThreadTarget = frame.id("botId") != null ||
             frame.id("requestId") != null ||

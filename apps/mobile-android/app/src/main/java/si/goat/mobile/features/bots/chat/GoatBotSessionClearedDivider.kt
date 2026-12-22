@@ -160,7 +160,7 @@ internal fun GoatBotSessionClearedDividerRow(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

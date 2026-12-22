@@ -566,7 +566,7 @@ internal fun GoatBotWorkLogRow(
                 } else if (entry.statusLabel.isNotBlank()) {
                     Text(
                         text = entry.statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                     )

@@ -20,10 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AdsClick
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -277,7 +277,7 @@ internal fun liveVoiceStrings(): LiveVoiceStrings =
 private fun LiveV2Activity.icon(): ImageVector = when (this) {
     LiveV2Activity.THREAD_SEARCH -> Icons.Rounded.Search
     LiveV2Activity.THREAD_READ -> Icons.Rounded.Description
-    LiveV2Activity.THREAD_SEND -> Icons.AutoMirrored.Rounded.Send
+    LiveV2Activity.THREAD_SEND -> Icons.Rounded.ChatBubbleOutline
     LiveV2Activity.THREAD_DISPATCH -> Icons.Rounded.AccountTree
     LiveV2Activity.MCP_CALL -> Icons.Rounded.Power
     LiveV2Activity.COMPUTER_USE -> Icons.Rounded.AdsClick

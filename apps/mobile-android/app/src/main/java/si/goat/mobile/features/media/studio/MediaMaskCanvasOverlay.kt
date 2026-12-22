@@ -24,9 +24,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.AutoFixNormal
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material3.CircularProgressIndicator
@@ -392,7 +392,7 @@ private fun MaskToolDock(
                     onClick = { onSelectTool(MediaMaskTool.BRUSH) },
                 )
                 ToolSegmentChip(
-                    icon = Icons.Outlined.AutoFixNormal,
+                    icon = Icons.AutoMirrored.Outlined.Backspace,
                     label = MediaMaskStrings.eraser(locale),
                     isSelected = tool == MediaMaskTool.ERASER,
                     enabled = enabled,

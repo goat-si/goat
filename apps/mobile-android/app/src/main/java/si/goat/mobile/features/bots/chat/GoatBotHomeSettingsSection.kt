@@ -350,7 +350,7 @@ internal fun GoatBotRoutineRecentRunsStrip(
         ) {
             Text(
                 text = stringResource(R.string.bot_routine_recent_runs),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
             )
             FlowRow(

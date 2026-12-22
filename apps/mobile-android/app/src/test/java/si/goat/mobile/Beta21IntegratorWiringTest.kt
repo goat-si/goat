@@ -32,10 +32,20 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
+import si.goat.mobile.features.liveview.devicepreview.DeviceInput
+import si.goat.mobile.features.liveview.devicepreview.DevicePlatform
+import si.goat.mobile.features.liveview.devicepreview.DevicePreview
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewClient
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewHostState
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.liveview.devicepreview.threadDevicePreviews
 import si.goat.mobile.features.liveview.overlay.decodeWave11FRemoteTarget
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
@@ -64,7 +74,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.browserPreviewThreadKey
+import si.goat.mobile.navigation.liveViewThreadKey
 import si.goat.mobile.navigation.registerWorkspaceDestinations
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
@@ -209,11 +219,42 @@ class Beta21IntegratorWiringTest {
         assertEquals("thr-1", target.rawThreadId)
         assertEquals("node-9", target.machineRefJson?.getString("nodeId"))
 
-        val local = decodeWave11FRemoteTarget(browserPreviewThreadKey(GoatThreadRef("hub-2", "thr-1"), isPreviewDemoActive = false))
+        val local = decodeWave11FRemoteTarget(liveViewThreadKey(GoatThreadRef("hub-2", "thr-1"), isPreviewDemoActive = false))
         assertEquals("hub-2", local.transportEnvironmentId)
         assertEquals("thr-1", local.rawThreadId)
         assertNull(local.machineRefJson)
-        assertEquals("thr-1", browserPreviewThreadKey(GoatThreadRef("hub-2", "thr-1"), isPreviewDemoActive = true))
+        assertEquals("thr-1", liveViewThreadKey(GoatThreadRef("hub-2", "thr-1"), isPreviewDemoActive = true))
+    }
+
+    @Test
+    fun theFullDeviceViewOpensOnTheThreadsOwnMachineAndStaysOpen() {
+        val source = DeviceSource()
+        val registry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                UnboundGoatCoreClient(), ThreadDraftStore(), isPreviewDemoActive = false, devicePreviewSource = source,
+            ) { null }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        render { GoatNavigationHost(navigator = navigator) {} }
+        val route = GoatRoute.ThreadDevicePreview(GoatThreadRef("hub-2", "thr-1"))
+        navigator.navigate(route)
+        idle()
+
+        val target = decodeWave11FRemoteTarget(source.connected.single())
+        assertEquals("hub-2", target.transportEnvironmentId)
+        assertEquals("thr-1", target.rawThreadId)
+        assertEquals("The device belongs to this thread, so the view must not close itself", route, navigator.topRoute)
+    }
+
+    @Test
+    fun devicesOfAThreadMatchByMachineWhenBothSidesNameOne() {
+        fun device(threadId: String) = DevicePreview("mac", "d-$threadId", threadId, DevicePlatform.ANDROID, physical = false)
+        val bare = device("thr-1")
+        val here = device(HostScopedThreadId.format("hub-2", "thr-1"))
+        val elsewhere = device(HostScopedThreadId.format("hub-3", "thr-1"))
+        val all = listOf(bare, here, elsewhere, device("thr-2"))
+        assertEquals(listOf(bare, here), threadDevicePreviews(all, HostScopedThreadId.format("hub-2", "thr-1")))
+        assertEquals(listOf(bare, here, elsewhere), threadDevicePreviews(all, "thr-1"))
     }
 
     private fun mathIn(setting: Boolean, scope: Boolean): Boolean {
@@ -297,6 +338,27 @@ class Beta21IntegratorWiringTest {
         }
         override fun connect(threadId: String, viewModel: RemoteBrowserViewModel): AutoCloseable {
             connected += threadId
+            return AutoCloseable {}
+        }
+    }
+
+    private class DeviceSource : DevicePreviewSource {
+        val connected = mutableListOf<String>()
+        override val devices = MutableStateFlow<List<DevicePreview>?>(
+            listOf(DevicePreview("mac", "emulator-5554", "thr-1", DevicePlatform.ANDROID, physical = false)),
+        )
+        override val loadError = MutableStateFlow<String?>(null)
+        override val hostState = MutableStateFlow(DevicePreviewHostState())
+        override val client = object : DevicePreviewClient {
+            override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit
+            override suspend fun shutdown(key: DevicePreviewKey) = Unit
+            override suspend fun retryHost(hostId: String) = Unit
+            override suspend fun inspectDeviceTools() = Unit
+        }
+        override fun retryLoad() = Unit
+        override fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable {
+            connected += threadId
+            viewModel.onFrame(viewModel.uiState.value.selectedKey, viewModel.uiState.value.streamGeneration, byteArrayOf(1), 10, 10)
             return AutoCloseable {}
         }
     }

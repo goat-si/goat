@@ -287,14 +287,14 @@ private fun WorktreeRowCard(
                 row.sizeBytes?.let { bytes ->
                     Text(
                         text = WorktreeInventoryStrings.formatBytes(bytes),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                     )
                 }
             }
             Text(
                 text = row.path,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -312,14 +312,14 @@ private fun WorktreeRowCard(
                 if ((row.dirtyCount ?: 0) > 0) {
                     Text(
                         text = WorktreeInventoryStrings.dirtySummary(row.dirtyCount ?: 0, locale),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.warning,
                     )
                 }
                 if ((row.aheadCount ?: 0) > 0) {
                     Text(
                         text = WorktreeInventoryStrings.aheadSummary(row.aheadCount ?: 0, locale),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                     )
                 }
@@ -358,7 +358,7 @@ private fun WorktreeMetaPill(text: String, isWarning: Boolean) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = if (isWarning) colors.warning else colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
@@ -401,7 +401,7 @@ fun ThreadWorkspaceStatusCard(
             status.worktreePath?.let { path ->
                 Text(
                     text = path,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -410,7 +410,7 @@ fun ThreadWorkspaceStatusCard(
             if (status.recreatable == true) {
                 Text(
                     text = WorktreeInventoryStrings.recreatableHint(resolvedLocale),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
             }

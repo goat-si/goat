@@ -86,7 +86,7 @@ private fun AttachmentNames(attachments: List<GoatBotUserAttachment>, modifier: 
                     if (attachment.sizeLabel.isNotBlank()) {
                         Text(
                             text = attachment.sizeLabel,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
                             maxLines = 1,
                         )

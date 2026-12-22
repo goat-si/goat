@@ -93,7 +93,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             val browserRoute = route as GoatRoute.ThreadBrowserPreview
             val navigator = LocalGoatNavigator.current
             RemoteBrowserDestination(
-                threadId = browserPreviewThreadKey(browserRoute.ref, isPreviewDemoActive),
+                threadId = liveViewThreadKey(browserRoute.ref, isPreviewDemoActive),
                 source = remoteBrowserSource,
                 tabId = browserRoute.tabId,
                 surface = browserRoute.surface,
@@ -106,7 +106,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             val navigator = LocalGoatNavigator.current
             val entryKey = LocalGoatEntryKey.current
             DevicePreviewDestination(
-                threadId = deviceRoute.ref.threadId,
+                threadId = liveViewThreadKey(deviceRoute.ref, isPreviewDemoActive),
                 source = devicePreviewSource,
                 initialDeviceKey = deviceRoute.deviceKey,
                 // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132): a sheet or page over the preview unfocuses it.
@@ -122,11 +122,11 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
 }
 
 /**
- * The thread key the full browser view opens with. It names the paired machine and keeps a `goat2-remote:` thread's own
- * machine, so frames, control and Close tab reach that machine; a bare thread id falls back to the active one. Not
- * [GoatCoreClient.threadKey], which drops the relaying machine. The demo source knows its thread by the bare id.
+ * The thread key the full browser and device views open with. It names the paired machine and keeps a `goat2-remote:`
+ * thread's own machine, so frames, control and Close tab reach that machine; a bare thread id falls back to the active
+ * one. Not [GoatCoreClient.threadKey], which drops the relaying machine. The demo sources know their thread by the bare id.
  */
-internal fun browserPreviewThreadKey(ref: GoatThreadRef, isPreviewDemoActive: Boolean): String = when {
+internal fun liveViewThreadKey(ref: GoatThreadRef, isPreviewDemoActive: Boolean): String = when {
     isPreviewDemoActive || ref.environmentId.isBlank() || HostScopedThreadId.DELIMITER in ref.threadId -> ref.threadId
     else -> HostScopedThreadId.format(ref.environmentId, ref.threadId)
 }

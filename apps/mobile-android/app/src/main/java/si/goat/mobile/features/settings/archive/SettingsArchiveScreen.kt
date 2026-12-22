@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings.archive
 
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 
 import androidx.compose.foundation.background
@@ -35,7 +36,6 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -115,7 +115,7 @@ internal fun SettingsArchiveScreen(
             onRestored = { _, _ -> viewModel.refreshArchivedThreads() },
         )
     }
-    val recoveryState by activeRecoveryController.state.collectAsState()
+    val recoveryState by activeRecoveryController.state.collectAsStateWithLifecycle()
     DisposableEffect(activeRecoveryController, recoveryController) {
         onDispose {
             if (recoveryController == null) activeRecoveryController.cancel()
