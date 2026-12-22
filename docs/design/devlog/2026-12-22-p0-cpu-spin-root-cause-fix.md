@@ -83,10 +83,10 @@ Renderer: no idle animation or render loop found in the code.
 | C1 | After a failed dial, append and snapshot calls to that peer answer `Unreachable` without dialing until a wait ends | 60 s of appends to a dead peer: bounded dials |
 | C2 | Detached dials shared by a peer's callers, bounded at `election_min_ms` for voters and unknown peers and 8 s for learners. An append starts a second dial when the newest one is older than an append's deadline, for voters until they are silent for `leaderless_ms()` and for learners during their first 20 s. Votes and other urgent calls have a dial of their own. | A dial of 3 s with a 2.25 s deadline comes up on relay timings |
 | C3 | Look at the local view for a pending or stale voter change first. An error of that look still takes the old path. | An idle leader sends no extra heartbeats in 10 passes |
-| C4 | (as built: an accepted or inbound session ends the park; our own next dial then waits for the next round, at most 5 minutes, while the peer's session already syncs) A sync round says who asked, through the debounce. Only a person clears a wait, also for "sync all". A machine that answered "disabled" is parked by `member_gen`, apart from the per-connection backoff, and tried once per hour. It leaves the park when it connects to us for memory, joins again, our setting changes, or a person asks. | 10 reconnects of a disabled machine: 1 dial |
+| C4 | (as built: an accepted or inbound session ends the park; our own next dial then waits for the next round, at most 5 minutes, while the peer's session already syncs) A sync round says who asked, through the debounce. Only a person clears a wait, also for "sync all"; a reconnect and an inbound session may each cut an ordinary wait short once per 5 minutes. A machine that answered "disabled" is parked by `member_gen`, apart from the per-connection backoff, and tried once per hour. It leaves the park when it connects to us for memory, joins again, our setting changes, or a person asks. | 10 reconnects of a disabled machine: 1 dial |
 | C5 | Backoff to 60 s for the unlinked probe, reset by an offline-to-online change, an inbound stream or a new observer | 10 minutes against a refusing machine: bounded probes |
 | C6 | The transport reports each peer once as unreachable, every 5 minutes with duration and count, and once as recovered. The openraft heartbeat and replication warnings for the same failures go to debug. Errors stay. | A dead peer for 60 s gives one line |
-| D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 1 s for `goat2-raft`: the two waits add up, and the relay restart sweep elected in 18 of 960 runs at 2 s and in none at 1 s. A remembered relay counts as failed at once. Direct addresses are always tried. | 10 dials in 3 s cause at most two upgrades per relay |
+| D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 1 s for `goat2-raft`: the two waits add up, and a larger temporary restart sweep elected in 18 of 960 runs at 2 s and in none at 1 s. A remembered relay counts as failed at once. Direct addresses are always tried. When every relay said 4404 twice in a row, the member is shown offline and counts as behind, as after a failed push; a stream that opens or its next session shows it online. | 10 dials in 3 s cause at most two upgrades per relay |
 | D2 | At most 16 relay handshakes at once **per relay**, so a dead relay delays only itself. Uplinks are exempt. | A burst of 100 dials never exceeds the limit; a dead relay does not delay a healthy one |
 | D3 | A renewed uplink pushes only to members whose last push failed or is older than the current record set | Renewing with everyone up to date pushes nothing; a member that missed a revoke still gets it |
 | E1 | `ThreadPaths` resolves each thread folder once per pass, off the async workers. The check right before a removal still builds a fresh context and resolves again. | A scan with last-used times resolves each folder at most twice, with the same holders |
@@ -167,8 +167,9 @@ Raft, a machine that is off (relay timings):
 - In that 10 minute run (3 voters, 3 learners) the term does not change, the leader keeps its lease and writes commit.
 - Relay restart sweep, 12 heartbeat phases with writes active: no election up to 6.5 s (relay) and 2.2 s (direct), with
   the gate off and on. Past that both elect about equally often (relay 7 s: 5 against 6 of 144; direct 2.8 s: 43 against 39).
-- The same relay restarts with a stand-in for Pen's 1 s offline memory in front of the dialer: 0 elections in 960 runs, gate
-  off and on. A machine that returns unannounced is reached after 2 s (voter) or 12 to 15 s (learner); an announced one after
+- With a stand-in for Pen's offline memory in front of the dialer, a larger temporary sweep (four restarts, 240 runs each)
+  gave 18 elections in 960 runs with a 2 s hold and 0 in 960 with the 1 s hold that ships, gate off and on. The committed
+  test runs a smaller sweep with the gate on and the 1 s hold. A machine that returns unannounced is reached after 2 s (voter) or 12 to 15 s (learner); an announced one after
   0.2 s. A learner that is back 8.5 to 12 s into its 20 s admission is admitted after 10.6 to 14.6 s.
 
 Memory sync and probe:
@@ -257,4 +258,6 @@ names, the full `goat2-host` integration suite on macOS.
 9. (P2) A failed push is repeated at the next renewal of a node that holds the record. If no such node ever renews, the
    next sync delivers it. A retry a few minutes after the failure would close this.
 10. (P2) The Raft gate and Pen's memory are tested together only through a stand-in for Pen's memory.
-11. (P3) Go never ends idle threads, so a running Pen keeps its thread count until it restarts.
+11. (P3) A member whose uplink drops for a second or two can be shown offline until its uplink is back. Raft keeps dialing and
+   card links stay; it costs one extra memory sync round.
+12. (P3) Go never ends idle threads, so a running Pen keeps its thread count until it restarts.
