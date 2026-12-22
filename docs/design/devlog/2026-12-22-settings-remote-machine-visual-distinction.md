@@ -93,7 +93,12 @@ New `settings.scope.*` keys in all nine languages: `editingRemote`, `onlineCount
   decision 8, and one P2 left open below.
 - Failing before the fix: the Bots & Channels fallback tests (2) and the Developer and About picker tests (2).
 - `vitest` on Settings, providers, i18n, updates, skills, devices, general and paper: 207 files, 1554 tests passed.
-- `e2e/settings-machine-scope.spec.ts`: 4 passed (light, dark, device-only pages, Korean and narrow).
+- Diff review of `2d576862d66` (same reviewer): two P1, both fixed. The picker keeps a neutral border for a remote machine, and a
+  keyboard return shows a focus ring on the frame. Of three P2, tab coverage through the real route was added. The picker sentence
+  stays an open gap. A new write test was declined, because the save path is unchanged and
+  `ProvidersMode.remoteScope.test.tsx` and `SettingsScope.pages.test.tsx` already assert the target machine.
+- `e2e/settings-machine-scope.spec.ts`: 5 passed (light, dark, pages and tabs that do not follow the machine, keyboard return,
+  Korean and narrow).
 - Web typecheck, `check:i18n` (0 missing keys) and `check:frontend` passed. `check:ratchets` passed before decision 8 moved
   into the resolver.
 - Contrast is computed from the shipped tokens in `settingsChrome.css.test.ts` for six palettes in both modes.

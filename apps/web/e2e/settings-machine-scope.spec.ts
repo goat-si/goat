@@ -80,10 +80,39 @@ test("the frame leaves on pages and tabs that only change this device", async ({
   await expect(frame).toHaveAttribute("data-settings-scope-frame", "remote");
   await page.locator('[data-settings-tab="shortcuts"]').click();
   await expect(frame).toHaveAttribute("data-settings-scope-frame", "local");
+  await expect(page.locator("[data-settings-scope-trigger]")).toHaveCount(0);
+  for (const [section, own, other] of [
+    ["/settings/memory-storage", ["memory", "storage"], ["archived"]],
+    ["/settings/security-system", ["secrets", "os-permissions"], ["developer", "about"]],
+  ] as const) {
+    await page.locator('[data-settings-section="' + section + '"]').click();
+    for (const tab of [...own, ...other]) {
+      await page.locator('[data-settings-tab="' + tab + '"]').click();
+      await expect(page.locator('[data-settings-tab="' + tab + '"]')).toHaveAttribute("aria-selected", "true");
+      const follows = (own as readonly string[]).includes(tab);
+      await expect(frame, section + " " + tab).toHaveAttribute("data-settings-scope-frame", follows ? "remote" : "local");
+      if (!follows) await expect(page.locator("[data-settings-scope-trigger]")).toHaveCount(0);
+    }
+  }
   await page.locator('[data-settings-section="/settings/providers"]').click();
   await expect(frame).toHaveAttribute("data-settings-scope-frame", "remote");
   await page.locator('[data-settings-section="/settings/appearance"]').click();
   await expect(frame).toHaveAttribute("data-settings-scope-frame", "local");
+});
+
+test("a keyboard return leaves a visible focus ring on the frame", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openSettings(page);
+  await pickMachine(page, "studio");
+  const back = page.locator("[data-settings-scope-return]");
+  await page.locator('[data-settings-tab="general"]').focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Enter");
+  const frame = page.locator('[data-settings-scope-frame="local"]');
+  await expect(frame).toBeFocused();
+  await expect(frame).toHaveCSS("outline-style", "solid");
+  await expect(frame).toHaveCSS("outline-width", "2px");
 });
 
 test.describe("Korean, narrow window", () => {

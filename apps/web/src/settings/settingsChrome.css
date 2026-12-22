@@ -253,6 +253,12 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   overflow: clip;
 }
 
+/* The return button leaves with its bar, so a keyboard return lands here. Drawn inside, because the well clips. */
+[data-settings-scope-frame]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs));
+  outline-offset: -2px;
+}
+
 [data-settings-scope-frame="remote"],
 [data-settings-scope-frame="unavailable"] {
   border: 2px solid var(--settings-scope-remote-rim);
@@ -312,10 +318,6 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   transition-duration: 0ms;
   background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
   border-color: var(--border-strong, var(--goat2-border-strong, #C4C4C8));
-}
-
-[data-settings-scope-trigger="remote"] {
-  border-color: var(--settings-scope-remote-rim);
 }
 
 [data-settings-scope-option] {
