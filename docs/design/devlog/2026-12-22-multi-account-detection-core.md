@@ -62,6 +62,10 @@ Baseline `0d6a765007c` (2026-12-22). Observed by reading code at that commit.
     without a known code is a policy or model refusal. OpenCode 403 is a model the plan does not offer. An
     OpenCode, Pi or Omo limit counts against the upstream provider named in the model id.
 14. **Antigravity 401 and 403 without a ban or verification code pause one model family for 60 seconds.**
+15. **The three account maps are boxed in `update_settings`.** Unboxed, they grew the future that runs a peer's
+    settings command to 16,624 bytes, over the 16 KiB limit that
+    `ws_remote::remote_settings::tests::a_peer_settings_command_fits_a_small_thread_stack` guards. Boxed, it is
+    16,192 bytes. 192 bytes are left, so PR 2 must box any larger field it adds to that frame.
 
 ## Files
 
