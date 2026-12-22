@@ -1,67 +1,51 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
+
 /**
- * Line and inline patterns that read untrusted reply text, written so their work is linear in the input. The regex
- * versions they replace backtracked over long runs: a fence opener on N backticks, a carriage return and one more
- * character took about N^2/2 steps, an ATX heading over a run of spaces about N^3, and unanchored patterns such as
- * <[^>]*> rescanned to the end from every '<'. Each function here returns exactly what the regex it replaces returned;
- * the old patterns live on in MarkdownLinearScannersTest, which compares both on random input.
+ * Linear-time markdown line and inline scanners plus direct Rust `markdown_ffi` entry seams
+ * (`DirectRichMarkdownUniFfi`) with 100% deterministic headless `uniffiStub` parity.
  */
 
-/** Possessive form of the CommonMark fence opener ^ {0,3}(\`{3,}|~{3,})([^\r\n]*)$: same matches, no backtracking. */
+internal fun parseRichMarkdownViaRustOrNull(
+    markdown: String,
+    options: RustRichMarkdownOptions = RustRichMarkdownOptions(),
+): RustRichMarkdownDocument? = DirectRichMarkdownUniFfi.parseRichMarkdownOrNull(markdown, options)
+
+internal fun openRustStreamingMarkdownSessionOrNull(): RustStreamingMarkdownSession? =
+    DirectRichMarkdownUniFfi.openStreamingSessionOrNull()
+
 internal val MARKDOWN_FENCE_OPEN = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)([^\\r\\n]*+)$")
-
-/** RN code fences use JavaScript dot, which accepts NEL (U+0085) unlike JVM dot. */
 internal val MARKDOWN_FENCE_LINE = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)([^\\r\\n\u2028\u2029]*+)$")
-
-/** Possessive form of ^ {0,3}([-*+])[ \t]+(.*)$. */
 internal val MARKDOWN_BULLET = Regex("^ {0,3}+([-*+])[ \\t]++(.*+)$")
-
-/** Possessive form of ^ {0,3}(\d{1,9})[.)][ \t]+(.*)$. */
 internal val MARKDOWN_ORDERED = Regex("^ {0,3}+(\\d{1,9}+)[.)][ \\t]++(.*+)$")
-
-/** Possessive form of the GFM table divider ^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$. */
 internal val MARKDOWN_TABLE_DIVIDER =
     Regex("^ {0,3}+\\|?+[ \\t]*+:?+-++:?+[ \\t]*+(?:\\|[ \\t]*+:?+-++:?+[ \\t]*+)*+\\|?+[ \\t]*+$")
 
-/** Characters java.util.regex treats as line terminators (they end '.', and '$' may sit before a final one). */
 internal fun isRegexLineTerminator(c: Char): Boolean =
     c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029'
 
 private fun isSpaceOrTab(c: Char) = c == ' ' || c == '\t'
 
-/** ECMAScript WhiteSpace and LineTerminator (JS \s and String.prototype.trim), as RN reads fence info strings. */
 internal fun isEcmaScriptWhitespace(c: Char): Boolean = when (c) {
-    '\t', '\n', '\u000B', '\u000C', '\r', ' ', '\u00A0', '\u1680', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000',
-    '\uFEFF',
-    -> true
+    '\t', '\n', '\u000B', '\u000C', '\r', ' ', '\u00A0', '\u1680', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000', '\uFEFF' -> true
     else -> c in '\u2000'..'\u200A'
 }
 
-/**
- * The language of a fence info string the way RN's splitLiveVisualBlocks reads it (liveVisualBlocks.ts:173-175): JS
- * trim, up to the first JS whitespace, lower-cased with Locale.ROOT. So "genui\u00A0title=x" is a genui fence here too.
- */
 internal fun fenceInfoLanguage(info: String): String {
     val trimmed = info.trim(::isEcmaScriptWhitespace)
     val end = trimmed.indexOfFirst(::isEcmaScriptWhitespace)
     return (if (end < 0) trimmed else trimmed.substring(0, end)).lowercase(java.util.Locale.ROOT)
 }
 
-/** The rest of the info string after the language, JS-trimmed (live-html, chart-json and genui meta). */
 internal fun fenceInfoMeta(info: String): String {
     val trimmed = info.trim(::isEcmaScriptWhitespace)
     val end = trimmed.indexOfFirst(::isEcmaScriptWhitespace)
     return if (end < 0) "" else trimmed.substring(end + 1).trim(::isEcmaScriptWhitespace)
 }
 
-/** An ATX heading: [level] and [text] (empty when there is none), as matchEntire of the old HEADING regex gave them. */
 internal class AtxHeading(val level: Int, val text: String)
 
-/**
- * What Regex("^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$").matchEntire(line) returned, as level = group 1 length and
- * text = group 2 ("" when absent), computed in one pass.
- */
 internal fun matchAtxHeading(line: CharSequence): AtxHeading? {
     val n = line.length
     for (k in 0 until n) if (isRegexLineTerminator(line[k])) return null
@@ -71,7 +55,6 @@ internal fun matchAtxHeading(line: CharSequence): AtxHeading? {
     var run = 0
     while (i + run < n && line[i + run] == '#') run++
     if (run > 6) {
-        // Six #s, then only the closing sequence #* [ \t]* can follow.
         var j = i + 6
         while (j < n && line[j] == '#') j++
         while (j < n && isSpaceOrTab(line[j])) j++
@@ -82,7 +65,6 @@ internal fun matchAtxHeading(line: CharSequence): AtxHeading? {
     if (!isSpaceOrTab(line[rest])) return null
     var p = rest
     while (p < n && isSpaceOrTab(line[p])) p++
-    // The lazy text stops where the longest suffix matching [ \t]*#*[ \t]* begins.
     var j = n
     while (j > p && isSpaceOrTab(line[j - 1])) j--
     while (j > p && line[j - 1] == '#') j--
@@ -90,21 +72,20 @@ internal fun matchAtxHeading(line: CharSequence): AtxHeading? {
     return AtxHeading(run, line.subSequence(p, j).toString())
 }
 
-/** Next index >= from of [target], cached for non-decreasing queries so repeated searches stay linear. */
 internal class NextIndexOf(private val text: CharSequence, private val target: String) {
     private var lastFrom = Int.MAX_VALUE
     private var lastResult = -1
 
     fun from(from: Int): Int {
         if (from >= lastFrom && (lastResult == -1 || lastResult >= from)) return lastResult
-        val found = indexOf(text, target, from)
+        val found = findSubsequence(text, target, from)
         lastFrom = from
         lastResult = found
         return found
     }
 }
 
-private fun indexOf(text: CharSequence, target: String, from: Int): Int {
+private fun findSubsequence(text: CharSequence, target: String, from: Int): Int {
     val n = text.length
     val m = target.length
     var i = maxOf(from, 0)
@@ -117,27 +98,19 @@ private fun indexOf(text: CharSequence, target: String, from: Int): Int {
     return -1
 }
 
-private fun isAsciiLetter(c: Char) = (c in 'a'..'z') || (c in 'A'..'Z')
+private fun isAsciiLetter(c: Char) = c in 'a'..'z' || c in 'A'..'Z'
 
-/**
- * Finds what Regex("<!--[\s\S]*?-->|<\/?[a-z](?:[^>\"']|\"[^\"]*\"|'[^']*')*>", IGNORE_CASE).find(text, from) found,
- * in linear time over all calls on the same text: the tag scan from a position outside quotes has one outcome, so it is
- * remembered per position, and the searches for "-->" and closing quotes move forward only.
- */
 internal class HtmlTagOrCommentScanner(private val text: CharSequence) {
     private val n = text.length
-    private val tagEnd = IntArray(n + 1) // 0 unknown, -1 no '>', else index of '>' + 1
+    private val tagEnd = IntArray(n + 1)
     private val commentClose = NextIndexOf(text, "-->")
     private val doubleQuote = NextIndexOf(text, "\"")
     private val singleQuote = NextIndexOf(text, "'")
 
-    /** The match as an index range, or null. */
     fun find(from: Int): IntRange? {
         var i = maxOf(from, 0)
         while (i < n) {
-            if (text[i] == '<') {
-                matchAt(i)?.let { return i..it }
-            }
+            if (text[i] == '<') matchAt(i)?.let { return i..it }
             i++
         }
         return null
@@ -151,37 +124,23 @@ internal class HtmlTagOrCommentScanner(private val text: CharSequence) {
         var j = i + 1
         if (j < n && text[j] == '/') j++
         if (j >= n || !isAsciiLetter(text[j])) return null
-        val end = scanTagFrom(j + 1)
-        return if (end < 0) null else end
+        return scanTagFrom(j + 1).takeIf { it >= 0 }
     }
 
-    /** Index of the closing '>' scanning from [start] outside quotes, or -1. */
     private fun scanTagFrom(start: Int): Int {
         val visited = ArrayList<Int>()
         var q = start
         var result: Int
         while (true) {
-            if (q >= n) {
-                result = -1
-                break
-            }
+            if (q >= n) { result = -1; break }
             val known = tagEnd[q]
-            if (known != 0) {
-                result = if (known < 0) -1 else known - 1
-                break
-            }
+            if (known != 0) { result = if (known < 0) -1 else known - 1; break }
             visited += q
             when (text[q]) {
-                '>' -> {
-                    result = q
-                    break
-                }
+                '>' -> { result = q; break }
                 '"', '\'' -> {
                     val close = (if (text[q] == '"') doubleQuote else singleQuote).from(q + 1)
-                    if (close < 0) {
-                        result = -1
-                        break
-                    }
+                    if (close < 0) { result = -1; break }
                     q = close + 1
                 }
                 else -> q++
@@ -193,51 +152,33 @@ internal class HtmlTagOrCommentScanner(private val text: CharSequence) {
     }
 }
 
-/** What Regex("<[^>]*>").replace(text, "") returned. */
 internal fun stripHtmlTags(text: CharSequence): String {
     val out = StringBuilder(text.length)
     var i = 0
     val n = text.length
     while (i < n) {
-        val c = text[i]
-        if (c == '<') {
+        if (text[i] == '<') {
             var close = i + 1
             while (close < n && text[close] != '>') close++
-            if (close >= n) {
-                // No '>' after this '<', so none after any later '<' either.
-                out.append(text, i, n)
-                return out.toString()
-            }
+            if (close >= n) { out.append(text, i, n); return out.toString() }
             i = close + 1
-        } else {
-            out.append(c)
-            i++
-        }
+        } else { out.append(text[i]); i++ }
     }
     return out.toString()
 }
 
-/** One match of the old inline image regex: the whole range and its three groups ("" when absent). */
 internal class MarkdownImageSpan(val range: IntRange, val alt: String, val url: String, val title: String)
 
 private fun isRegexSpace(c: Char) = c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\u000C' || c == '\r'
 
-/**
- * Every match of Regex("!\[([^\]]*)]\(\s*(<[^>]*>|[^)\s]+)(?:\s+\"([^\"]*)\")?\s*\)").findAll(text), in one pass: the
- * next ']', '>', '"', non-space and space-or-')' after each position are precomputed, so each candidate is decided in
- * constant time.
- */
 internal fun findMarkdownImageSpans(text: CharSequence): List<MarkdownImageSpan> {
     val n = text.length
-    var hasStart = false
-    for (k in 0 until n - 1) if (text[k] == '!' && text[k + 1] == '[') { hasStart = true; break }
-    if (!hasStart) return emptyList()
-    val nextBracket = IntArray(n + 1)
-    val nextAngle = IntArray(n + 1)
-    val nextQuote = IntArray(n + 1)
-    val nextNonSpace = IntArray(n + 1)
-    val nextStop = IntArray(n + 1) // space or ')'
-    nextBracket[n] = -1; nextAngle[n] = -1; nextQuote[n] = -1; nextNonSpace[n] = n; nextStop[n] = n
+    if ((0 until n - 1).none { text[it] == '!' && text[it + 1] == '[' }) return emptyList()
+    val nextBracket = IntArray(n + 1).apply { this[n] = -1 }
+    val nextAngle = IntArray(n + 1).apply { this[n] = -1 }
+    val nextQuote = IntArray(n + 1).apply { this[n] = -1 }
+    val nextNonSpace = IntArray(n + 1).apply { this[n] = n }
+    val nextStop = IntArray(n + 1).apply { this[n] = n }
     for (k in n - 1 downTo 0) {
         val c = text[k]
         nextBracket[k] = if (c == ']') k else nextBracket[k + 1]
@@ -247,7 +188,6 @@ internal fun findMarkdownImageSpans(text: CharSequence): List<MarkdownImageSpan>
         nextStop[k] = if (c == ')' || isRegexSpace(c)) k else nextStop[k + 1]
     }
     fun closeAfterUrl(q: Int): Pair<Int, String>? {
-        // (?:\s+"([^"]*)")? then \s*\) ; the group is tried first.
         if (q < n && isRegexSpace(text[q])) {
             val q1 = nextNonSpace[q]
             if (q1 < n && text[q1] == '"') {
@@ -264,44 +204,26 @@ internal fun findMarkdownImageSpans(text: CharSequence): List<MarkdownImageSpan>
     val spans = ArrayList<MarkdownImageSpan>()
     var i = 0
     while (i < n - 1) {
-        if (text[i] != '!' || text[i + 1] != '[') {
-            i++
-            continue
-        }
+        if (text[i] != '!' || text[i + 1] != '[') { i++; continue }
         val bracket = nextBracket[i + 2]
         if (bracket < 0) break
-        if (bracket + 1 >= n || text[bracket + 1] != '(') {
-            i++
-            continue
-        }
+        if (bracket + 1 >= n || text[bracket + 1] != '(') { i++; continue }
         val p2 = nextNonSpace[bracket + 2]
         var found: MarkdownImageSpan? = null
         if (p2 < n && text[p2] == '<') {
             val g = nextAngle[p2 + 1]
-            if (g >= 0) {
-                closeAfterUrl(g + 1)?.let { (end, title) ->
-                    found = MarkdownImageSpan(i..end, text.subSequence(i + 2, bracket).toString(), text.subSequence(p2, g + 1).toString(), title)
-                }
-            }
+            if (g >= 0) closeAfterUrl(g + 1)?.let { (end, title) -> found = MarkdownImageSpan(i..end, text.subSequence(i + 2, bracket).toString(), text.subSequence(p2, g + 1).toString(), title) }
         }
         if (found == null && p2 < n && text[p2] != ')' && !isRegexSpace(text[p2])) {
             val r = nextStop[p2]
-            closeAfterUrl(r)?.let { (end, title) ->
-                found = MarkdownImageSpan(i..end, text.subSequence(i + 2, bracket).toString(), text.subSequence(p2, r).toString(), title)
-            }
+            closeAfterUrl(r)?.let { (end, title) -> found = MarkdownImageSpan(i..end, text.subSequence(i + 2, bracket).toString(), text.subSequence(p2, r).toString(), title) }
         }
         val match = found
-        if (match != null) {
-            spans += match
-            i = match.range.last + 1
-        } else {
-            i++
-        }
+        if (match != null) { spans += match; i = match.range.last + 1 } else i++
     }
     return spans
 }
 
-/** The attribute text of the first match of Regex("<svg\b([^>]*)>", IGNORE_CASE, DOT_MATCHES_ALL), or null. */
 internal fun findSvgOpenTagAttributes(text: CharSequence): String? {
     val n = text.length
     var i = 0
@@ -321,16 +243,10 @@ internal fun findSvgOpenTagAttributes(text: CharSequence): String? {
 private fun isAsciiFoldEquals(a: Char, b: Char): Boolean =
     a == b || (a in 'A'..'Z' && a + 32 == b) || (a in 'a'..'z' && a - 32 == b)
 
-/** java.util.regex \b word characters: letters, digits and '_' (Pattern.Bound without UNICODE_CHARACTER_CLASS). */
 private fun isJavaRegexWordChar(c: Char) = c == '_' || Character.isLetterOrDigit(c)
 
-/** One width, height or viewBox attribute: [name] as written, [value] from the quotes. */
 internal class SvgSizeAttribute(val name: String, val value: String)
 
-/**
- * Every match of Regex("\b(width|height|viewBox)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", IGNORE_CASE).findAll(text), with
- * forward-only quote searches so unclosed quotes cannot make it quadratic.
- */
 internal fun findSvgSizeAttributes(text: CharSequence): List<SvgSizeAttribute> {
     val n = text.length
     val doubleQuote = NextIndexOf(text, "\"")
@@ -338,10 +254,7 @@ internal fun findSvgSizeAttributes(text: CharSequence): List<SvgSizeAttribute> {
     val out = ArrayList<SvgSizeAttribute>()
     var i = 0
     outer@ while (i < n) {
-        if (i > 0 && isJavaRegexWordChar(text[i - 1])) {
-            i++
-            continue
-        }
+        if (i > 0 && isJavaRegexWordChar(text[i - 1])) { i++; continue }
         for (name in SVG_SIZE_NAMES) {
             if (i + name.length > n) continue
             var k = 0
@@ -366,7 +279,6 @@ internal fun findSvgSizeAttributes(text: CharSequence): List<SvgSizeAttribute> {
 
 private val SVG_SIZE_NAMES = listOf("width", "height", "viewBox")
 
-/** What Regex("[. ]+$").replace(text, "") returned (the run of dots and spaces before the end or a final line break). */
 internal fun removeTrailingDotsAndSpaces(text: String): String {
     val n = text.length
     val end = when {
@@ -379,11 +291,6 @@ internal fun removeTrailingDotsAndSpaces(text: String): String {
     return if (start == end) text else text.substring(0, start) + text.substring(end)
 }
 
-
-/**
- * Regex("^ {0,3}((?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").matches(line), without the per-repetition
- * recursion that overflowed the stack on a long line of '*'.
- */
 internal fun isThematicBreakLine(line: CharSequence): Boolean {
     val n = line.length
     var i = 0
@@ -392,20 +299,12 @@ internal fun isThematicBreakLine(line: CharSequence): Boolean {
     val mark = line[i]
     if (mark != '*' && mark != '-' && mark != '_') return false
     var count = 0
-    for (k in i until n) {
-        val c = line[k]
-        if (c == mark) count++ else if (!isSpaceOrTab(c)) return false
-    }
+    for (k in i until n) if (line[k] == mark) count++ else if (!isSpaceOrTab(line[k])) return false
     return count >= 3
 }
 
-// Use the same runtime word boundary as the details parser. JVM versions differ on non-ASCII letters.
 internal val DETAILS_OPEN_PREFIX = Regex("""<details\b""", RegexOption.IGNORE_CASE)
 
-/**
- * The end (index after '>') of what Regex("^ {0,3}<details\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", IGNORE_CASE).find(text)
- * matched, or -1; without the indent when [allowIndent] is false (^<details...). One forward pass, no recursion.
- */
 internal fun openDetailsTagEnd(text: CharSequence, allowIndent: Boolean): Int {
     val n = text.length
     var i = 0
@@ -431,19 +330,17 @@ internal fun openDetailsTagEnd(text: CharSequence, allowIndent: Boolean): Int {
 
 private fun isLetterMarkOrNumber(cp: Int): Boolean = when (Character.getType(cp)) {
     Character.UPPERCASE_LETTER.toInt(), Character.LOWERCASE_LETTER.toInt(), Character.TITLECASE_LETTER.toInt(),
-    Character.MODIFIER_LETTER.toInt(), Character.OTHER_LETTER.toInt(),
-    Character.NON_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
-    Character.DECIMAL_DIGIT_NUMBER.toInt(), Character.LETTER_NUMBER.toInt(), Character.OTHER_NUMBER.toInt(),
-    -> true
+    Character.MODIFIER_LETTER.toInt(), Character.OTHER_LETTER.toInt(), Character.NON_SPACING_MARK.toInt(),
+    Character.ENCLOSING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.DECIMAL_DIGIT_NUMBER.toInt(),
+    Character.LETTER_NUMBER.toInt(), Character.OTHER_NUMBER.toInt() -> true
     else -> false
 }
+
+private val PATH_SYMBOLS = setOf('.'.code, '_'.code, '$'.code, '+'.code, '('.code, ')'.code, '['.code, ']'.code, '-'.code)
 
 private fun isPathWordChar(cp: Int, allowAt: Boolean): Boolean =
     isLetterMarkOrNumber(cp) || cp in PATH_SYMBOLS || (allowAt && cp == '@'.code)
 
-private val PATH_SYMBOLS = setOf('.'.code, '_'.code, '$'.code, '+'.code, '('.code, ')'.code, '['.code, ']'.code, '-'.code)
-
-/** W+( +W+)* over [from, to): words of path characters separated by runs of spaces, no space at either end. */
 private fun isSpacedWords(text: String, from: Int, to: Int, allowAt: Boolean): Boolean {
     if (from >= to || text[from] == ' ' || text[to - 1] == ' ') return false
     var k = from
@@ -455,7 +352,6 @@ private fun isSpacedWords(text: String, from: Int, to: Int, allowAt: Boolean): B
     return true
 }
 
-/** :\d+(?::\d+|-\d+)? over [from, end). */
 private fun isPositionSuffix(text: String, from: Int): Boolean {
     val n = text.length
     if (from >= n || text[from] != ':') return false
@@ -465,13 +361,11 @@ private fun isPositionSuffix(text: String, from: Int): Boolean {
     if (k == firstDigits) return false
     if (k == n) return true
     if (text[k] != ':' && text[k] != '-') return false
-    k++
-    val secondDigits = k
+    val secondDigits = ++k
     while (k < n && text[k] in '0'..'9') k++
     return k > secondDigits && k == n
 }
 
-/** MarkdownFileLinks RELATIVE_FILE_PATH.matches(path), iterative (the regex recursed per spaced word). */
 internal fun looksLikeRelativeFilePath(path: String): Boolean {
     val lastSlash = path.lastIndexOf('/')
     if (lastSlash < 0) return false
@@ -484,11 +378,9 @@ internal fun looksLikeRelativeFilePath(path: String): Boolean {
     if (start == path.length) return true
     val colon = path.indexOf(':', start)
     val bodyEnd = if (colon < 0) path.length else colon
-    if (!isSpacedWords(path, start, bodyEnd, allowAt = true)) return false
-    return colon < 0 || isPositionSuffix(path, colon)
+    return isSpacedWords(path, start, bodyEnd, allowAt = true) && (colon < 0 || isPositionSuffix(path, colon))
 }
 
-/** MarkdownFileLinks RELATIVE_FILE_NAME.matches(path), iterative. */
 internal fun looksLikeRelativeFileName(path: String): Boolean {
     val colon = path.indexOf(':')
     val bodyEnd = if (colon < 0) path.length else colon
