@@ -633,6 +633,7 @@ internal object LiveRequestWire {
         when (decision) {
             ProviderApprovalDecision.ACCEPT -> "accept"
             ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
+            ProviderApprovalDecision.ACCEPT_ALWAYS -> "acceptAlways"
             ProviderApprovalDecision.DECLINE -> "decline"
             ProviderApprovalDecision.CANCEL -> "cancel"
         },
