@@ -81,10 +81,13 @@ extension GoatBotFullViewModel {
     /// Starts observing `.goatLiveWorkspaceDidChange` while the requested bot is still syncing (or
     /// temporarily absent on a live client), auto-retrying `listBots()` as `settings` / `host_status` /
     /// `bot_changed` arrive and bounding any cold-boot wait with a retryable failure state.
-    func armSyncRecovery(boundedWait: Bool) {
+    ///
+    /// `changes` was opened before the first list was read, so an update that arrived since then retries at once.
+    func armSyncRecovery(boundedWait: Bool, changes: GoatBotWorkspaceChanges) {
         if syncObserverTask == nil {
             syncObserverTask = Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange) {
+                defer { withExtendedLifetime(changes) {} }
+                for await _ in changes.stream {
                     guard let self, !Task.isCancelled else { return }
                     await self.retryRosterResolutionFromSyncEvent()
                     if self.bot != nil {

@@ -81,6 +81,14 @@ final class GoatBotOutbox {
         forget(clientKey)
     }
 
+    /// The host shows these messages before it confirmed them, so a reply that never comes is no failure. One that is
+    /// still waiting was matched by its words alone and goes out as usual.
+    func hostShows(_ keys: [String], environmentID: String) {
+        let open = (try? backend.view(environmentID: environmentID).entries.filter { $0.state == .sending }) ?? []
+        let shown = open.map(\.record.clientKey).filter(keys.contains)
+        if !shown.isEmpty { acknowledge(shown, environmentID: environmentID) }
+    }
+
     /// The host shows these messages itself, so nothing is left to send.
     func acknowledge(_ keys: [String], environmentID: String) {
         _ = try? backend.apply(.acknowledge(keys: keys), environmentID: environmentID)

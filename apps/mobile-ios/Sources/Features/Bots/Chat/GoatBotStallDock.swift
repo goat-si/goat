@@ -85,7 +85,9 @@ public final class BotWorkController {
 
     /// Reads the workers again on every workspace change until the task ends.
     public func followWorkers() async {
-        for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange).map({ _ in () }) {
+        let changes = GoatBotWorkspaceChanges()
+        defer { withExtendedLifetime(changes) {} }
+        for await _ in changes.stream {
             await refreshWorkers()
         }
     }

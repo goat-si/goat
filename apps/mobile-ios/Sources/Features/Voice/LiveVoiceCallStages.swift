@@ -24,6 +24,11 @@ public struct EndedLiveCall: Equatable, Sendable {
     public let elapsedSeconds: Int
     public let transcript: [LiveVoiceTranscriptSegment]
 
+    init(elapsedSeconds: Int, transcript: [LiveVoiceTranscriptSegment]) {
+        self.elapsedSeconds = elapsedSeconds
+        self.transcript = transcript
+    }
+
     /// Nil for a call that never got through: there is nothing to look back at.
     @MainActor
     init?(_ controller: LiveVoiceV2SessionController) {

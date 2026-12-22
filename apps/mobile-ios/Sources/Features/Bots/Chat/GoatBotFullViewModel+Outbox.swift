@@ -115,6 +115,14 @@ extension GoatBotFullViewModel {
         if kept.contains(where: { $0.state == .waiting }) { pumpOutbox() }
     }
 
+    /// The computer's page took the place of these local rows.
+    func settleShownMessages(keeping merged: [GoatBotChatRow]) {
+        let sending = rows.filter { $0.delivery == .sending && $0.id.hasPrefix("local-") }.map(\.id)
+        guard !sending.isEmpty else { return }
+        let kept = Set(merged.map(\.id))
+        outbox.hostShows(sending.filter { !kept.contains($0) }, environmentID: outboxEnvironmentID)
+    }
+
     private func show(_ entry: GoatBotOutboxEntry, attachments: [ComposerAttachmentItem], createdAt: Date?) {
         let key = entry.record.clientKey
         let row = GoatBotChatRow(

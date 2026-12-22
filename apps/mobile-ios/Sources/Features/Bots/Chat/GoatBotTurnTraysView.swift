@@ -6,7 +6,12 @@ struct GoatBotQueuedTray: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
-    @State private var isOpen = false
+    @State private var isOpen: Bool
+
+    init(viewModel: GoatBotFullViewModel, isOpen: Bool = false) {
+        self.viewModel = viewModel
+        _isOpen = State(initialValue: isOpen)
+    }
 
     var body: some View {
         let queued = viewModel.queuedRows

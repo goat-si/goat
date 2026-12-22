@@ -58,7 +58,7 @@ struct SettingsChannelBindings: View {
                     ForEach(connection.bindings, id: \.scopeID) { binding in
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(binding.scopeID)
+                                Text(binding.label.map { "\($0) · \(binding.scopeID)" } ?? binding.scopeID)
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                                 Text(binding.botID)

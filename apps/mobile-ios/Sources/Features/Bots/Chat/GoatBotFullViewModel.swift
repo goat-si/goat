@@ -302,6 +302,7 @@ public final class GoatBotFullViewModel {
             loadTask?.cancel()
             loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
         }
+        let changes = GoatBotWorkspaceChanges()
         do {
             let listed = try await service.listBots()
             guard !Task.isCancelled else {
@@ -324,13 +325,13 @@ public final class GoatBotFullViewModel {
                 if syncing {
                     awaitingSync = true
                     loadPhase = .loading
-                    armSyncRecovery(boundedWait: true)
+                    armSyncRecovery(boundedWait: true, changes: changes)
                     return
                 }
                 awaitingSync = false
                 loadPhase = .loaded
                 if service is ClientGoatBotFullService {
-                    armSyncRecovery(boundedWait: false)
+                    armSyncRecovery(boundedWait: false, changes: changes)
                 }
                 return
             }
@@ -530,6 +531,7 @@ public final class GoatBotFullViewModel {
             hasLoadedOlderPages: hasLoadedOlderPages,
             baselineCounts: optimisticBaselineUserCountByKey
         )
+        settleShownMessages(keeping: mergedRows)
         replaceRows(mergedRows)
         if let snapModel = snapshot.modelState,
            !shouldIgnoreSnapshotModelState(snapModel, startedModelSwitchSeq: startedModelSwitchSeq),
