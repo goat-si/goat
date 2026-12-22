@@ -276,4 +276,3 @@ describe("media studio option memory", () => {
     expect(withRememberedMediaStudioOptions(EMPTY_MEDIA_STUDIO_DRAFT, memory)).toMatchObject({ mode: "image", modelId: "nano", resolution: "2K", prompt: "" });
   });
 });
-

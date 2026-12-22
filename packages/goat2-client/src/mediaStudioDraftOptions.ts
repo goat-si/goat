@@ -489,4 +489,3 @@ export function serializeMediaStudioOptionsMemory(memory: MediaStudioOptionsMemo
   }
   return JSON.stringify(out);
 }
-
