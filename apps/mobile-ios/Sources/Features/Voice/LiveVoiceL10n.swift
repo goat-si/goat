@@ -18,6 +18,7 @@ struct LiveVoiceL10n {
         "Ready": "준비됨", "Connecting": "연결 중", "Listening": "듣고 있어요", "Thinking": "생각 중", "Speaking": "말하는 중",
         "Reconnecting": "다시 연결 중", "Call interrupted": "통화가 끊겼어요", "Muted": "음소거", "Waiting for your OK": "승인을 기다려요",
         "Tap to start here": "탭해서 여기서 시작",
+        "Can't call from here yet": "여기서는 아직 통화할 수 없어요",
         // The pill and the dock
         "Live Voice": "라이브 음성", "Return to call": "통화로 돌아가기", "Mute": "음소거", "Unmute": "음소거 해제", "End call": "통화 종료",
         "End": "종료", "Stop": "중지", "Stop speaking": "말하기 중지", "Speaker": "스피커", "Earpiece": "수화기",
@@ -49,5 +50,7 @@ struct LiveVoiceL10n {
         "No Live Voice provider is configured on this computer. Add an API key (ElevenLabs, OpenAI, Gemini, or Grok) or install a local speech model.":
             "이 컴퓨터에 설정된 라이브 음성 제공업체가 없어요. API 키(ElevenLabs, OpenAI, Gemini, Grok)를 추가하거나 로컬 음성 모델을 설치하세요.",
         "Couldn't start the live voice session.": "라이브 음성을 시작하지 못했어요.",
+        "Live voice on this computer runs through ChatGPT or an OpenAI key, and this app can't make calls that way yet. To call from here, add a Gemini or Grok key, or turn on local speech on the computer.":
+            "이 컴퓨터의 라이브 음성은 ChatGPT 로그인이나 OpenAI 키로 연결되는데, 이 앱은 아직 그 방식으로 통화할 수 없어요. 여기서 통화하려면 Gemini나 Grok 키를 추가하거나 컴퓨터에서 로컬 음성을 켜세요.",
     ]
 }

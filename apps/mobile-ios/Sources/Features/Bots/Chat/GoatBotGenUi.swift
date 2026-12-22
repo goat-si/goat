@@ -76,7 +76,7 @@ extension GoatBotFullViewModel {
             },
             composerPrefill: { [weak self] command in
                 guard let self, self.generation == opened, self.chatCanSend else { return }
-                self.composerText = command
+                self.draftCommand(command)
             },
             canOperateHost: chatCanSend
         )
@@ -88,5 +88,16 @@ extension GoatBotFullViewModel {
             }
         }
         return actions
+    }
+
+    /// Puts a card's command in an empty message box. What the person is writing or attached stays, and they hear why
+    /// (RN GoatBotComposerPane.tsx draft, Android tryApplyDraft).
+    private func draftCommand(_ command: String) {
+        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty else {
+            let locale = GoatL10n.activeLocale
+            alert = GoatBotAlertMessage(title: BotL10n.messageStillInBox(locale), message: BotL10n.sendOrClearFirst(locale))
+            return
+        }
+        composerText = command
     }
 }

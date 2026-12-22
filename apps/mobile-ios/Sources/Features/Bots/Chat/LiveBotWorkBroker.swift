@@ -30,6 +30,7 @@ final class LiveBotWorkBroker: @unchecked Sendable {
         var stallStop = false
         var poolBrain: GoatBotPoolBrain?
         var executionMachineDefaults = false
+        var turnEconomy = false
     }
 
     private struct Subscriber {
@@ -68,6 +69,7 @@ final class LiveBotWorkBroker: @unchecked Sendable {
             $0.stallStop = (root["botStallStop"] as? Bool) ?? false
             $0.poolBrain = GoatBotPoolBrain(wire: root["poolBrain"], isAutomaticHub: root["poolOwner"] is [String: Any])
             $0.executionMachineDefaults = (root["executionMachineDefaults"] as? Bool) ?? false
+            $0.turnEconomy = (root["botTurnEconomy"] as? Bool) ?? false
         }
     }
 
@@ -75,6 +77,9 @@ final class LiveBotWorkBroker: @unchecked Sendable {
 
     /// Whether the host keeps a default work machine per bot.
     func keepsWorkMachines(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.executionMachineDefaults ?? false } }
+
+    /// Whether the host keeps a bot's fast replies (`host_status.botTurnEconomy`). An older one drops the setting.
+    func keepsFastReplies(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.turnEconomy ?? false } }
 
     func resetRows(environmentID: String) { update(environmentID) { $0.rowsByBotID = [:] } }
 

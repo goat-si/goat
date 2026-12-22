@@ -336,6 +336,8 @@ public struct LiveVoiceV2OverlayView: View {
     }
 
     private var statusHeadline: String {
+        // This call never started, so nothing was interrupted.
+        if controller.phase == .error, controller.errorCause == .connectionUnsupported { return "Can't call from here yet" }
         if controller.pendingApprovalCount > 0 && controller.phase.isActiveSession {
             return "Waiting for your OK"
         }
@@ -392,6 +394,19 @@ public struct LiveVoiceV2OverlayView: View {
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.primary.color)
                     .clipShape(Capsule())
+                    .buttonStyle(.plain)
+
+                    // The computer is asked again, so a key added a moment ago counts.
+                    Button(t("Try Again")) {
+                        Task { await controller.retryLastSession(fallbackTarget: target) }
+                    }
+                    .font(GoatTokens.Typography.pill)
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.recessedTray.color)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
                     .buttonStyle(.plain)
 
                 case .close:

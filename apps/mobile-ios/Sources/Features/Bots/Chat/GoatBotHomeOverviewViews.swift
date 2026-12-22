@@ -140,6 +140,7 @@ struct GoatBotHomeWorkSectionView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @State private var revealLimit = GoatBotHomeWorkPartition.revealStep
+    @State private var board: GoatBotBoardHandoffModel?
     let viewModel: GoatBotFullViewModel
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
@@ -218,6 +219,11 @@ struct GoatBotHomeWorkSectionView: View {
         .onChange(of: expanded) { _, isExpanded in
             if !isExpanded { revealLimit = GoatBotHomeWorkPartition.revealStep }
         }
+        .onChange(of: viewModel.bot?.id) { _, _ in board = nil }
+        .sheet(item: $board) { board in
+            GoatBotBoardHandoffSheet(model: board) { viewModel.navigation.openThread(board.workThreadID) }
+                .environment(\.goatPalette, palette)
+        }
     }
 
     private func foldButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -247,6 +253,20 @@ struct GoatBotHomeWorkSectionView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 workThreadButton(item.thread)
+                if viewModel.offersBoard {
+                    Button { board = viewModel.boardHandoff(for: item.thread, scopedID: scopedID(item.thread)) } label: {
+                        Text(BotL10n.board(effectiveLocale))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(palette.recessedTray.color, in: Capsule())
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(BotL10n.board(effectiveLocale)), \(item.thread.title)")
+                }
                 if item.hasExpandableDetails {
                     Button {
                         withAnimation(.snappy(duration: 0.18)) {
@@ -349,12 +369,15 @@ struct GoatBotHomeWorkSectionView: View {
     }
 
     private func openThread(_ thread: ThreadSummary) {
-        let scopedTargetID: String = if HostScopedThreadID.parse(thread.id) == nil, !thread.machineID.isEmpty {
+        viewModel.navigation.openThread(scopedID(thread))
+    }
+
+    private func scopedID(_ thread: ThreadSummary) -> String {
+        if HostScopedThreadID.parse(thread.id) == nil, !thread.machineID.isEmpty {
             HostScopedThreadID.format(environmentID: thread.machineID, threadID: thread.id)
         } else {
             thread.id
         }
-        viewModel.navigation.openThread(scopedTargetID)
     }
 }
 

@@ -38,7 +38,20 @@ public final class NewBotSheetModel: Identifiable {
     public private(set) var nameChecked = false
     private var inFlight: Task<BotCreateResult, any Error>?
 
-    public init(
+    // Model, colour and picture. A model and a picture belong to the computer they were picked on.
+    let look: BotLookService?
+    private(set) var modelChoices: [SettingsBotModelChoice] = []
+    /// What the bot starts on when the person picks nothing.
+    private(set) var defaultModel: SettingsBotModelChoice?
+    var modelChoiceID: String?
+    private(set) var imagePath: String?
+    private(set) var isPreparingPicture = false
+    private(set) var pictureError: String?
+    private var hasChosenColor = false
+    /// Moves on when the picks are dropped, so an answer for the earlier ones is ignored.
+    private var pickGeneration = 0
+
+    public convenience init(
         openedOnMachineID: String,
         machineName: String,
         onlineMachines: [MachineChoice],
@@ -48,6 +61,24 @@ public final class NewBotSheetModel: Identifiable {
         canCreate: Bool = true,
         hubTarget: BotHubCreationTarget? = nil
     ) {
+        self.init(
+            openedOnMachineID: openedOnMachineID, machineName: machineName, onlineMachines: onlineMachines, takenNames: takenNames,
+            seed: seed, moreOpen: moreOpen, canCreate: canCreate, hubTarget: hubTarget, look: nil
+        )
+    }
+
+    init(
+        openedOnMachineID: String,
+        machineName: String,
+        onlineMachines: [MachineChoice],
+        takenNames: [String],
+        seed: String = "new-bot",
+        moreOpen: Bool = false,
+        canCreate: Bool = true,
+        hubTarget: BotHubCreationTarget? = nil,
+        look: BotLookService?
+    ) {
+        self.look = look
         self.id = openedOnMachineID.isEmpty ? "hub-target-sheet" : openedOnMachineID
         self.openedOnMachineID = openedOnMachineID
         self.machineID = openedOnMachineID
@@ -120,7 +151,7 @@ public final class NewBotSheetModel: Identifiable {
     }
 
     public var canSubmit: Bool {
-        canCreate && !busy && !trimmedName.isEmpty && !machineID.isEmpty && unavailableReason == nil
+        canCreate && !busy && !isPreparingPicture && !trimmedName.isEmpty && !machineID.isEmpty && unavailableReason == nil
     }
 
     public var createLabel: String {
@@ -158,12 +189,72 @@ public final class NewBotSheetModel: Identifiable {
         let face = BotFaceContractBridge.deriveBotFace(botID: seed)
         shapeIndex = face.shapeIndex
         colorHex = face.colorHex
+        hasChosenColor = true
     }
 
     public func selectMachine(_ choice: MachineChoice) {
+        if choice.id != machineID { dropPicks() }
         machineID = choice.id
         machineName = choice.name
         choosingMachine = false
+    }
+
+    func selectColor(_ hex: String) {
+        colorHex = hex
+        hasChosenColor = true
+    }
+
+    /// Reads the models of the computer the bot will live on. Without them the bot starts on the usual one.
+    func loadModels() async {
+        guard let look, !machineID.isEmpty else { return }
+        let picks = pickGeneration
+        guard let found = try? await look.models(machineID), picks == pickGeneration else { return }
+        modelChoices = found.choices
+        defaultModel = found.selected
+    }
+
+    func uploadPhoto(_ data: Data?, unreadable: String) async {
+        guard let look, !machineID.isEmpty, !busy, !isPreparingPicture else { return }
+        guard let data, !data.isEmpty else {
+            pictureError = unreadable
+            return
+        }
+        let picks = pickGeneration
+        isPreparingPicture = true
+        pictureError = nil
+        do {
+            let path = try await look.upload(machineID, data, "image/jpeg")
+            guard picks == pickGeneration else { return }
+            imagePath = path
+        } catch {
+            guard picks == pickGeneration else { return }
+            pictureError = GoatBotFullViewModel.parityMessage(error)
+        }
+        isPreparingPicture = false
+    }
+
+    func makeGenerator() -> BotAvatarGeneratorModel? {
+        guard let look, !machineID.isEmpty else { return nil }
+        let picks = pickGeneration
+        return BotAvatarGeneratorModel(service: look, machineID: machineID, botName: trimmedName) { [weak self] path in
+            guard let self, picks == self.pickGeneration else { return }
+            self.imagePath = path
+            self.pictureError = nil
+        }
+    }
+
+    func removePicture() {
+        imagePath = nil
+        pictureError = nil
+    }
+
+    private func dropPicks() {
+        pickGeneration += 1
+        modelChoices = []
+        defaultModel = nil
+        modelChoiceID = nil
+        isPreparingPicture = false
+        removePicture()
     }
 
     public func submit(
@@ -183,7 +274,9 @@ public final class NewBotSheetModel: Identifiable {
             name: trimmedName,
             purpose: purpose.trimmingCharacters(in: .whitespacesAndNewlines),
             shapeID: preset.id,
-            colorHex: nil
+            colorHex: hasChosenColor ? colorHex : nil,
+            model: modelChoices.first { $0.id == modelChoiceID },
+            imagePath: imagePath
         )
         busy = true
         errorText = nil
@@ -198,6 +291,7 @@ public final class NewBotSheetModel: Identifiable {
             inFlight = nil
             busy = false
             errorText = error.localizedDescription
+            if error is NewBotError { dropPicks() }
             return .failure(error)
         }
     }
