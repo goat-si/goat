@@ -10,7 +10,8 @@ internal class ThreadsScreenRowScope(
     val state: ThreadsUiState,
     val hostAccess: ThreadHostAccessSnapshot,
     val manualUnread: Map<String, Long>,
-    val snoozePresets: List<ResolvedSnoozePreset>,
+    /** The snooze menu of the host that owns a thread, by environment id. */
+    val snoozePresetsFor: (String) -> List<ResolvedSnoozePreset>,
     val canStartThreadOnBranch: Boolean,
     /** The live host seam, or null when this client cannot move threads. */
     val hostRpc: LiveViewHostRpc?,
@@ -35,11 +36,12 @@ internal fun ThreadsScreenRow(
     val metadata = remember(listMetadata, scope.hostAccess, entry.thread.environmentId) {
         listMetadata?.withHostAccess(scope.hostAccess.accessFor(entry.thread.environmentId))
     }
+    val snoozePresets = scope.snoozePresetsFor(entry.thread.environmentId)
     val actionContext = remember(
         entry,
         metadata,
         state.availableActionCalls,
-        scope.snoozePresets,
+        snoozePresets,
         state.workingShelfEnabled,
         scope.canStartThreadOnBranch,
         scope.hostRpc,
@@ -48,7 +50,7 @@ internal fun ThreadsScreenRow(
             entry = entry,
             metadata = metadata,
             availableCalls = state.availableActionCalls,
-            snoozePresets = scope.snoozePresets,
+            snoozePresets = snoozePresets,
             workingShelfEnabled = state.workingShelfEnabled,
             canMoveUp = entry.canMoveUp,
             canMoveDown = entry.canMoveDown,

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
+import si.goat.mobile.features.inbox.InboxUnreadableThreadsStore
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /** The scope that lets this phone change threads (RN `AuthOrchestrationOperateScope`). */
@@ -68,7 +69,10 @@ internal object ThreadHostAccessStore {
         if (environmentId.isBlank() || !frame.isNull("machine")) return
         when (frame.optString("type")) {
             // A new session starts with unknown status flags until its own host_status arrives.
-            "phone_hello" -> put(environmentId) { ThreadHostAccess(canOperate = readOperateScope(frame)) }
+            "phone_hello" -> {
+                HostListFrames.ensureRegistered()
+                put(environmentId) { ThreadHostAccess(canOperate = readOperateScope(frame)) }
+            }
             "host_status" -> put(environmentId) { current ->
                 current.copy(
                     softDeleteReceipts = frame.opt("softDeleteReceipts") as? Boolean,
@@ -88,6 +92,8 @@ internal object ThreadHostAccessStore {
 
     fun clearForTesting() {
         _snapshot.value = ThreadHostAccessSnapshot()
+        HostSnoozePresetsStore.clearForTesting()
+        InboxUnreadableThreadsStore.clearForTesting()
     }
 
     private fun put(environmentId: String, change: (ThreadHostAccess) -> ThreadHostAccess) {

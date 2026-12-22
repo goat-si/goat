@@ -233,6 +233,7 @@ fun ThreadsScreen(
     val haptics = LocalGoatHaptics.current
     val hostView = LocalView.current
     val context = LocalContext.current
+    remember(context) { ThreadProjectGroupingSetting.attach(context) }
     val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
     val copyToClipboard: (String) -> Unit = remember(context, haptics) {
         { text ->
@@ -244,9 +245,17 @@ fun ThreadsScreen(
     val canStartThreadOnBranch = remember(navigator) {
         navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft())))
     }
+    val hostAccess by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
+    val hostSnoozePresets by HostSnoozePresetsStore.presets.collectAsStateWithLifecycle()
     val snoozeMinuteBucket = activeViewModel.currentClockEpochMs() / 60_000L
-    val snoozePresets = remember(is24Hour, snoozeMinuteBucket) {
-        resolveDefaultSnoozePresets(nowEpochMs = activeViewModel.currentClockEpochMs(), is24Hour = is24Hour)
+    val snoozePresetsFor: (String) -> List<ResolvedSnoozePreset> = remember(is24Hour, snoozeMinuteBucket, hostAccess, hostSnoozePresets) {
+        val now = activeViewModel.currentClockEpochMs()
+        val resolved = HashMap<String, List<ResolvedSnoozePreset>>()
+        return@remember { environmentId ->
+            resolved.getOrPut(environmentId) {
+                resolveSnoozePresets(hostSnoozePresets.snoozePresetsFor(environmentId, hostAccess), now, is24Hour = is24Hour)
+            }
+        }
     }
 
     val onSetHub: ((String) -> Unit)? = remember(coreClient, activeViewModel) {
@@ -306,7 +315,6 @@ fun ThreadsScreen(
     }
     var choosingParentFor by remember { mutableStateOf<ThreadListV2Entry.ThreadRow?>(null) }
     val manualUnread = rememberManualUnreadThreads(state.metadataByThreadId)
-    val hostAccess by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
     val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit = remember(
         activeViewModel,
         copyToClipboard,
@@ -515,7 +523,7 @@ fun ThreadsScreen(
                         state = state,
                         hostAccess = hostAccess,
                         manualUnread = manualUnread,
-                        snoozePresets = snoozePresets,
+                        snoozePresetsFor = snoozePresetsFor,
                         canStartThreadOnBranch = canStartThreadOnBranch,
                         hostRpc = coreClient as? LiveViewHostRpc,
                         onOpenThreadByRef = onOpenThreadByRef,

@@ -48,6 +48,7 @@ enum class ThreadUndoActionKind(val message: String) {
     SETTLED("Settled thread"),
     SNOOZED("Snoozed thread"),
     UNPINNED("Unpinned thread"),
+    DELETED("Deleted thread"),
 }
 
 /** RN `packages/goat2-client/src/shared/threadUndo.ts:38-42`. */
@@ -56,6 +57,9 @@ sealed interface ThreadUndoStep {
     data object Unsnooze : ThreadUndoStep
     data class Pin(val restoreOrderKey: String?) : ThreadUndoStep
     data class Snooze(val snoozedUntilEpochMs: Long) : ThreadUndoStep
+
+    /** Restores a deleted thread from the receipt its host keeps for 7 days. */
+    data class RestoreDeleted(val environmentId: String, val receiptId: String) : ThreadUndoStep
 }
 
 data class ThreadUndoNoticeState(
@@ -76,7 +80,9 @@ fun planThreadUndo(
     wasPinned: Boolean = false,
     pinOrderKey: String? = null,
     snoozedUntilEpochMs: Long? = null,
+    restoreDeleted: ThreadUndoStep.RestoreDeleted? = null,
 ): List<ThreadUndoStep> = when (kind) {
+    ThreadUndoActionKind.DELETED -> listOfNotNull(restoreDeleted)
     ThreadUndoActionKind.SNOOZED -> listOf(ThreadUndoStep.Unsnooze)
     ThreadUndoActionKind.UNPINNED -> buildList {
         add(ThreadUndoStep.Pin(pinOrderKey))

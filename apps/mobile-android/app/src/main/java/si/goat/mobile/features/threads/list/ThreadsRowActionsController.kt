@@ -26,6 +26,8 @@ data class ThreadDeleteDialogState(
     val threadId: String,
     val title: String,
     val message: String,
+    /** The paired host that keeps this thread for 7 days after a delete, or null when nothing here can restore it. */
+    val restoringEnvironmentId: String? = null,
 )
 
 data class ThreadCustomSnoozeDialogState(
@@ -64,6 +66,7 @@ internal class ThreadsRowActionsController(
         get() = actionsClient?.supportedActionCalls ?: emptySet()
 
     private var undoSequence: Long = 0L
+    private var deletionSequence: Long = 0L
     private var undoTimerJob: Job? = null
 
     fun setRevealedSwipeRow(rowKey: String?) {
@@ -148,8 +151,9 @@ internal class ThreadsRowActionsController(
                         remoteMachineName = metadata?.remoteMachineName,
                         softDeleteReceipts = softDelete,
                     )
+                    val restoring = thread.environmentId.takeIf { softDelete == true && metadata?.isRemoteMachine != true }
                     _state.update {
-                        it.copy(deleteDialog = ThreadDeleteDialogState(thread.id, thread.title, message))
+                        it.copy(deleteDialog = ThreadDeleteDialogState(thread.id, thread.title, message, restoring))
                     }
                 }
                 return
@@ -340,10 +344,17 @@ internal class ThreadsRowActionsController(
         val client = actionsClient ?: return
         _state.update { it.copy(deleteDialog = null) }
         invalidateUndoFor(target.threadId)
+        val deletion = ++deletionSequence
         scope.launch {
-            handleResult("Could not delete thread", client.deleteThread(target.threadId)) {
-                ManualUnreadThreads.clear(target.threadId)
-            }
+            val result = client.deleteThread(target.threadId)
+            handleResult("Could not delete thread", result) { ManualUnreadThreads.clear(target.threadId) }
+            val environmentId = target.restoringEnvironmentId
+            if (result != CoreActionResult.Accepted || environmentId == null || client !is LiveViewHostRpc) return@launch
+            val receiptId = findDeleteReceipt(client, environmentId, target.threadId) ?: return@launch
+            // The person may have deleted another thread while this receipt was read. The notice belongs to the last one.
+            if (deletion != deletionSequence) return@launch
+            val restore = ThreadUndoStep.RestoreDeleted(environmentId, receiptId)
+            showUndo(target.threadId, ThreadUndoActionKind.DELETED, planThreadUndo(ThreadUndoActionKind.DELETED, restoreDeleted = restore))
         }
     }
 
@@ -382,6 +393,9 @@ internal class ThreadsRowActionsController(
                         snoozedUntilEpochMs = step.snoozedUntilEpochMs,
                         wakeLabel = formatSnoozeWakeShortLabel(step.snoozedUntilEpochMs, clockEpochMs()),
                     )
+                    is ThreadUndoStep.RestoreDeleted -> (client as? LiveViewHostRpc)
+                        ?.let { restoreDeletedThread(it, step.environmentId, step.receiptId) }
+                        ?: CoreActionResult.Unavailable("Restore is unavailable on this connection.")
                 }
                 if (result !is CoreActionResult.Accepted) {
                     showAlert("Could not undo thread action", failureDetail(result, "Try again."))
@@ -413,6 +427,7 @@ internal class ThreadsRowActionsController(
                     ThreadUndoStep.Unsnooze -> ThreadListActionCall.UNSNOOZE
                     is ThreadUndoStep.Pin -> ThreadListActionCall.PIN
                     is ThreadUndoStep.Snooze -> ThreadListActionCall.SNOOZE
+                    is ThreadUndoStep.RestoreDeleted -> ThreadListActionCall.DELETE
                 } !in calls
             }
         ) {

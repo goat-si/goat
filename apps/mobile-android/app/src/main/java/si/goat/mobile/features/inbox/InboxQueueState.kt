@@ -27,6 +27,7 @@ data class InboxQueueState(
     val selectedKind: InboxQueueKind? = null,
     val expandedId: String? = null,
     val mode: InboxDisplayMode = InboxDisplayMode.GROUPED,
+    val searchQuery: String = "",
 ) {
     val deduplicatedItems: List<InboxQueueItem> by lazy(LazyThreadSafetyMode.NONE) {
         InboxFleetFanInDedup.deduplicateQueueItems(items)
@@ -35,7 +36,8 @@ data class InboxQueueState(
     val showModeSwitch: Boolean get() = deduplicatedItems.isNotEmpty()
     val filteredItems: List<InboxQueueItem> get() = deduplicatedItems.filter {
         (selectedMachineId == null || it.machineId == selectedMachineId) &&
-            (selectedKind == null || it.kind == selectedKind)
+            (selectedKind == null || it.kind == selectedKind) &&
+            inboxMatchesSearch(it, searchQuery)
     }
     fun focusOrder(skipped: List<String>): List<InboxQueueItem> {
         val matching = filteredItems

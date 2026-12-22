@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">Depuis votre notification</string>
+    <string name="decisions_target_missing">Cette demande n’est plus en attente ou son ordinateur est indisponible.</string>
+    <string name="decisions_target_open_task">Ouvrir la tâche</string>
+    <string name="decisions_notice_update_machine">Mettez à jour GOAT 2 sur %1$s</string>
+    <string name="decisions_notice_machine_settings">Réglages de la machine</string>
+    <string name="decisions_notice_check_again">Vérifier à nouveau</string>
+    <string name="decisions_notice_unreadable">%1$s n’a pas pu lire les demandes de ce fil.</string>
+    <string name="decisions_notice_show_request">Afficher la demande</string>
+    <string name="decisions_notice_retry">Réessayer</string>
+    <string name="inbox_search_placeholder">Rechercher des demandes</string>
+    <string name="inbox_search_clear">Effacer la recherche</string>
+    <string name="inbox_search_no_match_detail">Effacez la recherche ou les filtres pour voir toutes les demandes en attente.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="one">%1$d autre fil n’a pas pu être lu.</item>
+        <item quantity="many">%1$d autres fils n’ont pas pu être lus.</item>
+        <item quantity="other">%1$d autres fils n’ont pas pu être lus.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="one">%1$d approbation plus ancienne n’est pas affichée ici. Elle se trouve dans son fil, que la liste des fils indique comme en attente de votre réponse.</item>
+        <item quantity="many">%1$d approbations plus anciennes ne sont pas affichées ici. Chacune se trouve dans son fil, que la liste des fils indique comme en attente de votre réponse.</item>
+        <item quantity="other">%1$d approbations plus anciennes ne sont pas affichées ici. Chacune se trouve dans son fil, que la liste des fils indique comme en attente de votre réponse.</item>
+    </plurals>
+</resources>

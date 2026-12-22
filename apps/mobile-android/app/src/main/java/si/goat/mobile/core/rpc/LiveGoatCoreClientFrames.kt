@@ -415,7 +415,7 @@ internal class LiveGoatCoreClientFrames(
             "thread_groups" -> { handleThreadGroupsFrame(targetEnv, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv) }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
-            "settings" -> root.optJSONObject("settings")?.let { hostSettingsByEnv[targetEnv] = it }
+            "settings" -> { root.optJSONObject("settings")?.let { hostSettingsByEnv[targetEnv] = it }; HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "memory_status" -> handleMemoryStatusFrame(environmentId, root)
             "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
@@ -450,7 +450,7 @@ internal class LiveGoatCoreClientFrames(
             }
             "terminal_output" -> terminalState.handleTerminalOutput(environmentId, root)
             "terminal_resized" -> terminalState.handleTerminalResized(environmentId, root)
-            "inbox" -> handleInboxFrame(environmentId, root)
+            "inbox" -> { handleInboxFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "attention" -> {
                 val snap = AttentionFrameSnapshot(
                     subId = routed?.subId ?: root.optNonNullString("subId"),

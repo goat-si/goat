@@ -33,6 +33,7 @@ data class ThreadsUiState(
     val fleetHubId: String? = null,
     val availableProjects: List<ThreadProjectOption> = emptyList(),
     val selectedProjectKey: String? = null,
+    val projectGrouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
     val terminalsSelected: Boolean = false,
     val runningTerminalsCount: Int? = null,
     val terminalRoster: List<ThreadsTerminalSummary> = emptyList(),

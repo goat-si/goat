@@ -118,8 +118,9 @@ class ThreadsViewModel(
         fleetSelectionStore.stateFlow.map { it.selectedMachineId }.distinctUntilChanged(),
         filterStore.selectedProjectKeyFlow,
         filterStore.shelfPreferencesFlow,
-    ) { selectedMachineId, projectKey, shelves ->
-        ThreadsPartitionFilterInputs(selectedMachineId, projectKey, shelves)
+        ThreadProjectGroupingSetting.mode,
+    ) { selectedMachineId, projectKey, shelves, groupingMode ->
+        ThreadsPartitionFilterInputs(selectedMachineId, projectKey, shelves, groupingMode)
     }.distinctUntilChanged()
 
     private val partitionSeamFlow = combine(
@@ -130,6 +131,8 @@ class ThreadsViewModel(
         ThreadsPartitionSeamInputs(metadata, drafts, projects)
     }
 
+    /** The host's index knows no path keys, so it then answers for all projects. */
+    private val indexProjectKey: String? get() = filterStore.selectedProjectKey?.takeUnless(::isPathProjectKey)
     private val projectOptionsCache = ThreadsProjectOptionsCache()
     private val priorityHoldTracker = ThreadsPriorityHoldTracker()
     private val liveWorkingGuard = ThreadsLiveWorkingGuard()
@@ -365,7 +368,7 @@ class ThreadsViewModel(
                 val res = listClient.loadThreadsIndexPage(
                     ThreadsIndexPageRequest(
                         environmentId = fleetSelectionStore.state.selectedMachineId,
-                        projectKey = filterStore.selectedProjectKey,
+                        projectKey = indexProjectKey,
                         searchQuery = trimmed,
                         limit = PROJECT_THREAD_PAGE_COUNT,
                     ),
@@ -611,7 +614,7 @@ class ThreadsViewModel(
                     val res = listClient.loadThreadsIndexPage(
                         ThreadsIndexPageRequest(
                             environmentId = fleetSelectionStore.state.selectedMachineId,
-                            projectKey = filterStore.selectedProjectKey,
+                            projectKey = indexProjectKey,
                             limit = targetLimit,
                             includeSettled = filterStore.shelfPreferences.settledShelfExpanded,
                         ),
@@ -663,7 +666,7 @@ class ThreadsViewModel(
             val page = client.loadThreadsIndexPage(
                 ThreadsIndexPageRequest(
                     environmentId = fleetSelectionStore.state.selectedMachineId,
-                    projectKey = filterStore.selectedProjectKey,
+                    projectKey = indexProjectKey,
                     limit = limit,
                 ),
             )
@@ -774,7 +777,7 @@ class ThreadsViewModel(
             val page = listClient.loadThreadsIndexPage(
                 ThreadsIndexPageRequest(
                     environmentId = fleetSelectionStore.state.selectedMachineId,
-                    projectKey = filterStore.selectedProjectKey,
+                    projectKey = indexProjectKey,
                     limit = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
                 ),
             )

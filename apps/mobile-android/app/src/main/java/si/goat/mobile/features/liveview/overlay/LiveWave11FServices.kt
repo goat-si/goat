@@ -417,7 +417,8 @@ internal class LiveWave11FThreadServices(
         val envs = hosts.map { it.id }
         val res = coreClient.searchThreadMessages(envs, request.query)
         when (res) {
-            is CoreValueResult.Failure -> HistorySearchResult(hits = emptyList(), localOnly = true)
+            // The sheet shows a failed search with Retry; an empty result would read as "no matches".
+            is CoreValueResult.Failure -> throw HistorySearchFailedException(res.message)
             is CoreValueResult.Success -> {
                 val rawTarget = target.rawThreadId
                 val titles = coreClient.workspace.value.threads.associate {
@@ -511,6 +512,9 @@ internal class LiveWave11FThreadServices(
     // S2-03 / P1-18: Wire host PCM16 WAV voice transcriber (`/api/voice/prewarm`, `/api/voice/transcribe`).
     override val voiceTranscriber: VoiceTranscriber = HostVoiceWavTranscriber(coreClient)
 }
+
+/** A history search the host could not run. */
+private class HistorySearchFailedException(message: String) : Exception(message)
 
 @OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
 private class DerivedAutomationFeedStateFlow(

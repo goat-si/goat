@@ -39,28 +39,38 @@ data class CustomSnoozeValidation(
     val errorMessage: String?,
 )
 
-private sealed interface DefaultSnoozePresetSetting {
-    data class After(val minutes: Int) : DefaultSnoozePresetSetting
-    data class At(val day: String, val hour: Int, val minute: Int) : DefaultSnoozePresetSetting
+/** One entry of a host's snooze menu (`packages/contracts-rs/src/generated/SnoozePreset.ts`). */
+sealed interface SnoozePresetSetting {
+    data class After(val minutes: Int) : SnoozePresetSetting
+    data class At(val day: String, val hour: Int, val minute: Int) : SnoozePresetSetting
 }
 
 /** RN `DEFAULT_HOST_SETTINGS.snoozePresets` (`packages/goat2-client/src/settings.ts:67-73`). */
-private val DEFAULT_SNOOZE_PRESET_SETTINGS: List<DefaultSnoozePresetSetting> = listOf(
-    DefaultSnoozePresetSetting.After(60),
-    DefaultSnoozePresetSetting.After(180),
-    DefaultSnoozePresetSetting.At("today", 18, 0),
-    DefaultSnoozePresetSetting.At("tomorrow", 9, 0),
-    DefaultSnoozePresetSetting.At("monday", 9, 0),
+internal val DEFAULT_SNOOZE_PRESETS: List<SnoozePresetSetting> = listOf(
+    SnoozePresetSetting.After(60),
+    SnoozePresetSetting.After(180),
+    SnoozePresetSetting.At("today", 18, 0),
+    SnoozePresetSetting.At("tomorrow", 9, 0),
+    SnoozePresetSetting.At("monday", 9, 0),
 )
 
 private val DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 private val TIME_REGEX = Regex("""^\d{2}:\d{2}$""")
 
+/** The menu of a host that has no presets of its own. */
+fun resolveDefaultSnoozePresets(
+    nowEpochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+    is24Hour: Boolean = false,
+): List<ResolvedSnoozePreset> = resolveSnoozePresets(DEFAULT_SNOOZE_PRESETS, nowEpochMs, zoneId, locale, is24Hour)
+
 /**
- * Resolves the RN default snooze presets to sorted, deduplicated future instants
+ * Resolves snooze presets to sorted, deduplicated future instants
  * (`packages/goat2-client/src/shared/snoozePresets.ts:94-148`).
  */
-fun resolveDefaultSnoozePresets(
+fun resolveSnoozePresets(
+    settings: List<SnoozePresetSetting>,
     nowEpochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
     locale: Locale = Locale.getDefault(),
@@ -70,20 +80,22 @@ fun resolveDefaultSnoozePresets(
     val timeFormatter = DateTimeFormatter.ofPattern(if (is24Hour) "H:mm" else "h:mm a", locale)
     val weekdayFormatter = DateTimeFormatter.ofPattern("EEE", locale)
 
-    val resolved = DEFAULT_SNOOZE_PRESET_SETTINGS.mapNotNull { setting ->
+    val resolved = settings.mapNotNull { setting ->
         when (setting) {
-            is DefaultSnoozePresetSetting.After -> {
+            is SnoozePresetSetting.After -> {
                 val wakeMs = nowEpochMs + setting.minutes * 60_000L
                 val wakeZdt = Instant.ofEpochMilli(wakeMs).atZone(zoneId)
                 ResolvedSnoozePreset(
                     id = "after:${setting.minutes}",
                     label = "In ${formatSnoozeDurationWords(setting.minutes)}",
-                    whenLabel = timeFormatter.format(wakeZdt),
+                    whenLabel = timeFormatter.format(wakeZdt).let { time ->
+                        if (wakeZdt.toLocalDate() == nowZdt.toLocalDate()) time else "${weekdayFormatter.format(wakeZdt)}, $time"
+                    },
                     snoozedUntilEpochMs = wakeMs,
                 )
             }
 
-            is DefaultSnoozePresetSetting.At -> {
+            is SnoozePresetSetting.At -> {
                 val daysAhead = resolveDaysAhead(setting.day, nowZdt.dayOfWeek) ?: return@mapNotNull null
                 val targetDate = nowZdt.toLocalDate().plusDays(daysAhead.toLong())
                 val targetZdt = targetDate.atTime(setting.hour, setting.minute).atZone(zoneId)
@@ -97,10 +109,10 @@ fun resolveDefaultSnoozePresets(
                     }
                     daysAhead == 1 -> "Tomorrow"
                     setting.day == "monday" -> "Next week"
-                    else -> setting.day.replaceFirstChar { it.uppercase(Locale.US) }
+                    else -> setting.day.replaceFirstChar { it.uppercase(Locale.US) }.let { if (daysAhead == 7) "Next $it" else it }
                 }
                 val timeText = timeFormatter.format(targetZdt)
-                val whenLabel = if (daysAhead > 1) "${weekdayFormatter.format(targetZdt)}, $timeText" else timeText
+                val whenLabel = if (daysAhead > 1 && setting.day == "monday") "${weekdayFormatter.format(targetZdt)}, $timeText" else timeText
                 val timeKey = "%02d:%02d".format(Locale.US, setting.hour, setting.minute)
                 ResolvedSnoozePreset(
                     id = "at:${setting.day}:$timeKey",
@@ -213,8 +225,9 @@ private fun parseStrictLocalDateTimeEpochMs(dateStr: String, timeStr: String, zo
 private fun resolveDaysAhead(day: String, current: DayOfWeek): Int? = when (day) {
     "today" -> 0
     "tomorrow" -> 1
-    "monday" -> ((DayOfWeek.MONDAY.value - current.value + 7) % 7).let { if (it == 0) 7 else it }
-    else -> null
+    // A weekday is its next occurrence after today. A day this version does not know is left out.
+    else -> DayOfWeek.entries.firstOrNull { it.name.equals(day, ignoreCase = true) }
+        ?.let { ((it.value - current.value + 7) % 7).let { days -> if (days == 0) 7 else days } }
 }
 
 private fun formatSnoozeDurationWords(minutes: Int): String = when {
