@@ -154,7 +154,7 @@ fun SettingsSubScreen(
         if (!suppressTopStatus) state.statusBannerMessage?.let { message ->
             Surface(color = colors.groupedCard) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)
+                    Text(localizedSettingsText(message), Modifier.weight(1f).padding(16.dp), color = colors.foreground)
                     IconButton(onClick = viewModel::dismissBanners) {
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.settings_suite_dismiss))
                     }

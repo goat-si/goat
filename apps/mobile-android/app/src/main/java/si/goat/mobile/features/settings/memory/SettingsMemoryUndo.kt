@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings.memory
 
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.MEMORY_FORGOTTEN_PREFIX
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsMemoryItem
@@ -148,7 +149,7 @@ internal fun SettingsSuiteUiState.afterPermanentForget(
         (memoryV2SearchHits as? SettingsMemoryV2SearchResults)?.incomplete == true,
     ),
     memoryUndo = memoryUndo?.takeUnless { it.environmentId == forgotten.environmentId && it.path == forgotten.memoryId },
-    statusBannerMessage = "Permanently forgot ${forgotten.memoryId}.",
+    statusBannerMessage = "$MEMORY_FORGOTTEN_PREFIX${forgotten.memoryId}.",
     actionErrorMessage = null,
 )
 

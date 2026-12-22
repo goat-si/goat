@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">Permanently forgot %1$s.</string>
     <string name="b22_memory_search_none">No matches found. That does not prove it was never saved.</string>
     <string name="b22_memory_search_incomplete">Search is incomplete. Some matches may be missing.</string>
-    <string name="b22_memory_search_failed">Could not search memory. Please try again.</string>
     <string name="b22_memory_prompt_title">Effective Prompt</string>
     <string name="b22_memory_prompt_footer">Exact memory slots loaded at session start and their independent character budgets.</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s chars</string>

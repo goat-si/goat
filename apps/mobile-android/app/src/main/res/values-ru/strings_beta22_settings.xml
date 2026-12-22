@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">%1$s забыт навсегда.</string>
     <string name="b22_memory_search_none">Совпадений не найдено. Это не значит, что запись никогда не сохранялась.</string>
     <string name="b22_memory_search_incomplete">Поиск не завершён. Некоторые совпадения могут отсутствовать.</string>
-    <string name="b22_memory_search_failed">Не удалось выполнить поиск в памяти. Пожалуйста, повторите попытку.</string>
     <string name="b22_memory_prompt_title">Итоговый промпт</string>
     <string name="b22_memory_prompt_footer">Точные слоты памяти, загружаемые при запуске сессии, и их независимые лимиты символов.</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s симв.</string>

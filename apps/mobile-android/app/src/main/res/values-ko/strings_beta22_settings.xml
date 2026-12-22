@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">%1$s을(를) 영구히 잊었어요.</string>
     <string name="b22_memory_search_none">일치하는 결과가 없어요. 저장된 적이 없다는 뜻은 아니에요.</string>
     <string name="b22_memory_search_incomplete">검색이 끝나지 않아 일부 결과가 빠졌을 수 있어요.</string>
-    <string name="b22_memory_search_failed">메모리를 검색하지 못했어요. 다시 시도해 주세요.</string>
     <string name="b22_memory_prompt_title">적용 프롬프트</string>
     <string name="b22_memory_prompt_footer">세션 시작 시 로드되는 정확한 메모리 슬롯과 각각의 독립된 문자 수 제한이에요.</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s자</string>

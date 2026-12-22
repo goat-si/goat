@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">%1$s endgültig vergessen.</string>
     <string name="b22_memory_search_none">Keine Treffer gefunden. Das beweist nicht, dass es nie gespeichert wurde.</string>
     <string name="b22_memory_search_incomplete">Die Suche ist unvollständig. Einige Treffer fehlen möglicherweise.</string>
-    <string name="b22_memory_search_failed">Gedächtnis konnte nicht durchsucht werden. Bitte versuche es erneut.</string>
     <string name="b22_memory_prompt_title">Effektiver Prompt</string>
     <string name="b22_memory_prompt_footer">Genaue Gedächtnis-Slots, die beim Sitzungsstart geladen werden, und ihre jeweiligen Zeichenbudgets.</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s Zeichen</string>

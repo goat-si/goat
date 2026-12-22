@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">%1$sを完全に忘れました。</string>
     <string name="b22_memory_search_none">一致する項目が見つかりません。保存されていないとは限りません。</string>
     <string name="b22_memory_search_incomplete">検索が完了していません。一部の結果が不足している可能性があります。</string>
-    <string name="b22_memory_search_failed">メモリを検索できませんでした。もう一度お試しください。</string>
     <string name="b22_memory_prompt_title">有効なプロンプト</string>
     <string name="b22_memory_prompt_footer">セッション開始時に読み込まれる正確なメモリスロットと、それぞれの独立した文字数上限です。</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s 文字</string>

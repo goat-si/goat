@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">%1$s oublié définitivement.</string>
     <string name="b22_memory_search_none">Aucun résultat. Cela ne prouve pas que l’élément n’a jamais été enregistré.</string>
     <string name="b22_memory_search_incomplete">La recherche est incomplète. Certains résultats peuvent manquer.</string>
-    <string name="b22_memory_search_failed">Impossible de rechercher dans la mémoire. Veuillez réessayer.</string>
     <string name="b22_memory_prompt_title">Invite effective</string>
     <string name="b22_memory_prompt_footer">Emplacements mémoire exacts chargés au démarrage de la session et leurs budgets de caractères indépendants.</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s car.</string>

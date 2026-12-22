@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">已永久遗忘 %1$s。</string>
     <string name="b22_memory_search_none">未找到匹配项。这并不能证明它从未被保存过。</string>
     <string name="b22_memory_search_incomplete">搜索未完成，部分匹配项可能缺失。</string>
-    <string name="b22_memory_search_failed">无法搜索记忆，请重试。</string>
     <string name="b22_memory_prompt_title">生效提示词</string>
     <string name="b22_memory_prompt_footer">会话启动时加载的精确记忆槽位及其各自独立的字符预算。</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s 字符</string>

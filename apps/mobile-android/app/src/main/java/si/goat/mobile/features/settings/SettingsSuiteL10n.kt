@@ -7,6 +7,9 @@ import si.goat.mobile.R
 import si.goat.mobile.features.settings.pages.HOST_ONLY_NOTE
 import si.goat.mobile.features.settings.pages.SET_ON_COMPUTER
 
+/** The one status line with a name in it. The view model writes it and the banner translates it. */
+internal const val MEMORY_FORGOTTEN_PREFIX = "Permanently forgot "
+
 /**
  * Composable-layer localization helper mapping canonical Settings Suite English model strings
  * to Android [R.string] resources (`values/strings_settings_suite.xml` & `values-ko/strings_settings_suite.xml`).
@@ -16,8 +19,12 @@ import si.goat.mobile.features.settings.pages.SET_ON_COMPUTER
  */
 @Composable
 internal fun localizedSettingsText(canonical: String): String {
-    val resId = SETTINGS_TEXT_TO_RES[canonical] ?: return canonical
-    return stringResource(resId)
+    val resId = SETTINGS_TEXT_TO_RES[canonical]
+    if (resId != null) return stringResource(resId)
+    if (canonical.startsWith(MEMORY_FORGOTTEN_PREFIX) && canonical.endsWith(".")) {
+        return stringResource(R.string.b22_memory_forgotten, canonical.removePrefix(MEMORY_FORGOTTEN_PREFIX).removeSuffix("."))
+    }
+    return canonical
 }
 
 @Composable

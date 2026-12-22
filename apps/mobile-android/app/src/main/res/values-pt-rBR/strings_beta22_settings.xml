@@ -125,7 +125,6 @@
     <string name="b22_memory_forgotten">%1$s esquecido permanentemente.</string>
     <string name="b22_memory_search_none">Nenhuma correspondência encontrada. Isso não prova que nunca foi salvo.</string>
     <string name="b22_memory_search_incomplete">A busca está incompleta. Algumas correspondências podem estar faltando.</string>
-    <string name="b22_memory_search_failed">Não foi possível buscar na memória. Tente novamente.</string>
     <string name="b22_memory_prompt_title">Prompt efetivo</string>
     <string name="b22_memory_prompt_footer">Slots exatos de memória carregados no início da sessão e seus limites independentes de caracteres.</string>
     <string name="b22_memory_prompt_chars">%1$s / %2$s caracteres</string>
