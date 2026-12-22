@@ -12,8 +12,7 @@ extension LiveGoatCoreClient {
     public func loadSettingsBotModels(environmentID: String) async throws -> SettingsBotModelsSnapshot {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
         let rawBots = try await fetchRawBotProfiles(environmentID: envID)
-        let mainBot = rawBots.first(where: { ($0["role"] as? String)?.lowercased() == "main" }) ?? rawBots.first
-        guard let mainBot,
+        guard let mainBot = Self.mainBot(rawBots),
               let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainBot["botId"]) else {
             GoatCoreLog.warning("BotSettings loadSettingsBotModels failed env=\(envID) reason=no_main_bot_profile rawCount=\(rawBots.count)")
             throw GoatCoreError.rpcFailure(message: "No GOAT Bot profile found on this computer.")
@@ -134,7 +133,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "This host does not support legacy bot routing settings.")
         }
         let profiles = try await fetchRawBotProfiles(environmentID: envID)
-        guard let mainBot = profiles.first(where: LiveGoatCoreClientProjections.isMainBotProfile) ?? profiles.first,
+        guard let mainBot = Self.mainBot(profiles),
               let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainBot["botId"]) else {
             throw GoatCoreError.rpcFailure(message: "No GOAT Bot profile found on this computer.")
         }
@@ -150,6 +149,11 @@ extension LiveGoatCoreClient {
         if let bot = LiveGoatCoreClientProjections.parseJSONObject(raw)?["bot"] as? [String: Any] {
             frames.botSettings.upsertBotProfileObject(environmentID: envID, botObject: bot)
         }
+    }
+
+    /// The settings show and save the same bot.
+    private static func mainBot(_ profiles: [[String: Any]]) -> [String: Any]? {
+        profiles.first { ($0["role"] as? String)?.lowercased() == "main" } ?? profiles.first
     }
 
     static func fastRepliesOn(_ saved: Any?) -> Bool { ((saved as? [String: Any])?["enabled"] as? Bool) ?? false }

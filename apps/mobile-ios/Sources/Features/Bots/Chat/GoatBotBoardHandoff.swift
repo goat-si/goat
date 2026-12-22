@@ -134,8 +134,8 @@ extension MobileBotBoardForwarding {
 }
 
 extension GoatBotFullViewModel {
-    /// Not on a preview client, and not for a bot whose own conversation has not started.
-    var offersBoard: Bool { liveVoiceClient is any GoatBotBoardClientProtocol && bot?.chats.isEmpty == false }
+    /// Only where the host says it has boards (RN useMobileBoard.ts:362), and never on a preview client.
+    var offersBoard: Bool { parity.live.offersBoard && liveVoiceClient is any GoatBotBoardClientProtocol }
 
     func boardHandoff(for thread: ThreadSummary, scopedID: String) -> GoatBotBoardHandoffModel? {
         guard offersBoard, let client = liveVoiceClient as? any GoatBotBoardClientProtocol, let bot else { return nil }

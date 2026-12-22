@@ -106,15 +106,15 @@ extension BotL10n {
     }
 
     static func picksStayBehind(_ l: Locale) -> String {
-        text(l, en: "This bot starts on another computer now, so the chosen model and picture can’t be used. Create it, then change them in Edit bot.",
-             de: "Dieser Bot startet jetzt auf einem anderen Computer, daher können das gewählte Modell und Bild nicht verwendet werden. Erstelle ihn und ändere sie dann unter „Bot bearbeiten“.",
-             es: "Este bot ahora se inicia en otro equipo, así que no se pueden usar el modelo y la imagen elegidos. Créalo y cámbialos después al editar el bot.",
-             fr: "Ce bot démarre désormais sur un autre ordinateur ; le modèle et l’image choisis ne peuvent pas être utilisés. Créez-le, puis changez-les en modifiant le bot.",
-             ja: "このボットは別のコンピューターで開始されるため、選択したモデルと画像は使えません。作成後にボットの編集で変更してください。",
-             ko: "이 봇은 이제 다른 컴퓨터에서 시작돼서 선택한 모델과 사진을 쓸 수 없어요. 봇을 만든 다음 봇 편집에서 바꾸세요.",
-             ptBR: "Este bot agora começa em outro computador, então o modelo e a imagem escolhidos não podem ser usados. Crie-o e altere-os depois ao editar o bot.",
-             ru: "Теперь этот бот запускается на другом компьютере, поэтому выбранные модель и изображение использовать нельзя. Создайте его и измените их позже при редактировании бота.",
-             zh: "此机器人现在会在另一台电脑上启动，因此无法使用所选的模型和图片。请先创建，然后在编辑机器人时更改。")
+        text(l, en: "This bot now starts on another computer, so the chosen model and picture were cleared. You can choose them again.",
+             de: "Dieser Bot startet jetzt auf einem anderen Computer, daher wurden Modell und Bild zurückgesetzt. Du kannst sie erneut wählen.",
+             es: "Este bot ahora se inicia en otro equipo, así que se quitaron el modelo y la imagen elegidos. Puedes elegirlos de nuevo.",
+             fr: "Ce bot démarre désormais sur un autre ordinateur ; le modèle et l’image choisis ont été effacés. Vous pouvez les choisir à nouveau.",
+             ja: "このボットは別のコンピューターで開始されるようになったため、選択したモデルと画像を取り消しました。もう一度選べます。",
+             ko: "이 봇은 이제 다른 컴퓨터에서 시작돼서 선택한 모델과 사진을 지웠어요. 다시 선택할 수 있어요.",
+             ptBR: "Este bot agora começa em outro computador, então o modelo e a imagem escolhidos foram removidos. Você pode escolhê-los de novo.",
+             ru: "Теперь этот бот запускается на другом компьютере, поэтому выбранные модель и изображение сброшены. Их можно выбрать снова.",
+             zh: "此机器人现在会在另一台电脑上启动，因此已清除所选的模型和图片。你可以重新选择。")
     }
 
     static func fastReplies(_ l: Locale) -> String {
@@ -181,5 +181,29 @@ extension BotL10n {
         text(l, en: "Join the board for \(title)?", de: "Dem Board für \(title) beitreten?", es: "¿Unirse al tablero de \(title)?",
              fr: "Rejoindre le tableau de \(title) ?", ja: "\(title) のボードに参加しますか？", ko: "\(title)의 보드에 참여할까요?",
              ptBR: "Participar do quadro de \(title)?", ru: "Присоединиться к доске \(title)?", zh: "加入 \(title) 的看板？")
+    }
+
+    static func callNeedsOtherProvider(_ l: Locale) -> String {
+        text(l, en: "Live voice on this computer runs through ChatGPT or an OpenAI key, and this app can't make calls that way yet. To call from here, add a Gemini or Grok key, or turn on local speech on the computer.",
+             de: "Die Live-Sprache auf diesem Computer läuft über ChatGPT oder einen OpenAI-Schlüssel, und so kann diese App noch nicht anrufen. Füge einen Gemini- oder Grok-Schlüssel hinzu oder aktiviere die lokale Sprache auf dem Computer.",
+             es: "La voz en vivo de este equipo funciona con ChatGPT o una clave de OpenAI, y esta app aún no puede llamar así. Para llamar desde aquí, añade una clave de Gemini o Grok, o activa la voz local en el equipo.",
+             fr: "La voix en direct de cet ordinateur passe par ChatGPT ou une clé OpenAI, et cette app ne peut pas encore appeler ainsi. Pour appeler d’ici, ajoutez une clé Gemini ou Grok, ou activez la voix locale sur l’ordinateur.",
+             ja: "このコンピューターのライブ音声は ChatGPT または OpenAI キーを使いますが、このアプリはまだその方法で通話できません。ここから通話するには、Gemini か Grok のキーを追加するか、コンピューターでローカル音声をオンにしてください。",
+             ko: "이 컴퓨터의 라이브 음성은 ChatGPT 로그인이나 OpenAI 키로 연결되는데, 이 앱은 아직 그 방식으로 통화할 수 없어요. 여기서 통화하려면 Gemini나 Grok 키를 추가하거나 컴퓨터에서 로컬 음성을 켜세요.",
+             ptBR: "A voz ao vivo deste computador usa o ChatGPT ou uma chave da OpenAI, e este app ainda não faz chamadas assim. Para ligar daqui, adicione uma chave do Gemini ou do Grok ou ative a voz local no computador.",
+             ru: "Голосовая связь на этом компьютере работает через ChatGPT или ключ OpenAI, а это приложение пока не умеет так звонить. Чтобы звонить отсюда, добавьте ключ Gemini или Grok либо включите локальную речь на компьютере.",
+             zh: "此电脑的实时语音通过 ChatGPT 或 OpenAI 密钥连接，而本应用暂时无法以这种方式通话。要从这里通话，请添加 Gemini 或 Grok 密钥，或在电脑上开启本地语音。")
+    }
+
+    static func cannotCallYet(_ l: Locale) -> String {
+        text(l, en: "Can't call from here yet",
+             de: "Anrufe von hier sind noch nicht möglich",
+             es: "Aún no se puede llamar desde aquí",
+             fr: "Appel impossible d’ici pour l’instant",
+             ja: "ここからはまだ通話できません",
+             ko: "여기서는 아직 통화할 수 없어요",
+             ptBR: "Ainda não é possível ligar daqui",
+             ru: "Отсюда пока нельзя позвонить",
+             zh: "暂时无法从这里通话")
     }
 }

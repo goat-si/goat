@@ -41,6 +41,8 @@ public final class NewBotSheetModel: Identifiable {
     // Model, colour and picture. A model and a picture belong to the computer they were picked on.
     let look: BotLookService?
     private(set) var modelChoices: [SettingsBotModelChoice] = []
+    /// The computer did not answer, so the sheet offers to ask again.
+    private(set) var modelsFailed = false
     /// What the bot starts on when the person picks nothing.
     private(set) var defaultModel: SettingsBotModelChoice?
     var modelChoiceID: String?
@@ -208,8 +210,18 @@ public final class NewBotSheetModel: Identifiable {
     func loadModels() async {
         guard let look, !machineID.isEmpty else { return }
         let picks = pickGeneration
-        guard let found = try? await look.models(machineID), picks == pickGeneration else { return }
-        modelChoices = found.choices
+        modelsFailed = false
+        let found: SettingsBotModelsSnapshot
+        do {
+            found = try await look.models(machineID)
+        } catch {
+            if picks == pickGeneration, !Task.isCancelled { modelsFailed = true }
+            return
+        }
+        guard picks == pickGeneration else { return }
+        // Without a catalog the only entry is a stand-in, which is nothing to choose.
+        let isStandIn = found.choices.count == 1 && found.choices[0].model == "default"
+        modelChoices = isStandIn ? [] : found.choices
         defaultModel = found.selected
     }
 
@@ -248,9 +260,16 @@ public final class NewBotSheetModel: Identifiable {
         pictureError = nil
     }
 
+    /// Shows and uses the computer the bot really starts on. Its models load again, and a new photo goes there.
+    private func follow(_ computer: MachineChoice) {
+        onlineMachines = [computer] + onlineMachines.filter { $0.id != computer.id && $0.id != machineID }
+        selectMachine(computer)
+    }
+
     private func dropPicks() {
         pickGeneration += 1
         modelChoices = []
+        modelsFailed = false
         defaultModel = nil
         modelChoiceID = nil
         isPreparingPicture = false
@@ -291,7 +310,7 @@ public final class NewBotSheetModel: Identifiable {
             inFlight = nil
             busy = false
             errorText = error.localizedDescription
-            if error is NewBotError { dropPicks() }
+            if case NewBotError.computerChanged(let id, let name) = error { follow(MachineChoice(id: id, name: name, isHub: true)) }
             return .failure(error)
         }
     }

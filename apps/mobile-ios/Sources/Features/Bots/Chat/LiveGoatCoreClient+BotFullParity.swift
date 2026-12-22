@@ -85,6 +85,8 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         state.collectsFollowUps = turn.collectsFollowUps
         state.unavailableModel = await unavailableModel(target)
         state.canSendDrafts = frames.botSettings.snapshot(for: host).canWriteSettings(connected: true)
+        state.offersBoard = !target.sessionThreadID.isEmpty
+            && frames.botSettings.botWork.offersBoards(environmentID: host, isRelayed: target.remoteMachine != nil)
         return state
     }
 

@@ -59,14 +59,43 @@ extension Build25BotsVoiceTests {
         XCTAssertTrue(model.canSubmit)
     }
 
+    func testModelsThatDidNotLoadCanBeAskedForAgain() async {
+        let look = Build25Look()
+        look.refusesModels = true
+        let model = newBot(look)
+        await model.loadModels()
+        XCTAssertTrue(model.modelsFailed)
+        XCTAssertTrue(model.canSubmit, "The bot can still start on the usual model")
+        look.refusesModels = false
+        await model.loadModels()
+        XCTAssertFalse(model.modelsFailed)
+        XCTAssertEqual(model.modelChoices.count, 2)
+    }
+
+    func testANewComputerStartsWithoutTheOldModelFailure() async {
+        let look = Build25Look()
+        look.refusesModels = true
+        let model = newBot(look)
+        await model.loadModels()
+        model.selectMachine(.init(id: "env-2", name: "Mini"))
+        XCTAssertFalse(model.modelsFailed)
+    }
+
     func testABotThatMovedToAnotherComputerDropsItsPicks() async {
         let model = newBot(Build25Look())
         await model.uploadPhoto(Data("p".utf8), unreadable: "")
-        let outcome = await model.submit { _ in throw NewBotError.computerChanged }
+        let outcome = await model.submit { _ in throw NewBotError.computerChanged(id: "env-hub", name: "Hub") }
         guard case .failure = outcome else { return XCTFail("refused") }
-        XCTAssertEqual(model.errorText, NewBotError.computerChanged.localizedDescription)
+        XCTAssertNotNil(model.errorText)
         XCTAssertNil(model.imagePath)
-        XCTAssertTrue(model.canSubmit, "It can be created without them")
+        XCTAssertEqual(model.machineName, "Hub", "Runs on names the computer the bot starts on")
+        XCTAssertEqual(model.onlineMachines.map(\.id), ["env-hub", "env-2"])
+        await model.loadModels()
+        XCTAssertEqual(model.modelChoices.first?.model, "usual-env-hub")
+        await model.uploadPhoto(Data("p".utf8), unreadable: "")
+        let sent = try? await submitted(model)
+        XCTAssertEqual(sent?.machineID, "env-hub")
+        XCTAssertEqual(sent?.imagePath, "env-hub/photo", "A new photo goes to that computer")
     }
 
     func testCreateBotCarriesTheModelAndThePicture() async throws {
@@ -127,7 +156,7 @@ extension Build25BotsVoiceTests {
         do {
             _ = try await client.createBotProfile(request)
             XCTFail("The Hub does not have that picture")
-        } catch { XCTAssertTrue(error is NewBotError, "\(error)") }
+        } catch NewBotError.computerChanged(let id, _) { XCTAssertEqual(id, "env-hub") }
         XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "create_bot" })
         request.imagePath = nil
         let created = try await client.createBotProfile(request)
@@ -167,6 +196,24 @@ extension Build25BotsVoiceTests {
         await open.use()
         XCTAssertEqual(taken.count, 1)
         XCTAssertTrue(open.isDone)
+    }
+
+    /// The host names a new picture by a media token without a file name (goat2-host-media-gen file_tokens.rs).
+    func testANewPictureIsShownFromTheComputersMediaRoute() async throws {
+        let hub = try await bots.hub()
+        let token = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+        let path = "/api/media-gen/file/" + token, picture = Data("picture".utf8)
+        hub.bridge.penHttpFetchHandler = { request, _ in
+            guard request.path == path else { throw GoatCoreError.rpcFailure(message: request.path) }
+            return PenHttpBinaryResponse(status: 200, contentType: "image/png", data: picture)
+        }
+        let look = BotLookService(client: hub.client)
+        let shown = try await look.loadPreview(Build22BotsFullParityTests.hub, path)
+        XCTAssertEqual(shown, picture)
+        do {
+            _ = try await look.loadPicture(Build22BotsFullParityTests.hub, path)
+            XCTFail("The avatar route takes saved pictures only")
+        } catch {}
     }
 
     // MARK: - Fast replies of a member (BO-04)
@@ -212,6 +259,39 @@ extension Build25BotsVoiceTests {
         XCTAssertEqual(everyone.matching("  ", machineNamesByID: [:], locale: Locale(identifier: "en")), everyone)
     }
 
+    // MARK: - A revoked computer's saved bots (PL-02)
+
+    func testARevokedComputerLeavesNoSavedBots() async throws {
+        let suite = "build25-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func item(_ id: String, _ machineID: String) -> BotRosterItem {
+            BotRosterItem(
+                id: id, name: "\(id) name", roleSummary: "\(id) role", machineID: machineID, activityState: .idle, needsYou: false, unreadCount: 0,
+                activeThreadID: nil, face: BotFaceDescriptor(shape: "cat", color: "#5C9A57", isGoat: false)
+            )
+        }
+        let cache = BotRosterDiskCache(defaults: defaults)
+        cache.save(bots: [item("gone", "revoked")], scopeKey: "revoked")
+        cache.save(bots: [item("gone", "revoked"), item("kept", "studio")], scopeKey: "studio")
+        // Still queued when the computer is removed.
+        cache.saveAsync(bots: [item("late", "revoked"), item("kept", "studio")], scopeKey: "elsewhere")
+        cache.removeMachine("revoked")
+        await cache.waitForPendingIO()
+
+        let saved = String(decoding: try XCTUnwrap(defaults.data(forKey: BotRosterDiskCache.storageKey)), as: UTF8.self)
+        for word in ["gone", "late", "revoked"] { XCTAssertFalse(saved.contains(word), word) }
+        let machines = ["revoked", "studio"].map {
+            MachineSummary(id: $0, name: $0, transportLabel: "", status: .offline, activeThreadCount: 0)
+        }
+        let next = BotRosterDiskCache(defaults: defaults)
+        for scope in ["revoked", "studio", "elsewhere", ""] {
+            XCTAssertEqual(next.loadOfflineBots(scopeKey: scope, machines: machines).map(\.id), scope == "revoked" ? [] : ["kept"], scope)
+        }
+        let faces = await next.loadKnownFaces()
+        XCTAssertEqual(Array(faces.keys), [BotKnownFaces.key("studio", "kept")])
+    }
+
     // MARK: - The Board (BT-12)
 
     func testTheBoardIsTheBotsOwnAndJoiningNamesTheWorker() async throws {
@@ -232,6 +312,17 @@ extension Build25BotsVoiceTests {
         XCTAssertEqual(handoff.peek?.isMember, true)
         XCTAssertEqual(handoff.peek?.canJoin, false)
         XCTAssertNil(handoff.joinError)
+    }
+
+    func testAnOlderComputerOffersNoBoard() async throws {
+        let older = await bots.chat(try await bots.hub())
+        XCTAssertFalse(older.offersBoard)
+        let broker = LiveBotWorkBroker()
+        broker.handleHostStatus(["boardWs": true], environmentID: "env-1")
+        XCTAssertTrue(broker.offersBoards(environmentID: "env-1", isRelayed: false))
+        XCTAssertFalse(broker.offersBoards(environmentID: "env-1", isRelayed: true), "It does not pass board calls on")
+        broker.handleHostStatus(["boardWs": true, "remoteBoard": true], environmentID: "env-1")
+        XCTAssertTrue(broker.offersBoards(environmentID: "env-1", isRelayed: true))
     }
 
     func testABotWithoutABoardIsAskedOnlyOnce() async throws {
@@ -278,7 +369,7 @@ extension Build25BotsVoiceTests {
     }
 
     func boardHub() async throws -> Build22BotsFullParityTests.Hub {
-        let hub = try await bots.hub()
+        let hub = try await bots.hub([["type": "host_status", "subId": "hs", "boardWs": true]])
         hub.answer("board_action", with: Self.board())
         return hub
     }
@@ -318,11 +409,13 @@ extension Build25BotsVoiceTests {
 @MainActor
 final class Build25Look {
     var holdsUploads = false
+    var refusesModels = false
     private(set) var heldUpload: CheckedContinuation<String, any Error>?
 
     var service: BotLookService {
         BotLookService(
             models: { machine in
+                if self.refusesModels { throw GoatCoreError.rpcFailure(message: "offline") }
                 let choices = ["usual", "fast"].map {
                     SettingsBotModelChoice(instanceID: "codex", model: "\($0)-\(machine)", label: $0, providerLabel: "Codex")
                 }
@@ -336,9 +429,10 @@ final class Build25Look {
                 guard self.holdsUploads else { return "\(machine)/photo" }
                 return try await withCheckedThrowingContinuation { self.heldUpload = $0 }
             },
-            generate: { machine, prompt, _ in SettingsBotAvatarCandidate(mediaID: "\(machine)/\(prompt)", previewURL: "/p") },
+            generate: { machine, prompt, _ in SettingsBotAvatarCandidate(mediaID: "\(machine)/\(prompt)", previewURL: "/api/media-gen/file/\(String(repeating: "0", count: 64))") },
             adopt: { _, mediaID in mediaID },
-            loadPicture: { _, _ in Data() }
+            loadPicture: { _, _ in Data() },
+            loadPreview: { _, _ in Data() }
         )
     }
 }

@@ -21,7 +21,11 @@ final class Build25BotsVoiceTests: XCTestCase {
             XCTAssertNotEqual(words, LiveVoiceErrorCause.setupNeeded.userMessage, "The person already set a provider up")
             XCTAssertNotEqual(words, LiveVoiceErrorCause.startFailed.userMessage)
             XCTAssertTrue(words.contains("ChatGPT") && words.contains("OpenAI"), words)
-            XCTAssertNotEqual(LiveVoiceL10n(Locale(identifier: "ko"))(words), words, "Korean")
+            for language in GoatSupportedLocale.allCases where language != .en {
+                let translated = LiveVoiceL10n(Locale(identifier: language.rawValue))
+                XCTAssertNotEqual(translated(words), words, language.rawValue)
+                XCTAssertNotEqual(translated(LiveVoiceL10n.cannotCallYet), LiveVoiceL10n.cannotCallYet, language.rawValue)
+            }
         }
     }
 
@@ -182,12 +186,12 @@ final class Build25BotsVoiceTests: XCTestCase {
         let providers = LiveVoiceByokViewModel(client: ThreadUnattachedLiveVoiceProvider(), environmentID: "env-1")
         let shown = labels(AnyView(LiveVoiceV2OverlayView(controller: call, byokViewModel: providers, target: computer.target, onDismiss: {})))
         XCTAssertTrue(shown.contains("Can't call from here yet"), "\(shown)")
-        XCTAssertFalse(shown.contains("Call interrupted"), "It never started")
+        XCTAssertFalse(shown.contains { $0.localizedCaseInsensitiveContains("interrupted") }, "It never started: \(shown)")
         XCTAssertTrue(shown.contains("Configure Providers") && shown.contains("Try Again"), "\(shown)")
     }
 
     func testABotsWorkOffersTheBoard() async throws {
-        let hub = try await bots.hub()
+        let hub = try await bots.hub([["type": "host_status", "subId": "hs", "boardWs": true]])
         let model = await bots.chat(hub)
         let shown = labels(AnyView(GoatBotHomeWorkSectionView(viewModel: withWork(model))))
         XCTAssertTrue(shown.contains { $0.hasPrefix("Board") }, "\(shown)")

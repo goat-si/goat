@@ -187,7 +187,8 @@ public struct BotsTabView: View {
                         onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
                         onToggleMore: { viewModel.toggleShowAll() },
                         hiddenOpen: viewModel.hiddenOpen || BotsRosterProjection.isSearch(query),
-                        onToggleHidden: { viewModel.toggleHiddenBots() },
+                        // A search already shows them, so the tap must not change what comes back after it.
+                        onToggleHidden: { if !BotsRosterProjection.isSearch(query) { viewModel.toggleHiddenBots() } },
                         onHide: { viewModel.hide(botID: $0.id, in: effectiveBots) },
                         onUnhide: { viewModel.unhide(botID: $0.id) }
                     )

@@ -251,6 +251,8 @@ public struct GoatBotParityState: Sendable, Equatable {
     public var canEditMember = false
     /// This phone may approve and send draft replies.
     public var canSendDrafts = false
+    /// The bot has a conversation of its own on a computer with boards.
+    var offersBoard = false
 
     public init() {}
 }

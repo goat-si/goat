@@ -344,7 +344,7 @@ public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
         case .notAllowed: return "This device isn't allowed to use voice on that computer."
         case .setupNeeded: return "No Live Voice provider is configured on this computer. Add an API key (ElevenLabs, OpenAI, Gemini, or Grok) or install a local speech model."
         case .startFailed: return "Couldn't start the live voice session."
-        case .connectionUnsupported: return "Live voice on this computer runs through ChatGPT or an OpenAI key, and this app can't make calls that way yet. To call from here, add a Gemini or Grok key, or turn on local speech on the computer."
+        case .connectionUnsupported: return BotL10n.callNeedsOtherProvider(Locale(identifier: "en"))
         }
     }
 

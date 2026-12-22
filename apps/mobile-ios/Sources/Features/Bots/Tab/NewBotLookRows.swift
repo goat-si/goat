@@ -17,6 +17,12 @@ struct NewBotModelRow: View {
                 }
             }
             .disabled(model.busy)
+        } else if model.modelsFailed {
+            NewBotChoiceRow(title: BotL10n.model(locale)) {
+                Button(BotL10n.tryAgain(locale)) { Task { await model.loadModels() } }
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            }
+            .disabled(model.busy)
         }
     }
 
@@ -55,11 +61,12 @@ private struct NewBotChoiceRow<Menu: View>: View {
                 .font(.system(size: 15))
                 .foregroundStyle(palette.foreground.color)
                 .accessibilityHidden(true)
-            Spacer(minLength: 8)
             menu
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .tint(palette.foreground.color)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
     }

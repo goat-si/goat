@@ -331,7 +331,9 @@ extension LiveGoatCoreClient {
             message: "Permission required to create a bot."
         )
         // A picked model or picture exists only on the computer it was picked on.
-        guard envID == request.machineID || (request.model == nil && request.imagePath == nil) else { throw NewBotError.computerChanged }
+        guard envID == request.machineID || (request.model == nil && request.imagePath == nil) else {
+            throw NewBotError.computerChanged(id: envID, name: botSettingsDisplayName(for: envID, record: botSettingsMachineSnapshot().records[envID]))
+        }
         let trimmedName = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")

@@ -306,6 +306,8 @@ public struct LiveVoiceV2OverlayView: View {
                 isMuted: controller.isMuted,
                 reduceMotion: reduceMotion
             )
+            // The orb and the words below it say the same.
+            .accessibilityLabel(LiveVoiceL10n(locale).orb(controller.phase == .error ? statusHeadline : orbState))
 
             HStack(spacing: 8) {
                 Text(t(statusHeadline))
@@ -335,9 +337,11 @@ public struct LiveVoiceV2OverlayView: View {
         .padding(.vertical, 8)
     }
 
+    private var orbState: String { controller.isMuted && controller.phase.isActiveSession ? "Muted" : controller.phase.displayLabel }
+
     private var statusHeadline: String {
         // This call never started, so nothing was interrupted.
-        if controller.phase == .error, controller.errorCause == .connectionUnsupported { return "Can't call from here yet" }
+        if controller.phase == .error, controller.errorCause == .connectionUnsupported { return LiveVoiceL10n.cannotCallYet }
         if controller.pendingApprovalCount > 0 && controller.phase.isActiveSession {
             return "Waiting for your OK"
         }

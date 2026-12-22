@@ -31,6 +31,8 @@ final class LiveBotWorkBroker: @unchecked Sendable {
         var poolBrain: GoatBotPoolBrain?
         var executionMachineDefaults = false
         var turnEconomy = false
+        var boards = false
+        var remoteBoards = false
     }
 
     private struct Subscriber {
@@ -70,6 +72,8 @@ final class LiveBotWorkBroker: @unchecked Sendable {
             $0.poolBrain = GoatBotPoolBrain(wire: root["poolBrain"], isAutomaticHub: root["poolOwner"] is [String: Any])
             $0.executionMachineDefaults = (root["executionMachineDefaults"] as? Bool) ?? false
             $0.turnEconomy = (root["botTurnEconomy"] as? Bool) ?? false
+            $0.boards = (root["boardWs"] as? Bool) ?? false
+            $0.remoteBoards = (root["remoteBoard"] as? Bool) ?? false
         }
     }
 
@@ -80,6 +84,11 @@ final class LiveBotWorkBroker: @unchecked Sendable {
 
     /// Whether the host keeps a bot's fast replies (`host_status.botTurnEconomy`). An older one drops the setting.
     func keepsFastReplies(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.turnEconomy ?? false } }
+
+    /// Whether the host has boards, and for a bot on a further computer whether it passes board calls on.
+    func offersBoards(environmentID: String, isRelayed: Bool) -> Bool {
+        lock.withLock { hosts[environmentID].map { $0.boards && (!isRelayed || $0.remoteBoards) } ?? false }
+    }
 
     func resetRows(environmentID: String) { update(environmentID) { $0.rowsByBotID = [:] } }
 

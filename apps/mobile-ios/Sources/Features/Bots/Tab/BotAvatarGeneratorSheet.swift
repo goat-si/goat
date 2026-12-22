@@ -79,7 +79,7 @@ struct BotAvatarGeneratorSheet: View {
 
     private func preview(_ candidate: SettingsBotAvatarCandidate) -> some View {
         Section {
-            BotPicture(path: candidate.previewURL, size: 120, load: model.loadPicture)
+            BotPicture(path: candidate.previewURL, size: 120, load: model.loadPreview)
                 .frame(maxWidth: .infinity)
             Button(BotL10n.useThisImage(effectiveLocale)) { Task { await model.use() } }
                 .disabled(model.isWorking)
