@@ -42,7 +42,7 @@ internal val SettingsRoute.neededSections: Set<SettingsHostSection>?
         SettingsRoute.GOAT_BOT -> setOf(SettingsHostSection.HOST_SETTINGS, SettingsHostSection.BOTS)
         SettingsRoute.CHANNELS -> setOf(SettingsHostSection.CHANNELS)
         SettingsRoute.CONNECTORS -> setOf(SettingsHostSection.CONNECTORS)
-        SettingsRoute.MEMORY -> setOf(SettingsHostSection.MEMORY)
+        SettingsRoute.MEMORY -> setOf(SettingsHostSection.HOST_SETTINGS, SettingsHostSection.MEMORY)
         SettingsRoute.CLIENT_STORAGE -> setOf(SettingsHostSection.STORAGE)
         // Account shows its own "checking" row, and the task list asks for its rows itself.
         else -> emptySet()
@@ -52,13 +52,22 @@ internal val SettingsRoute.neededSections: Set<SettingsHostSection>?
 internal val SettingsSuiteUiState.visibleSnapshot: SettingsSuiteSnapshot?
     get() = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: partial?.snapshot
 
-/** The snapshot [route] can be drawn from, or null while a section it needs is still loading. */
+/**
+ * The snapshot [route] can be drawn from, or null while a section it needs is still loading. An action that finishes
+ * during the first load stores a snapshot too, but that says nothing about the sections still on their way.
+ */
 internal fun SettingsSuiteUiState.snapshotFor(route: SettingsRoute): SettingsSuiteSnapshot? {
-    (loadState as? SettingsSuiteLoadState.Loaded)?.let { return it.snapshot }
-    val running = partial ?: return null
+    val settled = partial?.settled ?: return visibleSnapshot
     val needed = route.neededSections ?: return null
-    return running.snapshot.takeIf { running.settled.containsAll(needed) }
+    val snapshot = visibleSnapshot?.takeIf { settled.containsAll(needed) } ?: return null
+    return if (SettingsHostSection.ACCOUNT in settled) snapshot else snapshot.copy(webSessionsLoading = true)
 }
+
+/** Applies [change] to the snapshot on screen, whether the first load has finished or not. */
+internal fun SettingsSuiteUiState.withVisibleSnapshot(change: (SettingsSuiteSnapshot) -> SettingsSuiteSnapshot): SettingsSuiteUiState = copy(
+    loadState = (loadState as? SettingsSuiteLoadState.Loaded)?.let { SettingsSuiteLoadState.Loaded(change(it.snapshot)) } ?: loadState,
+    partial = partial?.let { it.copy(snapshot = change(it.snapshot)) },
+)
 
 private val PHONE_SETTINGS = setOf(
     SettingsControlIds.APPEARANCE_SCHEME, SettingsControlIds.APPEARANCE_PALETTE, SettingsControlIds.APPEARANCE_MATERIAL_YOU,
@@ -132,7 +141,7 @@ internal fun launchSettingsLoadOp(
             is M4CResult.Failure -> if (isLatest()) {
                 state.update { current ->
                     if (current.loadState is SettingsSuiteLoadState.Loaded) {
-                        current.copy(actionErrorMessage = result.error.message)
+                        current.copy(partial = null, actionErrorMessage = result.error.message)
                     } else {
                         current.copy(loadState = SettingsSuiteLoadState.Failed(result.error.message))
                     }

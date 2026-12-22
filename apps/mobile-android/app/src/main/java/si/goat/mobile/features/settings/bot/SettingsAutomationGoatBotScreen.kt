@@ -192,6 +192,7 @@ internal fun SettingsGoatBotScreen(
                                 val enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating
                                 AutomationValueRow(
                                     label = member.name,
+                                    labelIsName = true,
                                     value = when {
                                         !homeConnected -> stringResource(R.string.settings_suite_offline)
                                         !prefs.canManageMembers || !member.canManage -> "Permission required"
@@ -224,6 +225,7 @@ internal fun SettingsGoatBotScreen(
                                     HorizontalDivider(color = colors.divider)
                                     AutomationValueRow(
                                         label = member.name,
+                                        labelIsName = true,
                                         value = stringResource(if (!homeConnected) R.string.settings_suite_offline else R.string.settings_suite_restore),
                                         enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating,
                                         onClick = {
@@ -263,6 +265,7 @@ internal fun SettingsGoatBotScreen(
                         val writable = SettingsGoatBotLogic.isWritable(snapshot, env.id)
                         AutomationValueRow(
                             label = env.label,
+                            labelIsName = true,
                             value = SettingsGoatBotLogic.computerRowValue(snapshot, env),
                             enabled = env.connected && writable && !state.isMutating,
                             onClick = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + env.id)) },
@@ -412,6 +415,7 @@ internal fun SettingsGoatBotScreen(
                                         val cross = choice.provider != fromProvider
                                         AutomationValueRow(
                                             label = choice.label,
+                                            labelIsName = true,
                                             subtitle = if (cross) "${choice.provider} (another provider)" else choice.provider,
                                             value = null,
                                             enabled = backupAllowed,

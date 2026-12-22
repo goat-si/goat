@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">Dieses Gerät ist nicht erreichbar. Prüfe, ob das Telefon im selben Netzwerk wie das Gerät ist und das Gerät wach ist, oder schalte Tailscale auf beiden ein und kopple erneut.</string>
     <string name="b23_pair_server_unreachable">Das Gerät war zum Koppeln nicht erreichbar. Prüfe, ob dein Telefon online ist und GOAT Desktop läuft, und versuche es erneut.</string>
     <string name="b23_pair_connection_dropped">Die Verbindung wurde getrennt, bevor das Gerät geantwortet hat. Falls sich dein Netzwerk geändert hat, scanne oder füge den Code erneut ein.</string>
+    <string name="b23_state_open">Offen</string>
 </resources>

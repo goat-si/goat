@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">Impossible de joindre cette machine. Vérifiez que le téléphone est sur le même réseau qu’elle et qu’elle n’est pas en veille, ou activez Tailscale sur les deux et recommencez l’appairage.</string>
     <string name="b23_pair_server_unreachable">Impossible de joindre la machine pour l’appairage. Vérifiez que votre téléphone est en ligne et que GOAT Desktop est actif, puis réessayez.</string>
     <string name="b23_pair_connection_dropped">La connexion a été coupée avant la réponse de la machine. Si vous avez changé de réseau, scannez ou collez à nouveau.</string>
+    <string name="b23_state_open">En attente</string>
 </resources>

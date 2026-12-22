@@ -201,7 +201,7 @@ internal fun settingsSubScreenBody(state: SettingsSuiteUiState, route: SettingsR
     return when (val load = state.loadState) {
         SettingsSuiteLoadState.Idle, SettingsSuiteLoadState.Loading -> SettingsSubScreenBody.Loading
         is SettingsSuiteLoadState.Failed -> SettingsSubScreenBody.Failed(load.message)
-        is SettingsSuiteLoadState.Loaded -> SettingsSubScreenBody.Ready
+        is SettingsSuiteLoadState.Loaded -> if (route == null) SettingsSubScreenBody.Ready else SettingsSubScreenBody.Loading
     }
 }
 

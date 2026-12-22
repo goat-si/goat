@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -70,15 +72,26 @@ import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.SettingsArchivedThread
+import si.goat.mobile.features.settings.SettingsHostSection
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
+import si.goat.mobile.features.settings.SettingsPartialSnapshot
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
 import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
+import si.goat.mobile.features.settings.notifications.InMemoryLockScreenPreviewStore
+import si.goat.mobile.features.settings.notifications.SettingsNotificationPrivacyController
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsControlRowBridge
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreenBody
 import si.goat.mobile.features.settings.pages.TerminalAppearancePreview
@@ -292,6 +305,56 @@ class Beta23PrPerfSettingsTest {
     }
 
     @Test
+    fun openingMemoryDuringTheFirstLoadLeavesTheOtherPagesLoading() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val vm = openSettings(bridge) { rpc -> if (rpc.method == "memory_list_files") true to MEMORY_FILES else null }
+        advanceTimeBy(1_000)
+        runCurrent()
+        // The Memory page asks for its files itself and stores a snapshot while the first load still runs.
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "memory_list_files") MEMORY_FILES else "{}" }
+        vm.loadMemoryFiles(ENV)
+        runCurrent()
+        bridge.rpcResponder = null
+        assertTrue("Memory did not finish first", vm.uiState.value.loadState is SettingsSuiteLoadState.Loaded)
+        assertEquals(SettingsSubScreenBody.Ready, settingsSubScreenBody(vm.uiState.value, SettingsRoute.MEMORY))
+        val waiting = listOf(SettingsRoute.CHANNELS, SettingsRoute.ACCOUNT_DELETE)
+        for (route in waiting) assertEquals("$route", SettingsSubScreenBody.Loading, settingsSubScreenBody(vm.uiState.value, route))
+        advanceUntilIdle()
+        for (route in waiting) assertEquals("$route", SettingsSubScreenBody.Ready, settingsSubScreenBody(vm.uiState.value, route))
+        assertEquals(listOf("notes.md"), vm.uiState.value.snapshotFor(SettingsRoute.MEMORY)?.memory?.map { it.path })
+    }
+
+    @Test
+    fun accountSaysItIsStillCheckingWebSessions() = runTest {
+        val snapshot = (PreviewGoatCoreClient().settingsSuite.loadSnapshot() as M4CResult.Success).value
+        fun checking(settled: Set<SettingsHostSection>) =
+            SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loading, partial = SettingsPartialSnapshot(snapshot, settled))
+                .snapshotFor(SettingsRoute.ACCOUNT)?.webSessionsLoading
+        assertEquals(true, checking(emptySet()))
+        assertEquals(false, checking(setOf(SettingsHostSection.ACCOUNT)))
+    }
+
+    @Test
+    fun alertsFromAgentsAreSavedDuringTheFirstLoad() = runTest {
+        val preview = PreviewGoatCoreClient().settingsSuite
+        val shown = (preview.loadSnapshot() as M4CResult.Success).value.let {
+            it.copy(notifications = it.notifications.copy(agentScope = SettingsAgentAlertScope.ALL_AGENTS, canWriteNotifications = true))
+        }
+        val saved = mutableListOf<SettingsAgentAlertScope>()
+        val service = object : SettingsSuiteService by preview {
+            override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
+                saved += scope
+                return M4CResult.Success(shown.copy(notifications = shown.notifications.copy(agentScope = scope)))
+            }
+        }
+        val state = MutableStateFlow(SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loading, partial = SettingsPartialSnapshot(shown)))
+        SettingsNotificationPrivacyController(state, service, InMemoryLockScreenPreviewStore(), backgroundScope, Mutex()) {}
+            .handle(SettingsMutation.Choose(SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE, SettingsAgentAlertScope.OWNED_AGENTS_ONLY.ordinal))
+        runCurrent()
+        assertEquals("The tap did nothing", listOf(SettingsAgentAlertScope.OWNED_AGENTS_ONLY), saved)
+    }
+
+    @Test
     fun aPhoneSettingKeepsWhatTheComputerSent() = runTest {
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { rpc -> true to if (rpc.method == "list_scheduled_tasks") TASKS else if (rpc.method == "memory_list_files") MEMORY_FILES else "{}" }
@@ -418,6 +481,27 @@ class Beta23PrPerfSettingsTest {
             assertEquals("notes.md gespeichert", shown[2])
             assertTrue(shown[3], "people/ana.md" in shown[3] && !shown[3].startsWith("Removed"))
         }
+    }
+
+    @Test
+    @Config(qualifiers = "de")
+    fun aNameIsNeverTranslated() {
+        val vm = SettingsSuiteViewModel(PreviewGoatCoreClient().settingsSuite)
+        val rows = listOf(
+            SettingsControl.Action(id = "thread", label = "Remove README", labelIsName = true),
+            SettingsControl.Action(id = "button", label = "Remove README"),
+            SettingsControl.Info(id = "decision.1", label = "Settings", value = "Open", labelIsName = true),
+        )
+        onScreen({ GoatNativeTheme(darkTheme = false) { Column { rows.forEach { SettingsControlRowBridge(it, null, vm, SettingsActions({ true }, {}, {})) } } } }) { screen ->
+            val shown = screen.texts()
+            assertEquals("Only the thread keeps its name: $shown", 1, shown.count { it == "Remove README" })
+            assertTrue("$shown", "Settings" in shown && "Offen" in shown)
+        }
+        val snapshot = runBlocking { (PreviewGoatCoreClient().settingsSuite.loadSnapshot() as M4CResult.Success).value }
+            .copy(archived = listOf(SettingsArchivedThread("t1", "Remove README", "Mac Studio", 1L)))
+        val archived = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loaded(snapshot)).page(SettingsRoute.ARCHIVED_THREADS)
+            ?.sections.orEmpty().flatMap { it.controls }.filterIsInstance<SettingsControl.Action>()
+        assertTrue(archived.isNotEmpty() && archived.all { it.labelIsName })
     }
 
     @Test

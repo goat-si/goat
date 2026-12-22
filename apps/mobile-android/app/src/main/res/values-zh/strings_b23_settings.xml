@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">无法连接到此设备。请确认手机与设备在同一网络且设备处于唤醒状态，或在两端开启 Tailscale 后重新配对。</string>
     <string name="b23_pair_server_unreachable">无法连接设备进行配对。请确认手机已联网且 GOAT Desktop 处于唤醒状态，然后重试。</string>
     <string name="b23_pair_connection_dropped">设备回应前连接已中断。如果网络发生了切换，请重新扫描或粘贴。</string>
+    <string name="b23_state_open">待处理</string>
 </resources>

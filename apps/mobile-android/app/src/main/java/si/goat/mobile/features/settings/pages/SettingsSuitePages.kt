@@ -61,6 +61,8 @@ sealed interface SettingsControl {
         val destructive: Boolean = false,
         val enabled: Boolean = true,
         val effect: SettingsActionEffect = SettingsActionEffect.Mutate,
+        /** The label is a name someone gave (a thread, a computer), so it is never translated. */
+        val labelIsName: Boolean = false,
     ) : SettingsControl
 
     data class Info(
@@ -68,6 +70,7 @@ sealed interface SettingsControl {
         val label: String,
         val value: String,
         val subtitle: String? = null,
+        val labelIsName: Boolean = false,
     ) : SettingsControl
 
     data class Navigate(

@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">No se puede acceder a este equipo. Comprueba que el teléfono esté en la misma red que el equipo y que el equipo no esté en reposo, o activa Tailscale en ambos y vuelve a emparejar.</string>
     <string name="b23_pair_server_unreachable">No se pudo contactar con el equipo para emparejar. Comprueba que el teléfono tenga conexión y que GOAT Desktop esté activo, e inténtalo de nuevo.</string>
     <string name="b23_pair_connection_dropped">La conexión se cortó antes de que el equipo respondiera. Si cambiaste de red, vuelve a escanear o pegar.</string>
+    <string name="b23_state_open">Pendiente</string>
 </resources>

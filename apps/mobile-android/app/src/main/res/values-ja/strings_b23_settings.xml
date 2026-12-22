@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">このマシンに接続できません。スマートフォンがマシンと同じネットワークにあることと、マシンがスリープしていないことを確認するか、両方で Tailscale をオンにしてもう一度ペアリングしてください。</string>
     <string name="b23_pair_server_unreachable">ペアリングのためにマシンに接続できませんでした。スマートフォンがオンラインで GOAT Desktop が起動していることを確認して、もう一度お試しください。</string>
     <string name="b23_pair_connection_dropped">マシンが応答する前に接続が切れました。ネットワークが切り替わった場合は、もう一度スキャンするか貼り付けてください。</string>
+    <string name="b23_state_open">未対応</string>
 </resources>

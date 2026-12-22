@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">이 기기에 연결할 수 없습니다. 휴대폰이 기기와 같은 네트워크에 있는지, 기기가 깨어 있는지 확인하거나 양쪽에서 Tailscale을 켠 뒤 다시 페어링하세요.</string>
     <string name="b23_pair_server_unreachable">페어링을 위해 기기에 연결하지 못했습니다. 휴대폰이 온라인이고 GOAT Desktop이 깨어 있는지 확인한 뒤 다시 시도하세요.</string>
     <string name="b23_pair_connection_dropped">기기가 응답하기 전에 연결이 끊겼습니다. 네트워크가 바뀌었다면 다시 스캔하거나 붙여넣어 보세요.</string>
+    <string name="b23_state_open">대기 중</string>
 </resources>

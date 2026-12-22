@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">Can\'t reach this machine. Check the phone is on the same network as the machine, the machine is awake, or turn on Tailscale on both and pair again.</string>
     <string name="b23_pair_server_unreachable">Could not reach the machine for pairing. Check that your phone is online and GOAT Desktop is awake, then try again.</string>
     <string name="b23_pair_connection_dropped">Connection dropped before the machine answered. If your network switched, try scanning or pasting again.</string>
+    <string name="b23_state_open">Open</string>
 </resources>

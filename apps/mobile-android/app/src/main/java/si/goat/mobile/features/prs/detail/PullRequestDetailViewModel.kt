@@ -24,7 +24,6 @@ import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
-import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
 import si.goat.mobile.features.prs.data.PullRequestReactionInput
@@ -39,13 +38,8 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 
-/**
- * The actions a computer lets a phone bind to the head it saw. Any other action that carries a head is refused
- * (pr_writes_authorization.rs, "pr.run_action").
- */
+/** The computer accepts the head this phone saw only for these and refuses any other action with one (pr_writes_authorization.rs). */
 private val HEAD_BOUND_ACTIONS = setOf(PullRequestAction.MERGE, PullRequestAction.ENABLE_AUTO_MERGE)
-
-private fun PullRequestDetail.expectedHeadFor(action: PullRequestAction): String? = headSha.takeIf { action in HEAD_BOUND_ACTIONS }
 
 /**
  * State holder for the PullRequest detail route (RN `PullRequestRouteScreen.tsx:1-790`,
@@ -218,10 +212,7 @@ class PullRequestDetailViewModel(
                 val curTarget = activeTarget
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
-                        ref = curTarget.ref,
-                        action = action,
-                        headSha = pr.expectedHeadFor(action),
-                        updateMethod = updateMethod,
+                        curTarget.ref, action, headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS }, updateMethod = updateMethod,
                     ),
                 )
                 _state.update { it.copy(actionBusy = false) }
@@ -254,7 +245,7 @@ class PullRequestDetailViewModel(
                     PullRequestActionInput(
                         ref = curTarget.ref,
                         action = action,
-                        headSha = pr.expectedHeadFor(action),
+                        headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS },
                         mergeMethod = if (action == PullRequestAction.DISABLE_AUTO_MERGE) null else method,
                     ),
                 )

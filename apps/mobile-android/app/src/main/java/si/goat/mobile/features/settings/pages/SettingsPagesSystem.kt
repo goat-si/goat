@@ -247,6 +247,7 @@ internal fun storage(snapshot: SettingsSuiteSnapshot): SettingsPage {
             destructive = true,
             enabled = cache.bytes > 0,
             effect = SettingsActionEffect.Confirm(SettingsConfirmation.ClearEnvironmentCache(cache.id, cache.label)),
+            labelIsName = cache.label.isNotBlank(),
         )
     }
     val total = snapshot.caches.sumOf { it.bytes }

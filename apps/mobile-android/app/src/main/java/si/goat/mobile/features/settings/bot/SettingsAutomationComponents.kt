@@ -88,6 +88,7 @@ internal fun AutomationValueRow(
     onClick: () -> Unit,
     subtitle: String? = null,
     destructive: Boolean = false,
+    labelIsName: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -101,7 +102,7 @@ internal fun AutomationValueRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+            Text(if (labelIsName) label else localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
             subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
         value?.let {

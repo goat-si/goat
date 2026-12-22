@@ -253,10 +253,10 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
                         SettingsActionEffect.OpenSystemNotificationSettings ->
                             SettingsNotificationsPlatform.openSystemNotificationSettings(context)
                     }
-                }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive) }
+                }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive, control.labelIsName) }
             }
         }
-        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Text(localizedSettingsText(control.value), color = colors.foregroundMuted) }
+        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), isName = control.labelIsName); Text(localizedSettingsFacts(control.value), color = colors.foregroundMuted) }
         is SettingsControl.Navigate -> if (actions.canOpen(SettingsTarget.Page(control.route))) Row(row.clickable { actions.open(SettingsTarget.Page(control.route)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.value, Modifier.weight(1f)); Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundMuted)
         }
@@ -289,10 +289,10 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
 }
 
 @Composable
-private fun ControlLabel(label: String, subtitle: String?, modifier: Modifier = Modifier, destructive: Boolean = false) {
+private fun ControlLabel(label: String, subtitle: String?, modifier: Modifier = Modifier, destructive: Boolean = false, isName: Boolean = false) {
     val colors = GoatTheme.colors
     Column(modifier.padding(vertical = 10.dp)) {
-        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+        Text(if (isName) label else localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
         subtitle?.let { Text(localizedSettingsFacts(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
     }
 }

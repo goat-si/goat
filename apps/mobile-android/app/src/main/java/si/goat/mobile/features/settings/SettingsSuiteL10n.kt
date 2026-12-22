@@ -30,9 +30,11 @@ internal fun localizedSettingsText(canonical: String): String {
 /** [localizedSettingsText] for a row's second line, whose facts are joined with " · " or put on lines of their own. */
 @Composable
 internal fun localizedSettingsFacts(canonical: String): String {
+    // As a state "Open" is an adjective; the button of the same name is a verb.
+    if (canonical == "Open") return stringResource(R.string.b23_state_open)
     val whole = localizedSettingsText(canonical)
     if (whole != canonical || (" · " !in canonical && '\n' !in canonical)) return whole
-    val lines = canonical.split('\n').map { line -> line.split(" · ").map { localizedSettingsText(it) } }
+    val lines = canonical.split('\n').map { line -> line.split(" · ").map { if (it == "Open") stringResource(R.string.b23_state_open) else localizedSettingsText(it) } }
     return lines.joinToString("\n") { it.joinToString(" · ") }
 }
 

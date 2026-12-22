@@ -87,7 +87,7 @@ data class SettingsSuiteUiState(
      */
     val effectiveScope: SettingsScope
         get() {
-            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return scope
+            val snapshot = visibleSnapshot ?: return scope
             val project = scope.selectedProjectKey ?: return scope
             return if (snapshot.projectGroups.any { it.key == project }) scope else scope.copy(selectedProjectKey = null)
         }

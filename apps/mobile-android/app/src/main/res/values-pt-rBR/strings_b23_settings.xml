@@ -1170,4 +1170,5 @@
     <string name="b23_pair_network_unreachable">Não foi possível acessar esta máquina. Verifique se o celular está na mesma rede que ela e se ela não está em repouso, ou ative o Tailscale nos dois e pareie novamente.</string>
     <string name="b23_pair_server_unreachable">Não foi possível acessar a máquina para parear. Verifique se o celular está online e o GOAT Desktop está ativo e tente novamente.</string>
     <string name="b23_pair_connection_dropped">A conexão caiu antes de a máquina responder. Se a rede mudou, tente escanear ou colar novamente.</string>
+    <string name="b23_state_open">Pendente</string>
 </resources>
