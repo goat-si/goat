@@ -42,12 +42,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -239,13 +241,14 @@ class LiveVoiceStrings private constructor(private val ko: Boolean) {
         if (work.activity != LiveV2Activity.THREAD_SEND) return work.title
         val thread = work.threadLabel ?: t("this thread", "이 스레드")
         return when (work.state) {
-            LiveV2WorkState.PROPOSED, LiveV2WorkState.NEEDS_CONFIRMATION, LiveV2WorkState.UNKNOWN ->
-                t("Send to $thread?", "‘$thread’에 보낼까요?")
+            LiveV2WorkState.NEEDS_CONFIRMATION -> t("Send to $thread?", "‘$thread’에 보낼까요?")
             LiveV2WorkState.ACCEPTED -> t("Sent to $thread", "‘$thread’에 보냈어요")
             LiveV2WorkState.RUNNING, LiveV2WorkState.NEEDS_INPUT -> t("$thread is working", "‘$thread’ 작업 중")
             LiveV2WorkState.SUCCEEDED -> t("$thread finished", "‘$thread’ 완료됨")
-            LiveV2WorkState.FAILED, LiveV2WorkState.DECLINED, LiveV2WorkState.EXPIRED, LiveV2WorkState.CANCELLED ->
-                t("Not sent", "보내지 않았어요")
+            LiveV2WorkState.DECLINED, LiveV2WorkState.EXPIRED -> t("Not sent", "보내지 않았어요")
+            // The host uses these both before delivery and for a delivered message whose turn ended badly.
+            LiveV2WorkState.PROPOSED, LiveV2WorkState.UNKNOWN, LiveV2WorkState.FAILED, LiveV2WorkState.CANCELLED ->
+                t("Message to $thread", "‘$thread’에 보내는 메시지")
         }
     }
 
@@ -284,19 +287,48 @@ private fun LiveV2Activity.icon(): ImageVector = when (this) {
 }
 
 /**
+ * The words and the work of the call in one fixed budget. The overlay sits in the same column as the
+ * thread composer, so an approval takes its height from the transcript and never from the composer.
+ * A short window shrinks this part first, which keeps the call controls reachable.
+ */
+@Composable
+internal fun LiveVoiceConversation(snapshot: LiveVoiceV2UiSnapshot, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().heightIn(max = ConversationMaxHeight),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LiveVoiceTranscript(
+            snapshot = snapshot,
+            modifier = Modifier.weight(1f, fill = false).layout { measurable, constraints ->
+                // A strip too low for one line of words is only noise beside a question.
+                if (constraints.maxHeight < TranscriptMinHeight.roundToPx()) {
+                    layout(constraints.minWidth, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                }
+            },
+        )
+        LiveVoiceActiveWork(snapshot = snapshot)
+    }
+}
+
+private val ConversationMaxHeight = 220.dp
+private val TranscriptMinHeight = 56.dp
+
+/**
  * Questions and running tools, kept above the controls so an approval never scrolls out of sight.
  * Questions come first and only the newest running tool turns a spinner.
  */
 @Composable
-internal fun LiveVoiceActiveWork(snapshot: LiveVoiceV2UiSnapshot, modifier: Modifier = Modifier) {
+private fun LiveVoiceActiveWork(snapshot: LiveVoiceV2UiSnapshot) {
     if (!snapshot.isActive) return
     val running = snapshot.runningWork
     val cards = snapshot.workCards.filter { it.isOpenRequest } + running
     if (cards.isEmpty()) return
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 280.dp)
             .verticalScroll(rememberScrollState())
             .semantics { liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -335,8 +367,11 @@ internal fun LiveVoiceWorkCardRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .clickable(enabled = detail != null && !card.isOpenRequest, role = Role.Button) { expanded = !expanded }
-                    .semantics { stateDescription = word }
+                    .then(
+                        if (detail == null || card.isOpenRequest) Modifier
+                        else Modifier.clickable(role = Role.Button) { expanded = !expanded },
+                    )
+                    .semantics(mergeDescendants = true) { stateDescription = word }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -456,18 +491,23 @@ internal fun LiveVoiceTranscript(snapshot: LiveVoiceV2UiSnapshot, modifier: Modi
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val currentRows by rememberUpdatedState(rows)
     var following by remember { mutableStateOf(true) }
     var pinning by remember { mutableStateOf(false) }
     suspend fun pinToEnd() {
         pinning = true
         try {
             // The large offset is clamped to the end, so a row taller than the list still shows its last line.
-            listState.scrollToItem(rows.lastIndex, END_SCROLL_OFFSET)
+            listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0), END_SCROLL_OFFSET)
         } finally {
             pinning = false
         }
     }
-    LaunchedEffect(rows) { if (following) pinToEnd() }
+    LaunchedEffect(listState) {
+        // New words and a question that takes height from the list both move the end.
+        snapshotFlow { Triple(currentRows, listState.layoutInfo.totalItemsCount, listState.layoutInfo.viewportSize.height) }
+            .collect { if (following) pinToEnd() }
+    }
     LaunchedEffect(listState) {
         snapshotFlow { (listState.isScrollInProgress && !pinning) to listState.canScrollForward }
             .collect { (scrolledByPerson, behind) ->

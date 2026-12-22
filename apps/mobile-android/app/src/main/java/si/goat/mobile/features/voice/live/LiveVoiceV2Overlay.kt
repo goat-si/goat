@@ -255,10 +255,7 @@ fun LiveVoiceV2Overlay(
                 )
             }
 
-            // Short windows take the height from here, so the call controls below always stay reachable.
-            LiveVoiceTranscript(snapshot = snapshot, modifier = Modifier.weight(1f, fill = false))
-
-            LiveVoiceActiveWork(snapshot = snapshot, modifier = Modifier.weight(1f, fill = false))
+            LiveVoiceConversation(snapshot = snapshot, modifier = Modifier.weight(1f, fill = false))
 
             if (showByokSettings) {
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)

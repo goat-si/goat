@@ -4,8 +4,11 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -18,7 +21,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -36,11 +41,11 @@ import kotlinx.coroutines.job
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -70,6 +75,7 @@ import si.goat.mobile.features.voice.live.LiveVoiceCallStore
 import si.goat.mobile.features.voice.live.LiveVoiceCallTarget
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
 import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.LiveVoiceStrings
 import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
 import si.goat.mobile.features.voice.live.LiveVoiceV2Overlay
 import si.goat.mobile.features.voice.live.LiveVoiceV2SessionState
@@ -228,6 +234,57 @@ class Beta21LiveVoiceParityTest {
         val end = button(root, "End").boundsInRoot
         assertTrue("End is cut off: $end", end.height > 0f && end.bottom <= 420 * 3f)
         assertTrue("End lost its touch target: $end", end.height >= 48 * 3f - 1f)
+    }
+
+    @Test
+    fun p1_59_approvalsNeverTakeHeightFromTheThreadComposer() {
+        val call = Call()
+        call.start()
+        repeat(12) { call.emit(it + 1, caption(it, "Line $it of a long conversation")) }
+        repeat(2) {
+            call.emit(13 + it, work(jobId = "j$it", state = "needs_confirmation", summary = "Step\nby\nstep\n$it", requestId = "r$it"))
+        }
+        // The thread screen's column: header, feed, call card, composer.
+        val root = render {
+            Column(Modifier.height(720.dp)) {
+                Box(Modifier.height(64.dp))
+                Box(Modifier.weight(1f))
+                Box(Modifier.padding(vertical = 6.dp)) { call.Overlay() }
+                Box(Modifier.fillMaxWidth().height(112.dp).semantics { contentDescription = "composer" })
+            }
+        }
+        val composer = nodes(root).first { "composer" in it.names() }.boundsInRoot
+        assertEquals(112 * 3f, composer.height, 1f)
+        assertTrue("Approve" in labels(root))
+    }
+
+    @Test
+    fun p1_59_messageTitlesOnlyClaimWhatTheHostReported() {
+        val call = Call()
+        call.start()
+        fun title(revision: Int, state: String): String {
+            call.emit(revision, work(revision = revision, state = state, summary = "Turn", activity = "thread_send", threadLabel = "Release"))
+            return LiveVoiceStrings.English.workTitle(call.card("job-1"))
+        }
+        assertEquals("Sent to Release", title(1, "accepted"))
+        // A delivered message whose turn failed or was interrupted was still sent.
+        listOf("failed", "cancelled", "unknown").forEachIndexed { i, state ->
+            assertEquals(state, "Message to Release", title(2 + i, state))
+        }
+        assertEquals("Not sent", title(5, "declined"))
+        assertEquals("Not sent", title(6, "expired"))
+    }
+
+    @Test
+    fun p2_23_transcriptKeepsTheLatestWordsWhenAnApprovalShrinksIt() {
+        val call = Call()
+        call.start()
+        val root = render { call.Overlay() }
+        repeat(14) { call.emit(it + 1, caption(it, "Line $it")) }
+        assertTrue("Line 13" in labels(root))
+        call.emit(15, work(state = "needs_confirmation", summary = "Ship it"))
+        assertTrue("Line 13" in labels(root))
+        assertFalse("Jump to latest" in labels(root))
     }
 
     // P1-06: the call survives navigation.
