@@ -562,11 +562,23 @@ try {
       # The node goat2-host supervises is <data dir>\pen (crates/goat2-host-peer/src/pen.rs pen_node), so join that one.
       Write-Host "Joining with $penPath"
       $oldPenHome = $env:GOAT2_PEN_HOME
+      $oldPenSshDir = $env:GOAT2_PEN_SSH_DIR
       try {
         $env:GOAT2_PEN_HOME = Join-Path $DataDir 'pen'
+        # join starts the node's daemon. An older goat2-pen (one on PATH) writes ~\.ssh\goat2-pen whatever its folder is,
+        # so a node outside ~\.goat2 (also not reached through a link) gets an ssh folder of its own, as goat2-host gives it.
+        $resolveFolder = {
+          param($Path)
+          $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+          if ($item -and $item.Target) { $Path = @($item.Target)[0] }
+          [IO.Path]::GetFullPath($Path).TrimEnd('\')
+        }
+        if ((& $resolveFolder $DataDir) -ine (& $resolveFolder (Join-Path $env:USERPROFILE '.goat2'))) {
+          $env:GOAT2_PEN_SSH_DIR = Join-Path $env:GOAT2_PEN_HOME 'ssh'
+        }
         & $penPath join $Join
         $joinCode = $LASTEXITCODE
-      } finally { $env:GOAT2_PEN_HOME = $oldPenHome }
+      } finally { $env:GOAT2_PEN_HOME = $oldPenHome; $env:GOAT2_PEN_SSH_DIR = $oldPenSshDir }
       if ($joinCode -ne 0) { Fail 'Pen join failed; host is installed' }
     }
     else {
