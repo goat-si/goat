@@ -64,6 +64,7 @@ final class NewTaskDraftModelCache {
 
     /// Drops a discarded draft's view model and cleans up any uploaded server draft attachments (`delete_attachment_upload`).
     func evict(_ draftId: String) {
+        flow.forgetIncomingShare(draftId: draftId)
         if let model = models.removeValue(forKey: draftId) {
             model.cleanupUploadedAttachmentsOnDiscard()
         }
@@ -171,6 +172,11 @@ public enum NewTaskDestinations {
         models.initialDestination = { [weak workspace, weak flow] in
             guard let workspace, let flow else { return .newTaskProject(defaultMachine: true) }
             return destination(workspace: workspace, flow: flow, preferences: preferences, listPreferences: listPreferences())
+        }
+        flow.defaultProject = { [weak models] in
+            guard case .thread(.draft(let initial))? = models?.initialDestination?(),
+                  let environmentId = initial.environmentId, let projectId = initial.projectId else { return nil }
+            return NewTaskProjectRef(environmentId: environmentId, projectId: projectId)
         }
         flow.openRoute = open
         flow.canOpenAddProject = { [weak navigator] in navigator?.canOpen(.addProject) ?? false }

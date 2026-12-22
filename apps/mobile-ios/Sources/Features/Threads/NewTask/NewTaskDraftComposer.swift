@@ -404,13 +404,15 @@ extension NewTaskDraftViewModel {
         let accepted = Array(fitting.prefix(slots))
         guard !accepted.isEmpty else { return }
         let ids = accepted.map { _ in makeID() }
-        Task { @MainActor [weak self] in
+        let draftId = draftId
+        flow.addPastedImages(draftId: draftId) { [weak self] in
             let written = await Task.detached(priority: .userInitiated) {
                 Result { try zip(accepted, ids).map { try Self.writePastedImage($0, id: $1) } }
             }.value
-            guard let self else { return }
+            // A draft discarded meanwhile stays gone.
+            guard let self, self.flow.store.record(draftId) != nil else { return }
             switch written {
-            case .success(let items): self.attachments += items
+            case .success(let items): self.attachments += items.prefix(max(0, self.maxAttachments - self.attachments.count))
             case .failure(let error): self.alert = NewTaskDraftAlert(title: "Could not attach image", message: error.localizedDescription)
             }
         }

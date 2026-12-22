@@ -128,6 +128,8 @@ struct AttachmentDocument: Equatable, Sendable {
     /// Quick Look accepts any file but draws a blank page for raw data, archives and programs.
     static func hasQuickLookContent(name: String) -> Bool {
         guard let type = UTType(filenameExtension: (name as NSString).pathExtension), !type.isDynamic, type != .data else { return false }
+        // A web page there could load what the static preview blocks.
+        if type.conforms(to: .html) || type.conforms(to: .webArchive) || type.identifier == "public.xhtml" { return false }
         return type.conforms(to: .compositeContent)
             || ![UTType.archive, .executable, .diskImage].contains { type.conforms(to: $0) }
     }
@@ -298,7 +300,7 @@ struct AttachmentDocumentViewer: View {
                     .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
         case .html:
-            AttachmentStaticHTMLView(html: text)
+            AttachmentHTMLPreview(html: text)
         case .table:
             DelimitedTableView(contents: text, delimiter: document.delimiter ?? ",")
         case .source:
@@ -514,11 +516,37 @@ private struct AttachmentSourceView: View {
 
 // MARK: - HTML
 
+/// Shows attachment HTML once the network block is ready. Without the block nothing is drawn.
+private struct AttachmentHTMLPreview: View {
+    let html: String
+    @State private var rules: Result<WKContentRuleList, any Error>?
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            switch rules {
+            case nil: ProgressView()
+            case .success(let rules): AttachmentStaticHTMLView(html: html, rules: rules)
+            case .failure(let error):
+                GoatErrorStateView(
+                    title: AttachmentViewerL10n.pick("Preview unavailable", "미리 볼 수 없음"), message: error.localizedDescription,
+                    retryTitle: AttachmentViewerL10n.pick("Try again", "다시 시도"), onRetry: { attempt += 1 }
+                )
+            }
+        }
+        .task(id: attempt) {
+            rules = nil
+            do { rules = .success(try await AttachmentStaticHTMLView.networkBlock()) } catch { rules = .failure(error) }
+        }
+    }
+}
+
 /// Draws attachment HTML as a still page: no scripts, no network, no navigation. The file comes from someone else.
 @MainActor struct AttachmentStaticHTMLView {
     static let policy = "default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'"
 
     let html: String
+    let rules: WKContentRuleList
     @Environment(\.openURL) private var openURL
 
     static func document(_ html: String) -> String {
@@ -526,14 +554,24 @@ private struct AttachmentSourceView: View {
             + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" + html
     }
 
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    /// The policy above does not cover connection hints such as rel=preconnect; this list stops them too.
+    static func networkBlock() async throws -> WKContentRuleList {
+        let source = #"[{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}}]"#
+        guard let list = try await WKContentRuleListStore.default()?.compileContentRuleList(
+            forIdentifier: "goat-attachment-html", encodedContentRuleList: source
+        ) else { throw CocoaError(.featureUnsupported) }
+        return list
+    }
+
+    static func makeConfiguration(rules: WKContentRuleList) -> WKWebViewConfiguration {
         let configuration = FileWebPreview.makeConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.add(rules)
         return configuration
     }
 
     func makeWebView(_ coordinator: Coordinator) -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: Self.makeConfiguration())
+        let view = WKWebView(frame: .zero, configuration: Self.makeConfiguration(rules: rules))
         view.navigationDelegate = coordinator
         coordinator.loaded = html
         view.loadHTMLString(Self.document(html), baseURL: nil)
@@ -554,10 +592,10 @@ private struct AttachmentSourceView: View {
         var loaded: String?
         init(openURL: OpenURLAction) { self.openURL = openURL }
 
-        /// Only our own document loads. A tapped https link opens outside; everything else stops here.
+        /// Only our own document loads, with links inside it. A tapped https link opens outside; everything else stops here.
         static func allows(_ url: URL?, tapped: Bool) -> (load: Bool, external: Bool) {
             guard let url else { return (false, false) }
-            if url.absoluteString.hasPrefix("about:blank"), !tapped { return (true, false) }
+            if url.absoluteString == "about:blank" || url.absoluteString.hasPrefix("about:blank#") { return (true, false) }
             return (false, tapped && FileNavigationPolicy.allowsExternal(url.absoluteString))
         }
 

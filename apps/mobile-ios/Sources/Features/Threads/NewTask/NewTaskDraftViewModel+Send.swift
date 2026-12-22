@@ -51,7 +51,7 @@ extension NewTaskDraftViewModel {
             }
             var record = record
             record.workspace = flow.plainWorkspace(for: record)
-            return await sendToFleet(
+            let ref = await sendToFleet(
                 record: record,
                 project: project,
                 config: config,
@@ -59,15 +59,19 @@ extension NewTaskDraftViewModel {
                 target: target,
                 fleetClient: fleetClient
             )
+            if ref != nil { flow.forgetIncomingShare(draftId: draftId) }
+            return ref
         }
 
         // Normal paired-host outbox path (RN NewTaskDraftScreen.tsx:878-936, plan R1-1 / R2-1).
-        return await sendToOutbox(
+        let ref = await sendToOutbox(
             record: record,
             project: project,
             config: config,
             trimmedText: trimmedText
         )
+        if ref != nil { flow.forgetIncomingShare(draftId: draftId) }
+        return ref
     }
 
     private func sendToOutbox(
@@ -196,13 +200,14 @@ extension NewTaskDraftViewModel {
         }
     }
 
-    /// Waits for shared files and an unfinished pull request lookup, with the draft locked so a second tap starts nothing.
+    /// Waits for shared files, pasted images and an unfinished pull request lookup, with the draft locked so a second tap
+    /// starts nothing.
     private func finishDraftSetup() async -> Bool {
         guard !isInteractionLocked else { return false }
         guard flow.isSettingUp(draftId) else { return true }
         isSubmitting = true
         defer { isSubmitting = false }
-        await flow.finishIncomingShare(draftId: draftId)
+        await flow.finishAttaching(draftId: draftId)
         let number = flow.pullRequestLinks[draftId]?.number
         guard await flow.finishPullRequestLookup(draftId: draftId) else {
             alert = NewTaskDraftAlert(

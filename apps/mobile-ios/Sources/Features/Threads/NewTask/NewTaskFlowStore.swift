@@ -119,6 +119,12 @@ public final class NewTaskFlowStore {
     @ObservationIgnored private(set) var pullRequestLinks: [String: NewTaskPullRequestLink] = [:]
     @ObservationIgnored var pullRequestLookups: [String: Task<Bool, Never>] = [:]
     @ObservationIgnored private var incomingShares: [String: Task<Void, Never>] = [:]
+    /// Shares this run already put into their draft, so a file the person removed does not come back.
+    @ObservationIgnored private var receivedShares: Set<String> = []
+    @ObservationIgnored private var shareReplay: Task<Void, Never>?
+    @ObservationIgnored private var imagePastes: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    /// The project a New thread starts in, for a share whose draft has to be made again.
+    @ObservationIgnored var defaultProject: (@MainActor () -> NewTaskProjectRef?)?
     @ObservationIgnored private nonisolated(unsafe) var hydrationObserver: (any NSObjectProtocol)?
     @ObservationIgnored private let shareHandoff: IncomingShareAttachmentHandoff
     @ObservationIgnored private let pullRequestLinksURL: URL?
@@ -197,6 +203,7 @@ public final class NewTaskFlowStore {
             isLoadingContext = false
             needsContextReload = false
             processPendingPromptLink()
+            replayIncomingShares()
         } catch {
             guard generation == loadGeneration else { return }
             isLoadingContext = false
@@ -426,11 +433,17 @@ public final class NewTaskFlowStore {
 
     // MARK: Shared files
 
-    /// Puts the files of a share into its draft. The root view drops the share once this draft opens, so the handoff
-    /// keeps it until the drafts file holds its own copies.
+    /// Puts the files of a share this run kept into its draft. The root view drops the share once this draft opens, so
+    /// the handoff keeps it until the drafts file holds its own copies and the draft has a project: Unsent lists no
+    /// draft without one.
     func receiveIncomingShare(_ shareId: String, draftId: String) {
-        guard incomingShares[draftId] == nil, let share = shareHandoff.share(shareId) else { return }
+        guard let share = shareHandoff.held(shareId) else { return }
         guard !store.hydrationFailed else { return replaySharesOnceDraftsLoad() }
+        receive(share, draftId: draftId)
+    }
+
+    private func receive(_ share: IncomingShareDraft, draftId: String) {
+        guard incomingShares[draftId] == nil, receivedShares.insert(share.id).inserted else { return }
         incomingShares[draftId] = Task { @MainActor in
             defer { self.incomingShares[draftId] = nil }
             let staged = await IncomingShareAttachmentHandoff.stage(share.attachments)
@@ -447,29 +460,75 @@ public final class NewTaskFlowStore {
                 self.setDraftNotice("Could not attach \(staged.unreadable.joined(separator: ", ")).", draftId: draftId)
             }
             // The share is done when the draft was discarded meanwhile, or when its own copies are on disk.
-            if let saved = self.store.record(draftId)?.attachmentItems {
+            let record = self.store.record(draftId)
+            if let saved = record?.attachmentItems {
                 let ownsCopies = staged.items.allSatisfy { item in saved.contains { $0.id == item.id && $0.localURI != item.localURI } }
                 guard ownsCopies, (try? self.store.flushNow()) != nil else { return }
             }
-            self.shareHandoff.finish(shareId)
+            if let record, record.projectId?.isEmpty ?? true {
+                // Kept without its files, so the next launch can still give this draft a project.
+                var delivered = share
+                delivered.attachments = []
+                self.shareHandoff.keep(delivered)
+            } else {
+                self.shareHandoff.finish(share.id)
+            }
+            // The handoff file no longer names the shared files before they are deleted.
+            await self.shareHandoff.settle()
             await IncomingShareAttachmentHandoff.release(staged)
         }
     }
 
-    /// Shares the app was stopped with before their files were saved. Their draft is made again when it is missing.
+    /// Shares the app was stopped with before they were done. A missing draft is made again, and one without a project
+    /// gets the default one. While no project is known they wait for the next loaded context.
     func replayIncomingShares() {
         guard !store.hydrationFailed else { return replaySharesOnceDraftsLoad() }
-        for id in shareHandoff.storedIDs() {
-            guard let share = shareHandoff.share(id) else { continue }
-            if store.record(id) == nil {
-                store.update(id) {
-                    $0.text = share.text
-                    $0.environmentId = share.destination?.environmentId
-                    $0.projectId = share.destination?.projectId
-                }
-            }
-            receiveIncomingShare(id, draftId: id)
+        let earlier = shareReplay
+        shareReplay = Task { @MainActor in
+            await earlier?.value
+            for share in await self.shareHandoff.unfinished() where !self.receivedShares.contains(share.id) { self.replay(share) }
         }
+    }
+
+    private func replay(_ share: IncomingShareDraft) {
+        let id = share.id, record = store.record(id), delivered = share.attachments.isEmpty
+        // Its files were saved, and the draft was sent or discarded since.
+        if record == nil, delivered { return shareHandoff.finish(id) }
+        let isOpen = activeDraftId == id
+        if record?.projectId?.isEmpty ?? true, record == nil || !isOpen {
+            let target = share.destination.map { NewTaskProjectRef(environmentId: $0.environmentId, projectId: $0.projectId) } ?? replayProject()
+            guard target != nil || isOpen else { return }
+            store.update(id) {
+                if record == nil { $0.text = share.text }
+                $0.environmentId = target?.environmentId
+                $0.projectId = target?.projectId
+            }
+        }
+        guard delivered else { return receive(share, draftId: id) }
+        if store.record(id)?.projectId?.isEmpty == false, (try? store.flushNow()) != nil { shareHandoff.finish(id) }
+    }
+
+    /// The New thread project, else the first usable one: the person can still choose another in the draft.
+    private func replayProject() -> NewTaskProjectRef? {
+        if let chosen = defaultProject?() { return chosen }
+        let usable = context?.projects.filter { !$0.isArchived && !$0.isScratch } ?? []
+        let first = usable.first { context?.environment($0.environmentId)?.isConnected == true } ?? usable.first
+        return first.map { NewTaskProjectRef(environmentId: $0.environmentId, projectId: $0.id) }
+    }
+
+    /// The draft was sent or discarded, so its share must not come back.
+    func forgetIncomingShare(draftId: String) {
+        shareHandoff.finish(draftId)
+    }
+
+    /// Adds pasted images once their files are written; a send waits for them (`isSettingUp`).
+    func addPastedImages(draftId: String, _ work: @escaping @MainActor () async -> Void) {
+        let id = UUID(), earlier = imagePastes[draftId]?.task
+        imagePastes[draftId] = (id, Task { @MainActor in
+            await earlier?.value
+            await work()
+            if self.imagePastes[draftId]?.id == id { self.imagePastes[draftId] = nil }
+        })
     }
 
     /// The drafts file could not be read yet; its Retry posts this notification once it can.
@@ -487,13 +546,23 @@ public final class NewTaskFlowStore {
         }
     }
 
-    func finishIncomingShare(draftId: String) async {
+    func finishAttaching(draftId: String) async {
+        await shareReplay?.value
         await incomingShares[draftId]?.value
+        await imagePastes[draftId]?.task.value
     }
 
-    /// Shared files still being copied, or a pull request still being looked up: a send waits for both.
+    /// Files still being copied into the draft, or a pull request still being looked up: a send waits for both.
     func isSettingUp(_ draftId: String) -> Bool {
-        incomingShares[draftId] != nil || isPullRequestPending(draftId)
+        incomingShares[draftId] != nil || imagePastes[draftId] != nil || isPullRequestPending(draftId)
+    }
+
+    /// Waits until a branch checkout for this draft has ended and its result is saved.
+    func finishCheckout(draftId: String) async {
+        while checkoutsInFlight.contains(draftId) {
+            _ = await checkoutTasks[draftId]?.value
+            await Task.yield()
+        }
     }
 
     // MARK: Crash reconciliation

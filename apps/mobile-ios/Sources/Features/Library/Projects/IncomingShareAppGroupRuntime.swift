@@ -192,6 +192,8 @@ public final class IncomingShareAttachmentHandoff: @unchecked Sendable {
     private let directory: URL?
     private let lock = NSLock()
     private var memory: [String: IncomingShareDraft] = [:]
+    /// Shared images are megabytes of base64, so files are read and written here, in order, off the main actor.
+    private let disk = DispatchQueue(label: "goat.share-handoff", qos: .userInitiated)
 
     public init(directory: URL?) { self.directory = directory }
 
@@ -202,34 +204,54 @@ public final class IncomingShareAttachmentHandoff: @unchecked Sendable {
     public func keep(_ share: IncomingShareDraft) {
         lock.withLock { memory[share.id] = share }
         guard let directory, let url = fileURL(share.id) else { return }
-        do {
-            var folder = directory
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try folder.setResourceValues(values)
-            try JSONEncoder().encode(share).write(to: url, options: .atomic)
-        } catch {
-            // Still held in memory for the draft that is about to open.
-            NSLog("Could not write the share handoff file")
+        disk.async {
+            do {
+                var folder = directory
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try folder.setResourceValues(values)
+                try JSONEncoder().encode(share).write(to: url, options: .atomic)
+            } catch {
+                // Still held in memory for the draft that is about to open.
+                NSLog("Could not write the share handoff file")
+            }
         }
     }
 
-    public func share(_ id: String) -> IncomingShareDraft? {
-        if let held = lock.withLock({ memory[id] }) { return held }
-        guard let url = fileURL(id), let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(IncomingShareDraft.self, from: data)
+    /// Returns once every earlier write and removal is on disk. The inbox waits here before it drops a share.
+    public func settle() async {
+        await withCheckedContinuation { done in disk.async { done.resume() } }
     }
 
-    /// Shares left on disk by an earlier run.
-    public func storedIDs() -> [String] {
+    /// A share kept by this run of the app.
+    func held(_ id: String) -> IncomingShareDraft? { lock.withLock { memory[id] } }
+
+    /// Every unfinished share, also those an earlier run left on disk.
+    func unfinished() async -> [IncomingShareDraft] {
+        let saved: [IncomingShareDraft] = await withCheckedContinuation { done in
+            disk.async { [self] in
+                done.resume(returning: storedIDsOnDisk().compactMap { id in
+                    guard let url = fileURL(id), let data = try? Data(contentsOf: url) else { return nil }
+                    return try? JSONDecoder().decode(IncomingShareDraft.self, from: data)
+                })
+            }
+        }
+        let held = lock.withLock { memory }
+        return (saved.filter { held[$0.id] == nil } + held.values).sorted { $0.id < $1.id }
+    }
+
+    private func storedIDsOnDisk() -> [String] {
         guard let directory, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
         return names.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
     }
 
+    func storedIDs() -> [String] { disk.sync { storedIDsOnDisk() } }
+
     public func finish(_ id: String) {
         lock.withLock { _ = memory.removeValue(forKey: id) }
-        if let url = fileURL(id) { try? FileManager.default.removeItem(at: url) }
+        guard let url = fileURL(id) else { return }
+        disk.async { try? FileManager.default.removeItem(at: url) }
     }
 
     struct Staged: Sendable {
@@ -336,6 +358,7 @@ public actor FileIncomingShareStore: IncomingShareStore {
     }
 
     public func remove(id: String) async throws {
+        await IncomingShareAttachmentHandoff.shared.settle()
         var existing = (try? await load()) ?? []
         let beforeCount = existing.count
         existing.removeAll { $0.id == id }

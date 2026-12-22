@@ -1,5 +1,7 @@
 import Foundation
+import Network
 import SwiftUI
+import WebKit
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -14,11 +16,7 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: directory)
-    }
-
-    // MARK: Fixtures
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: directory) }
 
     private func makeStore() -> NewTaskDraftStore {
         NewTaskDraftStore(fileURL: directory.appendingPathComponent("drafts/drafts.json"), scheduler: { _, work in work() })
@@ -33,11 +31,7 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
     private func workOnPullRequest(_ number: Int = 42, id: String = "pr-draft") -> GoatThreadDraft {
         GoatThreadDraft(
             requestId: id, environmentId: "mac-studio", projectId: "proj-goat", defaultMachine: false,
-            extras: [
-                "prompt": "Review this change",
-                "pullRequestNumber": "\(number)",
-                "pullRequestRepository": "goat-si/goat",
-            ]
+            extras: ["prompt": "Review this change", "pullRequestNumber": "\(number)", "pullRequestRepository": "goat-si/goat"]
         )
     }
 
@@ -47,8 +41,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         return try String(contentsOf: root.appendingPathComponent("Sources/Features/" + relativePath), encoding: .utf8)
     }
 
-    // MARK: P1-20 pull request checkout
-
     func testWorkOnPullRequestChecksOutTheHeadBeforeTheThreadStarts() async throws {
         let client = Build22PullRequestClient()
         let (flow, models) = await makeModels(client)
@@ -57,7 +49,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
             flow.store.record(model.draftId)?.workspace.branch?.name == "feature/pr-42"
         }) else { return }
         XCTAssertEqual(flow.store.record(model.draftId)?.workspace.mode, .worktree)
-
         let ref = await model.send()
         XCTAssertNotNil(ref, model.alert?.message ?? "")
         XCTAssertEqual(client.events, ["detail", "prepare", "enqueue"])
@@ -74,10 +65,8 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
     func testPullRequestLinksMatchTheHostsCanonicalRepositoryKey() async {
         let client = PreviewGoatCoreClient()
         var context = client.newTaskContext
-        context.projects = context.projects.map { project in
-            var project = project
-            if project.repositoryIdentity == "goat-si/goat" { project.repositoryIdentity = "github.com/goat-si/goat" }
-            return project
+        for index in context.projects.indices where context.projects[index].repositoryIdentity == "goat-si/goat" {
+            context.projects[index].repositoryIdentity = "github.com/goat-si/goat"
         }
         client.newTaskContext = context
         let (flow, _) = await makeModels(client)
@@ -85,21 +74,15 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertNil(flow.linkedProject(for: PromptLinkRepository(owner: "si", name: "goat")))
     }
 
-    // MARK: P1-46 shared files
-
     func testSharedFilesAndImagesArriveInTheNewTaskDraft() async throws {
         let file = directory.appendingPathComponent("report.txt")
         try Data("build logs".utf8).write(to: file)
         let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
         let shareID = "share-\(UUID().uuidString)"
-        let share = IncomingShareDraft(
-            id: shareID, createdAtMs: 1, destination: IncomingShareDestination(environmentId: "mac-studio", projectId: "proj-goat"),
-            text: "Check these",
-            attachments: [
-                IncomingShareAttachment(id: "\(shareID)-file-0", type: "file", name: "report.txt", mimeType: "text/plain", sizeBytes: 10, fileURI: file.absoluteString),
-                IncomingShareAttachment(id: "\(shareID)-image-1", type: "image", name: "shot.png", mimeType: "image/png", sizeBytes: png.count, dataURL: "data:image/png;base64,\(png.base64EncodedString())"),
-            ]
-        )
+        let share = share(shareID, attachments: [
+            IncomingShareAttachment(id: "\(shareID)-file-0", type: "file", name: "report.txt", mimeType: "text/plain", sizeBytes: 10, fileURI: file.absoluteString),
+            IncomingShareAttachment(id: "\(shareID)-image-1", type: "image", name: "shot.png", mimeType: "image/png", sizeBytes: png.count, dataURL: "data:image/png;base64,\(png.base64EncodedString())"),
+        ], text: "Check these")
         let (flow, models) = await makeModels(PreviewGoatCoreClient())
         let model = models.model(for: IncomingShareDraftRouter.makeThreadDraft(from: share))
         guard await waitUntilPolled("shared files are attached", { model.attachments.count == 2 }) else { return }
@@ -110,14 +93,10 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: urls[0]), Data("build logs".utf8))
         XCTAssertEqual(try Data(contentsOf: urls[1]), png)
         XCTAssertTrue(urls.allSatisfy { $0.path.contains("/drafts/attachments/") }, "the draft owns its copies")
-
-        // Opening the same route again adds nothing twice.
         _ = models.model(for: IncomingShareDraftRouter.makeThreadDraft(from: share))
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(flow.store.record(model.draftId)?.attachments.count, 2)
+        await flow.finishAttaching(draftId: model.draftId)
+        XCTAssertEqual(flow.store.record(model.draftId)?.attachments.count, 2, "opening the route again adds nothing")
     }
-
-    // MARK: Wiring that only compiles for iOS
 
     func testComposerAndRoutesAreWired() throws {
         let composer = try Self.source("Threads/NewTask/NewTaskDraftComposer.swift")
@@ -131,8 +110,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
             XCTAssertTrue(text.contains("AttachmentDocumentViewer("), path)
         }
     }
-
-    // MARK: P1-20 failure paths
 
     private var linksURL: URL { directory.appendingPathComponent("drafts/pull-requests.json") }
 
@@ -215,7 +192,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         let lost = await model.send()
         XCTAssertNil(lost)
         flow.store.flush()
-
         client.enqueueError = nil
         client.preparedPath = "/wt/other"
         let restarted = await makeFlow(client)
@@ -237,7 +213,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertNil(offline)
         XCTAssertTrue(flow.isPullRequestPending(model.draftId), "an unreachable machine keeps the pull request")
         flow.store.flush()
-
         client.detailError = nil
         client.base.newTaskContext.environments[0].phase = .connected
         let restarted = await makeFlow(client)
@@ -253,17 +228,30 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         let flow = await makeFlow(client)
         let model = NewTaskDraftModelCache(flow: flow).model(for: workOnPullRequest())
         flow.store.update(model.draftId) { $0.workspace.mode = .worktree }
+        let lookup = flow.pullRequestLookups[model.draftId]
         let picked = await flow.selectBranch(NewTaskBranchRef(name: "release"), draftId: model.draftId)
         XCTAssertTrue(picked)
-        try? await Task.sleep(for: .milliseconds(350))
+        _ = await lookup?.value
         XCTAssertEqual(flow.store.record(model.draftId)?.workspace.branch?.name, "release")
         _ = await model.send()
         XCTAssertTrue(client.prepared.isEmpty)
         XCTAssertEqual(client.enqueued.first?.workspace.branch?.name, "release")
-
         let other = NewTaskDraftModelCache(flow: flow).model(for: workOnPullRequest(7, id: "pr-7"))
         XCTAssertNil(flow.chooseProject(environmentId: "mac-studio", projectId: "proj-kim-wiki", retargeting: other.draftId))
         XCTAssertNil(flow.pullRequestLinks[other.draftId])
+    }
+
+    func testALookupThatEndsDuringALocalCheckoutLeavesThePickedBranch() async {
+        let client = Build22PullRequestClient()
+        (client.detailDelay, client.switchDelay) = (.milliseconds(50), .milliseconds(300))
+        let flow = await makeFlow(client)
+        let draftId = NewTaskDraftModelCache(flow: flow).model(for: workOnPullRequest()).draftId
+        let lookup = flow.pullRequestLookups[draftId]
+        let picked = await flow.selectBranch(NewTaskBranchRef(name: "topic"), draftId: draftId)
+        XCTAssertTrue(picked, flow.checkoutErrors[draftId] ?? "")
+        _ = await lookup?.value
+        XCTAssertEqual(flow.store.record(draftId)?.workspace.mode, .local)
+        XCTAssertEqual(flow.store.record(draftId)?.workspace.branch?.name, "topic")
     }
 
     func testSwitchingAPullRequestDraftToLocalStartsInTheFolderAsItIs() async {
@@ -300,13 +288,9 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertEqual(flow.draftNotices[draftId], "This prompt came from a link. Read it before you send.")
     }
 
-    // MARK: P1-46 durability
-
     private func share(_ id: String, attachments: [IncomingShareAttachment], text: String = "Look") -> IncomingShareDraft {
-        IncomingShareDraft(
-            id: id, createdAtMs: 1, destination: IncomingShareDestination(environmentId: "mac-studio", projectId: "proj-goat"),
-            text: text, attachments: attachments
-        )
+        // As in the app: the share extension never names a project.
+        IncomingShareDraft(id: id, createdAtMs: 1, destination: nil, text: text, attachments: attachments)
     }
 
     private func textAttachment(_ id: String, _ contents: String) throws -> IncomingShareAttachment {
@@ -317,18 +301,38 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
 
     func testAShareSurvivesTheAppStoppingBeforeItsDraftOpens() async throws {
         let handoffs = directory.appendingPathComponent("handoff", isDirectory: true)
-        _ = IncomingShareDraftRouter.makeThreadDraft(
-            from: share("share-kill", attachments: [try textAttachment("a", "one")]), handoff: IncomingShareAttachmentHandoff(directory: handoffs)
-        )
+        let first = IncomingShareAttachmentHandoff(directory: handoffs)
+        _ = IncomingShareDraftRouter.makeThreadDraft(from: share("share-kill", attachments: [try textAttachment("a", "one")]), handoff: first)
+        await first.settle()
         // A new process: nothing in memory, the inbox entry is gone, only the handoff file is left.
         let flow = await makeFlow(PreviewGoatCoreClient(), handoff: IncomingShareAttachmentHandoff(directory: handoffs))
-        flow.replayIncomingShares()
-        await flow.finishIncomingShare(draftId: "share-kill")
-        let record = try XCTUnwrap(flow.store.record("share-kill"))
-        XCTAssertEqual(record.text, "Look")
-        XCTAssertEqual(record.projectId, "proj-goat")
-        XCTAssertEqual(record.attachments.map(\.fileName), ["a.txt"])
+        await flow.finishAttaching(draftId: "share-kill")
+        let row = try XCTUnwrap(NewTaskPendingDrafts.rows(from: flow.store.records).first { $0.draftId == "share-kill" }, "Unsent lists the draft")
+        XCTAssertFalse(row.projectId.isEmpty)
+        XCTAssertEqual(flow.store.record("share-kill")?.text, "Look")
+        XCTAssertEqual(flow.store.record("share-kill")?.attachments.map(\.fileName), ["a.txt"])
         XCTAssertEqual(IncomingShareAttachmentHandoff(directory: handoffs).storedIDs(), [], "a saved share is not replayed again")
+    }
+
+    func testAShareOpenedWithoutAProjectGetsOneOnTheNextLaunch() async throws {
+        let handoffs = directory.appendingPathComponent("handoff", isDirectory: true)
+        let handoff = IncomingShareAttachmentHandoff(directory: handoffs)
+        let flow = await makeFlow(PreviewGoatCoreClient(), handoff: handoff)
+        let opened = IncomingShareDraftRouter.makeThreadDraft(from: share("share-open", attachments: [try textAttachment("a", "one")]), handoff: handoff)
+        let model = NewTaskDraftModelCache(flow: flow).model(for: opened)
+        await flow.finishAttaching(draftId: "share-open")
+        await flow.loadContext()
+        await flow.finishAttaching(draftId: "share-open")
+        XCTAssertNil(flow.store.record("share-open")?.projectId, "the open draft is left to the person")
+        model.removeAttachment(id: "a")
+        flow.store.flush()
+        XCTAssertEqual(handoff.storedIDs(), ["share-open"])
+        let next = await makeFlow(PreviewGoatCoreClient(), handoff: IncomingShareAttachmentHandoff(directory: handoffs))
+        next.defaultProject = { NewTaskProjectRef(environmentId: "mac-studio", projectId: "proj-kim-wiki") }
+        await next.finishAttaching(draftId: "share-open")
+        XCTAssertEqual(next.store.record("share-open")?.projectId, "proj-kim-wiki")
+        XCTAssertEqual(next.store.record("share-open")?.attachments, [], "a removed file stays removed")
+        XCTAssertEqual(handoff.storedIDs(), [])
     }
 
     func testAShareWaitsForUnreadableDraftsAndNamesFilesItCannotRead() async throws {
@@ -344,11 +348,10 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
             from: share("share-wait", attachments: [try textAttachment("a", "one"), broken]), handoff: handoff
         ))
         XCTAssertEqual(handoff.storedIDs(), ["share-wait"])
-
         try FileManager.default.removeItem(at: draftsURL)
         model.retryPersistence()
         guard await waitUntilPolled("replayed", { flow.store.record("share-wait")?.attachments.count == 1 }) else { return }
-        await flow.finishIncomingShare(draftId: "share-wait")
+        await flow.finishAttaching(draftId: "share-wait")
         XCTAssertEqual(model.draftNotice, "Could not attach bad.png.")
         XCTAssertEqual(handoff.storedIDs(), [])
     }
@@ -361,12 +364,10 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         let flow = await makeFlow(PreviewGoatCoreClient(), store: store, handoff: handoff)
         let source = try textAttachment("a", "one")
         _ = NewTaskDraftModelCache(flow: flow).model(for: IncomingShareDraftRouter.makeThreadDraft(from: share("share-full", attachments: [source]), handoff: handoff))
-        await flow.finishIncomingShare(draftId: "share-full")
+        await flow.finishAttaching(draftId: "share-full")
         XCTAssertEqual(handoff.storedIDs(), ["share-full"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(URL(string: source.fileURI ?? "")).path))
     }
-
-    // MARK: P1-08 image paste
 
     func testPastedImagesAttachWithinTheLimits() async throws {
         let flow = await makeFlow(PreviewGoatCoreClient())
@@ -379,7 +380,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertNil(model.alert)
         XCTAssertTrue(model.attachments.allSatisfy { $0.fileName.hasPrefix("pasted-image-") && $0.fileName.hasSuffix(".png") && $0.mimeType == "image/png" })
         XCTAssertEqual(try model.attachments.map { try Data(contentsOf: XCTUnwrap(URL(string: $0.localURI))) }, [Data([1]), Data([2])])
-
         model.attachPastedImages((0..<9).map { image($0) })
         guard await waitUntilPolled("eight more", { model.attachments.count == 10 }) else { return }
         XCTAssertEqual(model.alert?.message, "Only the first 8 pasted images were attached.")
@@ -392,7 +392,14 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertEqual(model.attachments.count, 9)
     }
 
-    // MARK: P1-03 and P1-04 menus
+    func testASendRightAfterAPasteCarriesTheImage() async {
+        let client = Build22PullRequestClient()
+        let model = NewTaskDraftModelCache(flow: await makeFlow(client)).model(for: GoatThreadDraft(requestId: "p", environmentId: "mac-studio", projectId: "proj-goat"))
+        model.text = "See this"
+        model.attachPastedImages([ComposerPastedImagePayload(data: Data([1]), mimeType: "image/png", fileExtension: "png")])
+        _ = await model.send()
+        XCTAssertEqual(client.enqueued.map(\.attachments.count), [1])
+    }
 
     func testPullRequestRowsMatchNumbersAndWordsAndInsertALink() throws {
         let entries = [
@@ -411,9 +418,8 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         let row = try XCTUnwrap(try rows("#7").first)
         XCTAssertEqual(row.subtitle, "Open · Login copy")
         XCTAssertEqual(row.action, .insert("[#7](https://github.com/goat-si/goat/pull/7)"))
-        // The link survives the wire serializer; a goat-context link of an unknown kind would lose the URL.
         let sent = ComposerContextWireSerializer.plainTextForTitleSeed("Check [#7](https://github.com/goat-si/goat/pull/7)")
-        XCTAssertTrue(sent.contains("#7"))
+        XCTAssertTrue(sent.contains("#7"), "the link survives the wire serializer")
     }
 
     func testATypedNumberOutsideThePageIsLookedUpAndListErrorsShow() async throws {
@@ -425,11 +431,9 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertEqual(client.listRequests.first?.query, "")
         XCTAssertEqual(client.listRequests.first?.controls.projectId, "proj-goat")
         XCTAssertEqual(client.listRequests.first?.controls.state, .all)
-
         _ = try await NewTaskComposerTriggerLogic.loadPullRequests(client: client, project: project, query: "login", refresh: true)
         XCTAssertEqual(client.listRequests.last?.query, "login")
         XCTAssertEqual(client.listRequests.last?.refresh, true)
-
         client.page = PullRequestListPage(items: [], errors: ["gh is signed out"])
         do {
             _ = try await NewTaskComposerTriggerLogic.loadPullRequests(client: client, project: project, query: "", refresh: false)
@@ -443,8 +447,7 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
     func testSlashListsTheSelectedProvidersCommands() throws {
         let client = Build22PullRequestClient()
         client.slashCommands = ["codex-1": [
-            ComposerProviderSlashCommand(name: "review", description: "Review changes"),
-            ComposerProviderSlashCommand(name: "compact", description: "Compact"),
+            ComposerProviderSlashCommand(name: "review", description: "Review changes"), ComposerProviderSlashCommand(name: "compact", description: "Compact"),
             ComposerProviderSlashCommand(name: "feedback", description: "Send feedback"),
         ]]
         let models = [
@@ -457,9 +460,7 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
                 models: models, cwd: "/repo"
             )
             let trigger = try XCTUnwrap(detectComposerTrigger(text: "/", cursorUTF16: 1))
-            return NewTaskComposerTriggerLogic.slashRows(
-                trigger: trigger, skills: [], providerCommands: provider.commands, providerDriver: provider.driver
-            ).map(\.title)
+            return NewTaskComposerTriggerLogic.slashRows(trigger: trigger, skills: [], providerCommands: provider.commands, providerDriver: provider.driver).map(\.title)
         }
         XCTAssertEqual(try titles("gpt"), ["/model", "/status", "/review"], "compact needs a conversation, codex feedback a thread")
         XCTAssertEqual(try titles("opus"), ["/model", "/status"], "never another provider's commands")
@@ -468,8 +469,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
             client: client, environmentID: "e", configuration: ComposerConfiguration(modelID: "gone", modelLabel: "gone"), models: [], cwd: nil
         ).commands.isEmpty)
     }
-
-    // MARK: P1-39 ZIP
 
     func testZipListsFiltersAndReadsStoredAndDeflatedFiles() throws {
         let long = Data(String(repeating: "goat ", count: 4000).utf8)
@@ -520,7 +519,6 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
     func testZipEntriesThatCannotBeReadSayWhy() throws {
         let wide = try ZipArchive(data: Build22Zip.make([.init("a.txt", Data("hello".utf8))], zip64: true))
         XCTAssertEqual(try wide.contents(of: wide.entries[0]), Data("hello".utf8), "ZIP64 directory")
-
         func failure(_ item: Build22Zip.Item) throws -> String? {
             let archive = try ZipArchive(data: Build22Zip.make([item]))
             do { _ = try archive.contents(of: archive.entries[0]); return nil } catch { return error.localizedDescription }
@@ -531,26 +529,24 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertEqual(try failure(.init("a", Data("x".utf8), method: 14)), "This file uses a compression method that cannot be opened here.")
     }
 
-    // MARK: P1-40 documents
-
     func testDocumentKindsAndModes() {
         func kind(_ name: String, _ mime: String = "") -> AttachmentDocument.Kind { AttachmentDocument(name: name, mimeType: mime).kind }
-        XCTAssertEqual(kind("a.MD"), .markdown)
-        XCTAssertEqual(kind("a", "text/markdown; charset=utf-8"), .markdown)
-        XCTAssertEqual(kind("a.html", "text/plain"), .html)
-        XCTAssertEqual(kind("a.pdf", "application/octet-stream"), .pdf)
-        XCTAssertEqual(kind("a.zip", "application/octet-stream"), .archive)
-        XCTAssertEqual(kind("a.mov"), .video)
-        XCTAssertEqual(kind("a.mp3", "audio/mpeg"), .audio)
-        XCTAssertEqual(kind("notes.txt", "text/plain"), .text)
-        XCTAssertEqual(kind("report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"), .other)
+        let kinds: [(String, String, AttachmentDocument.Kind)] = [
+            ("a.MD", "", .markdown), ("a", "text/markdown; charset=utf-8", .markdown), ("a.html", "text/plain", .html),
+            ("a.pdf", "application/octet-stream", .pdf), ("a.zip", "application/octet-stream", .archive), ("a.mov", "", .video),
+            ("a.mp3", "audio/mpeg", .audio), ("notes.txt", "text/plain", .text),
+            ("report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .other),
+        ]
+        for (name, mime, expected) in kinds { XCTAssertEqual(kind(name, mime), expected, "\(name) \(mime)") }
         XCTAssertFalse(AttachmentDocument(name: "report.docx", mimeType: "").readsAsText(name: "report.docx"))
         XCTAssertTrue(AttachmentDocument(name: "Makefile", mimeType: "").readsAsText(name: "Makefile"))
         XCTAssertEqual(AttachmentDocument(name: "a.csv", mimeType: "text/csv").renderedMode, .table)
         XCTAssertEqual(AttachmentDocument(name: "a.md", mimeType: "").renderedMode, .markdown)
         XCTAssertNil(AttachmentDocument(name: "a.txt", mimeType: "text/plain").renderedMode)
         for name in ["a.docx", "a.xlsx", "a.pdf", "a.png", "a.epub", "a.usdz"] { XCTAssertTrue(AttachmentDocument.hasQuickLookContent(name: name), name) }
-        for name in ["a.bin", "a.dmg", "a.tar", "a.7z", "noextension", "a.unknownext"] { XCTAssertFalse(AttachmentDocument.hasQuickLookContent(name: name), name) }
+        for name in ["a.bin", "a.dmg", "a.tar", "a.7z", "noextension", "a.unknownext", "a.html", "a.xhtml", "a.webarchive"] {
+            XCTAssertFalse(AttachmentDocument.hasQuickLookContent(name: name), name)
+        }
     }
 
     func testTextIsCutOnACharacterAndBinaryIsNotText() throws {
@@ -617,22 +613,59 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         await detail.waitForPendingAttachmentCleanup()
     }
 
-    func testHTMLPreviewRunsNothingAndLoadsNothing() {
+    func testHTMLPreviewConnectsToNothing() async throws {
+        let blocked = try await Build22Listener(), control = try await Build22Listener()
+        func page(_ port: UInt16) -> String {
+            let base = "http://127.0.0.1:\(port)"
+            return "<link rel=preconnect href='\(base)'><link rel=stylesheet href='\(base)/a.css'><img src='\(base)/a.png'><iframe src='\(base)/f'></iframe><p>Hi</p>"
+        }
+        let preview = AttachmentStaticHTMLView(html: page(blocked.port), rules: try await AttachmentStaticHTMLView.networkBlock())
+        let coordinator = AttachmentStaticHTMLView.Coordinator(openURL: OpenURLAction { _ in .handled })
+        let view = preview.makeWebView(coordinator)
+        guard await waitUntilPolled("the preview loads", { !view.isLoading && view.url != nil }) else { return }
+        // The same page without the block connects, and by then the preview has had at least as long.
+        let open = WKWebView(frame: .zero, configuration: FileWebPreview.makeConfiguration())
+        open.loadHTMLString(AttachmentStaticHTMLView.document(page(control.port)), baseURL: nil)
+        guard await waitUntilPolled("the unblocked page connects", { control.connections > 0 }) else { return }
+        XCTAssertEqual(blocked.connections, 0)
+    }
+
+    func testHTMLPreviewRunsNothingAndLoadsNothing() async throws {
         let page = AttachmentStaticHTMLView.document("<h1>Hi</h1>")
         XCTAssertTrue(page.contains("default-src 'none'"))
         XCTAssertTrue(page.hasSuffix("<h1>Hi</h1>"))
-        XCTAssertFalse(AttachmentStaticHTMLView.makeConfiguration().defaultWebpagePreferences.allowsContentJavaScript)
+        let rules = try await AttachmentStaticHTMLView.networkBlock()
+        XCTAssertFalse(AttachmentStaticHTMLView.makeConfiguration(rules: rules).defaultWebpagePreferences.allowsContentJavaScript)
         typealias Policy = AttachmentStaticHTMLView.Coordinator
         func verdict(_ url: String, tapped: Bool) -> [Bool] {
             let result = Policy.allows(URL(string: url), tapped: tapped)
             return [result.load, result.external]
         }
-        XCTAssertEqual(verdict("about:blank", tapped: false), [true, false])
-        XCTAssertEqual(verdict("https://example.com", tapped: false), [false, false], "a meta refresh goes nowhere")
-        XCTAssertEqual(verdict("https://example.com", tapped: true), [false, true])
-        XCTAssertEqual(verdict("file:///etc/passwd", tapped: true), [false, false])
-        XCTAssertEqual(verdict("javascript:alert(1)", tapped: true), [false, false])
+        for (url, tapped, expected) in [
+            ("about:blank", false, [true, false]), ("about:blank#part", true, [true, false]), ("https://example.com", false, [false, false]),
+            ("https://example.com", true, [false, true]), ("file:///etc/passwd", true, [false, false]), ("javascript:alert(1)", true, [false, false]),
+        ] { XCTAssertEqual(verdict(url, tapped: tapped), expected, "\(url) tapped: \(tapped)") }
     }
+}
+
+/// Counts connections to a local port.
+final class Build22Listener: @unchecked Sendable {
+    private let listener: NWListener, lock = NSLock()
+    private var count = 0
+    var connections: Int { lock.withLock { count } }
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+    init() async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.lock.withLock { self?.count += 1 }
+            connection.cancel()
+        }
+        listener.start(queue: .global())
+        guard await waitUntilPolled("the listener is ready", { port != 0 }) else { throw CancellationError() }
+    }
+
+    deinit { listener.cancel() }
 }
 
 /// Writes small ZIP files, with overrides for the ways an archive can lie.
@@ -679,22 +712,18 @@ final class Build22PullRequestClient: GoatCoreClientForwarding, GoatGitAndWorksp
 
     let base = PreviewGoatCoreClient()
     private let lock = NSLock()
-    private var _events: [String] = []
-    private var _prepared: [Prepared] = []
-    private var _enqueued: [NewTaskEnqueueRequest] = []
+    private var _events: [String] = [], _slashLookups: [String] = []
+    private var _prepared: [Prepared] = [], _enqueued: [NewTaskEnqueueRequest] = [], _listRequests: [PullRequestListRequest] = []
     var detailError: GoatCoreError?
-    var detailDelay: Duration?
+    var detailDelay: Duration?, switchDelay: Duration?
     var prepareError: GoatCoreError?
     var isOnHead = true
     var preparedPath: String? = "/wt/pr-42"
     var enqueueError: GoatCoreError?
     var page = PullRequestListPage(items: [])
     var slashCommands: [String: [ComposerProviderSlashCommand]] = [:]
-    private var _listRequests: [PullRequestListRequest] = []
-    private var _slashLookups: [String] = []
     var listRequests: [PullRequestListRequest] { lock.withLock { _listRequests } }
     var slashLookups: [String] { lock.withLock { _slashLookups } }
-
     var events: [String] { lock.withLock { _events } }
     var prepared: [Prepared] { lock.withLock { _prepared } }
     var enqueued: [NewTaskEnqueueRequest] { lock.withLock { _enqueued } }
@@ -710,18 +739,26 @@ final class Build22PullRequestClient: GoatCoreClientForwarding, GoatGitAndWorksp
         )
     }
 
+    private static func answerLate(_ delay: Duration?) async {
+        // discipline-allow: test-fixed-sleep the fake host's answer time; tests wait on the lookup, checkout or send itself
+        if let delay { try? await Task.sleep(for: delay) }
+    }
+
+    func switchNewTaskBranch(environmentId: String, cwd: String, refName: String) async throws -> String? {
+        await Self.answerLate(switchDelay)
+        return refName
+    }
+
     func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
         lock.withLock { _events.append("detail") }
-        if let detailDelay { try? await Task.sleep(for: detailDelay) }
+        await Self.answerLate(detailDelay)
         if let detailError { throw detailError }
         return PullRequestDetailRecord(entry: Self.entry(target.number), body: "")
     }
 
     func preparePullRequestThread(environmentID: String?, cwd: String, reference: String, mode: GitPreparePullRequestMode, threadID: String?) async throws -> GitPreparePullRequestThreadOutcome {
-        lock.withLock {
-            _events.append("prepare")
-            _prepared.append(Prepared(environmentID: environmentID, cwd: cwd, reference: reference, mode: mode))
-        }
+        let call = Prepared(environmentID: environmentID, cwd: cwd, reference: reference, mode: mode)
+        lock.withLock { _events.append("prepare"); _prepared.append(call) }
         if let prepareError { throw prepareError }
         return GitPreparePullRequestThreadOutcome(
             pullRequest: GitResolvedPullRequestSummary(number: 42, title: "PR", url: reference, baseBranch: "main", headBranch: "feature/pr-42", state: "open"),

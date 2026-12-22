@@ -222,7 +222,8 @@ extension NewTaskFlowStore {
         let entry = try? await client.loadPullRequestDetailV2(target: GoatPullRequestTarget(
             environmentId: link.environmentId, projectId: link.projectId, repository: link.repository, number: link.number
         )).entry
-        // The person may have chosen another project or branch while the host answered.
+        // The person may have chosen another project or branch while the host answered, or be switching to one now.
+        await finishCheckout(draftId: draftId)
         guard pullRequestLinks[draftId] == link, let record = store.record(draftId), link.matches(record) else { return false }
         guard let entry, !entry.url.isEmpty, !entry.headBranch.isEmpty else {
             // An unreachable machine answers later; a connected one that cannot load it will not.
