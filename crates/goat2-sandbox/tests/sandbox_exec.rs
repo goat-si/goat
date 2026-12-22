@@ -11,6 +11,10 @@ use std::process::{Command, Output};
 
 use goat2_sandbox::{MAX_POLICY_BYTES, NetworkPolicy, SandboxPolicy};
 
+#[cfg(target_os = "linux")]
+#[path = "support/userns.rs"]
+mod userns;
+
 fn sandbox_exec_bin() -> &'static str {
     env!("CARGO_BIN_EXE_goat2-sandbox-exec")
 }
@@ -887,10 +891,14 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
     let home_subdir = temp.path().join("allowed_subdir");
     std::fs::create_dir(&home_subdir).expect("create allowed_subdir");
     let out_ok = run_exec(home_subdir, None, true);
+    #[cfg(target_os = "linux")]
+    userns::assert_ran_or_unprotectable(&out_ok, "ok", "a folder inside home");
+    #[cfg(not(target_os = "linux"))]
     assert!(
         out_ok.status.success(),
         "non-root writable directory must still succeed when HOME is unset: stderr={:?}",
         String::from_utf8_lossy(&out_ok.stderr)
     );
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(String::from_utf8_lossy(&out_ok.stdout), "ok");
 }

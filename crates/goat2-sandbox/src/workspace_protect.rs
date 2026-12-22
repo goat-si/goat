@@ -164,6 +164,11 @@ pub fn resolve_workspace_protection(
     let mut workspaces = Vec::new();
     for path in &policy.write_paths {
         let root = real_root(path)?;
+        // Before a look inside: a forbidden root is refused by name, and may be unreadable.
+        #[cfg(unix)]
+        if path.is_absolute() {
+            crate::unix_paths::validate_unix_write_os_path("write_paths", path, &root, &[])?;
+        }
         if policy.scratch_paths.contains(path) {
             check_scratch(&root)?;
         } else {

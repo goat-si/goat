@@ -11,72 +11,24 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::LazyLock;
 
 use goat2_sandbox::{
     FilesystemAskAccess, FilesystemAskGrant, FilesystemAskOutcome, FilesystemAskRule,
     SandboxPolicy, evaluate_filesystem_access,
 };
 
-const STAGE: &str = "linux_workspace_protect";
+#[path = "support/userns.rs"]
+mod userns;
+use userns::{STAGE, enter_user_namespace, namespaces_work, os};
+
 /// The launcher refuses a PATH with a folder others can write, which a test machine may have.
 const SAFE_PATH: &str = "/usr/bin:/bin";
-
-fn os(rc: libc::c_int) -> io::Result<()> {
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// Enter a user namespace where this process is `uid`. Only makes async-signal-safe calls.
-fn enter_user_namespace(map: &str) -> io::Result<()> {
-    // SAFETY: plain syscalls on constant strings and a borrowed buffer.
-    unsafe {
-        os(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS))?;
-        for (file, text) in [
-            (c"/proc/self/setgroups", "deny"),
-            (c"/proc/self/uid_map", map),
-            (c"/proc/self/gid_map", map),
-        ] {
-            let fd = libc::open(file.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-            if fd < 0 || libc::write(fd, text.as_ptr().cast(), text.len()) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            libc::close(fd);
-        }
-        os(libc::mount(
-            c"none".as_ptr(),
-            c"/".as_ptr(),
-            std::ptr::null(),
-            libc::MS_REC | libc::MS_PRIVATE,
-            std::ptr::null(),
-        ))
-    }
-}
 
 /// A map with this process's id seen as `inside`. The test user's uid and gid must match.
 fn id_map(inside: u32) -> Option<String> {
     // SAFETY: infallible queries.
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
     (uid == gid).then(|| format!("{inside} {uid} 1"))
-}
-
-fn namespaces_work() -> bool {
-    static WORK: LazyLock<bool> = LazyLock::new(|| {
-        // SAFETY: infallible query.
-        let map = format!("0 {} 1", unsafe { libc::geteuid() });
-        let mut probe = Command::new("/bin/true");
-        // SAFETY: only async-signal-safe calls on memory allocated before the fork.
-        unsafe { probe.pre_exec(move || enter_user_namespace(&map)) };
-        let works = probe.status().is_ok_and(|status| status.success());
-        if !works {
-            eprintln!("user namespaces are blocked here: checking the refusal instead");
-        }
-        works
-    });
-    *WORK
 }
 
 #[derive(Clone, Copy)]
