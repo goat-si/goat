@@ -43,9 +43,14 @@ class WorktreeInventoryViewModel(
     val uiState: StateFlow<WorktreeInventoryUiState> = _uiState.asStateFlow()
 
     private var loadGeneration = 0L
+    private var workspaceStatusGeneration = 0L
 
     fun selectFilter(filter: WorktreeInventoryFilter) {
         _uiState.update { it.copy(filter = filter) }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorMessage = null) }
     }
 
     fun load() {
@@ -66,9 +71,12 @@ class WorktreeInventoryViewModel(
     }
 
     fun inspectThreadWorkspace(targetEnvId: String, threadId: String) {
-        _uiState.update { it.copy(isLoadingWorkspaceStatus = true) }
+        val gen = ++workspaceStatusGeneration
+        _uiState.update { it.copy(isLoadingWorkspaceStatus = true, errorMessage = null) }
         activeScope.launch {
-            when (val res = hostCalls.getThreadWorkspaceStatus(targetEnvId, threadId)) {
+            val res = hostCalls.getThreadWorkspaceStatus(targetEnvId, threadId)
+            if (gen != workspaceStatusGeneration) return@launch
+            when (res) {
                 is CoreValueResult.Failure -> _uiState.update {
                     it.copy(isLoadingWorkspaceStatus = false, errorMessage = res.message)
                 }

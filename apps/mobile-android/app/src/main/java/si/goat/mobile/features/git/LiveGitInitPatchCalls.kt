@@ -13,7 +13,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.net.URLDecoder
@@ -25,6 +27,12 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 
+/** Closed intent matching `goat2_contracts::GitCwdOnlyIntent`. */
+enum class GitCwdOnlyIntent(val wireValue: String) {
+    LOCAL_DRAFT("local_draft"),
+    PROJECT("project"),
+}
+
 /** Mirrors `goat2_contracts::GitApplyPatchAction` (`stage`, `unstage`, `revert`, `reapply`). */
 enum class GitApplyPatchAction(val wireValue: String) {
     STAGE("stage"),
@@ -34,7 +42,7 @@ enum class GitApplyPatchAction(val wireValue: String) {
     ;
 
     companion object {
-        fun fromWire(raw: String?): GitApplyPatchAction = when (raw?.trim()?.lowercase()) {
+        fun fromWire(raw: String?): GitApplyPatchAction = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "unstage" -> UNSTAGE
             "revert" -> REVERT
             "reapply" -> REAPPLY
@@ -160,7 +168,7 @@ internal class LiveGitInitPatchCalls(
         environmentId: String,
         threadId: String? = null,
         explicitCwd: String? = null,
-        cwdOnlyIntent: String? = null,
+        cwdOnlyIntent: GitCwdOnlyIntent? = null,
     ): CoreValueResult<GitInitResult> {
         val route = resolveRoute(environmentId, threadId)
         val cwd = resolveCwd(environmentId, threadId, explicitCwd, route)
@@ -175,7 +183,7 @@ internal class LiveGitInitPatchCalls(
         val params = JSONObject().apply {
             put("cwd", cwd)
             route.rawThreadId?.let { put("threadId", it) }
-            cwdOnlyIntent?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwdOnlyIntent", it) }
+            cwdOnlyIntent?.let { put("cwdOnlyIntent", it.wireValue) }
             route.machineRef?.let { put("machine", it) }
         }
         return when (val res = runtime.performCanonicalRpc(route.transportEnvId, METHOD_GIT_INIT, params, freshCid())) {
@@ -195,7 +203,7 @@ internal class LiveGitInitPatchCalls(
         patch: String,
         action: GitApplyPatchAction,
         explicitCwd: String? = null,
-        cwdOnlyIntent: String? = null,
+        cwdOnlyIntent: GitCwdOnlyIntent? = null,
     ): CoreValueResult<GitApplyPatchResult> {
         val byteLen = patch.toByteArray(Charsets.UTF_8).size
         if (patch.isEmpty() || byteLen > MAX_PATCH_BYTES) {
@@ -220,7 +228,7 @@ internal class LiveGitInitPatchCalls(
             put("patch", patch)
             put("action", action.wireValue)
             route.rawThreadId?.let { put("threadId", it) }
-            cwdOnlyIntent?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwdOnlyIntent", it) }
+            cwdOnlyIntent?.let { put("cwdOnlyIntent", it.wireValue) }
             route.machineRef?.let { put("machine", it) }
         }
         return when (val res = runtime.performCanonicalRpc(route.transportEnvId, METHOD_GIT_APPLY_PATCH, params, freshCid())) {
@@ -253,11 +261,15 @@ internal class LiveGitInitPatchCalls(
 /** Recessed Precision card prompting Git initialization on a non-repo workspace folder. */
 @Composable
 fun GitInitBannerCard(
-    locale: Locale = Locale.getDefault(),
+    locale: Locale? = null,
     isBusy: Boolean = false,
     onInitialize: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val config = LocalConfiguration.current
+    val resolvedLocale = locale ?: remember(config) {
+        if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
+    }
     val colors = GoatTheme.colors
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -267,18 +279,18 @@ fun GitInitBannerCard(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = GitInitPatchStrings.initTitle(locale),
+                text = GitInitPatchStrings.initTitle(resolvedLocale),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
             Text(
-                text = GitInitPatchStrings.initSubtitle(locale),
+                text = GitInitPatchStrings.initSubtitle(resolvedLocale),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(onClick = onInitialize, enabled = !isBusy) {
-                    Text(GitInitPatchStrings.initAction(locale))
+                    Text(GitInitPatchStrings.initAction(resolvedLocale))
                 }
             }
         }
@@ -289,11 +301,15 @@ fun GitInitBannerCard(
 @Composable
 fun GitPatchActionBar(
     actions: List<GitApplyPatchAction>,
-    locale: Locale = Locale.getDefault(),
+    locale: Locale? = null,
     isBusy: Boolean = false,
     onAction: (GitApplyPatchAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val config = LocalConfiguration.current
+    val resolvedLocale = locale ?: remember(config) {
+        if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
+    }
     Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         actions.forEach { action ->
             OutlinedButton(
@@ -301,7 +317,7 @@ fun GitPatchActionBar(
                 enabled = !isBusy,
                 modifier = Modifier.weight(1f),
             ) {
-                Text(GitInitPatchStrings.patchActionLabel(action, locale))
+                Text(GitInitPatchStrings.patchActionLabel(action, resolvedLocale))
             }
         }
     }

@@ -35,6 +35,10 @@ object TerminalTuiStrings {
     fun unavailableError(locale: Locale = Locale.getDefault()): String =
         if (isKorean(locale)) "실시간 호스트에 연결된 상태에서만 CLI TUI를 열 수 있어요."
         else "Opening CLI TUI requires a live connected host."
+
+    fun noThreadError(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "CLI TUI를 열려면 스레드를 열어 주세요."
+        else "Open a thread to launch CLI TUI."
 }
 
 /**
@@ -122,7 +126,7 @@ internal suspend fun openTerminalTuiAndMerge(
     targetEnvId: String?,
     cols: Int,
     rows: Int,
-    currentSnapshot: si.goat.mobile.features.devtools.TerminalSnapshot?,
+    currentSnapshotProvider: () -> si.goat.mobile.features.devtools.TerminalSnapshot?,
     onPrepareItem: (TerminalSessionItem) -> TerminalSessionItem,
 ): CoreValueResult<Pair<TerminalSessionItem, si.goat.mobile.features.devtools.TerminalSnapshot>> {
     val res = openTerminalTuiForClient(client, threadKey, targetEnvId, cols, rows)
@@ -130,7 +134,7 @@ internal suspend fun openTerminalTuiAndMerge(
     val item = onPrepareItem((res as CoreValueResult.Success).value)
     val snap = si.goat.mobile.features.devtools.mergeCreatedSessionIntoSnapshot(
         client.loadTerminalSnapshot(threadKey),
-        currentSnapshot,
+        currentSnapshotProvider(),
         item,
     )
     return CoreValueResult.Success(item to snap)

@@ -46,8 +46,12 @@ import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryFilter
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
 import si.goat.mobile.features.git.GitApplyPatchAction
+import si.goat.mobile.features.git.GitCwdOnlyIntent
 import si.goat.mobile.features.git.GitInitPatchStrings
 import si.goat.mobile.features.git.LiveGitInitPatchCalls
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.issues.IssueRef
 import si.goat.mobile.features.issues.IssueSearchInput
 import si.goat.mobile.features.issues.IssueState
@@ -268,7 +272,16 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         assertTrue(capsRes is CoreValueResult.Success)
         val caps = (capsRes as CoreValueResult.Success).value as IssueWriteResult.Capabilities
         assertEquals("acct-gh-1", caps.accountId)
-        assertFalse(JSONObject(bridge.sentRpcs.last().paramsJson).has("expectedAccountId"))
+        val capsParams = JSONObject(bridge.sentRpcs.last().paramsJson)
+        assertFalse(capsParams.has("expectedAccountId"))
+        assertEquals("Capabilities must preserve actual issue number", 42, capsParams.getJSONObject("issue").getInt("number"))
+
+        // Closed-schema validation rejections (bad host, .. repo, control chars, createdSince mismatch)
+        assertTrue(issues.getIssue("env-hub", "/work/goat", IssueRef("github.com/evil", "goat-si/goat", 1)) is CoreValueResult.Failure)
+        assertTrue(issues.getIssue("env-hub", "/work/goat", IssueRef("github.com", "goat-si/..", 1)) is CoreValueResult.Failure)
+        assertTrue(issues.searchIssues("env-hub", "/work/goat", IssueSearchInput(query = "bad\u0007query")) is CoreValueResult.Failure)
+        assertTrue(issues.searchIssues("env-hub", "/work/goat", IssueSearchInput(expectedAccountId = "acct-1")) is CoreValueResult.Failure)
+        assertTrue(issues.writeIssue("env-hub", "/work/goat", ref, IssueWriteInput.Comment("ok"), expectedAccountId = "bad\nid") is CoreValueResult.Failure)
 
         // Missing expectedAccountId on mutation is rejected client-side before sending wire frame.
         val missingAcct = issues.writeIssue("env-hub", "/work/goat", ref, IssueWriteInput.Comment("hello"), expectedAccountId = null)
@@ -335,6 +348,38 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         assertNull(vm.uiState.value.errorMessage)
         assertEquals("이슈", IssuesStrings.title(Locale.KOREAN))
         assertEquals("Issues", IssuesStrings.title(Locale.US))
+
+        // Blank-repo createIssue surfaces localized error banner instead of silent no-op.
+        val emptyRepoVm = IssuesViewModel(hostCalls, "env-hub", "/work/goat", defaultRepository = "", scope = testChildScope())
+        emptyRepoVm.createIssue("New bug", "details")
+        assertNotNull(emptyRepoVm.uiState.value.bannerMessage)
+
+        // openIssue propagates listIssueComments failure to bannerMessage and refreshes per-issue capabilities.
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "issue_get" -> true to JSONObject().put(
+                    "issue",
+                    JSONObject()
+                        .put("host", "github.com").put("repository", "goat-si/goat").put("number", 77)
+                        .put("url", "https://github.com/goat-si/goat/issues/77").put("title", "Issue 77")
+                        .put("state", "open").put("stateReason", JSONObject.NULL).put("body", "Body")
+                        .put("commentCount", 1).put("author", JSONObject.NULL)
+                        .put("labels", JSONArray()).put("assignees", JSONArray()),
+                ).toString()
+                "issue_comments" -> false to "comments_failed"
+                "issue_write" -> true to JSONObject().put(
+                    "issueWrite",
+                    JSONObject().put("kind", "capabilities").put("accountId", "acct-77")
+                        .put("create", true).put("comment", true).put("update", false)
+                        .put("close", true).put("reopen", false).put("metadata", false),
+                ).toString()
+                else -> true to "{}"
+            }
+        }
+        vm.openIssue(IssueRef("github.com", "goat-si/goat", 77))
+        advanceUntilIdle()
+        assertNotNull("listIssueComments failure must surface in bannerMessage", vm.uiState.value.bannerMessage)
+        assertEquals("acct-77", vm.uiState.value.capabilities?.accountId)
     }
 
     // -------------------------------------------------------------------------
@@ -519,15 +564,12 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
                     "lines",
                     JSONArray().put(
                         JSONObject()
+                            .put("v", 1)
                             .put("seq", 5L)
                             .put("at", "2026-12-21T10:00:00Z")
-                            .put(
-                                "event",
-                                JSONObject()
-                                    .put("type", "input.accepted")
-                                    .put("inputId", "in-5")
-                                    .put("text", "Backfilled message"),
-                            ),
+                            .put("type", "input.accepted")
+                            .put("inputId", "in-5")
+                            .put("text", "Backfilled message"),
                     ),
                 ).toString()
         }
@@ -703,10 +745,12 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         val badRepo = wtCalls.listWorktrees(environmentId = "env-hub", repoPath = "relative/repo")
         assertTrue(badRepo is CoreValueResult.Failure)
 
-        // All four git_apply_patch actions map to exact contract wire strings.
+        // All four git_apply_patch actions + closed GitCwdOnlyIntent map to exact contract wire strings.
         assertEquals("unstage", GitApplyPatchAction.UNSTAGE.wireValue)
         assertEquals("revert", GitApplyPatchAction.REVERT.wireValue)
         assertEquals("reapply", GitApplyPatchAction.REAPPLY.wireValue)
+        assertEquals("project", GitCwdOnlyIntent.PROJECT.wireValue)
+        assertEquals("CLI TUI를 열려면 스레드를 열어 주세요.", TerminalTuiStrings.noThreadError(Locale.KOREAN))
     }
 
     @Test
@@ -721,24 +765,47 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         assertTrue(actions.backfillHistory("env-hub::thr-1", fromSeq = 1L, beforeSeq = 5L, maxBytes = 0) is CoreValueResult.Failure)
         assertTrue(actions.holdQueue("env-hub::thr-1", held = true, expectedQueueRevision = -1L) is CoreValueResult.Failure)
 
-        // Standalone HostFrame::HistoryBackfill ingestion updates oldestLoadedSeq
+        // Pre-populate newest-first threadFlow with seq 10 (newest, index 0) and seq 2 (oldest, index 1).
+        val seededFlow = MutableStateFlow<ThreadDetailSnapshot?>(
+            ThreadDetailSnapshot(
+                threadId = "env-hub::thr-2",
+                title = "Backfill order",
+                environmentName = "Studio Hub",
+                modelLabel = "Codex",
+                isStreaming = false,
+                items = listOf(
+                    ThreadFeedItem(id = "in-10", kind = ThreadMessageKind.USER, authorLabel = "You", body = "Newest", timestampLabel = "now", seq = 10L),
+                    ThreadFeedItem(id = "in-2", kind = ThreadMessageKind.USER, authorLabel = "You", body = "Oldest", timestampLabel = "earlier", seq = 2L),
+                ),
+            ),
+        )
+        runtime.threadFlows["env-hub::thr-2"] = seededFlow
+
+        // Standalone HostFrame::HistoryBackfill with hub nodeId ("node-hub") canonicalizes to "env-hub"
+        // and inserts middle-gap seq 5 in strictly descending newest-first order: [10, 5, 2].
         val frame = JSONObject()
             .put("type", "history_backfill")
+            .put("machine", JSONObject().put("nodeId", "node-hub").put("name", "Studio Hub"))
             .put("threadId", "thr-2")
             .put("hasMore", false)
             .put(
                 "lines",
                 JSONArray().put(
                     JSONObject()
-                        .put("seq", 3L)
+                        .put("v", 1)
+                        .put("seq", 5L)
                         .put("at", "2026-12-21T09:00:00Z")
-                        .put("event", JSONObject().put("type", "input.accepted").put("inputId", "i-3").put("text", "Older")),
+                        .put("type", "input.accepted")
+                        .put("inputId", "in-5")
+                        .put("text", "Middle gap"),
                 ),
             )
         val ingested = actions.ingestHistoryBackfillFrame("env-hub", frame)
         assertNotNull(ingested)
-        assertEquals(3L, ingested!!.minSeq)
+        assertEquals(5L, ingested!!.minSeq)
         assertFalse(ingested.hasMore)
-        assertEquals(3L, runtime.oldestLoadedSeqForThread("env-hub::thr-2"))
+        assertEquals(5L, runtime.oldestLoadedSeqForThread("env-hub::thr-2"))
+        val seqsNewestFirst = seededFlow.value!!.items.map { it.seq }
+        assertEquals("Backfill must preserve descending newest-first seq order", listOf(10L, 5L, 2L), seqsNewestFirst)
     }
 }

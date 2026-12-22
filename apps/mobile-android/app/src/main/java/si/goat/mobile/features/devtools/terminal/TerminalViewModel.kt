@@ -302,11 +302,11 @@ class TerminalViewModel(
     }
 
     fun openTuiSession(cols: Int = DEFAULT_TUI_COLS, rows: Int = DEFAULT_TUI_ROWS) {
-        val key = resolvedThreadKey() ?: run { _uiState.update { it.copy(bannerMessage = TerminalTuiStrings.unavailableError(), bannerIsError = true) }; return }
+        val key = resolvedThreadKey() ?: run { _uiState.update { it.copy(bannerMessage = TerminalTuiStrings.noThreadError(), bannerIsError = true) }; return }
         val gen = ++loadGeneration; val epoch = clientEpoch; val client = activeClient; val env = resolvedEnvironmentId(_uiState.value.activeSession)
         saveCurrentDraftAndClearBanner()
         activeScope.launch {
-            when (val res = openTerminalTuiAndMerge(client, key, env, cols, rows, _uiState.value.snapshot, ::upsertPreservingWorktree)) {
+            when (val res = openTerminalTuiAndMerge(client, key, env, cols, rows, { _uiState.value.snapshot }, ::upsertPreservingWorktree)) {
                 is CoreValueResult.Failure -> if (gen == loadGeneration && epoch == clientEpoch) _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
                 is CoreValueResult.Success -> if (gen == loadGeneration && epoch == clientEpoch) {
                     val (item, snap) = res.value; closedSessionIds.remove(item.sessionId)

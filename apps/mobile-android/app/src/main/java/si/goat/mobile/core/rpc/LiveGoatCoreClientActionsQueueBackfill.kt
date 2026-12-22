@@ -138,8 +138,13 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
     /**
      * On-demand bounded backfill for a `replayGap` range `[fromSeq, beforeSeq)` (`history_backfill`).
      * `ClientFrame::HistoryBackfill` carries no `clientRequestId`. Decodes returned log lines, merges
-     * them oldest-first into [LiveGoatCoreClientRuntime.threadFlows] without duplicates, and updates
-     * `oldestLoadedSeqByThread`.
+     * them into [LiveGoatCoreClientRuntime.threadFlows] in newest-first order via
+     * [LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst] (topologically sorted by `seq`), and
+     * updates `oldestLoadedSeqByThread`.
+     *
+     * Note: live `RpcMultiplexer` correlation requires `"history_backfill" => Some("history_backfill")`
+     * in `crates/goat2-client-core/src/rpc/codec.rs` (outside `AND-20-20C` ownership); standalone
+     * `HostFrame::HistoryBackfill` frames can also be routed directly via [ingestHistoryBackfillFrame].
      */
     suspend fun backfillHistory(
         threadId: String,
@@ -189,8 +194,15 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
         val rawTid = frameJson.optString("threadId").trim()
         if (rawTid.isEmpty()) return null
         val machineNode = frameJson.optJSONObject("machine")?.optString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
-        val scopeEnv = machineNode ?: environmentId
-        val scoped = if (scopeEnv.isNotBlank()) HostScopedThreadId(scopeEnv, rawTid) else runtime.resolveScopedThreadId(rawTid)
+        val canonicalEnv = if (machineNode != null) {
+            LiveGoatCoreClientProjections.canonicalizeMachineNodeId(
+                machineNode,
+                runtime.frames.localNodeIdToEnvironmentIdSnapshot(),
+            ) ?: machineNode
+        } else {
+            environmentId
+        }
+        val scoped = if (canonicalEnv.isNotBlank()) HostScopedThreadId(canonicalEnv, rawTid) else runtime.resolveScopedThreadId(rawTid)
         return parseAndMergeBackfill(scoped, frameJson)
     }
 
@@ -219,9 +231,11 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
             val flow = runtime.threadFlows[scoped.compositeId]
             flow?.update { current ->
                 if (current == null) return@update null
-                val existingIds = current.items.mapTo(HashSet(current.items.size)) { it.id }
-                val fresh = page.items.filter { existingIds.add(it.id) }
-                if (fresh.isEmpty()) current else current.copy(items = fresh + current.items)
+                val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
+                    existingNewestFirst = current.items,
+                    incomingChronological = page.items.asReversed(),
+                )
+                current.copy(items = merged)
             }
         }
         val nextBefore = if (payload.has("nextBeforeSeq") && !payload.isNull("nextBeforeSeq")) {

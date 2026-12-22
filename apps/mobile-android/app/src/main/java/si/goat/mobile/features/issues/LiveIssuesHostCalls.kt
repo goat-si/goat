@@ -1,6 +1,7 @@
 package si.goat.mobile.features.issues
 
 import java.net.URLDecoder
+import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,8 +32,20 @@ internal class LiveIssuesHostCalls(
             (p.startsWith("/") || (p.length >= 3 && p[0].isLetter() && p[1] == ':' && (p[2] == '\\' || p[2] == '/')))
     }
 
-    private fun isValidRepoSlug(raw: String): Boolean =
-        raw.trim().split('/').let { parts -> parts.size >= 2 && parts.all { it.isNotBlank() && !it.any(Char::isWhitespace) } }
+    private fun isValidHost(raw: String): Boolean =
+        raw.isNotEmpty() && raw.trim() == raw && raw.length <= 255 &&
+            !raw.any(Char::isISOControl) && raw.none { it in INVALID_HOST_CHARS }
+
+    private fun isValidRepoSlug(raw: String): Boolean {
+        if (raw.isEmpty() || raw.length > 512 || raw.any(Char::isISOControl)) return false
+        val parts = raw.split('/')
+        return parts.size >= 2 && parts.all { p ->
+            p.isNotEmpty() && p != "." && p != ".." && p == p.trim() && !p.any(Char::isWhitespace)
+        }
+    }
+
+    private fun isValidBoundedIdentifier(raw: String?, maxUtf16: Int): Boolean =
+        raw != null && raw.isNotEmpty() && raw == raw.trim() && raw.length <= maxUtf16 && !raw.any(Char::isISOControl)
 
     private fun resolveRoute(environmentId: String, threadId: String?): IssueRoute {
         val parsed = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it, environmentId) }
@@ -80,17 +93,17 @@ internal class LiveIssuesHostCalls(
     }
 
     private fun issueRefJson(issue: IssueRef, forceNumberOne: Boolean = false): Pair<JSONObject?, CoreValueResult.Failure?> {
-        val host = issue.host.trim()
-        val repo = issue.repository.trim()
+        val host = issue.host
+        val repo = issue.repository
         val num = if (forceNumberOne) 1 else issue.number
-        if (host.isEmpty() || host.length > 255) {
-            return null to CoreValueResult.Failure("Issue host is invalid.", isUnavailable = false)
+        if (!isValidHost(host)) {
+            return null to CoreValueResult.Failure("Issue host is invalid.", isUnavailable = false, errorCode = "invalid_request")
         }
-        if (!isValidRepoSlug(repo) || repo.length > 512) {
-            return null to CoreValueResult.Failure("Issue repository must be in owner/repo format.", isUnavailable = false)
+        if (!isValidRepoSlug(repo)) {
+            return null to CoreValueResult.Failure("Issue repository must be in owner/repo format.", isUnavailable = false, errorCode = "invalid_request")
         }
         if (num <= 0) {
-            return null to CoreValueResult.Failure("Issue number must be positive.", isUnavailable = false)
+            return null to CoreValueResult.Failure("Issue number must be positive.", isUnavailable = false, errorCode = "invalid_request")
         }
         return JSONObject().put("host", host).put("repository", repo).put("number", num) to null
     }
@@ -120,23 +133,64 @@ internal class LiveIssuesHostCalls(
         val route = resolveRoute(environmentId, threadId)
         validateBaseArgs(cwd, route)?.let { return it }
         if (input.page !in 1..34) {
-            return CoreValueResult.Failure("Issue search page must be between 1 and 34.", isUnavailable = false)
+            return CoreValueResult.Failure("Issue search page must be between 1 and 34.", isUnavailable = false, errorCode = "invalid_request")
         }
         if (input.offset != null && input.offset !in 0..29) {
-            return CoreValueResult.Failure("Issue search offset must be between 0 and 29.", isUnavailable = false)
+            return CoreValueResult.Failure("Issue search offset must be between 0 and 29.", isUnavailable = false, errorCode = "invalid_request")
         }
-        val cleanedLabels = input.labels.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+        val query = input.query.trim()
+        if (query.length > 256 || query.any(Char::isISOControl)) {
+            return CoreValueResult.Failure("Issue search query is invalid.", isUnavailable = false, errorCode = "invalid_request")
+        }
+        if (input.labels.size > 10) {
+            return CoreValueResult.Failure("At most 10 search labels are allowed.", isUnavailable = false, errorCode = "invalid_request")
+        }
+        val cleanedLabels = ArrayList<String>(input.labels.size)
+        for (rawLabel in input.labels) {
+            val label = rawLabel.trim()
+            if (label.isEmpty() || label.length > 100 || label.any(Char::isISOControl)) {
+                return CoreValueResult.Failure("Invalid issue search label.", isUnavailable = false, errorCode = "invalid_request")
+            }
+            cleanedLabels.add(label)
+        }
+        if (input.createdSince == null) {
+            if (input.expectedAccountId != null || input.expectedHost != null || input.expectedRepository != null) {
+                return CoreValueResult.Failure(
+                    "Reconciliation expectations require createdSince.",
+                    isUnavailable = false,
+                    errorCode = "invalid_request",
+                )
+            }
+        } else {
+            val validReconcile = CREATED_SINCE_REGEX.matches(input.createdSince) &&
+                input.state == IssueState.OPEN &&
+                input.page == 1 &&
+                input.offset == null &&
+                query.isEmpty() &&
+                cleanedLabels.isEmpty() &&
+                !input.assignedToMe &&
+                isValidBoundedIdentifier(input.expectedAccountId, 512) &&
+                isValidBoundedIdentifier(input.expectedHost, 255) &&
+                isValidBoundedIdentifier(input.expectedRepository, 512)
+            if (!validReconcile) {
+                return CoreValueResult.Failure(
+                    "Invalid createdSince reconciliation search input.",
+                    isUnavailable = false,
+                    errorCode = "invalid_request",
+                )
+            }
+        }
         val inputJson = JSONObject().apply {
             put("state", input.state.wire)
-            put("query", input.query.trim().take(256))
+            put("query", query)
             put("labels", JSONArray(cleanedLabels))
             put("assignedToMe", input.assignedToMe)
             put("page", input.page)
             input.offset?.let { put("offset", it) }
-            input.createdSince?.trim()?.takeIf { it.isNotEmpty() }?.let { put("createdSince", it) }
-            input.expectedAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expectedAccountId", it) }
-            input.expectedHost?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expectedHost", it) }
-            input.expectedRepository?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expectedRepository", it) }
+            input.createdSince?.let { put("createdSince", it) }
+            input.expectedAccountId?.let { put("expectedAccountId", it) }
+            input.expectedHost?.let { put("expectedHost", it) }
+            input.expectedRepository?.let { put("expectedRepository", it) }
         }
         val params = JSONObject().put("cwd", cwd.trim()).put("input", inputJson)
         return callIssueRpc(route, METHOD_ISSUE_SEARCH, params, ::parseSearchPage)
@@ -184,8 +238,14 @@ internal class LiveIssuesHostCalls(
     ): CoreValueResult<IssueWriteResult> {
         val route = resolveRoute(environmentId, threadId)
         validateBaseArgs(cwd, route)?.let { return it }
-        val cleanAccountId = expectedAccountId?.trim()?.takeIf { it.isNotEmpty() }
-        if (input !is IssueWriteInput.Capabilities && cleanAccountId == null) {
+        if (expectedAccountId != null && !isValidBoundedIdentifier(expectedAccountId, 512)) {
+            return CoreValueResult.Failure(
+                "expectedAccountId must be 1..512 trimmed non-control characters.",
+                isUnavailable = false,
+                errorCode = "invalid_request",
+            )
+        }
+        if (input !is IssueWriteInput.Capabilities && expectedAccountId == null) {
             return CoreValueResult.Failure(
                 "Issue write requires expectedAccountId from capabilities.",
                 isUnavailable = false,
@@ -194,17 +254,15 @@ internal class LiveIssuesHostCalls(
         }
         val (inputObj, inputErr) = serializeWriteInput(input)
         if (inputErr != null) return inputErr
-        val forcePlaceholderNumber = input is IssueWriteInput.Create ||
-            input is IssueWriteInput.Capabilities ||
-            input is IssueWriteInput.Candidates
+        val forcePlaceholderNumber = input is IssueWriteInput.Create
         val (refObj, refErr) = issueRefJson(issue, forceNumberOne = forcePlaceholderNumber)
         if (refErr != null) return refErr
         val params = JSONObject().apply {
             put("cwd", cwd.trim())
             put("issue", refObj!!)
             put("input", inputObj!!)
-            if (cleanAccountId != null && input !is IssueWriteInput.Capabilities) {
-                put("expectedAccountId", cleanAccountId)
+            if (expectedAccountId != null && input !is IssueWriteInput.Capabilities) {
+                put("expectedAccountId", expectedAccountId)
             }
         }
         return callIssueRpc(route, METHOD_ISSUE_WRITE, params, ::parseWriteResult)
@@ -222,7 +280,7 @@ internal class LiveIssuesHostCalls(
             if (trimmed.isEmpty() || trimmed.length > maxLen || trimmed.any(Char::isISOControl)) {
                 return null to CoreValueResult.Failure("Invalid entry in $field.", isUnavailable = false)
             }
-            if (!seen.add(trimmed.lowercase())) continue
+            if (!seen.add(trimmed.lowercase(Locale.ROOT))) continue
             arr.put(trimmed)
         }
         return arr to null
@@ -423,7 +481,7 @@ internal class LiveIssuesHostCalls(
 
     private fun parseWriteResult(root: JSONObject): IssueWriteResult {
         val payload = root.optJSONObject("issueWrite") ?: root
-        return when (payload.optString("kind").trim().lowercase()) {
+        return when (payload.optString("kind").trim().lowercase(Locale.ROOT)) {
             "capabilities" -> IssueWriteResult.Capabilities(
                 accountId = payload.optString("accountId"),
                 create = payload.optBoolean("create", false),
@@ -461,6 +519,8 @@ internal class LiveIssuesHostCalls(
 
     companion object {
         private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
+        private val INVALID_HOST_CHARS = setOf('/', '@', '?', '#', '\\')
+        private val CREATED_SINCE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$""")
         const val METHOD_ISSUE_SEARCH = "issue_search"
         const val METHOD_ISSUE_GET = "issue_get"
         const val METHOD_ISSUE_COMMENTS = "issue_comments"

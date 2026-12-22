@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
 import si.goat.mobile.designsystem.components.GoatStateCard
@@ -118,6 +119,15 @@ fun WorktreeInventoryScreen(
                     label = { Text(WorktreeInventoryStrings.filterLabel(filter, locale)) },
                 )
             }
+        }
+
+        if (state.errorMessage != null && state.inventory != null) {
+            GoatFeedbackBanner(
+                message = state.errorMessage.orEmpty(),
+                isDanger = true,
+                onDismiss = viewModel::dismissError,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
 
         state.threadWorkspaceStatus?.let { wsStatus ->
@@ -284,9 +294,13 @@ private fun WorktreeMetaPill(text: String, isWarning: Boolean) {
 @Composable
 fun ThreadWorkspaceStatusCard(
     status: ThreadWorkspaceStatus,
-    locale: Locale = Locale.getDefault(),
+    locale: Locale? = null,
     modifier: Modifier = Modifier,
 ) {
+    val config = LocalConfiguration.current
+    val resolvedLocale = locale ?: remember(config) {
+        if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
+    }
     val colors = GoatTheme.colors
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -297,13 +311,13 @@ fun ThreadWorkspaceStatusCard(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = WorktreeInventoryStrings.workspaceStatusTitle(locale),
+                    text = WorktreeInventoryStrings.workspaceStatusTitle(resolvedLocale),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                     modifier = Modifier.weight(1f),
                 )
                 WorktreeMetaPill(
-                    text = WorktreeInventoryStrings.workspaceStateLabel(status.state, locale),
+                    text = WorktreeInventoryStrings.workspaceStateLabel(status.state, resolvedLocale),
                     isWarning = status.state == ThreadWorkspaceState.MISSING || status.state == ThreadWorkspaceState.CLEANED,
                 )
             }
@@ -321,7 +335,7 @@ fun ThreadWorkspaceStatusCard(
             }
             if (status.recreatable == true) {
                 Text(
-                    text = WorktreeInventoryStrings.recreatableHint(locale),
+                    text = WorktreeInventoryStrings.recreatableHint(resolvedLocale),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.foregroundMuted,
                 )

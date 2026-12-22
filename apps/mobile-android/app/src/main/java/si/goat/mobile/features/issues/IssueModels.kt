@@ -1,5 +1,6 @@
 package si.goat.mobile.features.issues
 
+import java.util.Locale
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /** Repository-scoped issue identity matching `goat2_contracts::IssueRef`. */
@@ -27,7 +28,7 @@ enum class IssueStateReason(val wire: String) {
     ;
 
     companion object {
-        fun fromWire(raw: String?): IssueStateReason? = when (raw?.trim()?.lowercase()) {
+        fun fromWire(raw: String?): IssueStateReason? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "completed" -> COMPLETED
             "not_planned" -> NOT_PLANNED
             "reopened" -> REOPENED

@@ -52,6 +52,7 @@ class IssuesViewModel(
 
     private var listGeneration = 0L
     private var detailGeneration = 0L
+    private val capabilitiesByRef = LinkedHashMap<IssueRef, IssueWriteResult.Capabilities>()
 
     fun updateQuery(query: String) {
         _uiState.update { it.copy(query = query) }
@@ -166,6 +167,7 @@ class IssuesViewModel(
             it.copy(
                 isLoadingDetail = true,
                 detailErrorMessage = null,
+                capabilities = capabilitiesByRef[ref],
                 comments = emptyList(),
                 commentsPage = null,
                 hasOlderComments = false,
@@ -183,17 +185,24 @@ class IssuesViewModel(
                     _uiState.update { it.copy(isLoadingDetail = false, selectedDetail = detailRes.value) }
                 }
             }
-            val commentsRes = hostCalls.listIssueComments(environmentId, cwd, ref, page = 0, threadId = threadId)
-            if (gen == detailGeneration && commentsRes is CoreValueResult.Success) {
-                _uiState.update {
-                    it.copy(
-                        comments = commentsRes.value.items,
-                        commentsPage = commentsRes.value.page,
-                        hasOlderComments = commentsRes.value.hasOlder,
-                    )
+            when (val commentsRes = hostCalls.listIssueComments(environmentId, cwd, ref, page = 0, threadId = threadId)) {
+                is CoreValueResult.Success -> if (gen == detailGeneration) {
+                    _uiState.update {
+                        it.copy(
+                            comments = commentsRes.value.items,
+                            commentsPage = commentsRes.value.page,
+                            hasOlderComments = commentsRes.value.hasOlder,
+                        )
+                    }
+                }
+                is CoreValueResult.Failure -> if (gen == detailGeneration) {
+                    _uiState.update { it.copy(bannerMessage = commentsRes.message) }
                 }
             }
-            ensureCapabilities(ref)
+            val capsRes = ensureCapabilities(ref)
+            if (gen == detailGeneration && capsRes is CoreValueResult.Success) {
+                _uiState.update { it.copy(capabilities = capsRes.value) }
+            }
         }
     }
 
@@ -231,11 +240,15 @@ class IssuesViewModel(
         if (trimmed.isEmpty() || _uiState.value.isSubmittingWrite) return
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
-            val caps = ensureCapabilities(detail.ref)
-            val accountId = caps?.accountId?.takeIf { it.isNotBlank() }
-            if (accountId == null) {
-                _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = "Issue write account unavailable.") }
-                return@launch
+            val accountId = when (val capsRes = ensureCapabilities(detail.ref)) {
+                is CoreValueResult.Failure -> {
+                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
+                    return@launch
+                }
+                is CoreValueResult.Success -> capsRes.value.accountId.takeIf { it.isNotBlank() } ?: run {
+                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.writeAccountUnavailable()) }
+                    return@launch
+                }
             }
             when (val res = hostCalls.writeIssue(environmentId, cwd, detail.ref, IssueWriteInput.Comment(trimmed), accountId, threadId)) {
                 is CoreValueResult.Failure -> _uiState.update {
@@ -257,11 +270,15 @@ class IssuesViewModel(
         val reason = if (targetState == IssueState.CLOSED) IssueStateReason.COMPLETED else IssueStateReason.REOPENED
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
-            val caps = ensureCapabilities(detail.ref)
-            val accountId = caps?.accountId?.takeIf { it.isNotBlank() }
-            if (accountId == null) {
-                _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = "Issue write account unavailable.") }
-                return@launch
+            val accountId = when (val capsRes = ensureCapabilities(detail.ref)) {
+                is CoreValueResult.Failure -> {
+                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
+                    return@launch
+                }
+                is CoreValueResult.Success -> capsRes.value.accountId.takeIf { it.isNotBlank() } ?: run {
+                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.writeAccountUnavailable()) }
+                    return@launch
+                }
             }
             val res = hostCalls.writeIssue(
                 environmentId, cwd, detail.ref, IssueWriteInput.State(targetState, reason), accountId, threadId,
@@ -281,16 +298,26 @@ class IssuesViewModel(
 
     fun createIssue(title: String, body: String, onCreated: (IssueWriteResult.Created) -> Unit = {}) {
         val cleanTitle = title.trim()
-        val repo = defaultRepository.ifBlank { _uiState.value.items.firstOrNull()?.repository.orEmpty() }
-        if (cleanTitle.isEmpty() || repo.isBlank() || _uiState.value.isSubmittingWrite) return
-        val placeholderRef = IssueRef(host = defaultHost, repository = repo, number = 1)
+        if (cleanTitle.isEmpty() || _uiState.value.isSubmittingWrite) return
+        val firstItem = _uiState.value.items.firstOrNull()
+        val repo = defaultRepository.ifBlank { firstItem?.repository.orEmpty() }
+        if (repo.isBlank()) {
+            _uiState.update { it.copy(bannerMessage = IssuesStrings.repositoryUnavailable()) }
+            return
+        }
+        val host = firstItem?.host?.ifBlank { defaultHost } ?: defaultHost
+        val placeholderRef = IssueRef(host = host, repository = repo, number = 1)
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
-            val caps = ensureCapabilities(placeholderRef)
-            val accountId = caps?.accountId?.takeIf { it.isNotBlank() }
-            if (accountId == null) {
-                _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = "Issue write account unavailable.") }
-                return@launch
+            val accountId = when (val capsRes = ensureCapabilities(placeholderRef)) {
+                is CoreValueResult.Failure -> {
+                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
+                    return@launch
+                }
+                is CoreValueResult.Success -> capsRes.value.accountId.takeIf { it.isNotBlank() } ?: run {
+                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.writeAccountUnavailable()) }
+                    return@launch
+                }
             }
             val res = hostCalls.writeIssue(
                 environmentId, cwd, placeholderRef, IssueWriteInput.Create(cleanTitle, body), accountId, threadId,
@@ -308,11 +335,19 @@ class IssuesViewModel(
         }
     }
 
-    private suspend fun ensureCapabilities(ref: IssueRef): IssueWriteResult.Capabilities? {
-        _uiState.value.capabilities?.let { return it }
-        val res = hostCalls.writeIssue(environmentId, cwd, ref, IssueWriteInput.Capabilities, null, threadId)
-        val caps = (res as? CoreValueResult.Success)?.value as? IssueWriteResult.Capabilities
-        if (caps != null) _uiState.update { it.copy(capabilities = caps) }
-        return caps
+    private suspend fun ensureCapabilities(ref: IssueRef): CoreValueResult<IssueWriteResult.Capabilities> {
+        capabilitiesByRef[ref]?.let { return CoreValueResult.Success(it) }
+        return when (val res = hostCalls.writeIssue(environmentId, cwd, ref, IssueWriteInput.Capabilities, null, threadId)) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val caps = res.value as? IssueWriteResult.Capabilities
+                    ?: return CoreValueResult.Failure(IssuesStrings.writeAccountUnavailable(), isUnavailable = false)
+                capabilitiesByRef[ref] = caps
+                if (_uiState.value.selectedDetail?.ref == ref) {
+                    _uiState.update { it.copy(capabilities = caps) }
+                }
+                CoreValueResult.Success(caps)
+            }
+        }
     }
 }

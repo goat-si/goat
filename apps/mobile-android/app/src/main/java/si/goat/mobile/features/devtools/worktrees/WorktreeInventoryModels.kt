@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.worktrees
 
+import java.util.Locale
 import si.goat.mobile.features.devtools.CoreValueResult
 
 enum class ThreadWorkspaceState(val wireValue: String) {
@@ -11,7 +12,7 @@ enum class ThreadWorkspaceState(val wireValue: String) {
     ;
 
     companion object {
-        fun fromWire(raw: String?): ThreadWorkspaceState = when (raw?.trim()?.lowercase()) {
+        fun fromWire(raw: String?): ThreadWorkspaceState = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "present" -> PRESENT
             "cleaned" -> CLEANED
             "missing" -> MISSING

@@ -90,4 +90,10 @@ object IssuesStrings {
 
     fun backContentDescription(locale: Locale = Locale.getDefault()): String =
         if (isKorean(locale)) "뒤로" else "Back"
+
+    fun writeAccountUnavailable(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈를 작성할 계정 권한을 확인할 수 없어요." else "Issue write account unavailable."
+
+    fun repositoryUnavailable(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈를 만들 저장소 정보가 없어요." else "Repository is unavailable for creating an issue."
 }
