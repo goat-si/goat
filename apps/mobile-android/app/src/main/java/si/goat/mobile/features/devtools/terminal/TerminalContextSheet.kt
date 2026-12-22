@@ -96,11 +96,15 @@ object TerminalStrings {
     val attachEmpty get() = pick("There is no output to attach.", "첨부할 출력이 없어요.")
     val linkFailed get() = pick("No app can open this link.", "이 링크를 열 수 있는 앱이 없어요.")
     fun fit(cols: Int, rows: Int) = pick("Tap to fit ($cols×$rows)", "눌러서 맞추기 ($cols×$rows)")
+    val reconnectStalled get() = pick(
+        "The computer did not answer for this terminal. Try again, or restart the terminal from the menu.",
+        "컴퓨터가 이 터미널에 응답하지 않아요. 다시 시도하거나 메뉴에서 터미널을 다시 시작해 주세요.",
+    )
     fun reconnected(title: String) = pick("Reconnected $title.", "$title 터미널에 다시 연결했어요.")
     fun endedShowingOther(title: String) = pick("$title ended. Showing another open terminal.", "$title 터미널이 끝나서 열려 있는 다른 터미널을 보여드려요.")
     fun exitedWithCode(code: Int) = pick("The shell ended with exit code $code.", "셸이 종료 코드 $code(으)로 끝났어요.")
     val exited get() = pick("The shell ended.", "셸이 끝났어요.")
-    val dropped get() = pick("Connection lost. The program keeps running on your computer.", "연결이 끊겼어요. 프로그램은 컴퓨터에서 계속 실행돼요.")
+    val dropped get() = pick("Connection lost. Reconnecting does not stop the running program.", "연결이 끊겼어요. 다시 연결해도 실행 중인 프로그램은 멈추지 않아요.")
     fun textSize(pt: Double) = pick("Text size $pt pt", "글자 크기 ${pt}pt")
 }
 

@@ -212,7 +212,8 @@ fun TerminalScreen(
     val activeSession = state.activeSession
     val hasActiveSession = activeSession != null
     val canPasteToSession = activeSession?.status?.isInteractive == true && !state.browseMode && state.restartingSessionId == null
-    val liveInput = remember(viewModel) { TerminalLiveInput() }
+    // One field per terminal: text still being composed for one shell can never end up in another.
+    val liveInput = remember(viewModel, activeSession?.sessionId) { TerminalLiveInput() }
     // Composed text belongs in front of whatever comes next: a key, a paste, or leaving this terminal.
     val flushLiveInput: () -> Unit = { liveInput.flush().takeIf { it.isNotEmpty() }?.let(viewModel::sendLiveInput) }
     val headerSubtitle = projectSubtitle?.takeIf { it.isNotBlank() }
@@ -327,7 +328,7 @@ fun TerminalScreen(
                     title = openNewTerminalLabel,
                     subtitle = headerSubtitle?.let { "Start another shell in $it" } ?: "Start another shell",
                     icon = Icons.Rounded.Add,
-                    onClick = { viewModel.createSession() },
+                    onClick = { flushLiveInput(); viewModel.createSession() },
                 ),
             )
             add(
@@ -336,7 +337,7 @@ fun TerminalScreen(
                     title = TerminalTuiStrings.openTuiTitle(activeLocale),
                     subtitle = TerminalTuiStrings.openTuiSubtitle(activeLocale),
                     icon = Icons.Rounded.Terminal,
-                    onClick = { viewModel.openTuiSession() },
+                    onClick = { flushLiveInput(); viewModel.openTuiSession() },
                 ),
             )
             add(
@@ -490,7 +491,7 @@ fun TerminalScreen(
                                 sessions = state.sessions,
                                 activeSessionId = active?.sessionId,
                                 onSelect = { flushLiveInput(); viewModel.selectSession(it) },
-                                onCreate = { viewModel.createSession() },
+                                onCreate = { flushLiveInput(); viewModel.createSession() },
                             )
                         }
                         if (state.showsDisconnectedBanner && active != null) {

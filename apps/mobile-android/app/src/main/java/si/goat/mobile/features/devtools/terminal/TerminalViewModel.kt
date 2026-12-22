@@ -78,6 +78,7 @@ class TerminalViewModel(
     private var resizeJob: Job? = null
     private var didApplyInitialTarget = false
     private var exitJob: Job? = null
+    private var reattachJob: Job? = null
     private var closingSessionId: String? = null
     /** Sessions seen running here. Only the end of one of these leaves the screen, never opening an ended one. */
     private val seenLive = mutableSetOf<String>()
@@ -129,7 +130,7 @@ class TerminalViewModel(
         streamObserveJob?.cancel(); streamObserveJob = null
         observedSessionId = null
         resizeJob?.cancel(); resizeJob = null
-        exitJob?.cancel(); exitJob = null
+        exitJob?.cancel(); reattachJob?.cancel()
         seenLive.clear()
         _uiState.update { it.detached(liveInput = client is LiveTerminalStreamClient) }
     }
@@ -214,10 +215,7 @@ class TerminalViewModel(
         }
         activeScope.launch {
             when (val res = client.selectTerminalSession(sessionId)) {
-                is CoreValueResult.Failure -> {
-                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
-                    _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
-                }
+                is CoreValueResult.Failure -> if (gen == loadGeneration && epoch == clientEpoch) _uiState.update { it.withBanner(res.message, isError = true) }
                 is CoreValueResult.Success -> {
                     if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     var resolvedActiveId: String? = null
@@ -248,10 +246,7 @@ class TerminalViewModel(
         terminalId: String? = null,
         initialInput: String? = null,
     ) {
-        val effectiveThreadKey = resolvedThreadKey() ?: run {
-            _uiState.update { it.copy(bannerMessage = "Open a thread to start a terminal session.", bannerIsError = true) }
-            return
-        }
+        val effectiveThreadKey = resolvedThreadKey() ?: return _uiState.update { it.withBanner("Open a thread to start a terminal session.", isError = true) }
         val gen = ++loadGeneration
         val epoch = clientEpoch
         val client = activeClient
@@ -275,10 +270,7 @@ class TerminalViewModel(
                     client, effectiveThreadKey, targetEnvId, rawTid, title, terminalId, worktreePath, resolvedLocation,
                 )
             ) {
-                is CoreValueResult.Failure -> {
-                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
-                    _uiState.update { it.copy(bannerMessage = created.message, bannerIsError = true) }
-                }
+                is CoreValueResult.Failure -> if (gen == loadGeneration && epoch == clientEpoch) _uiState.update { it.withBanner(created.message, isError = true) }
                 is CoreValueResult.Success -> {
                     val createdSession = upsertPreservingWorktree(applyResolvedWorktreePath(created.value, resolvedLocation))
                     closedSessionIds.remove(createdSession.sessionId)
@@ -594,10 +586,7 @@ class TerminalViewModel(
             closingSessionId = null
             if (res is CoreValueResult.Success) closedSessionIds.add(targetId)
             when (res) {
-                is CoreValueResult.Failure -> {
-                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
-                    _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
-                }
+                is CoreValueResult.Failure -> if (gen == loadGeneration && epoch == clientEpoch) _uiState.update { it.withBanner(res.message, isError = true) }
                 is CoreValueResult.Success -> {
                     if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     if (observedSessionId == targetId) {
@@ -669,10 +658,7 @@ class TerminalViewModel(
                             if (op.clientEpoch != clientEpoch || op.sessionId in closedSessionIds) continue
                             when (result) {
                                 is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = result.message, bannerIsError = true) }
-                                is CoreValueResult.Success -> {
-                                    replaceSession(result.value)
-                                    _uiState.update { it.copy(bannerMessage = "Cleared scrollback for ${result.value.metadata.title}.", bannerIsError = false) }
-                                }
+                                is CoreValueResult.Success -> { replaceSession(result.value); _uiState.update { it.withBanner("Cleared scrollback for ${result.value.metadata.title}.") } }
                             }
                         }
                         is SessionOp.Reconnect -> {
@@ -689,6 +675,7 @@ class TerminalViewModel(
                                     val done = result.value.status.isInteractive
                                     _uiState.update { it.withBanner(if (done) TerminalStrings.reconnected(result.value.metadata.title) else null).copy(isReconnecting = false) }
                                     observeLiveSession(client, result.value.sessionId, op.clientEpoch, subscribeOnHost = true, forceResubscribe = true)
+                                    if (!done) reportStalledReconnect(result.value.sessionId)
                                 }
                             }
                         }
@@ -698,6 +685,16 @@ class TerminalViewModel(
                 opDrainJob = null
                 _uiState.update { it.copy(isSendingInput = false) }
             }
+        }
+    }
+
+    /** The host can refuse the subscription without a word on this terminal, so silence is reported too. */
+    private fun reportStalledReconnect(sessionId: String) {
+        reattachJob?.cancel()
+        reattachJob = activeScope.launch {
+            delay(REATTACH_TIMEOUT_MS)
+            val stalled = _uiState.value.activeSession?.let { it.sessionId == sessionId && it.status == TerminalStatus.RECONNECTING } == true
+            if (stalled) _uiState.update { it.withBanner(TerminalStrings.reconnectStalled, isError = true) }
         }
     }
 
@@ -767,7 +764,7 @@ class TerminalViewModel(
         opDrainJob?.cancel(); opDrainJob = null
         streamObserveJob?.cancel(); streamObserveJob = null; observedSessionId = null
         resizeJob?.cancel(); resizeJob = null
-        exitJob?.cancel(); exitJob = null
+        exitJob?.cancel(); reattachJob?.cancel()
         super.onCleared()
     }
 
@@ -781,6 +778,7 @@ class TerminalViewModel(
     companion object {
         /** Longer than the gap between a terminal's exited status and the frame that says why it ended. */
         internal const val EXIT_REASON_GRACE_MS = 300L
+        internal const val REATTACH_TIMEOUT_MS = 10_000L
 
         fun factory(
             threadId: String?,

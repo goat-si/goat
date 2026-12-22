@@ -66,21 +66,33 @@ internal class LiveTerminalFrameState(
         /** End of the output shown so far, once the host has reported one. */
         var shownUntil: TerminalCursor? = null
 
+        /** The host said that a new shell follows. A second such exit means that it gave up. */
+        var awaitingNewShell: Boolean = false
+
         /**
-         * True when a frame starts a replay instead of continuing the output on screen. A new subscription without a
-         * cursor replays the terminal's whole buffer, and the host marks that with reset only when the client named an
-         * older epoch (crates/goat2-host-terminal/src/terminal/service.rs read_locked). Appending it would show the
-         * history twice, so the frame's own position decides: a replay starts before the end of what is shown.
+         * The part of a frame that is not on screen yet. A new subscription without a cursor replays the terminal's whole
+         * buffer, and the host marks that with reset only when the client named an older epoch
+         * (crates/goat2-host-terminal/src/terminal/service.rs read_locked). A second subscription repeats every frame.
+         * Each frame names the byte where it ends, so whatever lies before the end of the shown output is skipped.
          *
-         * Bytes that are not UTF-8 arrive as U+FFFD, which is up to two bytes longer than what the host counted. Such a
-         * frame counts as a replay only when it is one for every possible length.
+         * A byte that is not UTF-8 arrives as U+FFFD but counts as one byte on the host, so it is counted as one here.
          */
-        fun startsReplay(data: String, next: TerminalCursor): Boolean {
-            val shown = shownUntil ?: return false
-            if (next.epoch != shown.epoch) return true
-            val replaced = data.count { it == '\uFFFD' }
-            val latestStart = next.byteOffset - (data.toByteArray(Charsets.UTF_8).size - 2L * replaced)
-            return data.isNotEmpty() && latestStart < shown.byteOffset
+        fun unseenPart(data: String, next: TerminalCursor): String {
+            val shown = shownUntil?.takeIf { it.epoch == next.epoch } ?: return data
+            var room = next.byteOffset - shown.byteOffset
+            var start = data.length
+            while (start > 0) {
+                val codePoint = data.codePointBefore(start)
+                room -= when {
+                    codePoint < 0x80 || codePoint == 0xFFFD -> 1
+                    codePoint < 0x800 -> 2
+                    codePoint < 0x10000 -> 3
+                    else -> 4
+                }
+                if (room < 0) break
+                start -= Character.charCount(codePoint)
+            }
+            return data.substring(start)
         }
 
         fun resetOutput() {
@@ -457,7 +469,7 @@ internal class LiveTerminalFrameState(
         synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
             val prevCursor = buf.session.cursor
-            val nextCursor = if (cursorObj != null) {
+            val frameCursor = if (cursorObj != null) {
                 val position = when {
                     cursorObj.has("position") && !cursorObj.isNull("position") ->
                         cursorObj.optLong("position", prevCursor.byteOffset + data.length)
@@ -471,15 +483,24 @@ internal class LiveTerminalFrameState(
             } else {
                 prevCursor.copy(byteOffset = prevCursor.byteOffset + data.length)
             }
-            if (reset || (cursorObj != null && buf.startsReplay(data, nextCursor))) buf.resetOutput()
+            // Another epoch is another buffer: a new shell, or one that was cleared.
+            val startsOver = reset || (cursorObj != null && buf.shownUntil?.let { it.epoch != frameCursor.epoch } == true)
+            if (startsOver) {
+                buf.resetOutput()
+                buf.shownUntil = null
+            }
+            val unseen = if (cursorObj != null) buf.unseenPart(data, frameCursor) else data
+            // A replay starts further back; what is shown already does not go back with it.
+            val nextCursor = buf.shownUntil?.takeIf { cursorObj != null && it.byteOffset > frameCursor.byteOffset } ?: frameCursor
             if (cursorObj != null) buf.shownUntil = nextCursor
-            val bells = if (data.isNotEmpty()) buf.appendChunk(data) else 0L
+            val bells = if (unseen.isNotEmpty()) buf.appendChunk(unseen) else 0L
             // New output proves the shell is alive again after a drop. An ended shell stays ended: a subscription to it
             // replays its old output first.
             val resumed = when (buf.session.status) {
                 TerminalStatus.STARTING, TerminalStatus.RECONNECTING, TerminalStatus.ERROR -> true
                 else -> false
             }
+            if (resumed) buf.awaitingNewShell = false
             val approxLines = buf.committedLines.size + if (buf.activeLine.isNotEmpty()) 1 else 0
             buf.session = buf.session.copy(
                 status = if (resumed) TerminalStatus.RUNNING else buf.session.status,
@@ -542,13 +563,14 @@ internal class LiveTerminalFrameState(
         val terminalId = root.optNonNullString("terminalId") ?: return
         val wireStatus = root.optNonNullString("status")?.lowercase().orEmpty()
         val live = root.optBoolean("live", true)
-        val exitCode = if (root.has("exitCode") && !root.isNull("exitCode")) root.optInt("exitCode") else null
+        val exitCode = root.exitCodeOrNull()
         val programMeta = parseProgramMeta(root)
         val (updated, gen) = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
             flushBufferOutputLocked(buf, clockMs())
             val mappedStatus = mapWireStatus(wireStatus, live)
             buf.programMeta = programMeta
+            if (mappedStatus.isInteractive) buf.awaitingNewShell = false
             buf.session = buf.session.copy(
                 status = mappedStatus,
                 exitCode = if (mappedStatus.isInteractive) null else exitCode ?: buf.session.exitCode,
@@ -560,23 +582,25 @@ internal class LiveTerminalFrameState(
 
     fun handleTerminalExited(environmentId: String, root: JSONObject) {
         val terminalId = root.optNonNullString("terminalId") ?: return
-        val exitCode = if (root.has("exitCode") && !root.isNull("exitCode")) root.optInt("exitCode") else null
+        val exitCode = root.exitCodeOrNull()
         val reason = root.optNonNullString("reason").orEmpty()
         val (updated, gen) = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
             flushBufferOutputLocked(buf, clockMs())
             val nextStatus = when (reason.lowercase()) {
                 "closed", "user_closed" -> TerminalStatus.CLOSED
-                "core_disconnected", "disconnected", "not_owned" -> TerminalStatus.ERROR
+                "core_disconnected", "disconnected", "not_owned", "host_shutdown", "server_stop", "holder_lost" -> TerminalStatus.ERROR
                 // The host starts a new shell and this subscription continues with it (terminal.rs
                 // TerminalExitReason::Signaled). If it gives up, a second exit frame carries the final reason.
-                "signaled" -> TerminalStatus.RECONNECTING
+                "signaled" -> if (buf.awaitingNewShell) TerminalStatus.EXITED else TerminalStatus.RECONNECTING
                 else -> TerminalStatus.EXITED
             }
+            buf.awaitingNewShell = nextStatus == TerminalStatus.RECONNECTING
             buf.programMeta = buf.programMeta.copy(hasRunningSubprocess = false, needsYou = false)
             buf.session = buf.session.copy(
                 status = nextStatus,
-                exitCode = exitCode ?: buf.session.exitCode,
+                // Someone closed this terminal: the signal that did it is not a failure of the shell.
+                exitCode = if (reason.equals("killed", ignoreCase = true)) null else exitCode ?: buf.session.exitCode,
             )
             buf.session to revisionCounter.incrementAndGet()
         }
@@ -652,6 +676,13 @@ internal class LiveTerminalFrameState(
         "closed" -> TerminalStatus.CLOSED
         "error", "disconnected" -> TerminalStatus.ERROR
         else -> if (live) TerminalStatus.RUNNING else TerminalStatus.ERROR
+    }
+
+    /** The shell's exit code. A shell that a signal ended has none, so it gets the usual 128 + signal. */
+    private fun JSONObject.exitCodeOrNull(): Int? = when {
+        has("exitCode") && !isNull("exitCode") -> optInt("exitCode")
+        has("signal") && !isNull("signal") -> 128 + optInt("signal")
+        else -> null
     }
 
     private fun JSONObject.optNonNullString(key: String): String? {

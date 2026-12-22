@@ -58,7 +58,8 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 /** Beta .21 lane A1: safe terminal reconnect (P0-04) and React Native terminal parity. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+// A plain Application: the real one preloads settings in the background, which can outlive these short tests.
+@Config(sdk = [34], application = android.app.Application::class)
 class Beta21TerminalP0AndParityTest {
 
     private fun session(
@@ -557,5 +558,76 @@ class Beta21TerminalP0AndParityTest {
         val entry = drafts.get("env-1::thr-1")
         assertEquals("Why does this fail?\n\nShell:\n`````text\nerror: x\n\na ```` b\n`````\n", entry.draftText)
         assertEquals(before + 1L, entry.draftRevision)
+    }
+
+    // ---- Review round 2 ----
+
+    @Test
+    fun outputThatIsAlreadyShownIsSkippedByteForByte() {
+        val frames = LiveTerminalFrameState(clockMs = { 1_000L })
+        frames.seedSession("env-1", session())
+        fun lines() = frames.getSession("t1")?.outputLines?.map { it.text }
+        // Two subscriptions deliver every frame twice.
+        repeat(2) { frames.handleTerminalOutput("env-1", output("한글\n", position = 7L)) }
+        repeat(2) { frames.handleTerminalOutput("env-1", output("two\n", position = 11L)) }
+        assertEquals(listOf("한글", "two"), lines())
+        // A long replay comes in chunks; the first ones end before what is shown.
+        frames.handleTerminalOutput("env-1", output("한", position = 3L))
+        assertEquals(11L, frames.getSession("t1")?.cursor?.byteOffset)
+        frames.handleTerminalOutput("env-1", output("글\ntwo\nthree\n", position = 17L))
+        assertEquals(listOf("한글", "two", "three"), lines())
+    }
+
+    @Test
+    fun aShellThatASignalEndedStaysOnScreen() = runTest(UnconfinedTestDispatcher()) {
+        val host = FakeHost()
+        val vm = openTerminal(host)
+        host.frames.handleTerminalOutput("env-1", output("% ", position = 2L))
+        host.frames.handleTerminalStatus("env-1", frame("terminal_status") { put("status", "exited"); put("live", false); put("signal", 11) })
+        host.frames.handleTerminalExited("env-1", exited("exited", signal = 11))
+        advanceTimeBy(TerminalViewModel.EXIT_REASON_GRACE_MS * 2)
+        assertFalse(vm.uiState.value.exitNavigationPending)
+        assertEquals(139, vm.uiState.value.activeSession?.exitCode)
+    }
+
+    @Test
+    fun losingTheHostIsADropNotAnExit() {
+        for (reason in listOf("host_shutdown", "server_stop", "holder_lost", "not_owned")) {
+            val frames = LiveTerminalFrameState(clockMs = { 1_000L })
+            frames.seedSession("env-1", session())
+            frames.handleTerminalExited("env-1", exited(reason))
+            assertEquals(reason, TerminalStatus.ERROR, frames.getSession("t1")?.status)
+        }
+    }
+
+    @Test
+    fun aSecondSignaledExitIsFinal() {
+        val frames = LiveTerminalFrameState(clockMs = { 1_000L })
+        frames.seedSession("env-1", session())
+        frames.handleTerminalExited("env-1", exited("signaled", signal = 9))
+        frames.handleTerminalExited("env-1", exited("signaled", signal = 9))
+        assertEquals("the host gave up on a new shell", TerminalStatus.EXITED, frames.getSession("t1")?.status)
+
+        val revived = LiveTerminalFrameState(clockMs = { 1_000L })
+        revived.seedSession("env-1", session())
+        revived.handleTerminalExited("env-1", exited("signaled", signal = 9))
+        revived.handleTerminalOutput("env-1", output("% ", position = 2L, epoch = 8L, reset = true))
+        revived.handleTerminalExited("env-1", exited("signaled", signal = 9))
+        assertEquals("the new shell can be replaced as well", TerminalStatus.RECONNECTING, revived.getSession("t1")?.status)
+    }
+
+    @Test
+    fun aReconnectTheHostNeverAnswersIsReported() = runTest(UnconfinedTestDispatcher()) {
+        val host = FakeHost()
+        val vm = openTerminal(host)
+        host.frames.handleTerminalExited("env-1", exited("core_disconnected"))
+        vm.reconnectActiveSession()
+        advanceTimeBy(TerminalViewModel.REATTACH_TIMEOUT_MS - 1)
+        assertNull(vm.uiState.value.bannerMessage)
+        advanceTimeBy(2)
+        assertTrue(vm.uiState.value.bannerIsError)
+        host.frames.handleTerminalOutput("env-1", output("back\n", position = 5L))
+        runCurrent()
+        assertNull("the message goes when the shell answers after all", vm.uiState.value.bannerMessage)
     }
 }
