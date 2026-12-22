@@ -66,7 +66,7 @@ public struct ThreadReviewPatchPage: Sendable, Equatable {
     /// The host ends a patch over its limit with a [truncated] line. The last file before it is incomplete, so it is
     /// dropped: joined to another patch it would swallow that patch's first file.
     init(patch: String, truncated: Bool, asked: [ThreadReviewFileStat]) {
-        let marker = patch.range(of: #"(?:\r?\n){0,2}\[truncated\]\s*$"#, options: .regularExpression)
+        let marker = patch.range(of: #"(?:(?:\r?\n){1,2}|^)\[truncated\]\s*$"#, options: .regularExpression)
         isCut = truncated || marker != nil
         var body = marker.map { String(patch[..<$0.lowerBound]) } ?? patch
         guard isCut else {

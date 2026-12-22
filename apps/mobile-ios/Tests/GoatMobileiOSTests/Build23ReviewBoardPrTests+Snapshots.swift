@@ -24,7 +24,7 @@ extension Build23ReviewBoardPrTests {
             sectionId: "working-tree", sectionTitle: "Working tree", filePath: file.path, lines: file.lineRows, startIndex: 2, endIndex: 2
         )
         ComposerDraftStore.live.setDraft(
-            ReviewCommentFormatter.formatCommentContext(target: target, comment: "Keep the old name here. Two callers still use it."),
+            ReviewCommentFormatter.formatCommentContext(target: target, comment: "Keep the old name here. Two callers outside this folder still use it, and the next release removes them."),
             attachments: [], for: key
         )
         review.draftChanged(key: key)
@@ -37,7 +37,7 @@ extension Build23ReviewBoardPrTests {
         let links = LiveGoatCoreClient.parseThreadLinkedPullRequests(
             ["pullRequests": [
                 Self.pullRequest(7010, head: "ios-base", base: "goat2"), Self.pullRequest(7011, head: "ios-review", base: "ios-base"),
-            ]],
+            ].map { $0.merging(["additions": 1_204, "deletions": 388]) { $1 } }],
             environmentID: "env-1", projectID: "p"
         )
         let gitLinks = ThreadGitLinkedPullRequest.adding(links, to: links.map {
@@ -117,28 +117,36 @@ extension Build23ReviewBoardPrTests {
         func resolvePost(boardID: String, postID: String) async throws -> ThreadBoardPost { throw ThreadBoardError.readOnly }
     }
 
-    /// Drawn in a real window, because navigation bars and lazy rows need one.
     @MainActor
     private func snapshot(_ view: some View, style: UIUserInterfaceStyle) async throws -> Data {
         let size = CGSize(width: 390, height: 844)
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(origin: .zero, size: size))
-        window.frame = CGRect(origin: .zero, size: size)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
         window.overrideUserInterfaceStyle = style
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = true
         var last = Data()
-        // Two equal drawings in a row mean the screen is at rest.
+        // Two equal drawings in a row mean the screen is at rest. One flat colour means nothing was drawn.
         await waitUntilPolled("a settled screen") {
-            window.layoutIfNeeded()
-            let next = UIGraphicsImageRenderer(size: size).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }.pngData() ?? Data()
+            window.rootViewController?.view.layoutIfNeeded()
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { window.layer.render(in: $0.cgContext) }
+            let next = image.pngData() ?? Data()
             defer { last = next }
-            return !next.isEmpty && next == last
+            return next == last && Self.colorCount(image) > 8
         }
         return last
+    }
+
+    private static func colorCount(_ image: UIImage) -> Int {
+        guard let source = image.cgImage, let data = source.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return 0 }
+        var colors = Set<UInt32>()
+        for offset in stride(from: 0, to: CFDataGetLength(data) - 4, by: 4 * 37) {
+            colors.insert(UInt32(bytes[offset]) << 16 | UInt32(bytes[offset + 1]) << 8 | UInt32(bytes[offset + 2]))
+        }
+        return colors.count
     }
     #endif
 }

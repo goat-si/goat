@@ -58,8 +58,18 @@ struct ReviewSavedCommentCard: View {
     @Environment(\.goatPalette) private var palette
     let comment: ReviewInlineComment
     let locale: Locale
+    /// Without word wrap the card sits in the code's sideways scroll view. It keeps that view's width and wraps.
+    var fillsScrollView = false
 
     var body: some View {
+        if fillsScrollView {
+            card.containerRelativeFrame(.horizontal, alignment: .leading)
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(ThreadReviewSectionL10n.savedComment(comment.rangeLabel, locale: locale))
                 .font(GoatTokens.Typography.badge)

@@ -441,7 +441,7 @@ private struct ReviewDiffFileSection: View {
                             fontSize: fontSize
                         )
                         ForEach(savedComments.byLineIndex[entry.lineIndex] ?? []) {
-                            ReviewSavedCommentCard(comment: $0, locale: effectiveLocale)
+                            ReviewSavedCommentCard(comment: $0, locale: effectiveLocale, fillsScrollView: !wrapped)
                         }
                     }
                 }

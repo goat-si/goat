@@ -130,6 +130,21 @@ struct GitOverviewLinkedPullRequestsSection: View {
                     ) {
                         indicator(review)
                     }
+                    if let updatedAtMs = link.updatedAtMs {
+                        Text(PullRequestTimeFormatting.relativeLabel(fromMs: updatedAtMs))
+                            .font(.caption2)
+                            .foregroundStyle(palette.iconMuted.color)
+                            .goatTabularDigits()
+                    }
+                }
+
+                // The line above is full once a pull request has checks, a review, a stack and a time.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(link.title ?? GitL10n.waitingForHostState(locale: effectiveLocale))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if link.additions + link.deletions > 0 {
                         HStack(spacing: 4) {
                             Text("+\(link.additions)")
@@ -139,20 +154,9 @@ struct GitOverviewLinkedPullRequestsSection: View {
                         }
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .goatTabularDigits()
-                    }
-                    if let updatedAtMs = link.updatedAtMs {
-                        Text(PullRequestTimeFormatting.relativeLabel(fromMs: updatedAtMs))
-                            .font(.caption2)
-                            .foregroundStyle(palette.iconMuted.color)
-                            .goatTabularDigits()
+                        .fixedSize()
                     }
                 }
-
-                Text(link.title ?? GitL10n.waitingForHostState(locale: effectiveLocale))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.leading, 16 + CGFloat(min(link.depth, 3)) * 16)

@@ -180,6 +180,38 @@ final class Build23ReviewBoardPrTests: XCTestCase {
         XCTAssertEqual(cut.completePaths, ["a.txt"])
         let whole = ThreadReviewPatchPage(patch: Self.patch("a.txt", "one"), truncated: false, asked: asked)
         XCTAssertEqual(whole.completePaths, ["a.txt", "b.txt"])
+        // The marker is a line of its own. Code that ends in the same word is code.
+        for line in ["log [truncated]", "[truncated]"] {
+            let code = ThreadReviewPatchPage(patch: Self.patch("a.txt", line), truncated: false, asked: asked)
+            XCTAssertFalse(code.isCut, line)
+            XCTAssertEqual(code.text, Self.patch("a.txt", line))
+        }
+    }
+
+    /// Changes and turns first appear without a diff. That says nothing about their files, so their marks stay.
+    @MainActor
+    func testViewedMarksSurviveReopeningTheReview() async throws {
+        let (client, bridge, _) = try await Support.makeClient()
+        bridge.rpcStructuredResponder = Self.host()
+        let gated = await Support.gated(client)
+        let store = ThreadReviewSelectionStore()
+        func open(_ section: String) async throws -> (ThreadReviewViewModel, ReviewRenderableFile) {
+            let selection = ThreadReviewSelection()
+            selection.select(sectionID: section, for: Support.thread)
+            let model = ThreadReviewViewModel(
+                thread: Support.thread, client: gated, preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+                reviewSelection: selection, selectionStore: store, commentStore: ThreadReviewCommentSelectionStore(),
+                feedbackStore: ThreadGitActionFeedbackStore()
+            )
+            await model.load()
+            return (model, try XCTUnwrap(model.visibleFiles.first))
+        }
+        for section in ["turn:1", "git:branch-range"] {
+            let (first, file) = try await open(section)
+            first.toggleFileViewed(file.id)
+            let (again, same) = try await open(section)
+            XCTAssertTrue(again.isFileViewed(same.id), section)
+        }
     }
 
     /// The first file alone fills the answer, so no file of the page completes. The tapped one is then asked for alone.

@@ -372,7 +372,7 @@ extension ThreadBoardScreenView {
                 )
 
             HStack(spacing: 10) {
-                if post.isUrgent && !post.isResolved {
+                if post.isUrgent && !post.isResolved && !post.isStaleAttention {
                     Text("Urgent")
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.danger.color)
@@ -461,7 +461,7 @@ extension ThreadBoardScreenView {
     }
 
     func postIconColor(for post: ThreadBoardPost) -> Color {
-        if post.isResolved {
+        if post.isResolved || post.isStaleAttention {
             return palette.iconMuted.color
         }
         if post.isUrgent || post.kind == .urgent {

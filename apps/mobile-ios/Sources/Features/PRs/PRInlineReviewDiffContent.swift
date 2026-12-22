@@ -11,8 +11,8 @@ import AppKit
 
 /// The scrollable diff body. It has no `ScrollView`, `TextField` or `TextEditor`, so `ImageRenderer` can draw it.
 public struct PRInlineReviewDiffContent: View {
-    public static func fileAnchorID(for path: String) -> String { "pr-diff-file::\(path)" }
-    public static func lineAnchorID(path: String, lineIndex: Int) -> String { "pr-diff-line::\(path)::\(lineIndex)" }
+    public nonisolated static func fileAnchorID(for path: String) -> String { "pr-diff-file::\(path)" }
+    public nonisolated static func lineAnchorID(path: String, lineIndex: Int) -> String { "pr-diff-line::\(path)::\(lineIndex)" }
 
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PRInlineReviewViewModel

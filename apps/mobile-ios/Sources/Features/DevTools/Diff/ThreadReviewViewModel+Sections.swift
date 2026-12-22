@@ -219,6 +219,8 @@ extension ThreadReviewViewModel {
     }
 
     func syncDiff(_ section: ThreadReviewSectionPayload) {
+        // A section that was not read yet says nothing about its files, so what was marked viewed stays.
+        guard section.diff != nil else { return }
         let unloaded = section.loadedPaths.map { loaded in Set((section.files ?? []).map(\.path)).subtracting(loaded) } ?? []
         selectionStore.syncDiff(section.diff, thread: thread, sectionID: section.id, unloadedPaths: unloaded)
     }
