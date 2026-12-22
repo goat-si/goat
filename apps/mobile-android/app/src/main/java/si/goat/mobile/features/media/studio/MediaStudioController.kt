@@ -386,6 +386,21 @@ class MediaStudioController(
         }
     }
 
+    suspend fun uploadMaskBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > MEDIA_MAX_IMAGE_BYTES) return false
+        return when (val res = hostCalls.uploadMediaInput(environmentId, bytes, "image/png")) {
+            is CoreValueResult.Success -> {
+                setDraft { cur -> cur.copy(maskPath = res.value.path) }
+                true
+            }
+            is CoreValueResult.Failure -> false
+        }
+    }
+
+    fun clearMask() {
+        setDraft { cur -> if (cur.maskPath == null) cur else cur.copy(maskPath = null) }
+    }
+
     suspend fun toggleProvider(provider: String, enabled: Boolean): String? =
         mutateProvider(provider, pinWhen = !enabled) { hostCalls.setMediaProviderEnabled(environmentId, provider, enabled) }
 

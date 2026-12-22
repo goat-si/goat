@@ -300,6 +300,7 @@ private fun MediaStudioContent(
     var picking by remember { mutableStateOf(false) }
     var providersOpen by remember { mutableStateOf(false) }
     var activeOption by remember { mutableStateOf<MediaOptionKind?>(null) }
+    var maskEditorOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(controller, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -547,6 +548,23 @@ private fun MediaStudioContent(
                     picking = true
                 },
                 onOpenOption = { activeOption = it },
+                onOpenMaskEditor = { maskEditorOpen = true },
+                onClearMask = controller::clearMask,
+            )
+        }
+
+        val maskSourcePreview = draft.references.firstOrNull()?.let { it.previewUrl ?: it.path }
+        LaunchedEffect(maskEditorOpen, maskSourcePreview) {
+            if (maskEditorOpen && maskSourcePreview == null) {
+                maskEditorOpen = false
+            }
+        }
+        if (maskEditorOpen && maskSourcePreview != null) {
+            MediaMaskCanvasOverlay(
+                sourcePreviewPath = maskSourcePreview,
+                loadBitmap = { path -> loadBitmap(path, viewerWidthPx) },
+                onCancel = { maskEditorOpen = false },
+                onExportMask = controller::uploadMaskBytes,
             )
         }
 
