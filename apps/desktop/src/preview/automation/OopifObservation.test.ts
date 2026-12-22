@@ -180,6 +180,23 @@ describe("cross-process frames in an observation", () => {
     router.clearTab("tab");
   });
 
+  it("lets a frame go that went to a payment page while an observe was running", async () => {
+    const cdp = makeAutoAttachDebugger({
+      oopifs: [EMBED],
+      answer: (command) => {
+        // The observe listed the frame already.
+        if (command.method === "DOMSnapshot.captureSnapshot")
+          cdp.emit("Target.targetInfoChanged", { targetInfo: { targetId: "embed", type: "iframe", url: "https://pay.kcp.co.kr/checkout", parentFrameId: "top" } });
+        return answers({ embed: embedPage })(command);
+      },
+    });
+    const router = createOopifRouter();
+    await observe(router, cdp);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(cdp.attachedFrames(), []);
+    router.clearTab("tab");
+  });
+
   it("leaves out frames below one that was left out, even when a recording attached them", async () => {
     const signIn: FakeOopif = { ...EMBED, frameId: "signin", url: "https://accounts.google.com/gsi" };
     const below = { frameId: "below", parentFrameId: "unlisted", under: "signin", url: "https://harmless.example/", ownerBackendNodeId: 11, box: [0, 0, 100, 100] as const };

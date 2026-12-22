@@ -64,6 +64,11 @@ function isBlankOrSrcdoc(url: string): boolean {
   return t === "" || t === "about:blank" || t.startsWith("about:blank?") || t.startsWith("about:blank#") || t === "about:srcdoc" || t.startsWith("about:srcdoc?") || t.startsWith("about:srcdoc#");
 }
 
+/** A sign-in, payment or opaque frame: observation never keeps a debugger session on one. */
+function isPrivateFrame(url: string): boolean {
+  return !isBlankOrSrcdoc(url) && (originOfUrl(url) === null || isSensitiveOopifOrigin(url));
+}
+
 function rectFromQuad(quad: unknown): Rect | undefined {
   if (!Array.isArray(quad) || quad.length < 8) return undefined;
   const xs = [quad[0], quad[2], quad[4], quad[6]];
@@ -337,7 +342,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
       // Between observes a sign-in or payment frame is let go as soon as it attaches or navigates there; an observe
       // running now lists it as left out first and then does the same.
       onTarget: (target) => {
-        if (!stitching.has(tabId) && !isBlankOrSrcdoc(target.url) && (originOfUrl(target.url) === null || isSensitiveOopifOrigin(target.url))) lease.dropSession(target.sessionId);
+        if (!stitching.has(tabId) && isPrivateFrame(target.url)) lease.dropSession(target.sessionId);
       },
       onSessionGone: (sessionId) => {
         const perTab = sessionsByTab.get(tabId);
@@ -913,7 +918,12 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
       } finally {
         const left = (stitching.get(tabId) ?? 1) - 1;
         if (left > 0) stitching.set(tabId, left);
-        else stitching.delete(tabId);
+        else {
+          stitching.delete(tabId);
+          // A frame that went to a sign-in or payment page after this observe listed it.
+          const lease = leaseByTab.get(tabId)?.lease;
+          for (const target of lease?.targets() ?? []) if (isPrivateFrame(target.url)) lease?.dropSession(target.sessionId);
+        }
       }
     };
   };

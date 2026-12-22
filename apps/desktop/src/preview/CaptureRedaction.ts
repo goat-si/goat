@@ -805,11 +805,15 @@ export const prepareCaptureRedaction = async (input: {
   /** Waits until every frame has painted since the first check froze its page: pixels from before would not match it. */
   const waitForPaint = async (): Promise<void> => {
     if (framesPainted) return;
-    framesPainted = true;
     await Promise.all([...frames.values()].filter((frame) => frame.state === "verified").map((frame) =>
-      callHelper(frame, "painted")
-        // The check after the capture refuses a frame that is gone or stuck.
-        .catch((cause: unknown) => log(`capture redaction: no paint seen in frame ${frame.frameId}: ${String(cause)}`))));
+      // An iframe that is scrolled out of sight paints nothing: it does not hold up the page for as long.
+      callHelper(frame, "painted", frame.isTop ? 500 : 250).catch((cause: unknown) => {
+        // The top page may still be a frame away from its paused place. A session of a cross-process frame that missed a
+        // deadline is not asked again, so the check after the capture refuses that one.
+        if (frame.isTop) throw cause;
+        log(`capture redaction: no paint seen in frame ${frame.frameId}: ${String(cause)}`);
+      })));
+    framesPainted = true;
   };
 
   return {

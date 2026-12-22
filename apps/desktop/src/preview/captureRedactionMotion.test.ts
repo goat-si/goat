@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import NodeVm from "node:vm";
 import { captureRedactionPage, type FrameVerification } from "./captureRedactionPage.ts";
 
-type FakeAnimation = { playState: string; currentTime: number; pause(): void; play(): void };
+type FakeAnimation = { playState: string; currentTime: number; pause(): void; play(): void; effect?: { getComputedTiming(): object } };
 type MutationRecordLike = { type: string; attributeName?: string; target: unknown; addedNodes: unknown[] };
 
 const animation = (playState = "running"): FakeAnimation => ({
@@ -21,6 +21,7 @@ const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimatio
   const frames: Array<() => void> = [];
   const windowListeners = new Map<string, () => void>();
   const animations: FakeAnimation[] = options.running ? [options.running] : [];
+  let onPaint: (() => void) | undefined;
   let onMutations: ((records: MutationRecordLike[]) => void) | undefined;
   class MockElement {
     tagName = "INPUT";
@@ -68,6 +69,13 @@ const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimatio
       disconnect() {}
       takeRecords() { return []; }
     },
+    // Reports a newly observed element once, after the frame's scripts and before its paint.
+    ResizeObserver: class {
+      callback: () => void;
+      constructor(callback: () => void) { this.callback = callback; }
+      observe() { onPaint = this.callback; }
+      disconnect() { onPaint = undefined; }
+    },
     getComputedStyle: () => ({ overflow: "visible", overflowX: "visible", overflowY: "visible", display: "block", visibility: "visible", opacity: "1" }),
     requestAnimationFrame: (callback: () => void) => frames.push(callback),
     cancelAnimationFrame: () => {},
@@ -80,7 +88,7 @@ const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimatio
     apply: (decision: { show: number[]; mask: number[]; maskAllText: boolean }) => boolean;
     showOwner: (element: unknown, frameId: string) => boolean;
     verify: () => FrameVerification;
-    painted: () => Promise<boolean>;
+    painted: (waitMs: number) => Promise<boolean>;
     cleanup: () => boolean;
   };
   helper.collect(64_000);
@@ -89,9 +97,16 @@ const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimatio
   assert.equal(helper.verify().ok, true);
   return {
     at, helper, animations, field,
-    /** The next painted frame. */
-    frame: () => frames.splice(0).forEach((callback) => callback()),
+    /** The next painted frame. scripts: what the page does in it after the helper looked. */
+    frame: (scripts?: () => void) => {
+      frames.splice(0).forEach((callback) => callback());
+      scripts?.();
+      const paint = onPaint;
+      onPaint = undefined;
+      paint?.();
+    },
     mutate: (record: Partial<MutationRecordLike>) => onMutations?.([{ type: "attributes", target: field, addedNodes: [], ...record }]),
+    skipPaint: () => frames.splice(0).forEach((callback) => callback()),
     /** A script moves something by writing a style; the observer hears of it before the next paint. */
     move: (to: Partial<typeof at>) => {
       Object.assign(at, to);
@@ -134,6 +149,34 @@ describe("motion while a screenshot is taken", () => {
     assert.equal(large.helper.verify().ok, false);
   });
 
+  it("fails when a stylesheet moved the field for one frame, whatever style write follows", () => {
+    const page = makePage();
+    page.frame();
+    page.frame(() => { page.at.left = 140; });
+    // Taken back between two frames, together with a write to something else.
+    page.move({ left: 100 });
+    page.frame();
+    assert.equal(page.helper.verify().ok, false);
+  });
+
+  it("keeps a stylesheet move that a style write followed before the paint", () => {
+    const page = makePage();
+    page.frame(() => { page.at.left = 140; page.move({}); });
+    page.move({ left: 100 });
+    page.frame();
+    const after = page.helper.verify();
+    assert.equal(after.ok, true);
+    assert.ok((after.sweptRects?.[0]?.width ?? 0) >= 240, JSON.stringify(after.sweptRects));
+  });
+
+  it("fails when a frame could not be looked at before its paint", () => {
+    const page = makePage();
+    page.frame();
+    page.skipPaint();
+    page.frame();
+    assert.equal(page.helper.verify().ok, false);
+  });
+
   it("reports how far an iframe was from where it ended, across a change of direction", () => {
     const page = makePage({ iframe: "shown" });
     for (const frameLeft of [350, 250]) {
@@ -168,7 +211,7 @@ describe("motion while a screenshot is taken", () => {
     const page = makePage({ running });
     assert.equal(running.playState, "paused");
     let done = false;
-    const painted = page.helper.painted().then(() => { done = true; });
+    const painted = page.helper.painted(500).then(() => { done = true; });
     assert.equal(running.currentTime, 57);
     page.frame();
     assert.equal(running.currentTime, 57, "one whole frame shows the other place");
@@ -180,6 +223,23 @@ describe("motion while a screenshot is taken", () => {
     page.frame();
     await painted;
     assert.equal(page.helper.verify().ok, true);
+  });
+
+  it("nudges an animation without crossing into another cycle", () => {
+    const nudge = (currentTime: number, timing: object) => {
+      const running = Object.assign(animation(), { currentTime, effect: { getComputedTiming: () => timing } });
+      const page = makePage({ running });
+      void page.helper.painted(500);
+      return running.currentTime - currentTime;
+    };
+    const loop = { delay: 0, duration: 200, endTime: Infinity, iterationStart: 0 };
+    assert.equal(nudge(250, loop), 17);
+    assert.equal(nudge(395, loop), -17, "the cycle ends in 5 ms");
+    assert.equal(nudge(0, loop), 17);
+    assert.equal(nudge(190, { ...loop, endTime: 200 }), -17, "the animation ends in 10 ms");
+    assert.equal(nudge(40, { ...loop, delay: 50 }), -17, "it starts in 10 ms");
+    assert.equal(nudge(12, { ...loop, duration: 20 }), -6);
+    assert.equal(nudge(95, { ...loop, iterationStart: 0.5 }), -17, "it began half a cycle in");
   });
 
   it("fails when an animation ran before anything looked", () => {

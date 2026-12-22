@@ -82,8 +82,8 @@ export function captureRedactionPage(
   let animDriftedSinceFreeze = false;
   let captureWatchFrame = 0;
   // A screenshot tolerates small motion as long as every place a box was painted at is known (redactionDrift.ts paints
-  // over them all). A style or class write is reported before the next paint, so it is measured there; motion from any
-  // other cause (a scroll, a script-started animation, a stylesheet) may have been painted unseen and is refused.
+  // over them all). A style or class write is reported before the next paint and measured there. Every frame is measured
+  // again after layout, just before it is painted (paintWatch): a box that moved by then without a write is refused.
   const MAX_DRIFT_PX = 64;
   type Edges = [number, number, number, number];
   let watch = { swept: [] as RedactionRect[], owners: {} as Record<string, { min: Edges; max: Edges }>,
@@ -141,38 +141,58 @@ export function captureRedactionPage(
     freezeAnimations();
     return true;
   };
+  /** Its first report of an element comes after the frame's scripts and layout, before the paint. */
+  let paintWatch: ResizeObserver | null = null, paintWatched = true;
+  const watchPaint = (): void => {
+    if (typeof ResizeObserver !== "function" || !document.documentElement) return;
+    if (!paintWatched) animDriftedSinceFreeze = true;
+    paintWatched = false;
+    paintWatch?.disconnect();
+    paintWatch = new ResizeObserver(() => { paintWatched = true; lookAtFrozen(); });
+    paintWatch.observe(document.documentElement);
+  };
+  const lookAtFrozen = (): void => {
+    if (captureFrozen !== null && !nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
+  };
   const resumeAnimations = (): void => {
     if (captureWatchFrame !== 0 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(captureWatchFrame);
     captureWatchFrame = 0;
+    paintWatch?.disconnect();
+    paintWatched = true;
     for (const entry of pausedAnimations) { try { entry.anim.play(); } catch { /* best-effort */ } }
     pausedAnimations = [];
   };
   let nudging = false;
-  /** Sets every paused animation this many ms from its paused time. */
-  const nudgePaused = (off: number): void => {
+  /** A frame's time forward or back, without crossing into another cycle: that would fire the page's animation events. */
+  const nudgeOf = (anim: Animation, time: number): number => {
+    const timing = anim.effect?.getComputedTiming?.();
+    const start = timing?.delay ?? 0, cycle = Number(timing?.duration), end = Number(timing?.endTime ?? Infinity);
+    if (time < start) return -17;
+    const into = cycle > 0 ? (time - start + (timing?.iterationStart ?? 0) * cycle) % cycle : time - start;
+    const ahead = Math.min(cycle > 0 ? cycle - into : Infinity, end - time);
+    return ahead > 17 ? 17 : into > 17 ? -17 : ahead > into ? ahead / 2 : -into / 2;
+  };
+  const nudgePaused = (away: boolean): void => {
+    nudging = away;
     for (const { anim, time } of pausedAnimations) {
       if (typeof time !== "number") continue;
-      try { anim.currentTime = time + off; } catch { animDriftedSinceFreeze = true; }
+      try { anim.currentTime = away ? time + nudgeOf(anim, time) : time; } catch { animDriftedSinceFreeze = true; }
     }
   };
   /** Resolves once the frozen page is on screen. The compositor may have run an animation past its paused time and keeps
    * showing that until the page paints another place: so each one is painted a frame away first, then put back. */
-  const painted = (): Promise<boolean> => new Promise((done) => {
-    // Two frames: one may be under way. A page that paints nothing (hidden, off screen) does not hold this up.
+  const painted = (waitMs: number): Promise<boolean> => new Promise((done) => {
+    let over = false;
+    const finish = (): void => { if (!over) { over = true; nudgePaused(false); done(true); } };
+    // One timer for all of it, as a hidden page runs one a second: a page that paints nothing does not hold this up.
+    setTimeout(finish, waitMs);
+    // Two frames: one may be under way.
     const afterPaint = (then: () => void): void => {
-      let ran = false;
-      const once = (): void => { if (!ran) { ran = true; then(); } };
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(once));
-      setTimeout(once, 100);
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(() => { if (!over) then(); }));
     };
-    if (pausedAnimations.length === 0) { afterPaint(() => done(true)); return; }
-    nudging = true;
-    nudgePaused(17);
-    afterPaint(() => {
-      nudgePaused(0);
-      nudging = false;
-      afterPaint(() => done(true));
-    });
+    if (pausedAnimations.length === 0) { afterPaint(finish); return; }
+    nudgePaused(true);
+    afterPaint(() => { nudgePaused(false); afterPaint(finish); });
   });
   /** Ends the freeze: the next check starts a new one. */
   const thaw = (): void => {
@@ -374,9 +394,7 @@ export function captureRedactionPage(
         const element = record.target;
         const wasShown = shownElements.has(element);
         if (wasShown) unshow(element);
-        if (wasShown || record.attributeName === "open" || record.attributeName === "popover" || record.attributeName === "style" || record.attributeName === "class" || record.attributeName === "hidden") {
-          dirty = true;
-        }
+        if (wasShown || ["open", "popover", "style", "class", "hidden"].includes(record.attributeName ?? "")) dirty = true;
       }
     }
     if (isLive && dirty) syncOverlay();
@@ -657,42 +675,27 @@ export function captureRedactionPage(
     const { rects, failures } = collectMaskGeometry();
     if (failures > 0) return false;
     while (overlayBoxes.length < rects.length) {
-      const box = document.createElement("div");
-      box.className = "b";
+      const box = Object.assign(document.createElement("div"), { className: "b" });
       overlayLayer.appendChild(box);
       overlayBoxes.push(box);
     }
-    for (let i = 0; i < rects.length; i += 1) {
+    for (const [i, box] of overlayBoxes.entries()) {
       const r = rects[i];
-      const box = overlayBoxes[i];
-      if (!r || !box) continue;
-      box.style.left = r.x + "px";
-      box.style.top = r.y + "px";
-      box.style.width = r.width + "px";
-      box.style.height = r.height + "px";
-      box.style.display = "block";
-    }
-    for (let i = rects.length; i < overlayBoxes.length; i += 1) {
-      const box = overlayBoxes[i];
-      if (box) box.style.display = "none";
+      if (r) Object.assign(box.style, { left: r.x + "px", top: r.y + "px", width: r.width + "px", height: r.height + "px" });
+      box.style.display = r ? "block" : "none";
     }
     return true;
   };
 
   const labelTextOf = (element: Element): string | null => {
     const parts: string[] = [];
-    const labels = (element as HTMLInputElement).labels;
-    if (labels && labels.length > 0) {
-      for (const lbl of Array.from(labels)) {
-        const t = (lbl.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (t) parts.push(t);
-      }
-    }
+    const add = (label: Element | null) => {
+      const t = (label?.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (t) parts.push(t);
+    };
+    for (const label of Array.from((element as HTMLInputElement).labels ?? [])) add(label);
     const parentLabel = typeof element.closest === "function" ? element.closest("label") : null;
-    if (parentLabel) {
-      const t = (parentLabel.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (t && !parts.includes(t)) parts.push(t);
-    }
+    if (parentLabel && !parts.includes((parentLabel.textContent ?? "").replace(/\s+/g, " ").trim())) add(parentLabel);
     return parts.length > 0 ? parts.join(" ") : null;
   };
   const fieldSnapshot = (element: Element): string =>
@@ -749,6 +752,11 @@ export function captureRedactionPage(
     document.addEventListener("toggle", onTopLayerEvent, true);
   }
 
+  const trackOwner = (element: unknown, frameId?: string): element is Element => {
+    if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
+    if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
+    return true;
+  };
   const hold = () => {
     if (!isLive || holdFrame !== 0) return;
     const tick = () => {
@@ -760,11 +768,7 @@ export function captureRedactionPage(
   };
 
   addRoot(document);
-  if (isLive) {
-    ensureOverlay();
-    syncOverlay();
-    hold();
-  }
+  if (isLive) { ensureOverlay(); syncOverlay(); hold(); }
   scope[key] = {
     addRoot,
     adopt: (root: unknown): AdoptResult => {
@@ -908,16 +912,11 @@ export function captureRedactionPage(
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },
-    trackOwner: (element: unknown, frameId?: string): boolean => {
-      if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
-      if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
-      return true;
-    },
+    trackOwner,
     showOwner: (element: unknown, frameId?: string): boolean => {
-      if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
+      if (!trackOwner(element, frameId)) return false;
       thaw();
       shownOwners.add(element);
-      if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); }
       return true;
     },
@@ -942,7 +941,8 @@ export function captureRedactionPage(
           if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
             const watchTick = () => {
               if (captureFrozen === null) { captureWatchFrame = 0; return; }
-              if (!nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
+              lookAtFrozen();
+              watchPaint();
               captureWatchFrame = requestAnimationFrame(watchTick);
             };
             captureWatchFrame = requestAnimationFrame(watchTick);
