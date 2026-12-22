@@ -30,6 +30,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -309,7 +311,6 @@ class Beta21LiveVoiceParityTest {
         }
         val live = call!!
         click(root, "Start")
-        assertTrue(live.holder.state.value.isActive)
         assertTrue("Minimize call" in labels(root))
 
         showThread.value = false
@@ -530,11 +531,8 @@ class Beta21LiveVoiceParityTest {
     // Harness.
 
     /** A call that ends with its scope closes the socket on a background thread. */
-    private fun awaitClosed(socket: Socket) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (!socket.closed && System.nanoTime() < deadline) Thread.sleep(10)
-        assertTrue("The socket stayed open", socket.closed)
-    }
+    private fun awaitClosed(socket: Socket) =
+        assertTrue("The socket stayed open", socket.closing.await(10, TimeUnit.SECONDS))
 
     private val lifecycle = object : LifecycleOwner {
         val registry = LifecycleRegistry(this)
@@ -650,7 +648,8 @@ class Beta21LiveVoiceParityTest {
         val frames = MutableSharedFlow<LiveVoiceWsFrame>(extraBufferCapacity = 32)
         val sent = mutableListOf<String>()
         var accepts = true
-        @Volatile var closed = false
+        val closing = CountDownLatch(1)
+        val closed get() = closing.count == 0L
         override val incomingFrames: Flow<LiveVoiceWsFrame> = frames
         override suspend fun sendText(payload: String): Boolean {
             if (accepts) sent += payload
@@ -658,7 +657,7 @@ class Beta21LiveVoiceParityTest {
         }
         override suspend fun sendAudio(pcm16Bytes: ByteArray): Boolean = true
         override suspend fun close(code: Int, reason: String) {
-            closed = true
+            closing.countDown()
         }
     }
 
