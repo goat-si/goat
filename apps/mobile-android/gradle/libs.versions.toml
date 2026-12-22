@@ -10,6 +10,7 @@ lifecycle = "2.8.7"
 navigationCompose = "2.8.5"
 securityCrypto = "1.1.0-alpha06"
 biometric = "1.1.0"
+fragment = "1.8.9"
 coroutines = "1.9.0"
 jna = "5.17.0"
 firebaseMessaging = "25.0.1"
@@ -30,6 +31,7 @@ androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-p
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
 androidx-window = { group = "androidx.window", name = "window", version.ref = "window" }
 
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }

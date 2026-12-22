@@ -533,6 +533,8 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.biometric)
+    // MainActivity is a FragmentActivity. Biometric alone brings fragment 1.2.5, which crashes on every permission request.
+    implementation(libs.androidx.fragment)
     // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
     implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
