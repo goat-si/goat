@@ -522,14 +522,20 @@ class Beta21NotesParityTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE) // The legacy mode has no Region, which Compose finds visible nodes with.
     @Config(qualifiers = "w412dp-h2400dp")
-    fun p248_aLongChecklistStillBuildsItsAccessibilityNode() {
+    fun p248_aLongChecklistOffersAccessibilityActionsThatHitTheRightItem() {
         val host = ScriptedNotesHost(online = true)
-        host.notes["plan.md"] = (1..40).joinToString("\n") { "- [ ] Task $it" }
+        val body = ((1..39) + 39).joinToString("\n") { "- [ ] Task $it" }
+        host.notes["plan.md"] = body
         withNoteScreen(host, "plan.md") { screen ->
             screen.click("Edit markdown")
-            assertNotNull("Compose refuses 32 or more custom actions", screen.accessibilityNode(screen.editor()!!))
-            val labels = screen.editor()!!.config[SemanticsActions.CustomActions].map { it.label }
-            assertEquals("The cursor is at the end, so the last tasks are offered", (10..40).map { "Unchecked: Task $it" }, labels)
+            // Compose refuses 32 or more custom actions and runs the first one with the chosen label.
+            val (provider, id) = screen.accessibilityProvider() to screen.editor()!!.id
+            val offered = provider.createAccessibilityNodeInfo(id)!!.actionList.filter { it.label?.startsWith("Unchecked: ") == true }
+            assertEquals((10..39).map { "Unchecked: Task $it" } + "Unchecked: Task 39 (2)", offered.map { it.label })
+            provider.performAction(id, offered.last().id, null)
+            screen.pump()
+            screen.click("Show markdown")
+            assertEquals(body.substringBeforeLast("- [ ]") + "- [x] Task 39", screen.editorText())
         }
     }
 
@@ -543,13 +549,12 @@ class Beta21NotesParityTest {
         assertEquals(source.replace("See", "Look at"), live.withDisplayedText("Look at diagram now")?.text)
         assertEquals("$source!", live.withDisplayedText("See diagram now!")?.text)
         assertEquals("Clearing the field is deliberate", "", live.withDisplayedText("")?.text)
+        val names = noteLiveActionNames(buildNoteLivePresentation("- [ ] a\n- [x] a\n- [ ] a (2)\n[a](https://b.c)", null)).values
+        assertEquals(listOf("a", "a (2)", "a (2) (2)", "a (3)"), names.toList())
     }
 
     // --- Harness ---
-    private class ScriptedNotesHost(
-        online: Boolean,
-        private val preview: PreviewGoatCoreClient = PreviewGoatCoreClient(),
-    ) : GoatCoreClient by preview {
+    private class ScriptedNotesHost(online: Boolean) : GoatCoreClient by PreviewGoatCoreClient() {
         private val snapshots = MutableStateFlow(snapshot(online))
         private val drafts = linkedMapOf<Pair<String, String>, NoteOutboxRow>()
         val notes = linkedMapOf<String, String>()
@@ -565,13 +570,11 @@ class Beta21NotesParityTest {
         fun setOnline(online: Boolean) {
             snapshots.value = snapshot(online)
         }
-
         fun seedDraft(path: String, body: String) {
             drafts[ENV to path] = NoteOutboxRow(ENV, path, body, NoteStatus.IDEA, null, 10L)
         }
 
         fun draftCount(): Int = drafts.size
-
         /** Every write waits until the returned gate opens, then succeeds. */
         fun holdWrites(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { gate ->
             onWrite = { request ->
@@ -699,8 +702,7 @@ class Beta21NotesParityTest {
 
         fun editorText(): String? = editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text
 
-        fun accessibilityNode(node: SemanticsNode) = (roots(controller.get().window.decorView).first() as View)
-            .accessibilityNodeProvider.createAccessibilityNodeInfo(node.id)
+        fun accessibilityProvider() = (roots(controller.get().window.decorView).first() as View).accessibilityNodeProvider
 
         /** Taps the middle of one displayed character through real touch events. */
         fun tapEditorText(displayOffset: Int) {
@@ -766,10 +768,9 @@ class Beta21NotesParityTest {
     private companion object {
         const val ENV = "env-notes"
 
-        val PNG: ByteArray by lazy {
-            val bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888)
-            ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        }
+        val PNG: ByteArray = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
 
         fun snapshot(online: Boolean) = WorkspaceSnapshot(
             connectionState = CoreConnectionState.Disconnected,
@@ -780,9 +781,7 @@ class Beta21NotesParityTest {
             threads = emptyList(),
             inboxItems = emptyList(),
             librarySections = emptyList(),
-            hosts = listOf(
-                HostConnectionSummary(ENV, "Studio Hub", ConnectionRouteKind.PEN_RELAY, "", isActive = true, isOnline = online),
-            ),
+            hosts = listOf(HostConnectionSummary(ENV, "Studio Hub", ConnectionRouteKind.PEN_RELAY, "", isActive = true, isOnline = online)),
         )
 
         fun document(path: String, body: String) = NoteDocumentItem(

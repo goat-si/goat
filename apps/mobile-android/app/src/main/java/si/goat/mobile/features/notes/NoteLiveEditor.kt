@@ -506,17 +506,17 @@ internal fun NoteLiveEditor(
             .sortedBy { it.start }
     }.orEmpty()
     val actions = remember(presentation, actionTargets) {
+        val names = presentation?.let(::noteLiveActionNames).orEmpty()
         actionTargets.map { target ->
+            val name = names.getValue(target)
             when (target) {
                 is NoteLiveTarget.Checkbox -> CustomAccessibilityAction(
                     label = context.getString(
                         if (target.slot.checked) R.string.a8_notes_checkbox_checked else R.string.a8_notes_checkbox_unchecked,
-                        target.slot.label,
+                        name,
                     ),
                 ) { currentToggle(target.slot).let { true } }
-                is NoteLiveTarget.Link -> CustomAccessibilityAction(
-                    label = presentation!!.display.substring(target.start, target.end),
-                ) { currentOpenLink(target.href).let { true } }
+                is NoteLiveTarget.Link -> CustomAccessibilityAction(label = name) { currentOpenLink(target.href).let { true } }
             }
         }
     }
@@ -560,6 +560,27 @@ internal fun NoteLiveEditor(
 
 /** Compose throws when one field has 32 or more custom actions; the ones nearest the cursor are offered. */
 private const val MAX_ACCESSIBILITY_ACTIONS = 31
+
+/**
+ * A name of its own for every target, since Compose runs the first action with the chosen label. Repeated texts are
+ * numbered in document order, so neither the action limit nor checking a box changes a name.
+ */
+internal fun noteLiveActionNames(presentation: NoteLivePresentation): Map<NoteLiveTarget, String> {
+    val used = HashSet<String>()
+    val next = HashMap<String, Int>()
+    return presentation.targets.sortedBy { it.start }.associateWith { target ->
+        val text = when (target) {
+            is NoteLiveTarget.Checkbox -> target.slot.label
+            is NoteLiveTarget.Link -> presentation.display.substring(target.start, target.end)
+        }
+        // Counting on from the last number keeps a long list of equal items quick.
+        var number = next[text] ?: 1
+        var name = if (number == 1) text else "$text ($number)"
+        while (!used.add(name)) name = "$text (${++number})"
+        next[text] = number + 1
+        name
+    }
+}
 
 /** Extra width around a checkbox that still toggles it. */
 private val BOX_REACH = 12.dp
