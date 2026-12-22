@@ -198,6 +198,8 @@ internal class ThreadOperationsController(
 
     private suspend fun loadLoggedCard() {
         val rpc = coreClient as? LiveViewHostRpc ?: return
+        ThreadSyncStore.awaitFirstPage(threadKey, coreClient)
+        if (_card.value != null) return
         val params = JSONObject().put("threadId", ref.threadId).put("before", MAX_SAFE_WIRE_INTEGER).put("limit", LOG_PAGE_LIMIT)
         val result = rpc.callThread("read_page", params, clientRequestId = null)
         val logged = (result as? CoreValueResult.Success)?.let { ThreadOperationalCard.parsePage(it.value) } ?: return
@@ -211,6 +213,7 @@ internal class ThreadOperationsController(
         }
         // Another list replaces this one, so its steps must not stay while the new ones load.
         if (_tasks.value?.itemId != itemId) _tasks.value = null
+        ThreadSyncStore.awaitFirstPage(threadKey, coreClient)
         val result = try {
             controls?.getTurnItem(threadKey, itemId, runId)
         } catch (cancelled: CancellationException) {

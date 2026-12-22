@@ -109,6 +109,7 @@ internal class LiveGoatCoreClientFrames(
     internal val inboundJsonParseCount = AtomicLong(0L)
 
     val botRoster = LiveBotRosterFrames(workspaceFlow)
+    internal val coverage = LiveThreadCoverage()
     val fleetState = LiveGoatCoreClientFleetState(clockMs)
     val usageAndCatalog = LiveGoatCoreClientUsageAndCatalog(clockMs)
     val terminalState = LiveTerminalFrameState(
@@ -472,16 +473,22 @@ internal class LiveGoatCoreClientFrames(
             "thread_find_matches" -> threadFrames.handleThreadFindMatches(targetEnv, root)
             "history_backfill" -> threadFrames.handleHistoryBackfill(environmentId, rawJson, root, targetEnv)
             "thread_reset" -> {
-                PromptSuggestionFrameStore.clearThread(targetEnv, routed?.threadId ?: root.optNullableString("threadId").orEmpty())
+                val resetId = routed?.threadId ?: root.optNullableString("threadId").orEmpty()
+                PromptSuggestionFrameStore.clearThread(targetEnv, resetId)
+                coverage.forget(HostScopedThreadId.format(targetEnv, resetId.trim()))
                 threadFrames.handleThreadReset(targetEnv, root)
             }
-            "thread_caught_up" -> threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv)
+            "thread_caught_up" -> {
+                coverage.caughtUp(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()))
+                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv)
+            }
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type
                 val lines = if (type == "thread_event") listOfNotNull(root.optJSONObject("line"))
                 else collectJsonObjects(root.optJSONArray("lines") ?: return type)
-                if (lines.isNotEmpty()) threadFrames.applyThreadLines(targetEnv, rawThreadId, lines, false, environmentId)
+                val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
+                coverage.accept(scopedId, lines, threadFlows[scopedId], clockMs()) { threadFrames.applyThreadLines(targetEnv, rawThreadId, it, false, environmentId) }
             }
             "item_started" -> threadFrames.handleItemStarted(environmentId, root)
             "text_append" -> threadFrames.handleTextAppend(environmentId, root)

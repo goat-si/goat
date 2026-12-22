@@ -69,12 +69,6 @@ const val ANDROID_HEADER_MIN_TITLE_WIDTH_DP: Float = 92f
 const val THREAD_ACTIONS_MENU_TITLE: String = "Thread actions"
 const val MORE_ACTIONS_LABEL: String = "More actions"
 
-private val SYNC_ACTIVE_STATUSES = setOf(
-    ThreadSyncStatus.EMPTY,
-    ThreadSyncStatus.CACHED,
-    ThreadSyncStatus.SYNCHRONIZING,
-)
-
 /** Header title per RN `ThreadRouteScreen.tsx:1229` and `useSideChatHeader.ts:100`. */
 fun threadHeaderTitle(threadTitle: String, chrome: ThreadChromeSnapshot?): String = when {
     chrome?.sideChat is ThreadSideChatRole.SideChat -> "Side chat"
@@ -82,28 +76,19 @@ fun threadHeaderTitle(threadTitle: String, chrome: ThreadChromeSnapshot?): Strin
     else -> threadTitle
 }
 
-/** Sync status label per RN `threadContentPresentation.ts:60-67`. */
-fun threadSyncStatusLabel(status: ThreadSyncStatus, contentKind: ThreadContentKind): String? {
-    if (status !in SYNC_ACTIVE_STATUSES) return null
-    return when (contentKind) {
-        ThreadContentKind.READY -> "Syncing messages…"
-        ThreadContentKind.LOADING -> "Loading messages…"
-        ThreadContentKind.UNAVAILABLE -> null
-    }
-}
-
 /**
  * Header subtitle precedence per RN `ThreadRouteScreen.tsx:616-623, 1231`:
- * sync label -> remote management reason -> side chat subtitle -> "{project} · {machine or env}".
+ * [status] of the connection -> remote management reason -> side chat subtitle -> "{project} · {machine or env}".
  */
 fun threadHeaderSubtitle(
     chrome: ThreadChromeSnapshot?,
     fallbackEnvironmentName: String? = null,
+    status: String? = null,
 ): String? {
+    if (!status.isNullOrBlank()) return status
     if (chrome == null) {
         return fallbackEnvironmentName?.takeIf { it.isNotBlank() }
     }
-    threadSyncStatusLabel(chrome.syncStatus, chrome.contentKind)?.let { return it }
     chrome.remoteManagementReason?.takeIf { it.isNotBlank() }?.let { return it }
     (chrome.sideChat as? ThreadSideChatRole.SideChat)?.subtitle
         ?.takeIf { it.isNotBlank() }

@@ -6,8 +6,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -25,7 +23,6 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.SettingsToolCallVisibility
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.PendingApproval
@@ -119,42 +116,31 @@ class ThreadFeedController(
         onBump = { bump() },
     )
 
-    private val connectionStateFlow = coreClient.workspace
-        .map { it.connectionState }
-        .distinctUntilChanged()
+    private val environmentId = HostScopedThreadId.parse(threadId).environmentId
+    private val threadFlow = coreClient.observeThread(threadId)
 
     private val inboxQueueFlow: StateFlow<InboxQueueSnapshot> =
         (coreClient as? InboxQueueClient)?.inboxQueue ?: MutableStateFlow(InboxQueueSnapshot())
 
     val uiState: StateFlow<ThreadFeedUiState> = combine(
-        coreClient.observeThread(threadId),
-        connectionStateFlow,
+        threadFlow,
+        threadOpenSignals(threadId, threadFlow, coreClient.workspace),
         inboxQueueFlow,
         local,
         combine(ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version) { saved, _ -> saved.toolCalls },
-    ) { snapshot, connectionState, inboxSnap, state, toolCalls ->
-        project(snapshot, connectionState, inboxSnap, state, toolCalls)
+    ) { snapshot, signals, inboxSnap, state, toolCalls ->
+        project(snapshot, signals, inboxSnap, state, toolCalls)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
 
     private fun project(
         snapshot: ThreadDetailSnapshot?,
-        connection: CoreConnectionState,
+        signals: ThreadOpenSignals,
         inboxSnap: InboxQueueSnapshot,
         state: FeedLocalState,
         toolCalls: SettingsToolCallVisibility,
     ): ThreadFeedUiState {
-        val hasLoadedDetail = snapshot != null &&
-            (snapshot.hasLoadedHistory || snapshot.items.isNotEmpty() || snapshot.outbox.isNotEmpty())
-        val effectivePhase = if (snapshot?.isOffline == true) {
-            ThreadConnectionPhase.DISCONNECTED
-        } else {
-            connection.toThreadConnectionPhase()
-        }
         val presentation = projectThreadContentPresentation(
-            hasDetail = hasLoadedDetail,
-            detailError = snapshot?.loadError,
-            detailDeleted = false,
-            connectionState = effectivePhase,
+            snapshot.hasContent(), snapshot?.loadError, signals, threadLinkPresentation(environmentId, snapshot, signals),
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val branches = ThreadLogFactsStore.branchesFor(HostScopedThreadId.parse(threadId).threadId)
@@ -285,7 +271,7 @@ class ThreadFeedController(
             pendingResend = pendingResends.firstOrNull(), pendingResendCount = pendingResends.size,
             usageLimitRecovery = usageLimitRecovery, worktreeSetup = worktreeSetup, heldTurnId = heldTurnId,
             checkpointTurnByRunId = checkpointTurnByRunId, latestCheckpointTurn = latestCheckpointTurn,
-            latestRunStatus = latestRunStatus, isOffline = snapshot.isOffline || connection !is CoreConnectionState.Connected,
+            latestRunStatus = latestRunStatus, isOffline = signals.link != ThreadLink.UP,
             respondingRequestId = state.respondingRequestId, draftRevision = state.revision, errorMessage = state.errorMessage,
             olderHistory = state.olderHistory,
         )
@@ -640,7 +626,7 @@ class ThreadFeedController(
     fun dismissError() = bump { it.copy(errorMessage = null) }
 
     fun respondToResend(requestId: String, resend: Boolean, onResolved: () -> Unit = {}) {
-        if (uiState.value.pendingResend?.requestId != requestId || local.value.respondingRequestId != null) return
+        if (uiState.value.pendingResend?.requestId != requestId || local.value.respondingRequestId != null || !uiState.value.presentation.confirmsRequests) return
         val opKey = "$requestId:${if (resend) "resend" else "dropped"}"
         respond(opKey, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId, errorMessage = null) }; onResolved() }) {
             ThreadHeldInputsParser.resolveResendRequestRpc(coreClient, threadId, requestId, resend)
@@ -650,7 +636,7 @@ class ThreadFeedController(
     /** Sends one decision for a request still pending; a "no longer open" refusal closes the card. */
     fun respondToApproval(requestId: String, decision: ProviderApprovalDecision) {
         val ui = uiState.value
-        if (ui.approval?.requestId != requestId) return
+        if (ui.approval?.requestId != requestId || !ui.presentation.confirmsRequests) return
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val approval = snapshot.openApprovals().firstOrNull { it.requestId == requestId } ?: return
         if (approval != ui.approval || resolveApprovalPresentation(approval).options.none { it.decision == decision }) return
@@ -665,7 +651,7 @@ class ThreadFeedController(
      */
     fun declineWithFeedback(feedback: String, onAccepted: () -> Unit): Boolean {
         val ui = uiState.value
-        val approval = ui.approval?.takeUnless { ui.approvalClosed || !ui.canOperateThread } ?: return false
+        val approval = ui.approval?.takeUnless { ui.approvalClosed || !ui.canOperateThread || !ui.presentation.confirmsRequests } ?: return false
         if (resolveApprovalPresentation(approval).options.none { it.decision == ProviderApprovalDecision.DECLINE }) return false
         if (local.value.respondingRequestId != null) return true
         respond(approval.requestId, onAccepted) {
@@ -683,7 +669,7 @@ class ThreadFeedController(
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId } ?: return
         if (request != ui.question) return
-        val answers = requests.answersOrNull(request) ?: return
+        val answers = requests.answersOrNull(request)?.takeIf { ui.presentation.confirmsRequests } ?: return
         if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
         val attachments = requests.attachmentsFor(request)
         val error = providerAttachmentLimitError(attachments.values.flatten())
@@ -701,7 +687,7 @@ class ThreadFeedController(
         val selectedId = ui.question?.requestId ?: return
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId && it.dismissible } ?: return
-        if (!snapshot.canOperateThread || local.value.respondingRequestId != null) return
+        if (!snapshot.canOperateThread || local.value.respondingRequestId != null || !ui.presentation.confirmsRequests) return
         val version = requests.version(request.requestId)
         respond(request.requestId, onAccepted = { requests.clearIfUnchanged(request.requestId, version) }) { coreClient.dismissUserInput(threadId, request.requestId) }
     }

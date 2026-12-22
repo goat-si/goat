@@ -9,7 +9,7 @@ import si.goat.mobile.features.threads.ThreadFeedRunStatus
 data class ThreadFeedUiState(
     val rows: List<ThreadFeedRow> = emptyList(),
     val hasMoreHistory: Boolean = false,
-    val presentation: ThreadContentPresentation = ThreadContentPresentation.Loading,
+    val presentation: ThreadContentPresentation = ThreadContentPresentation.Loading(),
     val canOperateThread: Boolean = true,
     val approval: PendingApproval? = null,
     val approvalPresentation: ApprovalPresentation? = null,
