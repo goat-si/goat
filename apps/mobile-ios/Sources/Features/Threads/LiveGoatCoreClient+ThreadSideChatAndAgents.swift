@@ -139,17 +139,49 @@ extension LiveGoatCoreClient {
             )
             : logicalTargets
         guard !targets.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "That agent is no longer running.")
+            throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNotRunning)
         }
         var payload: [String: Any] = ["threadId": route.rawThreadID, "targets": targets]
         if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
-        _ = try await performCanonicalRPC(
+        let answer = try await performCanonicalRPC(
             environmentID: route.transportEnvID,
             method: "stop_agents",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
         )
+        if let failure = Self.stopFailure(inAnswer: answer) { throw GoatCoreError.rpcFailure(message: failure) }
+    }
+
+    /// The host takes the command even when it stopped nothing, and says so for each target (`contracts/src/stop_agents.rs`).
+    static func stopFailure(inAnswer raw: String?) -> String? {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let value = (root["value"] as? [String: Any]) ?? root
+        for result in (value["stopAgents"] as? [[String: Any]]) ?? [] {
+            switch result["status"] as? String {
+            case "not_running": return ThreadConversationL10n.agentNotRunning
+            case "unsupported": return ThreadConversationL10n.agentStopUnsupported
+            case "failed": return ThreadConversationL10n.agentStopFailed
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    /// Where a provider's own agent recorded its work: among the lines this device holds, or among the running items.
+    func subagentItem(environmentID: String, threadID: String, subagentID: String) -> ThreadSubagentItemRef? {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: environmentID.isEmpty ? nil : environmentID) else { return nil }
+        func matches(_ item: [String: Any]) -> Bool {
+            (item["type"] as? String)?.lowercased() == "subagent" && (item["subagentId"] as? String ?? item["id"] as? String) == subagentID
+        }
+        let running = frames.botSettings.runtimeStore
+            .runningToolItems(environmentID: target.remoteMachineNodeID ?? target.logicalEnvironmentID, rawThreadID: target.wireThreadID)
+        if let tool = running.last(where: { matches($0.item) }) { return ThreadSubagentItemRef(itemID: tool.itemID, runID: tool.runID) }
+        for line in (historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.lines ?? []).reversed() {
+            guard let item = line["item"] as? [String: Any], matches(item), let id = item["id"] as? String else { continue }
+            return ThreadSubagentItemRef(itemID: id, runID: (line["runId"] as? String) ?? (item["runId"] as? String))
+        }
+        return nil
     }
 
     public func subscribeThreadAgents(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadAgentRoster, any Error> {

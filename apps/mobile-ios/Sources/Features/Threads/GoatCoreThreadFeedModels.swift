@@ -205,6 +205,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let turnThreadCards: [ThreadFeedTurnThreadCard]
     /// The steps of a `todo_list` item, for `ThreadTasksProgressBannerView`.
     public let taskList: ThreadFeedTaskList?
+    /// What single kinds of rows need on top.
+    public var extras: ThreadFeedActivityExtras?
 
     public init(
         id: String,
@@ -322,7 +324,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
         if kind == .fileChange && lifecycle != .failed && patchOmitted { return true }
         if outputOmitted || inputSummarized { return true }
-        if !searchResults.isEmpty { return true }
+        if !searchResults.isEmpty || extras?.codeCalls != nil { return true }
         if let screenCell, screenCell.canExpand { return true }
         return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }

@@ -227,7 +227,9 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     private func readNewestPage(_ target: ReadPageTarget, socketID: String, limit: Int) async throws -> String? {
         let environmentID = target.transportEnvironmentID, timing = threadOpens.timing, recovery = connectionRecovery
         let params = buildReadPageParamsJSON(
-            target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: limit
+            target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: limit,
+            // A fork opens with the conversation before it. The host adds nothing for other threads.
+            includeInherited: true
         )
         // The watch below ends the wait; the request's own limit only has to outlast it.
         let requestLimitMs = UInt64(timing.activePageTimeout.milliseconds) + 5_000
