@@ -375,7 +375,9 @@ async fn sealed_push_waiting_reply_is_dropped_when_its_thread_is_read() {
     check_sealed(&receive(&mut rx).await.1);
     let two = ThreadId::new("thr_two");
     d.ring(DoorbellEvent::new(PushKind::BotReply, two.clone(), None));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The worker takes events in order: once the ask is out, the reply before it waits for its window.
+    d.ring(ask("req-1"));
+    assert_eq!(open(&fx, &receive(&mut rx).await.1).kind, "needs_you");
     d.cancel_thread_read(&two);
     wait_for(&d, |s| s.held_cancelled == 1).await;
     assert!(rx.try_recv().is_err());

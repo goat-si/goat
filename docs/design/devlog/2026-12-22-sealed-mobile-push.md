@@ -92,6 +92,13 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
     reproduced there. By reading, nothing in this change reaches that test.
   - `hundred_agent_2000_eps_zero_ping_pong_stress_proof` failed once while other builds ran, and passed alone.
 - `cargo clippy --locked --all-targets -- -D warnings` on the changed crates, `cargo fmt --check` -> clean.
+- First PR CI run on `9d11d2c670`: the check on the changed crates had missed a test in `goat2-host-mcp-dispatch` that builds
+  `PushRelayConfig` without `seal_v1_enabled`, and a sealed push test used a fixed sleep. Both are fixed. After the fix,
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` -> clean, the 26 `sealed_push` tests passed 10 runs of 10,
+  and the 22 `pool_brain` tests passed.
+- The same CI run failed `TestTempWebAdmissionV2IdentityLineReconnectAndRevoke` in `pen/internal/daemon` (two tunnels closed,
+  one expected). This branch does not change that package. The test passed 100 runs of 100 locally. The likely cause is that
+  it revokes before the daemon has handled the close of its first tunnel.
 - `go vet` and `go test ./internal/relayserver/...` in `pen/` -> pass.
 - `swift test` -> 79 failing assertions, all in tests that also fail on the baseline (80 there); no new failing test. The 10 sealed
   push tests and the live key exchange test pass.
