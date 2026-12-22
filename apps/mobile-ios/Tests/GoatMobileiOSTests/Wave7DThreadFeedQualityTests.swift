@@ -1014,7 +1014,7 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         client.armPauseOnNextLoad()
         let loadTask = Task { @MainActor in await vm.load() }
         await client.waitUntilLoadPaused()
-        XCTAssertEqual(vm.loadState, .loading)
+        XCTAssertTrue(vm.isDetailLoaded, "A load over messages keeps them on screen")
 
         // Confirm send while explicit load is still suspended
         client.resumePausedCall()

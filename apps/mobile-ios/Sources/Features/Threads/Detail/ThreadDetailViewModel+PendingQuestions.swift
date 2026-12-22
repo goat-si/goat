@@ -13,7 +13,9 @@ extension ThreadDetailViewModel {
     /// True while this screen or another screen on the same thread is answering the request
     /// (`ThreadDecisionInFlightBridge` spans the view models of one machine and thread).
     public func isDecisionBusy(_ decisionID: String) -> Bool {
-        inFlightDecisionIDs.contains(decisionID)
+        // A request on a saved page may have been settled since; it takes no answer until the machine confirms it.
+        !opening.requestsConfirmed
+            || inFlightDecisionIDs.contains(decisionID)
             || ThreadDecisionInFlightBridge.shared.isDecisionInFlight(decisionID, scopeKey: loadTaskKey)
             || ThreadDecisionInFlightBridge.shared.isAwaitingResolution(decisionID, scopeKey: loadTaskKey)
     }
