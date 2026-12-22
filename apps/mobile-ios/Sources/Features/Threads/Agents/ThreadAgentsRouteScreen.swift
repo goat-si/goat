@@ -14,8 +14,7 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     private var resolvedNavigationTitle: String {
-        let turn = model.roster.flatMap { deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents) }
-        return ThreadAgentsGrouping.sheetTitle(for: turn?.agents ?? [], locale: effectiveLocale)
+        GoatL10n.isKoreanLocale(effectiveLocale) ? "에이전트" : "Agents"
     }
 
     public init(ref: GoatThreadRef, client: any GoatCoreClientProtocol, navigator: GoatNavigator) {
@@ -88,18 +87,15 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     private func roster(_ turn: AgentTurnRoster?, now: Date) -> some View {
-        let sections = ThreadAgentsGrouping.sections(for: turn?.agents ?? [], locale: effectiveLocale)
+        let agents = (turn?.agents ?? []).filter { $0.childKind != .subthread }
         return ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(sections) { section in
-                    ThreadAgentsSectionHeaderView(kind: section.kind, title: section.title)
-                    ForEach(section.items) { agent in
-                        if let group = model.roster?.workflowGroups.first(where: { $0.workflowID == agent.id }) {
-                            workflow(agent, group: group, now: now)
-                        } else {
-                            row(agent, now: now)
-                            Rectangle().fill(palette.hairlineColor).frame(height: 0.5)
-                        }
+                ForEach(agents) { agent in
+                    if let group = model.roster?.workflowGroups.first(where: { $0.workflowID == agent.id }) {
+                        workflow(agent, group: group, now: now)
+                    } else {
+                        row(agent, now: now)
+                        Rectangle().fill(palette.hairlineColor).frame(height: 0.5)
                     }
                 }
             }.padding(.horizontal, 20)

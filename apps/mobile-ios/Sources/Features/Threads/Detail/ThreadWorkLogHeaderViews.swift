@@ -420,12 +420,8 @@ private struct ThreadSubagentRowContent: View {
                                 .foregroundStyle(ThreadRNFeedStyle.footerIconSubtle(for: palette).color)
                         }
                     }
-                    HStack(spacing: 6) {
-                        ThreadChildKindBadge(kind: .subagent)
-                        if subagent.childThreadID == nil {
-                            ThreadReadOnlyNativeBadge()
-                        }
-                        if let model = subagent.modelLabel {
+                    if let model = subagent.modelLabel {
+                        HStack(spacing: 6) {
                             ThreadSubagentProviderMark(providerID: subagent.providerID, size: 12)
                             Text(model).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                         }

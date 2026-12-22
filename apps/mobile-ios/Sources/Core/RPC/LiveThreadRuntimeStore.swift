@@ -10,6 +10,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
     private var childThreadsByEnv: [String: [String: LiveChildThreadRecord]] = [:]
     private var localNodeToTransportEnv: [String: String] = [:]
     private var activeRunIDByEnvThread: [String: String] = [:]
+    private var runsByEnvThread: [String: [AgentRun]] = [:]
+    private var childDraftRunIDByEnvThread: [String: [String: String]] = [:]
     private var nativeAgentsByEnvThread: [String: [String: LiveNativeSubagentRecord]] = [:]
     private var backgroundTasksByEnvThread: [String: [String: LiveBackgroundTaskRecord]] = [:]
     private var linkedPRsByEnvThread: [String: [ThreadGitLinkedPullRequest]] = [:]
@@ -97,6 +99,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             evictChildrenForEnvironmentLocked(environmentID)
             localNodeToTransportEnv = localNodeToTransportEnv.filter { $0.value != environmentID }
             activeRunIDByEnvThread = activeRunIDByEnvThread.filter { !$0.key.hasPrefix(prefix) }
+            runsByEnvThread = runsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
+            childDraftRunIDByEnvThread = childDraftRunIDByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             nativeAgentsByEnvThread = nativeAgentsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             backgroundTasksByEnvThread = backgroundTasksByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             linkedPRsByEnvThread = linkedPRsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
@@ -173,6 +177,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 lock.withLock {
                     evictChildLocked(childEnvironmentID: targetEnv, rawThreadID: tid)
                     activeRunIDByEnvThread.removeValue(forKey: key)
+                    runsByEnvThread.removeValue(forKey: key)
+                    childDraftRunIDByEnvThread.removeValue(forKey: key)
                     linkedPRsByEnvThread.removeValue(forKey: key)
                 }
             }
@@ -183,11 +189,9 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             let fold = root["fold"] as? [String: Any]
             let lines = (root["lines"] as? [[String: Any]]) ?? []
             lock.withLock {
-                if let activeRun = fold?["activeRunId"] as? String, !activeRun.isEmpty {
-                    activeRunIDByEnvThread[key] = activeRun
-                } else {
-                    activeRunIDByEnvThread.removeValue(forKey: key)
-                }
+                activeRunIDByEnvThread.removeValue(forKey: key)
+                runsByEnvThread[key] = []
+                childDraftRunIDByEnvThread[key] = [:]
                 var nativeMap: [String: LiveNativeSubagentRecord] = [:]
                 let nativeArr = (root["nativeAgents"] as? [[String: Any]])
                     ?? (fold?["nativeAgents"] as? [[String: Any]])
@@ -201,6 +205,12 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 backgroundTasksByEnvThread[key] = [:]
                 for line in lines {
                     ingestThreadLineLocked(line, threadKey: key)
+                }
+                if let activeRun = fold?["activeRunId"] as? String, !activeRun.isEmpty {
+                    activeRunIDByEnvThread[key] = activeRun
+                    upsertRunLocked(threadKey: key, runID: activeRun, status: .running, startedAt: Date())
+                } else {
+                    activeRunIDByEnvThread.removeValue(forKey: key)
                 }
             }
 
@@ -219,8 +229,15 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 }
                 if let activeRun = projected.activeRunID, !activeRun.isEmpty {
                     activeRunIDByEnvThread[key] = activeRun
+                    upsertRunLocked(threadKey: key, runID: activeRun, status: .running, startedAt: Date())
                 } else if projected.hasFold {
                     activeRunIDByEnvThread.removeValue(forKey: key)
+                    if var existingRuns = runsByEnvThread[key] {
+                        for idx in existingRuns.indices where existingRuns[idx].status.isActive {
+                            existingRuns[idx].status = .completed
+                        }
+                        runsByEnvThread[key] = existingRuns
+                    }
                 }
                 if hasNativeAgents || !projected.nativeAgents.isEmpty {
                     var nativeMap: [String: LiveNativeSubagentRecord] = [:]
@@ -395,10 +412,46 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         case "run.started":
             if let runID = line["runId"] as? String, !runID.isEmpty {
                 activeRunIDByEnvThread[threadKey] = runID
+                let startedAt = (line["at"] as? String).flatMap(Self.parseRFC3339)
+                    ?? (line["createdAt"] as? String).flatMap(Self.parseRFC3339)
+                    ?? Date()
+                upsertRunLocked(threadKey: threadKey, runID: runID, status: .running, startedAt: startedAt)
             }
         case "run.finished":
-            if let runID = line["runId"] as? String, activeRunIDByEnvThread[threadKey] == runID {
-                activeRunIDByEnvThread.removeValue(forKey: threadKey)
+            if let runID = line["runId"] as? String, !runID.isEmpty {
+                if activeRunIDByEnvThread[threadKey] == runID {
+                    activeRunIDByEnvThread.removeValue(forKey: threadKey)
+                }
+                let outcome = (line["outcome"] as? String)?.lowercased() ?? "completed"
+                let status: AgentRunStatus = switch outcome {
+                case "failed": .failed
+                case "cancelled": .cancelled
+                case "interrupted": .interrupted
+                case "rolled_back": .rolledBack
+                default: .completed
+                }
+                let at = (line["at"] as? String).flatMap(Self.parseRFC3339)
+                    ?? (line["createdAt"] as? String).flatMap(Self.parseRFC3339)
+                    ?? Date()
+                upsertRunLocked(threadKey: threadKey, runID: runID, status: status, startedAt: at)
+            }
+        case "child.started":
+            if let childID = (line["childThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !childID.isEmpty {
+                let resolvedRun = (line["runId"] as? String)?.feedTrimmedNonEmpty
+                    ?? activeRunIDByEnvThread[threadKey]
+                    ?? Self.parseRunIDFromByItemID(line["byItemId"] as? String)
+                if let resolvedRun, !resolvedRun.isEmpty {
+                    childDraftRunIDByEnvThread[threadKey, default: [:]][childID] = resolvedRun
+                }
+            }
+        case "child.reported":
+            if let childID = (line["childThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !childID.isEmpty,
+               childDraftRunIDByEnvThread[threadKey]?[childID] == nil {
+                let resolvedRun = (line["runId"] as? String)?.feedTrimmedNonEmpty
+                    ?? activeRunIDByEnvThread[threadKey]
+                if let resolvedRun, !resolvedRun.isEmpty {
+                    childDraftRunIDByEnvThread[threadKey, default: [:]][childID] = resolvedRun
+                }
             }
         case "checkpoint":
             if let fold = line["fold"] as? [String: Any] {
@@ -511,8 +564,34 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         }
     }
 
+    private func upsertRunLocked(threadKey: String, runID: String, status: AgentRunStatus, startedAt: Date) {
+        var list = runsByEnvThread[threadKey] ?? []
+        if let idx = list.firstIndex(where: { $0.id == runID }) {
+            list[idx].status = status
+            if list[idx].startedAt == nil { list[idx].startedAt = startedAt }
+        } else {
+            list.append(AgentRun(id: runID, status: status, ordinal: list.count + 1, startedAt: startedAt))
+        }
+        runsByEnvThread[threadKey] = list
+    }
+
+    private static func parseRunIDFromByItemID(_ byItemID: String?) -> String? {
+        guard let raw = byItemID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard let idx = raw.firstIndex(of: ":") else { return nil }
+        let prefix = String(raw[..<idx]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.isEmpty ? nil : prefix
+    }
+
     func activeRunID(environmentID: String, rawThreadID: String) -> String? {
         lock.withLock { activeRunIDByEnvThread[Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)] }
+    }
+
+    func runs(environmentID: String, rawThreadID: String) -> [AgentRun] {
+        lock.withLock { runsByEnvThread[Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)] ?? [] }
+    }
+
+    func childDraftRunIDs(environmentID: String, rawThreadID: String) -> [String: String] {
+        lock.withLock { childDraftRunIDByEnvThread[Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)] ?? [:] }
     }
 
     func childThreads(environmentID: String, parentRawThreadID: String) -> [LiveChildThreadRecord] {

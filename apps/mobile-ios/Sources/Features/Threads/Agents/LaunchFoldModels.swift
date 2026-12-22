@@ -40,39 +40,19 @@ public struct LaunchGroupSummary: Sendable, Equatable {
         self.subthreadCount = max(0, subthreadCount)
     }
 
-    /// Single-kind icon when all classified children are of one kind; `nil` when mixed or unknown.
-    public var soleChildKind: ThreadChildKind? {
-        if subagentCount > 0 && subthreadCount == 0 && subagentCount == count { return .subagent }
-        if subthreadCount > 0 && subagentCount == 0 && subthreadCount == count { return .subthread }
-        return nil
-    }
+    /// RN `ThreadListV2LaunchGroupRow` renders only the chevron, thread count summary, and state dots
+    /// without any subagent/subthread kind icon in the Threads List.
+    public var soleChildKind: ThreadChildKind? { nil }
 
-    /// Localized fold summary breaking down Subthreads vs Subagents cleanly in EN & KO
-    /// (e.g. `"하위 스레드 3 · 서브에이전트 2"` / `"3 subthreads · 2 subagents"`).
+    /// Strict RN `launchGroupSummaryText` (`packages/client-runtime/src/state/launchFold.ts:323-333`):
+    /// - EN: `"{count} thread(s) · {running} running · {attention} need(s) you"`
+    /// - KO: `"스레드 {count} · {running}개 실행 중 · {attention}건 확인 필요"`
+    /// Never displays subagent/subthread breakdowns in the Threads List.
     public func localizedDisplayText(locale: Locale = GoatL10n.activeLocale) -> String {
         let isKo = GoatL10n.isKoreanLocale(locale)
-        var parts: [String] = []
-        let classified = subagentCount + subthreadCount
-        if classified > 0 && classified == count {
-            if subthreadCount > 0 {
-                parts.append(ThreadChildKind.subthread.localizedCountPhrase(count: subthreadCount, locale: locale))
-            }
-            if subagentCount > 0 {
-                parts.append(ThreadChildKind.subagent.localizedCountPhrase(count: subagentCount, locale: locale))
-            }
-        } else if classified > 0 && count > classified {
-            var breakdown: [String] = []
-            if subthreadCount > 0 {
-                breakdown.append(ThreadChildKind.subthread.localizedCountPhrase(count: subthreadCount, locale: locale))
-            }
-            if subagentCount > 0 {
-                breakdown.append(ThreadChildKind.subagent.localizedCountPhrase(count: subagentCount, locale: locale))
-            }
-            let totalPhrase = isKo ? "스레드 \(count)" : "\(count) \(count == 1 ? "thread" : "threads")"
-            parts.append("\(totalPhrase) (\(breakdown.joined(separator: " · ")))")
-        } else {
-            parts.append(isKo ? "스레드 \(count)" : "\(count) \(count == 1 ? "thread" : "threads")")
-        }
+        var parts: [String] = [
+            isKo ? "스레드 \(count)" : "\(count) \(count == 1 ? "thread" : "threads")",
+        ]
         if running > 0 {
             parts.append(isKo ? "\(running)개 실행 중" : "\(running) running")
         }

@@ -276,86 +276,62 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertEqual(ThreadChildKind.readOnlyNativeBadgeLabel(locale: ko), "읽기 전용")
     }
 
-    // MARK: - 3. Parent Fold Summary Breakdown (EN & KO, Single-Kind, Mixed-Kind, Unloaded Remainder)
+    // MARK: - 3. Parent Fold Summary (Strict RN `launchGroupSummaryText` Parity — EN & KO)
 
-    func testLaunchFoldSummaryFormatsSingleMixedAndPartialBreakdownsInENAndKO() throws {
+    func testLaunchFoldSummaryMatchesPureRNLaunchGroupSummaryTextInENAndKO() throws {
         let en = Locale(identifier: "en")
         let ko = Locale(identifier: "ko")
 
-        // Mixed: 3 subthreads + 2 subagents (all loaded)
+        // Mixed children counts passed in MUST NEVER produce "(하위 스레드 X · 서브에이전트 Y)" or "서브에이전트" text
         let mixed = summarizeLaunchGroup(
             [.working, .attention, .finished, .finished, .finished],
             subagentCount: 2,
             subthreadCount: 3
         )
-        XCTAssertEqual(mixed.subagentCount, 2)
-        XCTAssertEqual(mixed.subthreadCount, 3)
+        XCTAssertNil(mixed.soleChildKind, "RN fold pill never renders a child-kind icon in Threads List")
         XCTAssertEqual(
             mixed.localizedDisplayText(locale: en),
-            "3 subthreads · 2 subagents · 1 running · 1 needs you"
+            "5 threads · 1 running · 1 needs you"
         )
         XCTAssertEqual(
             mixed.localizedDisplayText(locale: ko),
-            "하위 스레드 3 · 서브에이전트 2 · 1개 실행 중 · 1건 확인 필요"
+            "스레드 5 · 1개 실행 중 · 1건 확인 필요"
         )
 
-        // Subagents only (2)
-        let subagentsOnly = summarizeLaunchGroup(
-            [.working, .finished],
-            subagentCount: 2,
-            subthreadCount: 0
-        )
-        XCTAssertEqual(subagentsOnly.localizedDisplayText(locale: en), "2 subagents · 1 running")
-        XCTAssertEqual(subagentsOnly.localizedDisplayText(locale: ko), "서브에이전트 2 · 1개 실행 중")
+        // Multiple needing attention -> English plural "need you"
+        let twoNeed = summarizeLaunchGroup([.attention, .attention])
+        XCTAssertEqual(twoNeed.localizedDisplayText(locale: en), "2 threads · 2 need you")
+        XCTAssertEqual(twoNeed.localizedDisplayText(locale: ko), "스레드 2 · 2건 확인 필요")
 
-        // Single subagent
-        let singleSubagent = summarizeLaunchGroup([.finished], subagentCount: 1, subthreadCount: 0)
-        XCTAssertEqual(singleSubagent.localizedDisplayText(locale: en), "1 subagent")
-        XCTAssertEqual(singleSubagent.localizedDisplayText(locale: ko), "서브에이전트 1")
+        // Single thread
+        let single = summarizeLaunchGroup([.finished], subagentCount: 0, subthreadCount: 1)
+        XCTAssertEqual(single.localizedDisplayText(locale: en), "1 thread")
+        XCTAssertEqual(single.localizedDisplayText(locale: ko), "스레드 1")
 
-        // Subthreads only (5)
-        let subthreadsOnly = summarizeLaunchGroup(
-            Array(repeating: .finished, count: 5),
-            subagentCount: 0,
-            subthreadCount: 5
-        )
-        XCTAssertEqual(subthreadsOnly.localizedDisplayText(locale: en), "5 subthreads")
-        XCTAssertEqual(subthreadsOnly.localizedDisplayText(locale: ko), "하위 스레드 5")
-
-        // Single subthread
-        let singleSubthread = summarizeLaunchGroup([.finished], subagentCount: 0, subthreadCount: 1)
-        XCTAssertEqual(singleSubthread.localizedDisplayText(locale: en), "1 subthread")
-        XCTAssertEqual(singleSubthread.localizedDisplayText(locale: ko), "하위 스레드 1")
-
-        // Partial loaded (host reports total 10, only 3 loaded: 2 subthreads + 1 subagent)
+        // Partial loaded (host reports total 406, only 83 loaded) -> pure "스레드 406 · 3개 실행 중", zero parenthetical breakdown!
         let partial = summarizeLaunchGroup(
-            [.working, .finished, .finished],
-            totalCount: 10,
-            runningCount: 2,
+            [.working, .working, .working, .finished],
+            totalCount: 406,
+            runningCount: 3,
             attentionCount: 0,
-            subagentCount: 1,
-            subthreadCount: 2
+            subagentCount: 20,
+            subthreadCount: 63
         )
-        XCTAssertEqual(
-            partial.localizedDisplayText(locale: en),
-            "10 threads (2 subthreads · 1 subagent) · 2 running"
-        )
-        XCTAssertEqual(
-            partial.localizedDisplayText(locale: ko),
-            "스레드 10 (하위 스레드 2 · 서브에이전트 1) · 2개 실행 중"
-        )
-
-        // Unclassified unloaded host count fallback
-        let unclassified = summarizeLaunchGroup([], totalCount: 4, runningCount: 1)
-        XCTAssertEqual(unclassified.localizedDisplayText(locale: en), "4 threads · 1 running")
-        XCTAssertEqual(unclassified.localizedDisplayText(locale: ko), "스레드 4 · 1개 실행 중")
+        let partialKO = partial.localizedDisplayText(locale: ko)
+        let partialEN = partial.localizedDisplayText(locale: en)
+        XCTAssertEqual(partialKO, "스레드 406 · 3개 실행 중")
+        XCTAssertEqual(partialEN, "406 threads · 3 running")
+        XCTAssertFalse(partialKO.contains("서브에이전트"))
+        XCTAssertFalse(partialKO.contains("하위 스레드"))
+        XCTAssertFalse(partialEN.contains("subagent"))
+        XCTAssertFalse(partialEN.contains("subthread"))
     }
 
-    func testThreadListPartitionPopulatesSubagentAndSubthreadCountsOnLaunchGroup() throws {
+    func testThreadListPartitionExcludesAllLocalSubagentsAndUsesPureRNFoldSummary() throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
         let parent = ThreadSummary(
             id: "env-a::thr_p",
-            title: "Build 20 Coordinator",
+            title: "Build 21 Coordinator",
             projectName: "goat",
             machineName: "Studio",
             previewText: "",
@@ -393,23 +369,10 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             updatedAt: base.addingTimeInterval(20),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch")
         )
-        let remoteSubagent = ThreadSummary(
-            id: "env-b::thr_sub1",
-            title: "C-Gate Reviewer",
-            projectName: "goat",
-            machineName: "MBP",
-            previewText: "",
-            runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-b",
-            status: .working,
-            updatedAt: base.addingTimeInterval(30),
-            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", environmentID: "env-a", via: "delegate_task")
-        )
-        let localSubagent = ThreadSummary(
-            id: "env-a::thr_sub2",
-            title: "Local Code Auditor",
+        // Active local subagent MUST NEVER appear in Threads List (top-level or expanded), matching RN `threadListV2.ts:390`.
+        let activeLocalSubagent = ThreadSummary(
+            id: "env-a::thr_sub_active",
+            title: "Active Local Subagent",
             projectName: "goat",
             machineName: "Studio",
             previewText: "",
@@ -423,35 +386,54 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             lineageRelationship: "subagent",
             parentThreadID: "thr_p"
         )
+        // A thread launched BY that hidden active subagent folds under `parent` via invisible owner-chain bridge (`launchFold.ts:95,140-165`).
+        let launchedByActiveSubagent = ThreadSummary(
+            id: "env-b::thr_via_sub",
+            title: "Launched By Hidden Subagent",
+            projectName: "goat",
+            machineName: "MBP",
+            previewText: "",
+            runState: .running,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "env-b",
+            status: .working,
+            updatedAt: base.addingTimeInterval(50),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_sub_active", environmentID: "env-a", via: "thread_launch")
+        )
 
-        var input = ThreadListPartitionInput(threads: [parent, launched1, launched2, remoteSubagent, localSubagent])
+        var input = ThreadListPartitionInput(threads: [parent, launched1, launched2, activeLocalSubagent, launchedByActiveSubagent])
         input.expandedLaunchGroups = [parent.id: true]
         let layout = ThreadListPartition.build(input)
+
+        // Active local subagent MUST NOT appear anywhere in Threads List rows!
+        XCTAssertFalse(layout.rows.contains { $0.id == activeLocalSubagent.id }, "Active local subagents must NEVER appear in Threads List")
 
         let group = try XCTUnwrap(layout.items.compactMap { item -> ThreadListLaunchGroupModel? in
             if case .launchGroup(let g) = item, g.parentID == parent.id { return g }
             return nil
         }.first)
-        XCTAssertEqual(group.summary.count, 4)
-        XCTAssertEqual(group.summary.subthreadCount, 2)
-        XCTAssertEqual(group.summary.subagentCount, 2)
+        // Exactly 3 launched threads: launched1, launched2, and launchedByActiveSubagent (bridged through hidden subagent).
+        XCTAssertEqual(group.summary.count, 3)
+        XCTAssertEqual(group.summary.running, 2)
+        XCTAssertNil(group.summary.soleChildKind)
         XCTAssertEqual(
             group.summary.localizedDisplayText(locale: Locale(identifier: "ko")),
-            "하위 스레드 2 · 서브에이전트 2 · 3개 실행 중"
+            "스레드 3 · 2개 실행 중"
         )
         XCTAssertEqual(
             group.summary.localizedDisplayText(locale: Locale(identifier: "en")),
-            "2 subthreads · 2 subagents · 3 running"
+            "3 threads · 2 running"
         )
 
-        // Expanded child rows preserve their exact canonical kind
-        let expandedChildren = layout.rows.filter { $0.depth == 1 }
-        XCTAssertEqual(expandedChildren.count, 4)
-        let kindsByID = Dictionary(uniqueKeysWithValues: expandedChildren.map { ($0.id, ThreadChildKind.classify($0.thread)) })
-        XCTAssertEqual(kindsByID[launched1.id], .subthread)
-        XCTAssertEqual(kindsByID[launched2.id], .subthread)
-        XCTAssertEqual(kindsByID[remoteSubagent.id], .subagent)
-        XCTAssertEqual(kindsByID[localSubagent.id], .subagent)
+        let expandedIDs = Set(layout.rows.filter { $0.depth == 1 }.map(\.id))
+        XCTAssertEqual(expandedIDs, Set([launched1.id, launched2.id, launchedByActiveSubagent.id]))
+
+        // Even during search, local subagents remain excluded (matching RN `threadListV2.ts:390` `listable`).
+        var searchInput = ThreadListPartitionInput(threads: [parent, activeLocalSubagent, launched1])
+        searchInput.searchQuery = "Subagent"
+        let searchLayout = ThreadListPartition.build(searchInput)
+        XCTAssertFalse(searchLayout.rows.contains { $0.id == activeLocalSubagent.id }, "Local subagents must stay hidden even during search")
     }
 
     // MARK: - 4. Thread Agents / Children Sheet Grouping & Live Runtime Store Ingestion
@@ -532,7 +514,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertNil(byID["thr_side"], "Side chat must never be ingested as a subagent or subthread")
     }
 
-    func testAgentsSheetGroupingSeparatesSubagentsFromSubthreadsAndMarksReadOnlyNative() {
+    func testAgentsSheetExcludesLaunchedSubthreadsAndUsesPureRNAgentsTitle() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let localSub = AgentSnapshot(
             id: "a-sub", threadID: "thr_p", runID: "r1", title: "Code Reviewer", prompt: "Review diff",
@@ -565,27 +547,26 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertEqual(rowNative.childKind, .subagent)
         XCTAssertTrue(rowNative.isReadOnlyNative)
 
-        let rowSubthread = resolveAgentRow(launchedSubthread)
-        XCTAssertEqual(rowSubthread.childKind, .subthread)
-        XCTAssertFalse(rowSubthread.isReadOnlyNative)
-
         let ko = Locale(identifier: "ko")
         let en = Locale(identifier: "en")
+        // Defense-in-depth: deriveAgentTurnRoster excludes launched subthreads completely!
+        let roster = deriveAgentTurnRoster(
+            runs: [AgentRun(id: "r1", status: .running, ordinal: 1, startedAt: now)],
+            agents: [localSub, nativeReadOnly, launchedSubthread]
+        )
+        XCTAssertEqual(roster?.agents.map(\.id), ["a-native", "a-sub"])
+        XCTAssertEqual(resolveAgentPillSegment(roster, locale: en)?.label, "1/2")
+        XCTAssertEqual(resolveAgentPillSegment(roster, locale: en)?.accessibilityLabel, "1 of 2 agents working")
+
         let sectionsKO = ThreadAgentsGrouping.sections(for: [localSub, nativeReadOnly, launchedSubthread], locale: ko)
-        XCTAssertEqual(sectionsKO.map(\.kind), [.subagent, .subthread])
-        XCTAssertEqual(sectionsKO[0].title, "서브에이전트 (2)")
-        XCTAssertEqual(sectionsKO[1].title, "하위 스레드 (1)")
+        XCTAssertEqual(sectionsKO.map(\.kind), [.subagent])
         XCTAssertEqual(sectionsKO[0].items.map(\.id), ["a-sub", "a-native"])
-        XCTAssertEqual(sectionsKO[1].items.map(\.id), ["a-launch"])
 
-        let sectionsEN = ThreadAgentsGrouping.sections(for: [localSub, nativeReadOnly, launchedSubthread], locale: en)
-        XCTAssertEqual(sectionsEN[0].title, "Subagents (2)")
-        XCTAssertEqual(sectionsEN[1].title, "Subthreads (1)")
-
-        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [localSub, launchedSubthread], locale: ko), "에이전트 · 하위 스레드")
-        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [localSub, launchedSubthread], locale: en), "Agents & Threads")
-        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [localSub], locale: ko), "서브에이전트")
-        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [launchedSubthread], locale: ko), "하위 스레드")
+        // Pure RN ThreadAgentsSheet.tsx:160 title: always "Agents" / "에이전트"
+        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [localSub, launchedSubthread], locale: ko), "에이전트")
+        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [localSub, launchedSubthread], locale: en), "Agents")
+        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [localSub], locale: ko), "에이전트")
+        XCTAssertEqual(ThreadAgentsGrouping.sheetTitle(for: [launchedSubthread], locale: ko), "에이전트")
     }
 
     // MARK: - 5. Inline TurnThreadCards Extraction & Feed Attachment (Desktop + RN Parity)
@@ -728,7 +709,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         )
         XCTAssertTrue(store.childThreads(environmentID: "env-hub", parentRawThreadID: "thr_parent").isEmpty)
 
-        // P0-2: Launched subthreads NEVER expose stop_agents target; pill accessibility distinguishes subthreads
+        // P0-2: Launched subthreads NEVER expose stop_agents target AND are excluded from deriveAgentTurnRoster
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let runningSubthread = AgentSnapshot(
             id: "thr_subthread", threadID: "thr_parent", runID: "r1", title: nil, prompt: "",
@@ -738,11 +719,8 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             startedAt: now, completedAt: nil, updatedAt: now, childKind: .subthread
         )
         XCTAssertNil(resolveAgentStopTarget(runningSubthread), "Launched subthreads must not offer stop_agents Stop button")
-        let subthreadSheetRow = resolveAgentSheetRow(runningSubthread, environmentID: "env-hub", resolveHost: { _ in nil }, nowMs: now.timeIntervalSince1970 * 1000, metadata: nil)
-        XCTAssertEqual(subthreadSheetRow.model.title, "Subthread")
-        XCTAssertEqual(subthreadSheetRow.openHint, "Opens this subthread")
         let subthreadRoster = deriveAgentTurnRoster(runs: [AgentRun(id: "r1", status: .running, ordinal: 1, startedAt: now)], agents: [runningSubthread])
-        XCTAssertEqual(resolveAgentPillSegment(subthreadRoster)?.accessibilityLabel, "1 of 1 subthread working")
+        XCTAssertNil(subthreadRoster, "Launched subthreads must never appear in the turn subagents roster or floating pill")
 
         // P0-4 & P1-1 & P1-4: MCP-namespaced names, {name, arguments}, create_threads multi-card, outputOmitted, local host suppression & dedup
         let multi = TurnThreadCardsExtractor.parseDynamicToolCards(
@@ -872,7 +850,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
                 "card": [
                     "id": "thr_c2", "title": "Child On MBP 2", "status": "running",
                     "machine": ["nodeId": "node-mbp-2", "name": "MacBook Pro"],
-                    "launchedBy": ["kind": "launch", "threadId": "thr_parent", "environmentId": "env-hub", "via": "thread_launch"],
+                    "launchedBy": ["kind": "launch", "threadId": "thr_parent", "environmentId": "env-hub", "via": "delegate_task"],
                 ],
             ],
             environmentID: "env-hub"
@@ -887,6 +865,176 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         for agent in unwrapped.agents {
             let target = resolveAgentOpenTarget(agent, environmentID: "env-hub", resolveHost: { unwrapped.hostEnvironments[$0] })
             XCTAssertNotNil(target, "Every colliding peer child (\(agent.id)) must remain openable via its canonical environmentID")
+        }
+    }
+
+    // MARK: - 5b. Build 21 Strict RN Parity: Floating Capsule 1/419 Fix & Turn Run Scoping
+
+    func testBuild21StrictRNParity_FloatingCapsuleExcludes419LaunchedSubthreadsAndHistoricalSettledChildren() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
+        client.lock.withLock {
+            client.activeMachineID = "env-hub"
+            client.socketIDByEnv["env-hub"] = "sock-hub"
+        }
+        let runtime = client.frames.botSettings.runtimeStore
+
+        // Parent thread is in active run `run-21`
+        runtime.handleFrame(
+            "thread_reset",
+            root: [
+                "threadId": "thr_coord",
+                "fold": ["activeRunId": "run-21"],
+                "lines": [
+                    ["type": "run.started", "runId": "run-1", "at": "2026-12-21T01:00:00Z"],
+                    ["type": "child.started", "runId": "run-1", "childThreadId": "thr_old_sub_0", "task": "Old audit", "at": "2026-12-21T01:00:05Z"],
+                    ["type": "run.finished", "runId": "run-1", "outcome": "completed", "at": "2026-12-21T01:05:00Z"],
+                    ["type": "run.started", "runId": "run-21", "at": "2026-12-22T00:00:00Z"],
+                    ["type": "child.started", "runId": "run-21", "childThreadId": "thr_live_sub", "task": "Current audit", "at": "2026-12-22T00:00:05Z"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+
+        // 419 historical launched subthreads (`thread.launch`) — MUST NEVER enter the Agents pill or sheet!
+        for i in 0..<419 {
+            runtime.handleFrame(
+                "card_changed",
+                root: [
+                    "card": [
+                        "id": "thr_launched_\(i)",
+                        "title": "Lane \(i)",
+                        "status": "idle",
+                        "launchedBy": ["kind": "launch", "threadId": "thr_coord", "via": "thread_launch"],
+                    ],
+                ],
+                environmentID: "env-hub"
+            )
+        }
+        // 20 historical settled local subagents from earlier turns — MUST NOT be stamped with `run-21`!
+        for i in 0..<20 {
+            runtime.handleFrame(
+                "card_changed",
+                root: [
+                    "card": [
+                        "id": "thr_old_sub_\(i)",
+                        "title": "Historical Subagent \(i)",
+                        "status": "idle",
+                        "parent": ["threadId": "thr_coord"],
+                    ],
+                ],
+                environmentID: "env-hub"
+            )
+        }
+        // 1 currently active subagent in `run-21`
+        runtime.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_live_sub",
+                    "title": "Live Subagent",
+                    "status": "running",
+                    "activeRunId": "child-run-99",
+                    "parent": ["threadId": "thr_coord"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+
+        var roster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_coord") {
+            roster = value
+            break
+        }
+        let unwrapped = try XCTUnwrap(roster)
+        XCTAssertTrue(unwrapped.agents.allSatisfy { $0.childKind == .subagent }, "Launched subthreads must never enter ThreadAgentRoster")
+        let turn = try XCTUnwrap(deriveAgentTurnRoster(runs: unwrapped.runs, agents: unwrapped.agents))
+        XCTAssertEqual(turn.agents.map(\.id), ["thr_live_sub"], "Only the current turn's active subagent belongs in the turn roster")
+        XCTAssertEqual(turn.liveCount, 1)
+        let pill = try XCTUnwrap(resolveAgentPillSegment(turn))
+        XCTAssertEqual(pill.label, "1/1", "419 launched subthreads + 20 historical subagents + 1 active subagent must show 1/1, NOT 1/419")
+
+        // When `thr_live_sub` completes and `run-21` finishes (no newer turn yet), pill shows "1 done" / "1개 완료".
+        runtime.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_live_sub",
+                    "title": "Live Subagent",
+                    "status": "idle",
+                    "parent": ["threadId": "thr_coord"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        runtime.handleFrame(
+            "thread_event",
+            root: [
+                "threadId": "thr_coord",
+                "line": ["type": "run.finished", "runId": "run-21", "outcome": "completed", "at": "2026-12-22T00:05:00Z"],
+            ],
+            environmentID: "env-hub"
+        )
+        var settledRoster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_coord") {
+            settledRoster = value
+            break
+        }
+        let settledUnwrapped = try XCTUnwrap(settledRoster)
+        let settledTurn = try XCTUnwrap(deriveAgentTurnRoster(runs: settledUnwrapped.runs, agents: settledUnwrapped.agents))
+        XCTAssertEqual(settledTurn.agents.map(\.id), ["thr_live_sub"])
+        XCTAssertEqual(settledTurn.liveCount, 0)
+        XCTAssertEqual(settledTurn.settledCount, 1)
+        XCTAssertEqual(resolveAgentPillSegment(settledTurn, locale: Locale(identifier: "en"))?.label, "1 done")
+        XCTAssertEqual(resolveAgentPillSegment(settledTurn, locale: Locale(identifier: "ko"))?.label, "1개 완료")
+
+        // Once a later turn `run-22` starts and completes with NO subagents, pill MUST hide (`nil`)!
+        runtime.handleFrame(
+            "thread_event_batch",
+            root: [
+                "threadId": "thr_coord",
+                "lines": [
+                    ["type": "run.started", "runId": "run-22", "at": "2026-12-22T00:10:00Z"],
+                    ["type": "run.finished", "runId": "run-22", "outcome": "completed", "at": "2026-12-22T00:11:00Z"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        var afterLaterTurnRoster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_coord") {
+            afterLaterTurnRoster = value
+            break
+        }
+        let afterLaterTurn = try XCTUnwrap(afterLaterTurnRoster)
+        let laterTurnDerived = deriveAgentTurnRoster(runs: afterLaterTurn.runs, agents: afterLaterTurn.agents)
+        XCTAssertNil(resolveAgentPillSegment(laterTurnDerived), "Stale finished subagents must hide once a newer turn completes")
+    }
+
+    func testBuild21StrictRNParity_NoLoudChildKindPillBadgesInListOrInlineSurfaces() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let checkedRelativePaths = [
+            "Features/Threads/List/ThreadRowView.swift",
+            "Features/Threads/Detail/TurnThreadCards.swift",
+            "Features/Threads/Detail/ThreadWorkActivityRowView.swift",
+            "Features/Threads/Detail/ThreadWorkLogHeaderViews.swift",
+            "Features/Threads/Agents/SubagentTreeAndLaunchFoldView.swift",
+            "Features/Threads/Agents/ThreadAgentsRouteScreen.swift",
+        ]
+        for rel in checkedRelativePaths {
+            let source = try String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)
+            XCTAssertFalse(
+                source.contains("ThreadChildKindBadge("),
+                "\(rel) must not render ThreadChildKindBadge pills (RN/Web parity)"
+            )
+            XCTAssertFalse(
+                source.contains("ThreadReadOnlyNativeBadge("),
+                "\(rel) must not render ThreadReadOnlyNativeBadge pills (RN/Web parity)"
+            )
         }
     }
 

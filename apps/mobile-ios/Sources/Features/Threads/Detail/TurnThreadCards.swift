@@ -622,9 +622,7 @@ public struct TurnThreadCardView: View {
         if let title = card.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
         }
-        return GoatL10n.isKoreanLocale(effectiveLocale)
-            ? (card.childKind == .subagent ? "서브에이전트 작업" : "하위 스레드")
-            : (card.childKind == .subagent ? "Subagent task" : "Another thread")
+        return GoatL10n.isKoreanLocale(effectiveLocale) ? "다른 스레드" : "Another thread"
     }
 
     private func subtitleText(for card: ThreadFeedTurnThreadCard) -> String {
@@ -652,66 +650,86 @@ public struct TurnThreadCardView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// RN `TurnThreadCards.tsx:38-44` / Web `TurnThreadCards.tsx:21-27` compact status dot & label.
+    private func statusBadge(for status: ThreadListStatus, isKo: Bool, isDark: Bool) -> (label: String, dot: Color) {
+        switch status {
+        case .working:
+            return (isKo ? "작업 중" : "Working", GoatHexColor(hex: isDark ? 0x38BDF8 : 0x0284C7).color)
+        case .waiting, .approval, .input, .request, .limited:
+            return (isKo ? "대기 중" : "Waiting", GoatHexColor(hex: isDark ? 0xFBBF24 : 0xD97706).color)
+        case .ready:
+            return (isKo ? "완료" : "Done", GoatHexColor(hex: isDark ? 0x34D399 : 0x059669).color)
+        case .failed:
+            return (isKo ? "실패" : "Failed", GoatHexColor(hex: isDark ? 0xFB7185 : 0xE11D48).color)
+        }
+    }
+
     public var body: some View {
         let resolved = effectiveCard
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         let title = displayTitle(for: resolved)
         let subtitle = subtitleText(for: resolved)
-        let style = ThreadChildKindBadgeStyle.resolve(for: resolved.childKind, isDark: colorScheme == .dark)
-        let rowContent = HStack(spacing: 10) {
+        let statusInfo = resolved.status.map { statusBadge(for: $0, isKo: isKo, isDark: colorScheme == .dark) }
+        // RN `TurnThreadCards.tsx:180-207` / Web `TurnThreadCards.tsx:151-170`:
+        // Neutral muted icon square + title/subtitle + compact status dot & label (+ subtle chevron).
+        let rowContent = HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(style.background.color)
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(style.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                Image(systemName: resolved.via == .send ? "paperplane" : resolved.childKind.systemImage)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(style.foreground.color)
+                    .fill(palette.groupedCard.color)
+                Image(systemName: resolved.via == .send ? "bubble.left" : "arrow.up.right.circle")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.iconMuted.color)
             }
             .frame(width: 32, height: 32)
             .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    ThreadChildKindBadge(kind: resolved.childKind)
-                }
-                HStack(spacing: 6) {
-                    Text(subtitle)
-                        .font(GoatL10n.font(size: 12, weight: .regular, locale: effectiveLocale))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let status = resolved.status, let statusPresentation = ThreadRowStatusPresentation.presentation(for: status) {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(statusPresentation.color(palette))
-                                .frame(width: 6, height: 6)
-                            Text(statusPresentation.label)
-                                .font(GoatL10n.font(size: 12, weight: .medium, locale: effectiveLocale))
-                                .foregroundStyle(palette.foregroundMuted.color)
-                        }
-                    }
-                    if onOpenThread != nil {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.iconMuted.color)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(GoatL10n.font(size: 12, weight: .regular, locale: effectiveLocale))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if let statusInfo {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusInfo.dot)
+                            .frame(width: 6, height: 6)
+                        Text(statusInfo.label)
+                            .font(GoatL10n.font(size: 12, weight: .regular, locale: effectiveLocale))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                    }
+                }
+                if onOpenThread != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 8)
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        let accessibilitySummary: String = {
+            if let statusInfo {
+                return isKo ? "\(title) 열기, \(statusInfo.label)" : "Open \(title), \(statusInfo.label)"
+            }
+            return isKo ? "\(title) 열기" : "Open \(title)"
+        }()
 
         Group {
             if let onOpenThread {
@@ -722,12 +740,12 @@ public struct TurnThreadCardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(resolved.childKind.localizedLabel(locale: effectiveLocale)): \(title), \(subtitle)")
-                .accessibilityHint(GoatL10n.isKoreanLocale(effectiveLocale) ? "스레드 열기" : "Opens thread")
+                .accessibilityLabel(accessibilitySummary)
+                .accessibilityHint(subtitle)
             } else {
                 rowContent
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(resolved.childKind.localizedLabel(locale: effectiveLocale)): \(title), \(subtitle)")
+                    .accessibilityLabel("\(title). \(subtitle)")
             }
         }
         .task(id: card.pendingSourceItemID) {

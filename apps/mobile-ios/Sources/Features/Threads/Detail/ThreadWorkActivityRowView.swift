@@ -206,12 +206,6 @@ public struct ThreadWorkActivityRowView: View {
             currentMachineName: currentMachineName ?? mcpContext?.viewModel.feedDetail?.summary.machineName
         )
     }
-    /// Inline kind badge shown on `thread_created` / `task.create` / `thread.launch` activity rows.
-    private var inlineChildBadgeKind: ThreadChildKind? {
-        if let card = activity.turnThreadCards.first { return card.childKind }
-        if activity.kind == .threadCreated { return .subthread }
-        return nil
-    }
     private var iconColor: Color { ThreadRNFeedStyle.footerIconSubtle(for: palette).color }
 
     public var body: some View {
@@ -248,10 +242,6 @@ public struct ThreadWorkActivityRowView: View {
                 labelText
             }
             HStack(spacing: 4) {
-                if let inlineKind = inlineChildBadgeKind {
-                    ThreadChildKindBadge(kind: inlineKind)
-                        .padding(.trailing, 2)
-                }
                 if isCopied {
                     Text("Copied")
                         .goatFont(.badge, emphasized: true)
@@ -335,8 +325,8 @@ public struct ThreadWorkActivityRowView: View {
 
     private var accessibilityHint: String {
         if openableChild != nil {
-            if inlineChildBadgeKind == .subthread {
-                return "Opens this subthread. Long press to copy."
+            if activity.kind == .threadCreated || activity.turnThreadCards.first?.childKind == .subthread {
+                return "Opens this thread. Long press to copy."
             }
             return "Opens this agent's thread. Long press to copy."
         }

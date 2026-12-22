@@ -149,12 +149,7 @@ struct ThreadRowView: View, Equatable {
                     if !isSlim {
                         let meta = ThreadRowOrigin.meta(for: thread, remoteMachineName: row.lifecycle.remoteMachineName,
                                                         showsMachine: showsMachineLabel)
-                        let childKind = ThreadChildKind.classify(thread)
                         HStack(spacing: 6) {
-                            if let childKind {
-                                ThreadChildKindBadge(kind: childKind)
-                                    .accessibilityHidden(true)
-                            }
                             // RN `ProjectFavicon` default folder mark (`ProjectFavicon.tsx:177-184`, `thread-list-v2-items.tsx:988-1002`),
                             // aligned flush with the row's leading edge directly below the provider icon.
                             if !meta.origin.isEmpty {
@@ -186,28 +181,13 @@ struct ThreadRowView: View, Equatable {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                         }
-                    } else {
-                        if let childKind = ThreadChildKind.classify(thread) {
-                            HStack(spacing: 6) {
-                                ThreadChildKindBadge(kind: childKind)
-                                    .accessibilityHidden(true)
-                                if showsPreview && !thread.previewText.isEmpty {
-                                    Text(thread.previewText)
-                                        .font(.footnote)
-                                        .foregroundStyle(palette.foregroundMuted.color)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.top, 3)
-                        } else if showsPreview && !thread.previewText.isEmpty {
-                            // Settled/snoozed FTS search hits render as `.slim`; keep match snippet visible while searching.
-                            Text(thread.previewText)
-                                .font(.footnote)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .lineLimit(1)
-                                .padding(.top, 2)
-                        }
+                    } else if showsPreview && !thread.previewText.isEmpty {
+                        // Settled/snoozed FTS search hits render as `.slim`; keep match snippet visible while searching.
+                        Text(thread.previewText)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                            .padding(.top, 2)
                     }
                 }
                 .opacity(isReceded ? 0.55 : 1.0)

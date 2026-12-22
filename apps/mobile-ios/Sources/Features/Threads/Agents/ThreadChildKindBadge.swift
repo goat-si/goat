@@ -275,78 +275,54 @@ public struct ThreadAgentsSection<Item: Sendable>: Identifiable, Sendable {
 extension ThreadAgentsSection: Equatable where Item: Equatable {}
 
 public enum ThreadAgentsGrouping {
-    /// Groups live `AgentSnapshot` items into Subagents (`서브에이전트`) and Subthreads (`하위 스레드`).
+    /// Returns only subagents for the Agents sheet (RN `ThreadAgentsSheet.tsx` never mixes in launched subthreads).
     public static func sections(
         for agents: [AgentSnapshot],
         locale: Locale = GoatL10n.activeLocale
     ) -> [ThreadAgentsSection<AgentSnapshot>] {
         let subagents = agents.filter { $0.childKind != .subthread }
-        let subthreads = agents.filter { $0.childKind == .subthread }
-        var result: [ThreadAgentsSection<AgentSnapshot>] = []
-        if !subagents.isEmpty {
-            result.append(ThreadAgentsSection(
+        guard !subagents.isEmpty else { return [] }
+        return [
+            ThreadAgentsSection(
                 kind: .subagent,
                 title: ThreadChildKind.subagent.localizedSectionHeader(count: subagents.count, locale: locale),
                 items: subagents
-            ))
-        }
-        if !subthreads.isEmpty {
-            result.append(ThreadAgentsSection(
-                kind: .subthread,
-                title: ThreadChildKind.subthread.localizedSectionHeader(count: subthreads.count, locale: locale),
-                items: subthreads
-            ))
-        }
-        return result
+            ),
+        ]
     }
 
-    /// Groups pre-resolved `AgentSheetRow` items preserving original indices for detail/provider lookups.
+    /// Returns only subagent rows preserving original indices for detail/provider lookups.
     public static func indexedRowSections(
         for rows: [AgentSheetRow],
         locale: Locale = GoatL10n.activeLocale
     ) -> [ThreadAgentsSection<(index: Int, row: AgentSheetRow)>] {
-        let indexed = Array(rows.enumerated().map { (index: $0.offset, row: $0.element) })
-        let subagents = indexed.filter { $0.row.model.childKind != .subthread }
-        let subthreads = indexed.filter { $0.row.model.childKind == .subthread }
-        var result: [ThreadAgentsSection<(index: Int, row: AgentSheetRow)>] = []
-        if !subagents.isEmpty {
-            result.append(ThreadAgentsSection(
+        let subagents = Array(rows.enumerated().map { (index: $0.offset, row: $0.element) })
+            .filter { $0.row.model.childKind != .subthread }
+        guard !subagents.isEmpty else { return [] }
+        return [
+            ThreadAgentsSection(
                 kind: .subagent,
                 title: ThreadChildKind.subagent.localizedSectionHeader(count: subagents.count, locale: locale),
                 items: subagents
-            ))
-        }
-        if !subthreads.isEmpty {
-            result.append(ThreadAgentsSection(
-                kind: .subthread,
-                title: ThreadChildKind.subthread.localizedSectionHeader(count: subthreads.count, locale: locale),
-                items: subthreads
-            ))
-        }
-        return result
+            ),
+        ]
     }
 
-    /// Context-aware localized sheet title reflecting whether the turn has subagents, subthreads, or both.
+    /// Pure RN `ThreadAgentsSheet.tsx:160` sheet title: always `"Agents"` / `"에이전트"`.
     public static func sheetTitle(
         for agents: [AgentSnapshot],
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
-        sheetTitle(
-            hasSubagents: agents.contains { $0.childKind != .subthread },
-            hasSubthreads: agents.contains { $0.childKind == .subthread },
-            locale: locale
-        )
+        _ = agents
+        return GoatL10n.isKoreanLocale(locale) ? "에이전트" : "Agents"
     }
 
     public static func sheetTitle(
         for rows: [AgentSheetRow],
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
-        sheetTitle(
-            hasSubagents: rows.contains { $0.model.childKind != .subthread },
-            hasSubthreads: rows.contains { $0.model.childKind == .subthread },
-            locale: locale
-        )
+        _ = rows
+        return GoatL10n.isKoreanLocale(locale) ? "에이전트" : "Agents"
     }
 
     public static func sheetTitle(
@@ -354,17 +330,8 @@ public enum ThreadAgentsGrouping {
         hasSubthreads: Bool,
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
-        if hasSubagents && hasSubthreads {
-            return isKo ? "에이전트 · 하위 스레드" : "Agents & Threads"
-        }
-        if hasSubthreads {
-            return isKo ? "하위 스레드" : "Subthreads"
-        }
-        if hasSubagents {
-            return isKo ? "서브에이전트" : "Subagents"
-        }
-        return isKo ? "에이전트" : "Agents"
+        _ = (hasSubagents, hasSubthreads)
+        return GoatL10n.isKoreanLocale(locale) ? "에이전트" : "Agents"
     }
 }
 

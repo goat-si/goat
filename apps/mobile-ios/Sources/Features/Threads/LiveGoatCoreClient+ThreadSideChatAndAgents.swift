@@ -243,12 +243,23 @@ extension LiveGoatCoreClient {
         let runtime = frames.botSettings.runtimeStore
         let activeRunID = runtime.activeRunID(environmentID: environmentID, rawThreadID: rawThreadID)
         let runStatus: AgentRunStatus = (activeRunID != nil || parent?.runState == .running) ? .running : .completed
-        let resolvedRunID = activeRunID ?? "run-\(rawThreadID)"
-        let runs: [AgentRun] = (parent != nil || activeRunID != nil)
-            ? [AgentRun(id: resolvedRunID, status: runStatus, ordinal: 1, startedAt: parent?.updatedAt)]
-            : []
+        var runs = runtime.runs(environmentID: environmentID, rawThreadID: rawThreadID)
+        if runs.isEmpty, parent != nil || activeRunID != nil {
+            runs = [AgentRun(id: activeRunID ?? "run-\(rawThreadID)", status: runStatus, ordinal: 1, startedAt: parent?.updatedAt)]
+        } else if let activeRunID, !runs.contains(where: { $0.id == activeRunID }) {
+            runs.append(AgentRun(id: activeRunID, status: .running, ordinal: (runs.map(\.ordinal).max() ?? 0) + 1, startedAt: parent?.updatedAt ?? Date()))
+        }
+        let latestStartedRunID = runs
+            .filter { $0.startedAt != nil && $0.status != .rolledBack }
+            .max(by: { $0.ordinal < $1.ordinal })?.id
+        let parentFallbackRunID = activeRunID ?? latestStartedRunID
+        let childDraftRunIDs = runtime.childDraftRunIDs(environmentID: environmentID, rawThreadID: rawThreadID)
 
+        // RN `threadRegistry.ts:175-186` + `threadSubagents.ts:32-117`:
+        // Only subagents (`parent.threadId` local subagents + remote `delegate_task` subagents) belong in
+        // the floating capsule & Agents sheet — NEVER launched subthreads (`thread.launch` / `.subthread`)!
         let childRecords = runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID)
+            .filter { $0.childKind == .subagent }
         // First pass: collect displayHost -> distinct environmentIDs so duplicate peer display names
         // are detected symmetrically before constructing any AgentSnapshot or hostEnvironments entry.
         var hostLabelTargets: [String: Set<String>] = [hostName: [environmentID]]
@@ -280,8 +291,19 @@ extension LiveGoatCoreClient {
             }
             let scopedChildID = HostScopedThreadID.format(environmentID: child.childEnvironmentID, threadID: child.rawThreadID)
             let snapshotID = isRemote ? "\(child.childEnvironmentID)::\(child.rawThreadID)" : child.rawThreadID
+            // RN `threadProjectionSubagents.ts:278-282`: preserve the spawning turn's `runId` from `child.started`,
+            // fall back to `parentFallbackRunID` ONLY for active subagents, and never coerce historical settled
+            // subagent cards into the current/latest turn.
+            let resolvedChildRunID: String?
+            if let draftRun = childDraftRunIDs[child.rawThreadID], !draftRun.isEmpty {
+                resolvedChildRunID = draftRun
+            } else if child.status.isActive {
+                resolvedChildRunID = parentFallbackRunID
+            } else {
+                resolvedChildRunID = runs.isEmpty ? nil : "historical-child:\(snapshotID)"
+            }
             agents.append(AgentSnapshot(
-                id: snapshotID, threadID: rawThreadID, runID: child.activeRunID ?? resolvedRunID,
+                id: snapshotID, threadID: rawThreadID, runID: resolvedChildRunID,
                 title: child.title, prompt: child.title, status: child.status,
                 progress: nil, result: nil,
                 childThreadID: isRemote ? nil : scopedChildID,
@@ -291,14 +313,14 @@ extension LiveGoatCoreClient {
                 origin: .appOwned, driver: nil, nativeTaskID: nil, nativeRefStrong: false,
                 startedAt: child.updatedAt, completedAt: child.status.isTerminal ? child.updatedAt : nil,
                 updatedAt: child.updatedAt,
-                childKind: child.childKind
+                childKind: .subagent
             ))
             metadataByAgentID[snapshotID] = isRemote ? displayHost : hostName
         }
         for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) {
             agents.append(AgentSnapshot(
                 id: native.subagentID, threadID: rawThreadID,
-                runID: native.runID.isEmpty ? resolvedRunID : native.runID,
+                runID: native.runID.isEmpty ? nil : native.runID,
                 title: native.title, prompt: native.task.isEmpty ? native.title : native.task,
                 status: native.status, progress: nil, result: nil, childThreadID: nil,
                 remoteHost: nil, remoteThreadID: nil, workflowName: nil, isWorkflow: false,
