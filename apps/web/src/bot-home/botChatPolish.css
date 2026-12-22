@@ -303,6 +303,13 @@
   gap: 2px;
 }
 
+/* A proactive message's quiet controls sit under its bubble, aligned with the bubble text. */
+[data-bot-polish] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="proactive"] {
+  grid-column: 1;
+  padding-block-end: 8px;
+  padding-inline-start: 6px;
+}
+
 /* Tables: one labelled Copy table (TSV) replaces v1's icon menu of the same name in the bot chat. */
 [data-bot-polish] [data-bot-table-tools] > :not([data-bot-slot]) {
   display: none;

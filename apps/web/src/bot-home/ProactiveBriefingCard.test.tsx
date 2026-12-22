@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sha256HexUtf8 } from "@goat2/client";
+import { DEFAULT_PROACTIVE_BOT_SETTINGS, sha256HexUtf8 } from "@goat2/client";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -81,7 +81,11 @@ afterEach(() => {
 
 describe("ProactiveBriefingCard, ProactiveDraftModal, and ProactiveInspectorSection", () => {
   it("stays collapsed when proactive is disabled and no briefings exist", async () => {
-    const { host } = mountCard(false);
+    const { client, host } = mountCard(false);
+    await flush();
+    await act(async () => {
+      await client.updateSettings({ proactiveBot: { ...DEFAULT_PROACTIVE_BOT_SETTINGS, enabled: false } });
+    });
     await flush();
     expect(host.querySelector("[data-proactive-briefing-card]")).toBeNull();
     expect(host.querySelector('[data-inspector-section="proactive"]')).toBeNull();
@@ -233,8 +237,12 @@ describe("ProactiveBriefingCard, ProactiveDraftModal, and ProactiveInspectorSect
         (f) => f.type === "proactive_action" && f.action.action === "run_now",
       ),
     ).toBe(true);
-    expect(section?.querySelector("[data-proactive-inspector-feedback]")?.textContent).toContain(
-      "No new activity since last check.",
-    );
+    // Run now asks for recent items too, so a person testing it sees a briefing even with one unread.
+    expect(
+      fake.received.some(
+        (f) => f.type === "proactive_action" && f.action.action === "run_now" && f.action.forceIncludeRecent === true,
+      ),
+    ).toBe(true);
+    expect(section?.querySelector("[data-proactive-inspector-feedback]")?.textContent).toContain("Surfaced 4 updates.");
   });
 });

@@ -18,6 +18,8 @@ export interface BotAnswer {
   readonly ids: readonly string[];
   readonly text: string;
   readonly at: string;
+  /** A proactive message the host posted (user.notified source proactive). */
+  readonly proactive?: boolean;
 }
 
 /** The host's own notice on a bot thread (goat2_p7_host_events S2 watchdog stall, S3 missed routine firing): a quiet
@@ -41,7 +43,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
       if (!sanitizedText.trim()) continue;
       if (!deduper.acceptUserNotified(line.runId, line.kind, sanitizedText)) continue;
       const key = `notify:${line.seq}`;
-      byKey.set(key, { key, ids: [key], text: sanitizedText, at: line.at });
+      byKey.set(key, { key, ids: [key], text: sanitizedText, at: line.at, ...(line.source === "proactive" ? { proactive: true } : {}) });
       continue;
     }
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
