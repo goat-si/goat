@@ -11,6 +11,8 @@ export {
   type ReconnectBackoffController,
   type ReconnectBackoffOptions,
 } from "../backoff.ts";
+export { ControlFrameBuffer, type ControlFrameBufferOptions } from "../controlFrameBuffer.ts";
+export { CLIENT_PING_CAP, SmoothedRtt, wakeProbeTimeoutMs } from "../smoothedRtt.ts";
 export {
   LOST_BEFORE_ANSWER,
   connectionTransition,

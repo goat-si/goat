@@ -16,7 +16,7 @@ import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from ".
 import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
-import { createHeldAgentInput, createHeldInputTracker, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
+import { createHeldAgentInput, createHeldInputTracker, GuestInputRefusedError, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -727,7 +727,7 @@ export function createAutomationPorts(deps: {
                 // person took over, a newer lease stopped waiting) must not reach the page, checked right before each send.
                 const admit = () => { if (!(leaseLive && !disposed && !destroyed)) throw NOT_DISPATCHED; };
                 admit();
-                if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, cdpParams, admit)) return {};
+                if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText" || method === "Input.imeSetComposition") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, cdpParams, admit)) return {};
                 admit();
                 return session.send(method, cdpParams, rawFrameId);
               };
@@ -740,6 +740,7 @@ export function createAutomationPorts(deps: {
               if (error === NOT_DISPATCHED) {
                 return threadLedger().settle(requestId as string, truthful(refusal("lease_lost", `The CDP lease ended before ${method} went out.`))) as AutomationRefusal;
               }
+              if (error instanceof GuestInputRefusedError) return threadLedger().settle(requestId as string, truthful(refusal("unavailable", error.message))) as AutomationRefusal;
               if (method === "Page.handleJavaScriptDialog" && /No dialog is showing/i.test(error instanceof Error ? error.message : String(error))) {
                 return threadLedger().settle(requestId as string, refusal("unavailable", "No JavaScript dialog is currently open.")) as AutomationRefusal;
               }
@@ -894,7 +895,7 @@ export function createAutomationPorts(deps: {
       },
       async pasteVirtualClipboard(ref: AgentTabRef, input: VirtualClipboardPasteInput) {
         const c = live(ref); if ("kind" in c) return c; const cdp = await deps.tabs.cdp(ref.tabId);
-        return cdp === null || typeof cdp === "string" || cdp.devtoolsOpen() ? refusal("unavailable", "CDP session unavailable for virtual clipboard paste.") : dispatchVirtualClipboardPaste({ sendForFrame: (m, p, f) => cdp.send(m, p ?? {}, f) }, input);
+        return cdp === null || typeof cdp === "string" || cdp.devtoolsOpen() ? refusal("unavailable", "CDP session unavailable for virtual clipboard paste.") : dispatchVirtualClipboardPaste({ sendForFrame: async (m, p, f) => m === "Input.insertText" && f === undefined && (await deps.tabs.dispatchDirectInput?.(ref.tabId, m, p ?? {})) ? {} : cdp.send(m, p ?? {}, f) }, input);
       },
       receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },

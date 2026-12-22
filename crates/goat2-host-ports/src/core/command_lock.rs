@@ -280,6 +280,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::WorkspaceSearchContents { .. } => "WorkspaceSearchContents",
         crate::api::Command::SubscribeWorkspace { .. } => "SubscribeWorkspace",
         crate::api::Command::Pong { .. } => "Pong",
+        crate::api::Command::ClientPing { .. } => "ClientPing",
         crate::api::Command::SendInput { .. } => "SendInput",
         crate::api::Command::ForkThread { .. } => "ForkThread",
         crate::api::Command::MergeBack { .. } => "MergeBack",

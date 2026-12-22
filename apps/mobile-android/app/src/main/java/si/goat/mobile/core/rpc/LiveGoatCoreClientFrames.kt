@@ -781,7 +781,7 @@ internal class LiveGoatCoreClientFrames(
         const val DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS: Long = 250L
         private val SKIPPED_NON_SUBSCRIPTION_FRAME_TYPES: Set<String> = setOf("command_result", "pong", "ping")
         private val NON_SUBSCRIPTION_HOST_FRAMES: Set<String> = setOf(
-            "command_result", "ping", "mesh_hello", "page", "phone_alert", "push_seal_key", "vcs_commits", "vcs_diff", "vcs_patch",
+            "command_result", "ping", "client_pong", "mesh_hello", "page", "phone_alert", "push_seal_key", "vcs_commits", "vcs_diff", "vcs_patch",
             "vcs_diff_file_contents", "checkpoint_restore", "checkpoint_redo", "screen_tab_request",
             "screen_browser_policy", "screen_tab_cancel", "show_permission_guide", "close_permission_guide",
         )
@@ -789,7 +789,7 @@ internal class LiveGoatCoreClientFrames(
             "terminal_opened", "terminal_closed", "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "artifact_changed",
         )
 
-        /** Returns all 86 canonical `snake_case` `HostFrame` wire types from Rust R-19C (or headless fallback). */
+        /** Returns all 87 canonical `snake_case` `HostFrame` wire types from Rust R-19C (or headless fallback). */
         fun knownHostFrameWireTypes(): List<String> =
             DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_HOST_FRAME_WIRE_TYPES
 

@@ -125,6 +125,14 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
 - `goat2-pen-relay` on the merged tree fails in two places on macOS, neither from this change. `p3c_go_parity` fails in the same two
   cases as before. In `webhook_ingress`, `only_an_entitled_account_may_host_webhooks` and `a_silent_hub_is_504_and_a_lost_one_is_503`
   fail intermittently with a connection reset: 7 of 10 runs here, 5 of 10 on `goat2` at `7284b841a3` without this branch.
+- Merged `goat2` at `e90f030138`, then at `04f0236463`. `phone_policy.rs` had reached 999 lines in `goat2`, and this branch took it over
+  the 1000-line ratchet. `bot_channel_policy` moved unchanged to its own file, which leaves 975 lines. Both sides had added one host
+  frame, so the exhaustive lists now hold 87, and the raw ingress never takes 14 types. The Android lists gained `client_pong`.
+  On the merged tree: workspace clippy, discipline, ratchets, layers, parity, vectors, the full client-core, client-ffi, contracts and
+  host-ws tests, the host-ports push tests, the Swift tests (4896 with 84 skipped, and 871) and the Android unit tests (3729, 13
+  skipped) pass.
+- `goat2-host` test `fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_session` (`mcp_schedule`) fails with
+  `no_active_run`: 15 of 15 runs here and 10 of 10 on `goat2` at `04f0236463` without this branch.
 
 NOT RUN: the Android APK and emulator on the merged tree. Packaging now needs NDK 27.1.12297006, which the build machine lacks. The
 screenshots in the PR are from `43af406d5c`.

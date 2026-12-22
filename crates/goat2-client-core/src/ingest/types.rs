@@ -1,4 +1,4 @@
-//! Owned, flat, UniFFI-ready types for the exhaustive 86-`HostFrame` router.
+//! Owned, flat, UniFFI-ready types for the exhaustive 87-`HostFrame` router.
 
 use goat2_contracts::MachineRef;
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,7 @@ pub enum HostFrameRouteKind {
     GitActionProgress,
     Error,
     Ping,
+    ClientPong,
     CommandResult,
     BotChanged,
     BotRemoved,
@@ -141,8 +142,8 @@ pub enum HostFrameRouteKind {
     BoardUpdate,
 }
 
-/// All 86 canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 86] = [
+/// All 87 canonical [`HostFrameRouteKind`] variants in contract declaration order.
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 87] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
     HostFrameRouteKind::Providers,
@@ -200,6 +201,7 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 86] = [
     HostFrameRouteKind::GitActionProgress,
     HostFrameRouteKind::Error,
     HostFrameRouteKind::Ping,
+    HostFrameRouteKind::ClientPong,
     HostFrameRouteKind::CommandResult,
     HostFrameRouteKind::BotChanged,
     HostFrameRouteKind::BotRemoved,
@@ -292,6 +294,7 @@ impl HostFrameRouteKind {
             Self::GitActionProgress => "git_action_progress",
             Self::Error => "error",
             Self::Ping => "ping",
+            Self::ClientPong => "client_pong",
             Self::CommandResult => "command_result",
             Self::BotChanged => "bot_changed",
             Self::BotRemoved => "bot_removed",
@@ -376,7 +379,9 @@ impl HostFrameRouteKind {
             | Self::VcsStatusChanged
             | Self::VcsBranchChanged => HostFrameDomain::Vcs,
             Self::CheckpointRestore | Self::CheckpointRedo => HostFrameDomain::Checkpoints,
-            Self::Error | Self::Ping | Self::CommandResult => HostFrameDomain::Protocol,
+            Self::Error | Self::Ping | Self::ClientPong | Self::CommandResult => {
+                HostFrameDomain::Protocol
+            }
             Self::BotChanged | Self::BotRemoved | Self::BotWorkChanged => HostFrameDomain::Bots,
             Self::ProactiveChanged => HostFrameDomain::Proactive,
             Self::TerminalOutput
@@ -403,7 +408,7 @@ impl HostFrameRouteKind {
     }
 }
 
-/// Owned, flat, UniFFI-ready normalized event produced by the exhaustive 86-`HostFrame` router.
+/// Owned, flat, UniFFI-ready normalized event produced by the exhaustive 87-`HostFrame` router.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedHostFrame {

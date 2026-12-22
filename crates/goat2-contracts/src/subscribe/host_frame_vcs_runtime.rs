@@ -108,6 +108,18 @@ macro_rules! host_frame_vcs_runtime {
             },
             /// Sent every [crate::limits::PING_INTERVAL_SECS] seconds.
             Ping { at: String },
+            /// The answer to `client_ping`: its `id` and `clientTsMs`, and this host's wall clock.
+            ClientPong {
+                id: u32,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64", range(max = 9007199254740991u64))]
+                client_ts_ms: u64,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64", range(max = 9007199254740991u64))]
+                host_ts_ms: u64,
+            },
             /// The one reply to every command frame: `ok` with `value`, or not `ok` with `error`.
             CommandResult {
                 req_id: String,
@@ -140,7 +152,9 @@ macro_rules! host_frame_vcs_runtime {
             /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
             /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
             /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes
-            /// that are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count.
+            /// that are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count. `seq` (only on a
+            /// connection granted [crate::TERMINAL_SEQ_CAP]) is the newest event of the attach this frame
+            /// reaches: it never decreases inside one attach, and one event can span several frames.
             TerminalOutput {
                 sub_id: String,
                 terminal_id: String,
@@ -152,10 +166,20 @@ macro_rules! host_frame_vcs_runtime {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 reset: Option<bool>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_opt"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64", range(max = 9007199254740991u64))]
+                seq: Option<u64>,
             },
             /// The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`
             /// the subscription stays open and continues with the new shell (`terminal_output` with `reset`);
-            /// if the core gives up instead, a second `terminal_exited` carries the final reason.
+            /// if the core gives up instead, a second `terminal_exited` carries the final reason. `finalSeq`
+            /// (granted like `terminal_output.seq`) is the end's own event number: every output of the
+            /// attach has a lower `seq` and was sent before this frame.
             TerminalExited {
                 sub_id: String,
                 terminal_id: String,
@@ -166,6 +190,14 @@ macro_rules! host_frame_vcs_runtime {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 signal: Option<i32>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_opt"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64", range(max = 9007199254740991u64))]
+                final_seq: Option<u64>,
             },
             /// The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once
             /// for each attach the subscription follows (and again after it fell behind), then whenever

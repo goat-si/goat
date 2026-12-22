@@ -6,14 +6,16 @@ import {
   ghosttyUnshiftedCodepoint,
   loadGhosttyKeyboardLayoutMap,
 } from "./keyCodes";
-import { GhosttyRuntime, loadGhosttyRuntime } from "./runtime";
+import { GhosttyRuntime } from "./runtime";
 import { RENDER_DATA } from "./renderData";
 
 const GHOSTTY_SUCCESS = 0;
 const GHOSTTY_OUT_OF_SPACE = -3;
 // The pinned ABI measures max_scrollback in bytes despite its header saying lines.
-// Match Ghostty's default scrollback-limit.
-const MAX_SCROLLBACK_BYTES = 10_000_000;
+// Match Ghostty's default scrollback-limit. It stays below MAX_PAGE_HEAP_BYTES, so a full history leaves room for the
+// screens, styles and links in this terminal's 64 MiB instance (runtime.ts).
+const MAX_PAGE_HEAP_BYTES = 16 * 1024 * 1024;
+const MAX_SCROLLBACK_BYTES = Math.min(10_000_000, MAX_PAGE_HEAP_BYTES);
 // wasm32 GhosttyTerminalSelectionFormatOptions layout at the pinned libghostty-vt revision.
 const SELECTION_FORMAT_OPTIONS_SIZE = 16;
 const PALETTE_BYTES = 256 * 3;
@@ -237,7 +239,7 @@ export class GhosttyTerminalCore {
     theme: GhosttyTheme,
     onPtyData: (data: string) => void,
   ): Promise<GhosttyTerminalCore> {
-    const core = new GhosttyTerminalCore(await loadGhosttyRuntime());
+    const core = new GhosttyTerminalCore(await GhosttyRuntime.load());
     try {
       core.initialize(cols, rows, cellWidth, cellHeight, theme, onPtyData);
       return core;

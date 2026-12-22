@@ -123,6 +123,9 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
         }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
+        "route_limit" => {
+            "The tab already has 32 routes; remove one with tab.unroute(pattern), or all with tab.unroute(), then add the new one."
+        }
         "no_history_entry" => "There is no page to go to in that direction.",
         "browser_not_installed" => crate::screen::headless_browser::INSTALL_HINT,
         "capture_timeout" => {
@@ -144,7 +147,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
         }
         "evaluation_failed" => {
-            "The JavaScript expression failed to parse and did not run; fix the expression syntax and retry."
+            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry."
         }
         "computer_use_emergency_stopped" => {
             "Resume computer use explicitly before using browser automation."

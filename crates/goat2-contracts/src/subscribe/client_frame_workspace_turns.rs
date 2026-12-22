@@ -517,6 +517,16 @@ macro_rules! client_frame_workspace_turns {
             Pong {
                 at: String,
             },
+            /// Is this connection alive, and how far away is the host? Only on a connection that was
+            /// granted [crate::CLIENT_PING_CAP]; answered at once by `client_pong` with the same `id`,
+            /// ahead of queued frames. `clientTsMs` is the client's wall clock (diagnostics only).
+            ClientPing {
+                id: u32,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64", range(max = 9007199254740991u64))]
+                client_ts_ms: u64,
+            },
             /// Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from
             /// the explicit "stop and send" button.
             SendInput {

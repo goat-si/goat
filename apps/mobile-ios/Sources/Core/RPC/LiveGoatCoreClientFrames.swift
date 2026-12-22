@@ -170,7 +170,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onPushSealKey: (@Sendable (_ environmentID: String, _ socketID: String, _ answer: HostPushSealKeyAnswer) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
-    // Lock-guarded R-19C exhaustive 86-HostFrame + U-P1-5 typed live HostFrame callbacks.
+    // Lock-guarded R-19C exhaustive 87-HostFrame + U-P1-5 typed live HostFrame callbacks.
     var onHostFrameRouted: (@Sendable (_ event: NormalizedHostFrameEvent) -> Void)? {
         get { lock.withLock { _onHostFrameRouted } }
         set { lock.withLock { _onHostFrameRouted = newValue } }

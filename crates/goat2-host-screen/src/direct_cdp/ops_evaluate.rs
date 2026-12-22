@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 const MAX_EXPRESSION_UNITS: usize = 65_536;
 
-async fn snapshot(handle: &TabHandle) -> Option<DynamicSecrets> {
+pub(crate) async fn snapshot(handle: &TabHandle) -> Option<DynamicSecrets> {
     let values = super::ops::known_secrets(handle).await?;
     Some(DynamicSecrets {
         cookies: Vec::new(),
