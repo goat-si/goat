@@ -20,7 +20,7 @@ import {
   type MediaStudioReference,
 } from "@goat2/client";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
-import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph, SparkleIcon } from "../../media-gen/icons.tsx";
+import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
 import { formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "../../media-gen/studio.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
@@ -42,7 +42,7 @@ export function MediaProviderMark({ provider, size = 13 }: { readonly provider: 
     return <GeminiBrandIcon size={size} />;
   }
   const driver = PROVIDER_DRIVER[provider];
-  return driver ? <ProviderGlyph driver={driver} size={size} /> : <SparkleIcon className="size-3.5" />;
+  return driver ? <ProviderGlyph driver={driver} size={size} /> : <MediaImageIcon className="size-3.5" />;
 }
 
 export function routeGroupLabelKey(routeKind: MediaRouteKind) {
@@ -375,6 +375,7 @@ export function ChoiceChips<V extends string | number>({
   value,
   format,
   hint,
+  nameHint,
   onPick,
   name,
   unavailableReason,
@@ -385,6 +386,8 @@ export function ChoiceChips<V extends string | number>({
   readonly format?: (option: V) => ReactNode;
   /** A per-option note read on focus (aria-description), e.g. that 4K takes longer. */
   readonly hint?: (option: V) => string | null;
+  /** A one-word note shown on hover and focus and read as part of the option's name, e.g. Low "Faster". */
+  readonly nameHint?: (option: V) => string | null;
   readonly onPick: OptionPick<V>;
   readonly name?: string;
   /** Why the model offers no choice here (defaults to "Set by the model"). */
@@ -396,6 +399,27 @@ export function ChoiceChips<V extends string | number>({
     <div className="ms-chips" role="radiogroup" aria-label={label} data-media-choice={name} onKeyDown={radioGroupKeys(options, value, onPick)}>
       {options.map((o, i) => {
         const note = hint?.(o) ?? null;
+        const short = nameHint?.(o) ?? null;
+        const shown = format ? format(o) : String(o);
+        if (short) {
+          return (
+            <HintButton
+              key={String(o)}
+              hint={short}
+              type="button"
+              role="radio"
+              aria-checked={value === o}
+              aria-label={(typeof shown === "string" ? shown : String(o)) + ", " + short}
+              tabIndex={tabStop(value === o, i, anyChecked)}
+              className="ms-pill"
+              data-media-choice-value={String(o)}
+              {...(note ? { "aria-description": note } : {})}
+              onClick={() => onPick(o, false)}
+            >
+              {shown}
+            </HintButton>
+          );
+        }
         return (
           <button
             key={String(o)}
@@ -502,12 +526,31 @@ export function QualityOptions({ studio, onPick }: { readonly studio: MediaStudi
       options={studio.qualities}
       value={studio.options.quality}
       format={(q) => mediaQualityLabel(q, t)}
+      nameHint={(q) => mediaQualityHint(q, t)}
       onPick={(q, keyboard) => {
         studio.setQuality(q);
         onPick?.(q, keyboard);
       }}
     />
   );
+}
+
+/** What each rendering effort trades, in one word (ima2-gen parity, ledger row 3); Auto says the model chooses. */
+export function mediaQualityHint(quality: string, t: T): string | null {
+  switch (quality.toLowerCase()) {
+    case "auto":
+      return t("mediaGen.studio.setByModel");
+    case "low":
+      return t("mediaGen.quality.hintLow");
+    case "medium":
+    case "standard":
+      return t("mediaGen.quality.hintMedium");
+    case "high":
+    case "hd":
+      return t("mediaGen.quality.hintHigh");
+    default:
+      return null;
+  }
 }
 
 /** Format and Transparent background: one chip grammar (PHIL-05), the toggle is a pressed chip. */
@@ -580,6 +623,15 @@ export function MoreOptions({ studio }: { readonly studio: MediaStudioController
   );
 }
 
+/** A whole sentence per option, so no language has to glue a label to a verb (N1). */
+const BY_MODEL: Readonly<Record<Exclude<MediaStudioOptionChange["field"], "transparentBackground">, WebTranslationKey>> = {
+  aspectRatio: "mediaGen.change.byModelRatio",
+  resolution: "mediaGen.change.byModelResolution",
+  quality: "mediaGen.change.byModelQuality",
+  outputFormat: "mediaGen.change.byModelFormat",
+  durationSeconds: "mediaGen.change.byModelLength",
+};
+
 const CHANGE_LABEL: Readonly<Record<MediaStudioOptionChange["field"], WebTranslationKey>> = {
   aspectRatio: "mediaGen.studio.shape",
   resolution: "mediaGen.studio.resolution",
@@ -592,7 +644,7 @@ const CHANGE_LABEL: Readonly<Record<MediaStudioOptionChange["field"], WebTransla
 function changeValue(change: MediaStudioOptionChange, value: string | number | boolean, t: T): string {
   if (change.field === "quality") return mediaQualityLabel(String(value), t);
   if (change.field === "outputFormat") return mediaFormatLabel(String(value));
-  if (change.field === "durationSeconds") return String(value) + "s";
+  if (change.field === "durationSeconds") return t("mediaGen.studio.seconds", { seconds: String(value) });
   return String(value);
 }
 
@@ -600,8 +652,8 @@ function changeValue(change: MediaStudioOptionChange, value: string | number | b
 export function describeSwitchNotice(notice: MediaStudioSwitchNotice, t: T): string {
   const parts = notice.changes.map((change) => {
     if (change.field === "transparentBackground") return t("mediaGen.change.transparentOff");
+    if (change.to === null) return t(BY_MODEL[change.field]);
     const option = t(CHANGE_LABEL[change.field]);
-    if (change.to === null) return t("mediaGen.change.byModel", { option });
     return t("mediaGen.change.value", { option, from: changeValue(change, change.from, t), to: changeValue(change, change.to, t) });
   });
   return t("mediaGen.change.line", { model: notice.modelName, changes: parts.join(" · ") });

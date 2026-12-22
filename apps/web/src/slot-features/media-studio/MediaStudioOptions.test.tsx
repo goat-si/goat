@@ -160,9 +160,26 @@ describe("Media Studio options", () => {
     await pick(view.container, "nano");
     await act(async () => [...sideSize(view.container).querySelectorAll<HTMLElement>('[data-media-choice="resolution"] [role="radio"]')][2]!.click());
     await pick(view.container, "grok-img");
-    expect(q(view.container, "[data-media-switch-notice]")?.textContent).toBe("For Grok Imagine Image: Resolution 4K → 2k");
+    expect(q(view.container, "[data-media-switch-notice]")?.textContent).toBe("Switched to Grok Imagine Image. Resolution 4K → 2k");
     await act(async () => q(sideSize(view.container), '[data-media-ratio="16:9"]')!.click());
     expect(q(view.container, "[data-media-switch-notice]")).toBeNull();
+    // A model with no resolution choice: one whole sentence, no label glued to "set by the model" (N1).
+    await pick(view.container, "nano");
+    await act(async () => [...sideSize(view.container).querySelectorAll<HTMLElement>('[data-media-choice="resolution"] [role="radio"]')][2]!.click());
+    await pick(view.container, "codex-cli-image");
+    expect(q(view.container, "[data-media-switch-notice]")?.textContent).toBe("Switched to Codex CLI Image. The model sets the resolution");
+    // It steps aside while a menu opens above the bar.
+    await act(async () => q(view.container, '[data-media-chip="count"]')!.click());
+    expect(q(view.container, "[data-media-switch-notice]")).toBeNull();
+    await view.unmount();
+  });
+
+  it("says what each quality trades, on hover and focus and in its name", async () => {
+    stub();
+    const view = await mount();
+    await pick(view.container, "gpt-image");
+    const names = [...view.container.querySelectorAll<HTMLElement>('[data-media-sidebar] [data-media-choice="quality"] [role="radio"]')].map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual(["Low, Faster", "Medium, Balanced", "High, Finest"]);
     await view.unmount();
   });
 
@@ -293,6 +310,7 @@ describe("Media Studio without a frame sidebar", () => {
     await act(async () => chip.click());
     const sheet = q(view.container, "[data-media-options-sheet]")!;
     expect(sheet.getAttribute("role")).toBe("dialog");
+    expect(sheet.getAttribute("aria-label")).toBe("Options");
     expect(q(sheet, "[data-media-filter]")).not.toBeNull();
     expect(q(sheet, '[data-media-side-section="size"]')).not.toBeNull();
     expect(sheet.contains(document.activeElement)).toBe(true);

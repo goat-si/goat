@@ -186,7 +186,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
         <div className="ms-side-section" data-media-side-section={isVideo ? "length" : "count"}>
           <span className="ms-side-label">{isVideo ? t("mediaGen.studio.length") : t("mediaGen.studio.count")}</span>
           {isVideo ? (
-            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={studio.options.durationSeconds} format={(s) => s + "s"} onPick={(s) => studio.patch({ durationSeconds: s })} />
+            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={studio.options.durationSeconds} format={(s) => t("mediaGen.studio.seconds", { seconds: s })} onPick={(s) => studio.patch({ durationSeconds: s })} />
           ) : (
             <ChoiceChips label={t("mediaGen.studio.count")} options={COUNT_OPTIONS} value={draft.count} format={(n) => "×" + n} onPick={(n) => studio.patch({ count: n })} />
           )}
@@ -324,7 +324,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
             />
           )}
           {!noHost && sidebarHidden && sheetOpen ? (
-            <OptionsSheet label={t("mediaGen.nav")} onClose={closeSheet}>
+            <OptionsSheet label={t("mediaGen.studio.options")} onClose={closeSheet}>
               {sideNav}
             </OptionsSheet>
           ) : null}

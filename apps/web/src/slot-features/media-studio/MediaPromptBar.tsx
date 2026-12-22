@@ -2,12 +2,12 @@
 // (⌘/Ctrl+Enter generates), a fixed row of option chips that open small menus, and Generate. Shape and resolution share
 // one Size chip and one popover whose size never changes with the model (PHIL-04). Without a key for the chosen model it
 // offers one action, Connect API key.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { mediaAspect, mediaModelKey, mediaModelRouteKind } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { modShortcutLabel } from "../../ui-state/shortcuts.ts";
 import { observeResize } from "../../uiHelpersEntry.ts";
-import { ChevronDownIcon, KeyIcon, RatioGlyph, SparkleIcon } from "../../media-gen/icons.tsx";
+import { ChevronDownIcon, KeyIcon, RatioGlyph } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
 import {
   ChoiceChips,
@@ -58,20 +58,36 @@ function UnavailableChip({ chip, label }: { readonly chip: "size" | "quality" | 
   );
 }
 
+/**
+ * Calls update now and whenever the chip row's layout can have changed: the row scrolls or resizes, a chip appears or
+ * goes (the model loads), or a chip changes width (a new size label), even while the row's own box keeps its size.
+ * Returns the cleanup. Ref callbacks use it, so it never relies on React re-running them.
+ */
+function watchChipRow(row: HTMLElement, extra: readonly Element[], update: () => void): () => void {
+  let stopSizes = () => {};
+  const watchSizes = () => {
+    stopSizes();
+    stopSizes = observeResize([row, ...extra, ...row.children], update);
+    update();
+  };
+  watchSizes();
+  row.addEventListener("scroll", update, { passive: true });
+  const chips = new MutationObserver(watchSizes);
+  chips.observe(row, { childList: true });
+  return () => {
+    row.removeEventListener("scroll", update);
+    chips.disconnect();
+    stopSizes();
+  };
+}
+
 /** Ref callback: the chip row marks the side that has more chips to scroll to, for its edge fade (cleanup on unmount). */
 function trackChipOverflow(row: HTMLDivElement | null): (() => void) | undefined {
   if (!row) return undefined;
-  const update = () => {
+  return watchChipRow(row, [], () => {
     row.setAttribute("data-overflow-start", row.scrollLeft > 1 ? "true" : "false");
     row.setAttribute("data-overflow-end", row.scrollLeft + row.clientWidth < row.scrollWidth - 1 ? "true" : "false");
-  };
-  update();
-  row.addEventListener("scroll", update, { passive: true });
-  const stop = observeResize(row, update);
-  return () => {
-    row.removeEventListener("scroll", update);
-    stop();
-  };
+  });
 }
 
 export function MediaPromptBar({
@@ -158,7 +174,7 @@ export function MediaPromptBar({
     ) : menu === "count" ? (
       <ChoiceChips label={t("mediaGen.studio.count")} options={COUNT_OPTIONS} value={draft.count} format={(n) => "×" + n} onPick={(n, keyboard) => { studio.patch({ count: n }); picked(keyboard); }} />
     ) : menu === "length" ? (
-      <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={duration} format={(s) => s + "s"} onPick={(s, keyboard) => { studio.patch({ durationSeconds: s }); picked(keyboard); }} />
+      <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={duration} format={(s) => t("mediaGen.studio.seconds", { seconds: s })} onPick={(s, keyboard) => { studio.patch({ durationSeconds: s }); picked(keyboard); }} />
     ) : menu === "quality" ? (
       <QualityOptions studio={studio} onPick={(_q, keyboard) => picked(keyboard)} />
     ) : menu === "add" ? (
@@ -172,7 +188,8 @@ export function MediaPromptBar({
       </div>
     ) : null;
 
-  const notice = !issueKey && studio.notice ? describeSwitchNotice(studio.notice, t) : null;
+  // The notice floats above the bar (it never changes the bar's height) and steps aside while a menu is open there.
+  const notice = !issueKey && !menu && studio.notice ? describeSwitchNotice(studio.notice, t) : null;
   /** What Generate still needs, said on hover, on focus and to screen readers while it is dimmed. */
   const blocked = studio.needsKey
     ? t("mediaGen.studio.blockedKey")
@@ -181,14 +198,27 @@ export function MediaPromptBar({
       : draft.prompt.trim().length === 0
         ? t("mediaGen.studio.blockedPrompt")
         : null;
-  /** The menu opens above the chip that opened it, kept inside the bar, then takes focus. */
-  const placeMenu = (el: HTMLDivElement | null) => {
-    if (!el || !box) return;
-    const opener = menu ? chips.current.get(menu) : undefined;
-    const offset = opener ? opener.getBoundingClientRect().left - box.getBoundingClientRect().left : 0;
-    el.style.left = Math.max(0, Math.min(offset, box.clientWidth - el.offsetWidth)) + "px";
-    focusPopover(el);
-  };
+  /**
+   * The menu opens above the chip that opened it, kept inside the bar, takes focus once, and follows the chip while the
+   * row changes under it (the model loads, the row scrolls). The chip is found in the bar's DOM, not in the chip ref
+   * map: React may detach and attach a chip's ref in the same commit that attaches this one.
+   */
+  const placeMenu = useCallback(
+    (el: HTMLDivElement | null): (() => void) | undefined => {
+      if (!el || !box || !menu) return undefined;
+      const place = () => {
+        const opener = box.querySelector<HTMLElement>('.ms-capsule-foot [data-media-chip="' + (menu === "add" ? "reference" : menu) + '"]') ?? chips.current.get(menu);
+        const offset = opener ? opener.getBoundingClientRect().left - box.getBoundingClientRect().left : 0;
+        el.style.left = Math.max(0, Math.min(offset, box.clientWidth - el.offsetWidth)) + "px";
+      };
+      const row = box.querySelector<HTMLElement>(".ms-capsule-chips");
+      const stop = row ? watchChipRow(row, [box, el], place) : observeResize([box, el], place);
+      place();
+      if (!el.contains(document.activeElement)) focusPopover(el);
+      return stop;
+    },
+    [box, menu],
+  );
 
   return (
     <div className="ms-dock" ref={setBox} data-media-prompt-bar="">
@@ -308,7 +338,7 @@ export function MediaPromptBar({
                 {isVideo ? (
                   durations.length > 0 ? (
                     <button type="button" ref={chipRef("length")} className="ms-chip" aria-expanded={menu === "length"} onClick={() => toggle("length")} data-media-chip="length">
-                      <span className="ms-chip-num">{duration}s</span>
+                      <span className="ms-chip-num">{t("mediaGen.studio.seconds", { seconds: duration ?? 0 })}</span>
                     </button>
                   ) : (
                     <UnavailableChip chip="length" label={t("mediaGen.studio.length")} />
@@ -332,7 +362,6 @@ export function MediaPromptBar({
             }}
             data-media-generate=""
           >
-            <SparkleIcon className="size-3.5" />
             {t("mediaGen.studio.generate")}
             <span className="ms-kbd">{modShortcutLabel("↵")}</span>
           </HintButton>
