@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use goat2_client_core::pipeline::NativeClientRuntime;
 
@@ -41,13 +41,10 @@ pub(crate) const MAX_ENV_EPOCHS: usize = 256;
 pub(crate) const MAX_ACTIVE_MARKDOWN_SLOTS: usize = 64;
 const MAX_MANAGED_SOCKETS: usize = 256;
 const MAX_DEFERRED_SUPERVISOR_COMMANDS: usize = 64;
-const MAX_PENDING_DB_BASELINES: usize = 128;
-const MAX_TRACKED_BASELINE_SCOPES: usize = 512;
 
 use super::metrics::AtomicBoundaryMetrics;
 use super::types::{FfiManagedSocketInfo, FfiNativeWakeSignal, NativeClientWakeListener};
 
-mod db_persist;
 mod inner;
 
 #[cfg(test)]
@@ -791,62 +788,6 @@ impl ActiveMarkdownMap {
     }
 }
 
-struct DbPersistQueue {
-    /// Bounded coalesced conversation baseline writes (keyed by scope -> `(touch, submitted_gen, seq, payload)`).
-    baselines: BTreeMap<String, (u64, u64, u64, Vec<u8>)>,
-    /// Bounded monotonic high-water committed sequence per scope (`scope -> (touch, highest_seq)`),
-    /// preventing delayed offloaded writes from regressing newer writes.
-    committed_seqs: BTreeMap<String, (u64, u64)>,
-    touch_seq: u64,
-    in_flight: bool,
-    shutdown: bool,
-}
-
-impl DbPersistQueue {
-    fn next_touch(&mut self) -> u64 {
-        self.touch_seq = self.touch_seq.wrapping_add(1);
-        self.touch_seq
-    }
-
-    fn committed_seq(&self, scope: &str) -> Option<u64> {
-        self.committed_seqs.get(scope).map(|(_, seq)| *seq)
-    }
-
-    fn record_committed_seq(&mut self, scope: &str, seq: u64) {
-        let touch = self.next_touch();
-        if let Some((entry_touch, existing)) = self.committed_seqs.get_mut(scope) {
-            *entry_touch = touch;
-            if seq > *existing {
-                *existing = seq;
-            }
-            return;
-        }
-        if self.committed_seqs.len() >= MAX_TRACKED_BASELINE_SCOPES
-            && let Some(oldest) = self
-                .committed_seqs
-                .iter()
-                .min_by_key(|(_, (t, _))| *t)
-                .map(|(k, _)| k.clone())
-        {
-            self.committed_seqs.remove(&oldest);
-        }
-        self.committed_seqs.insert(scope.to_owned(), (touch, seq));
-    }
-}
-
-struct DbPersistShared {
-    queue: Mutex<DbPersistQueue>,
-    work_cv: Condvar,
-    idle_cv: Condvar,
-}
-
-/// Dedicated lazy single-thread SQLite persistence worker offloading blocking WAL writes off the
-/// 2-thread Pen Tokio worker pool (`goat-pen-rs`) so heartbeats and frames never stall.
-pub(crate) struct DbPersistWorker {
-    shared: Arc<DbPersistShared>,
-    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
 pub(crate) struct MegazordInner {
     /// Lightweight Level 1 lock serializing non-blocking dual-SQLite lifecycle flag/generation
     /// transitions. NEVER held across blocking SQLite drains, Pen shutdown, or foreign callbacks.
@@ -860,7 +801,6 @@ pub(crate) struct MegazordInner {
     /// Set only after both SQLite pools finish closing in `shutdown_internal`.
     pub(crate) shutdown_complete: AtomicBool,
     pub(crate) self_weak: Weak<MegazordInner>,
-    pub(crate) db_worker: DbPersistWorker,
     pub(crate) default_include_schema_binary: bool,
     pub(crate) shell_store_path: PathBuf,
     pub(crate) pen: Arc<PenTransportManager>,
@@ -900,8 +840,6 @@ pub(crate) struct MegazordInner {
 impl Drop for MegazordInner {
     fn drop(&mut self) {
         self.cache_writes_enabled.store(false, Ordering::SeqCst);
-        self.db_worker.begin_shutdown();
-        self.db_worker.join_if_idle();
         // Extract any remaining foreign listener before dropping unlocked inside `catch_unwind`
         // so a panicking foreign destructor can never unwind across Rust drop paths.
         let listener = self
