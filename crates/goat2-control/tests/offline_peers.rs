@@ -50,6 +50,20 @@ struct Net {
     servers: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Runs the machines on the transport without a gate, to compare with.
     gate_off: bool,
+    /// Pen remembers who was offline: see [`Refusals`].
+    pen_remembers: bool,
+    refusals: Mutex<BTreeMap<(NodeId, NodeId), Refusals>>,
+}
+
+/// After two refusals in a row Pen refuses further dials to the machine itself for this long after
+/// the last one it really made, even if the machine is already back. Pen forgets this when the
+/// machine opens a session itself, which here is its announced return.
+const PEN_HOLD: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct Refusals {
+    in_a_row: u32,
+    last: Option<Instant>,
 }
 
 impl Net {
@@ -96,15 +110,28 @@ impl Dialer for NetDialer {
     async fn dial(&self, target: NodeId, _: &str) -> io::Result<DuplexStream> {
         let (me, net) = (self.me, self.net.clone());
         *net.dials.lock().unwrap().entry((me, target)).or_default() += 1;
+        let held = {
+            let refusals = net.refusals.lock().unwrap();
+            let known = refusals.get(&(me, target)).filter(|r| r.in_a_row >= 2);
+            known.is_some_and(|r| r.last.is_some_and(|last| last.elapsed() < PEN_HOLD))
+        };
+        if net.pen_remembers && held {
+            return Err(io::Error::other("remembered as offline"));
+        }
         match net.link(me, target) {
             Link::Up => pause(Duration::from_millis(100)).await,
             Link::Slow(d) => pause(d).await,
             Link::Hangs => std::future::pending().await,
             Link::Refuses => {
                 pause(Duration::from_millis(50)).await;
+                let mut refusals = net.refusals.lock().unwrap();
+                let refusals = refusals.entry((me, target)).or_default();
+                refusals.in_a_row += 1;
+                refusals.last = Some(Instant::now());
                 return Err(io::ErrorKind::ConnectionRefused.into());
             }
         }
+        net.refusals.lock().unwrap().remove(&(me, target));
         let node = net.nodes.lock().unwrap().get(&target).cloned();
         let node = node.ok_or(io::ErrorKind::ConnectionRefused)?;
         let (near, far) = tokio::io::duplex(1 << 20);
@@ -201,6 +228,15 @@ impl Fleet {
 
     async fn with(learners: u64, timings: ControlTimings) -> Self {
         Self::on(Net::default(), learners, timings).await
+    }
+
+    /// One learner, relay timings, and a Pen that remembers who was offline or not.
+    async fn behind_pen(pen_remembers: bool) -> Self {
+        let net = Net {
+            pen_remembers,
+            ..Net::default()
+        };
+        Self::on(net, 1, ControlTimings::relay()).await
     }
 
     async fn on(net: Net, learners: u64, timings: ControlTimings) -> Self {
@@ -413,9 +449,10 @@ async fn an_idle_leader_sends_no_extra_heartbeats_for_its_hub_passes() {
 /// them, and nobody starts a new term.
 #[tokio::test(start_paused = true)]
 async fn a_returning_machine_catches_up_in_time() {
-    for off in [Link::Refuses, Link::Hangs] {
+    let refuses = Link::Refuses;
+    for (off, pen_remembers) in [(refuses, false), (refuses, true), (Link::Hangs, false)] {
         for announced in [false, true] {
-            let mut fleet = Fleet::new(1).await;
+            let mut fleet = Fleet::behind_pen(pen_remembers).await;
             let voter = fleet.follower();
             for (id, silent_limit) in [(voter, 15), (4, 30)] {
                 fleet.net.set(id, off);
@@ -425,11 +462,14 @@ async fn a_returning_machine_catches_up_in_time() {
                 let term = fleet.term();
                 fleet.net.set(id, Link::Up);
                 if announced {
+                    fleet.net.refusals.lock().unwrap().clear();
                     fleet.lead().peer_returned(id);
                 }
                 let limit = if announced { 5 } else { silent_limit };
                 let took = fleet.caught_up_in(id, Duration::from_secs(limit)).await;
-                println!("RETURNED {off:?} node {id} announced {announced}: {took:?}");
+                println!(
+                    "RETURNED {off:?}, Pen remembers {pen_remembers}, node {id} announced {announced}: {took:?}"
+                );
                 fleet
                     .run(Duration::from_secs(30), Duration::from_secs(5))
                     .await;
@@ -450,9 +490,15 @@ struct Restart {
 
 /// Whether a new term starts, for a restart that begins at this phase of the heartbeat. Writes go
 /// on all the time, so replication mixes with the heartbeats and backs off once it is refused.
-async fn elects(gate: bool, timings: ControlTimings, phase: Duration, restart: Restart) -> bool {
+async fn elects(
+    (gate, pen_remembers): (bool, bool),
+    timings: ControlTimings,
+    phase: Duration,
+    restart: Restart,
+) -> bool {
     let net = Net {
         gate_off: !gate,
+        pen_remembers,
         ..Net::default()
     };
     let fleet = Fleet::on(net, 1, timings).await;
@@ -492,64 +538,79 @@ async fn elects(gate: bool, timings: ControlTimings, phase: Duration, restart: R
     elected
 }
 
-/// Elections without and with the gate over twelve phases of the heartbeat, and the cases in which
-/// only the gate has one.
-async fn compare(timings: ControlTimings, restart: Restart) -> (u32, u32, Vec<Duration>) {
-    let (mut off, mut on, mut worse) = (0, 0, Vec::new());
+/// Elections over twelve phases of the heartbeat without the gate, with it, and with it over a Pen
+/// that remembers. Returns the cases in which only the gate has one.
+async fn compare(timings: ControlTimings, restart: Restart, pen: bool) -> Vec<(Duration, bool)> {
+    let (mut off, mut on, mut worse) = (0, [0, 0], Vec::new());
+    // A path that only hangs refuses nothing, so there is nothing to remember.
+    let pens = [false, true];
+    let pens = &pens[..=usize::from(pen && !restart.refuses.is_zero())];
     for phase in 0..12 {
         let phase = Duration::from_millis(timings.heartbeat_ms * phase / 12);
-        let without = elects(false, timings, phase, restart).await;
-        let with = elects(true, timings, phase, restart).await;
+        let without = elects((false, false), timings, phase, restart).await;
         off += u32::from(without);
-        on += u32::from(with);
-        if with && !without {
-            worse.push(phase);
+        for &pen_remembers in pens {
+            let with = elects((true, pen_remembers), timings, phase, restart).await;
+            on[usize::from(pen_remembers)] += u32::from(with);
+            if with && !without {
+                worse.push((phase, pen_remembers));
+            }
         }
     }
+    let [on, remembered] = on;
     println!(
-        "ELECTIONS of 12, heartbeat {} ms, {restart:?}: gate off {off}, on {on}",
-        timings.heartbeat_ms
+        "ELECTIONS of 12, heartbeat {} ms, {restart:?}: gate off {off}, on {on}, on with Pen's memory {}",
+        timings.heartbeat_ms,
+        if pens.len() == 2 {
+            remembered.to_string()
+        } else {
+            "not run".into()
+        }
     );
-    (off, on, worse)
+    worse
 }
 
 /// Outages this long cause no election without the gate, whatever the phase. A little longer and
 /// they do now and then, with or without it: election timeouts are random.
-async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: &[u64]) {
+async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: &[u64], pen: bool) {
     for &down in outages {
         for hangs in hangs.iter().map(|&ms| ms.min(down)).chain([down]) {
             let restart = Restart {
                 refuses: Duration::from_millis(down - hangs),
                 hangs: Duration::from_millis(hangs),
             };
-            let (_, _, worse) = compare(timings, restart).await;
-            assert!(worse.is_empty(), "{restart:?}, phases {worse:?}");
+            let worse = compare(timings, restart, pen).await;
+            assert!(
+                worse.is_empty(),
+                "{restart:?}, phase and Pen memory {worse:?}"
+            );
         }
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_relay_restart_elects_nobody_the_base_would_not() {
-    gate_adds_no_election(
-        ControlTimings::relay(),
-        &[3_000, 4_500, 6_500],
-        &[100, 1_000],
-    )
-    .await;
+    let outages = [3_000, 4_500, 6_500];
+    gate_adds_no_election(ControlTimings::relay(), &outages, &[100, 1_000], true).await;
 }
 
+/// Without Pen's memory, which is about relays: Pen dials direct addresses every time. Somebody who
+/// sets direct timings by hand for machines behind a relay does get elections from it. Its 2 s on
+/// top of such an outage are longer than the 2.8 s a follower waits, with the gate or without.
 #[tokio::test(start_paused = true)]
 async fn a_restart_on_direct_paths_elects_nobody_the_base_would_not() {
-    gate_adds_no_election(ControlTimings::direct(), &[700, 1_500, 2_200], &[50, 300]).await;
+    let outages = [700, 1_500, 2_200];
+    gate_adds_no_election(ControlTimings::direct(), &outages, &[50, 300], false).await;
 }
 
 /// A learner removed after a long outage and added again catches up inside the 20 s its admission
 /// has, also when it only comes back after the admission began.
 #[tokio::test(start_paused = true)]
 async fn a_learner_added_again_after_a_long_outage_makes_its_deadline() {
-    for off in [Link::Refuses, Link::Hangs] {
+    let refuses = Link::Refuses;
+    for (off, pen_remembers) in [(refuses, false), (refuses, true), (Link::Hangs, false)] {
         for late in [0, 5_000, 8_500, 9_000, 9_500, 10_000, 11_000, 12_000] {
-            let mut fleet = Fleet::new(1).await;
+            let mut fleet = Fleet::behind_pen(pen_remembers).await;
             fleet.net.set(4, off);
             fleet
                 .run(Duration::from_secs(600), Duration::from_secs(20))
@@ -562,7 +623,7 @@ async fn a_learner_added_again_after_a_long_outage_makes_its_deadline() {
             });
             added.expect("the first attempt succeeds");
             println!(
-                "ADDED_AGAIN {off:?}, back after {late} ms: {:?}",
+                "ADDED_AGAIN {off:?}, Pen remembers {pen_remembers}, back after {late} ms: {:?}",
                 start.elapsed()
             );
             fleet.stop().await;

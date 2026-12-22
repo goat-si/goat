@@ -345,23 +345,32 @@ async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
     // A heartbeat every 3 s, and every dial is refused.
     let (mut early, mut late) = (0, 0);
     for beat in 0..40 {
+        let next_beat = tokio::time::Instant::now() + Duration::from_secs(3);
         let call = send(&transport, &lineage).await;
-        if !script.is_idle() {
-            *(if beat < 6 { &mut early } else { &mut late }) += 1;
-            let refused = io::ErrorKind::ConnectionRefused.into();
-            script.next().send(Err(refused)).ok().unwrap();
+        loop {
+            if !script.is_idle() {
+                *(if beat < 6 { &mut early } else { &mut late }) += 1;
+                let refused = io::ErrorKind::ConnectionRefused.into();
+                script.next().send(Err(refused)).ok().unwrap();
+            }
+            settle().await;
+            if call.is_finished() {
+                break;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+            settle().await;
         }
         let failed = call.await.unwrap();
         assert!(
             matches!(failed, Err(TransportError::Unreachable(_))),
             "{failed:?}"
         );
-        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::time::advance(next_beat - tokio::time::Instant::now()).await;
     }
     println!("AUTO_VOTER_OFF dials in the first 18 s {early}, in the next 102 s {late}");
     assert_eq!(
-        early, 6,
-        "every heartbeat dials while the voter could still cause an election"
+        early, 18,
+        "every heartbeat dials three times while the voter could still cause an election"
     );
     assert!((10..=20).contains(&late), "{late} dials for 34 heartbeats");
 

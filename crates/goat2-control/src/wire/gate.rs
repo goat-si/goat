@@ -14,9 +14,12 @@
 //! extend the leader's lease.
 
 use std::collections::HashMap;
+use std::io;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -258,6 +261,8 @@ struct PeerState {
     wait_until: Option<Instant>,
     /// Why the latest dial or line failed.
     last_failure: String,
+    /// The latest failure was a dial that ended with a refusal before its limit.
+    refuses: bool,
     next_dial: u64,
     dials: [Option<Dial>; 3],
     line_task: Option<AbortOnDrop>,
@@ -283,6 +288,7 @@ impl Peer {
                 streak: None,
                 wait_until: None,
                 last_failure: String::new(),
+                refuses: false,
                 next_dial: 0,
                 dials: [None, None, None],
                 line_task: None,
@@ -352,6 +358,7 @@ impl PeerState {
             return;
         }
         why.clone_into(&mut self.last_failure);
+        self.refuses = false;
         let now = Instant::now();
         let streak = self.streak.get_or_insert(Streak {
             since: now,
@@ -389,7 +396,8 @@ impl PeerState {
     fn slot(&self, paced: bool, timings: ControlTimings) -> Slot {
         let running = |slot: &usize| {
             let dial = self.dials[*slot].as_ref();
-            dial.is_some_and(|dial| dial.epoch == self.epoch)
+            // A task that is gone without a result does not hold its slot.
+            dial.is_some_and(|dial| dial.epoch == self.epoch && dial.ended.has_changed().is_ok())
         };
         if !paced {
             return Slot {
@@ -398,7 +406,11 @@ impl PeerState {
                 look_again: None,
             };
         }
-        let deadline = Duration::from_millis(timings.heartbeat_ms * 3 / 4);
+        let mut deadline = Duration::from_millis(timings.heartbeat_ms * 3 / 4);
+        if self.refuses && self.streak.is_some() {
+            // The path answered at once a moment ago, so a dial that takes long hangs.
+            deadline = deadline.min(refusal_pause(timings));
+        }
         let now = Instant::now();
         let started = |slot: usize| Some((self.dials[slot].as_ref()?.started, slot));
         let newest = PACED.clone().filter(running).filter_map(started).max();
@@ -434,12 +446,29 @@ impl PeerState {
         }
     }
 
+    /// Whether an append to this voter, which just refused a dial, dials once more after
+    /// [`refusal_pause`]. Pen goes on refusing for up to 2 s after the voter is back. With the wait for
+    /// the next heartbeat on top, a relay restart that ended in time could still cause an election.
+    fn dials_again(&self, timings: ControlTimings) -> bool {
+        let short = Duration::from_millis(timings.leaderless_ms());
+        let streak = self.streak.as_ref();
+        self.refuses
+            && self.role != Role::Learner
+            && streak.is_some_and(|streak| streak.since.elapsed() <= short)
+    }
+
     fn dial_limit(&self, timings: ControlTimings) -> Duration {
         match self.role {
             Role::Learner => LEARNER_DIAL,
             Role::Voter | Role::Unknown => Duration::from_millis(timings.election_min_ms),
         }
     }
+}
+
+/// The time between two dials of one append to a voter that refuses them. On direct timings it is
+/// longer than an append may take, so there is only one.
+fn refusal_pause(timings: ControlTimings) -> Duration {
+    Duration::from_millis(timings.election_min_ms / 4)
 }
 
 /// Takes up to a quarter off, so that peers lost together are not dialled together for good.
@@ -679,7 +708,14 @@ impl<D: Dialer> Gate<D> {
                 () = too_old => None,
             };
             match end {
-                Some(Err(why)) if !joined => return Err(TransportError::Unreachable(why)),
+                Some(Err(why)) if !joined => {
+                    tries += 1;
+                    if !paced || tries == 3 || !peer.lock().dials_again(self.timings) {
+                        return Err(TransportError::Unreachable(why));
+                    }
+                    let up = lines.wait_for(|l| l.as_ref().is_some_and(|l| !l.is_closed()));
+                    let _ = tokio::time::timeout(refusal_pause(self.timings), up).await;
+                }
                 Some(_) => tries += 1,
                 // The dial got too old or was replaced: another one is running or due.
                 None => {}
@@ -702,7 +738,12 @@ impl<D: Dialer> Gate<D> {
         let (stall, timings) = (self.stall, self.timings);
         let peer: Weak<Peer> = Arc::downgrade(peer);
         let task = tokio::spawn(async move {
-            let dialled = tokio::time::timeout(limit, dialer.dial(target, &addr)).await;
+            // A dialer that panics is one more way to fail: its callers must hear of it.
+            let dial = AssertUnwindSafe(async { dialer.dial(target, &addr).await }).catch_unwind();
+            let dialled = tokio::time::timeout(limit, dial).await;
+            let dialled = dialled.map(|dial| {
+                dial.unwrap_or_else(|_| Err(io::Error::other("the dial broke off with a panic")))
+            });
             let Some(peer) = peer.upgrade() else { return };
             let mut state = peer.lock();
             if state.dials[slot].as_ref().is_none_or(|dial| dial.id != id) {
@@ -719,6 +760,7 @@ impl<D: Dialer> Gate<D> {
                     let why = e.to_string();
                     if !LocalRefusal::is(&e) {
                         state.failed(epoch, &why, timings);
+                        state.refuses = epoch == state.epoch;
                     }
                     Err(why)
                 }
