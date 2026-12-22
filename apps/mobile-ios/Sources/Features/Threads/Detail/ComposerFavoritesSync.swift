@@ -18,9 +18,16 @@ public struct ComposerFavoritesSource: Sendable {
         self.defaults = defaults
     }
 
-    /// The stars of a paired computer.
+    /// The stars of a computer, paired or reached through a hub.
     public init(client: any GoatCoreClientProtocol, environmentID: String) {
-        self.init(client: client) { _ in environmentID }
+        self.init(client: client) { Self.environmentID(of: environmentID, for: $0) }
+    }
+
+    /// A computer reached through a hub has no connection of its own; its stars are the hub's, as for a thread there.
+    static func environmentID(of computer: String, for live: LiveGoatCoreClient) -> String {
+        if live.lock.withLock({ live.pairedMachines[computer] != nil }) { return computer }
+        return live.frames.catalog.transportEnvironmentID(forLocalNodeID: computer)
+            ?? live.fleetTarget(environmentId: computer)?.transportEnvironmentId ?? computer
     }
 
     /// The stars of the computer this phone reaches the thread through.
@@ -61,6 +68,9 @@ final class ComposerFavoritesSync {
     private(set) var keepsOwnStars = false
     var errorMessage: String?
     private var pending: [HostModelFavorite: Bool] = [:]
+    /// Stars taken away here, so a read that began before does not put them back.
+    @ObservationIgnored private var removed: Set<String> = []
+    @ObservationIgnored private var saveCount = 0
     @ObservationIgnored private let source: ComposerFavoritesSource
 
     init(source: ComposerFavoritesSource) { self.source = source }
@@ -83,11 +93,12 @@ final class ComposerFavoritesSync {
 
     func load(models: [ComposerModelOption]) async {
         let defaults = source.defaults()
-        let unsaved = Self.phoneOnlyStars(in: defaults)
+        let unsaved = Self.phoneOnlyStars(in: defaults), savesBefore = saveCount
         do {
             let answer = try await source.load()
-            phoneOnly = unsaved
-            favorites = Set(answer.favorites)
+            phoneOnly = unsaved.subtracting(removed)
+            // A star saved meanwhile brought a newer list.
+            if favorites == nil || saveCount == savesBefore { favorites = Set(answer.favorites) }
             keepPhoneOnly(in: defaults)
             if answer.canWrite { await savePhoneOnly(models: models, defaults: defaults) }
         } catch GoatCoreError.coreBindingNotAttached {
@@ -112,8 +123,10 @@ final class ComposerFavoritesSync {
             do {
                 let change = HostModelFavoriteChange(provider: key.provider, model: key.model, favorite: next)
                 favorites = Set(try await source.update([change]))
+                saveCount += 1
+                if next { removed.remove(model.id) } else { removed.insert(model.id) }
                 phoneOnly.formUnion(unsaved)
-                phoneOnly.remove(model.id)
+                phoneOnly.subtract(removed.union([model.id]))
                 keepPhoneOnly(in: defaults)
             } catch {
                 errorMessage = GoatCoreError.userFacingMessage(for: error)
@@ -122,7 +135,7 @@ final class ComposerFavoritesSync {
     }
 
     private func savePhoneOnly(models: [ComposerModelOption], defaults: UserDefaults) async {
-        let stars = phoneOnly.compactMap { id in models.first { $0.id == id && Self.key($0) != nil } }
+        let stars = phoneOnly.compactMap { id in models.first { $0.id == id && Self.key($0).map { pending[$0] == nil } == true } }
         let changes = stars.compactMap(Self.key).map { HostModelFavoriteChange(provider: $0.provider, model: $0.model, favorite: true) }
         guard !changes.isEmpty else { return }
         do {

@@ -242,6 +242,10 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         private var refusal: String?
         private var isOffline = false
         private var recorded: [HostModelFavoriteChange] = []
+        /// Runs after the computer read its stars, before the answer arrives.
+        var duringLoad: (@Sendable () async -> Void)?
+        /// Runs before the computer saves these changes.
+        var duringUpdate: (@Sendable (String) async -> Void)?
         let suite = "b25-stars-\(UUID().uuidString)"
         let canWrite: Bool
 
@@ -265,11 +269,13 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
                         return stars
                     }
                     HostModelFavoritesStore(userDefaults: defaults()).save(now, for: "env")
+                    await duringLoad?()
                     return (now, canWrite)
                 },
                 update: { [self] changes in
+                    lock.withLock { recorded += changes }
+                    await duringUpdate?(changes.first?.model ?? "")
                     let now = try lock.withLock {
-                        recorded += changes
                         if let refusal { throw GoatCoreError.rpcFailure(message: refusal) }
                         stars = try HostModelFavorite.applyChanges(changes, to: stars)
                         return stars
@@ -344,6 +350,56 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         await sync.toggle(model("sol", "codex"), isStarred: false)?.value
         XCTAssertEqual(sync.modelIDs, ["sol", "not-here"])
         XCTAssertEqual(host.stored(), ["sol", "not-here"])
+    }
+
+    func testAStarTappedDuringTheFirstLoadStaysAsTapped() async {
+        let host = StarHost([])
+        defer { host.defaults().removePersistentDomain(forName: host.suite) }
+        host.defaults().set("old\nnot-here", forKey: HostModelFavoritesStore.composerFavoriteModelIDsKey)
+        let sync = ComposerFavoritesSync(source: host.source())
+        let old = model("old", "codex"), sol = model("sol", "codex")
+        host.duringLoad = {
+            await sync.toggle(old, isStarred: true)?.value
+            await sync.toggle(sol, isStarred: false)?.value
+        }
+        await sync.load(models: [old, sol])
+        XCTAssertEqual(sync.modelIDs, ["sol", "not-here"])
+        XCTAssertEqual(host.stored(), ["sol", "not-here"])
+        XCTAssertFalse(host.changes.contains { $0.model == "old" && $0.favorite }, "never starred on the computer")
+    }
+
+    func testAPhoneStarTakenAwayStaysAwayWhenAnotherIsTappedMeanwhile() async throws {
+        let host = StarHost([])
+        defer { host.defaults().removePersistentDomain(forName: host.suite) }
+        host.defaults().set("old\nnot-here", forKey: HostModelFavoritesStore.composerFavoriteModelIDsKey)
+        let sync = ComposerFavoritesSync(source: host.source())
+        await sync.load(models: [])
+        let old = model("old", "codex"), sol = model("sol", "codex")
+        let secondReached = expectation(description: "second save began"), firstSaved = expectation(description: "first save ended")
+        host.duringUpdate = { id in
+            if id == "old" { _ = await XCTWaiter().fulfillment(of: [secondReached], timeout: 10) } else {
+                secondReached.fulfill()
+                _ = await XCTWaiter().fulfillment(of: [firstSaved], timeout: 10)
+            }
+        }
+        let first = try XCTUnwrap(sync.toggle(old, isStarred: true)), second = try XCTUnwrap(sync.toggle(sol, isStarred: false))
+        await first.value
+        firstSaved.fulfill()
+        await second.value
+        XCTAssertEqual(sync.modelIDs, ["sol", "not-here"])
+        XCTAssertEqual(host.stored(), ["sol", "not-here"])
+    }
+
+    /// New Task and the bot pickers name the computer itself, which the phone may only reach through a hub.
+    func testStarsOfAComputerBehindAHubAreTheHubs() async throws {
+        let live = try await Base.connected()
+        await live.emit(["type": "fleet", "snapshot": ["machines": [[
+            "penNodeId": "far", "status": ["machine": ["nodeId": "node-far", "name": "Far"], "state": "online", "link": ["state": "connected"]],
+        ]]]])
+        XCTAssertEqual(live.client.fleetTarget(environmentId: "node-far")?.transportEnvironmentId, Base.env)
+        for id in ["node-far", "node-b25", Base.env] {
+            XCTAssertEqual(ComposerFavoritesSource.environmentID(of: id, for: live.client), Base.env, id)
+        }
     }
 
     func testAStarRemovedOnTheComputerIsNotBroughtBack() async {

@@ -50,7 +50,7 @@ the slow connection lane.
   longer text still declines with feedback. The stop strip, star sync, history reader and context row had no API on the base to
   fail against.
 - `swift build --build-tests`: 0 warnings.
-- `swift test`: 5175 tests, 85 skipped, 2 failures. Both fail the same way on the base on macOS:
+- `swift test`: 5178 tests, 85 skipped, 2 failures. Both fail the same way on the base on macOS:
   `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway` and `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
 - `GOAT2Native` Debug simulator build: passed, no `.dSYM`.
 - `ios-swift-file-lines-over-800`: 0 / 0. `check-discipline`: 0 findings.
@@ -60,7 +60,7 @@ the slow connection lane.
 
 ## Review
 
-Round 1 found one P0 and one P1.
+Round 1 (at f484a14ca16) found one P0 and one P1.
 
 - P0: a star tapped after a failed first load erased the stars only the phone had. Fixed, with a test that failed before.
 - P1: the New Task default, listed above. Handed to the integrator as a patch with a test.
@@ -68,3 +68,11 @@ Round 1 found one P0 and one P1.
   card, and the stop strip missed direct preview tools.
 - P3, left: the stopped notice updates on the next redraw after a resume on the desktop, and the strip reads the whole feed when
   no screen call is running.
+
+Round 2 (at 6d242af79dc) passed the branch. It found one P2 here and one P1 in the integrator patch. Both were fixed after the
+review, with tests that failed before, and no third round looked at them.
+
+- P2: a star only the phone had could come back when it was taken away during the first load or while another star was saving.
+- P1: New Task and the bot pickers name the computer itself. For one behind a hub the stars could not load. The lookup now finds
+  the hub in `ComposerFavoritesSource`, so the patch did not have to change.
+- P3, left for the owner of New Task: with every provider signed out, New Task still preselects a model that cannot run.
