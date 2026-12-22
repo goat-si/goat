@@ -1,6 +1,5 @@
 package si.goat.mobile.features.bots.chat
 
-import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -133,6 +132,7 @@ internal fun GoatBotProseRow(
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     visualScopeId: String? = null,
     entryId: String? = null,
+    fold: GoatBotReplyFold? = null,
     canQuote: Boolean = false,
     onQuote: ((String) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
@@ -271,13 +271,16 @@ internal fun GoatBotProseRow(
                     // Suppress inner SelectionContainer so bubble long-press opens the message action
                     // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
                     CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
-                        RichMarkdownDocument(
-                            markdown = text,
-                            visualScopeId = visualScopeId,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "$botName: $text" },
-                        )
+                        GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
+                            RichMarkdownDocument(
+                                markdown = text,
+                                streaming = isStreaming,
+                                visualScopeId = visualScopeId,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "$botName: $text" },
+                            )
+                        }
                     }
                 }
             }
@@ -325,7 +328,7 @@ internal fun GoatBotUserBubble(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val shownText = remember(entry.text) { ComposerContextDisplay.forCopy(entry.text) }
+    val shownText = remember(entry.text) { GoatBotUserText.shown(entry.text) }
     var actionSheetOpen by remember(entry.id, entry.text, entry.delivery) { mutableStateOf(false) }
     var selectTextOpen by remember(entry.id, entry.text) { mutableStateOf(false) }
     val messageActions = remember(entry, canRetry, canQuote, onRetry, onEdit, onDiscard, onQuote) {

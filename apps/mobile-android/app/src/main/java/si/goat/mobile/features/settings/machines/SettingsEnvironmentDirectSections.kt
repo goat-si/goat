@@ -44,6 +44,7 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Direct connection, computer's direct mode, and direct addresses cards matching
@@ -62,7 +63,7 @@ internal fun EnvironmentDirectConnectionSection(
     val canTryDirect = detail.connected && kind != DirectDiagnosisKind.DIRECT && direct.savedAddresses.isNotEmpty()
     val tryingDirect = state.pendingAction == "direct-probe"
 
-    DetailSectionCard("Direct connection") {
+    DetailSectionCard(localizedSettingsText("Direct connection")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -154,7 +155,7 @@ internal fun EnvironmentDirectConnectionSection(
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
-                        text = if (tryingDirect) "Trying direct connection\u2026" else "Try direct connection",
+                        text = localizedSettingsText(if (tryingDirect) "Trying direct connection\u2026" else "Try direct connection"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foreground,
                     )
@@ -170,7 +171,7 @@ internal fun EnvironmentDirectModeSection(
 ) {
     val colors = GoatTheme.colors
     val direct = detail.directConnection
-    DetailSectionCard("This computer's direct mode") {
+    DetailSectionCard(localizedSettingsText("This computer's direct mode")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -263,14 +264,14 @@ internal fun EnvironmentDirectAddressesSection(
     var draft by remember(detail.environmentId) { mutableStateOf("") }
     var validationError by remember(detail.environmentId) { mutableStateOf<String?>(null) }
 
-    DetailSectionCard("Direct addresses") {
+    DetailSectionCard(localizedSettingsText("Direct addresses")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (addresses.isEmpty()) {
                 Text(
-                    text = "No direct addresses saved on this phone yet.",
+                    text = localizedSettingsText("No direct addresses saved on this phone yet."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -286,7 +287,7 @@ internal fun EnvironmentDirectAddressesSection(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(entry.address, style = GoatTokens.MonoStyle, color = colors.foreground)
-                            val origin = if (entry.addedOnPhone) "Added on this phone" else "From pairing"
+                            val origin = localizedSettingsText(if (entry.addedOnPhone) "Added on this phone" else "From pairing")
                             Text(
                                 text = "${entry.networkLabel} \u00b7 $origin",
                                 style = MaterialTheme.typography.bodySmall,
@@ -297,7 +298,7 @@ internal fun EnvironmentDirectAddressesSection(
                             IconButton(onClick = { viewModel.removeDirectAddress(entry.address) }) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Remove ${entry.address}",
+                                    contentDescription = localizedSettingsText("Remove ${entry.address}"),
                                     tint = colors.foregroundMuted,
                                 )
                             }
@@ -306,7 +307,7 @@ internal fun EnvironmentDirectAddressesSection(
                 }
             }
             validationError?.let { err ->
-                Text(err, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                Text(localizedSettingsText(err), style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -316,12 +317,12 @@ internal fun EnvironmentDirectAddressesSection(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it; validationError = null },
-                    placeholder = { Text("IP address or name.ts.net, with an optional port") },
+                    placeholder = { Text(localizedSettingsText("IP address or name.ts.net, with an optional port")) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 AutomationPillButton(
-                    label = "Add",
+                    label = localizedSettingsText("Add"),
                     primary = true,
                     enabled = draft.trim().isNotEmpty(),
                     onClick = {

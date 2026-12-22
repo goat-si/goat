@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Line wrap</string>
+    <string name="b23_share_waiting_title">Shared content is waiting</string>
+    <string name="b23_share_waiting_detail">It opens in a new task after you leave this one.</string>
+    <string name="b23_share_add_here">Add here</string>
+    <string name="b23_share_discard">Discard</string>
+    <string name="b23_share_files_lost">Some shared files could not be kept.</string>
+    <string name="b23_share_no_room">This task has no room for more attachments.</string>
+    <string name="b23_link_no_machine_title">No computer is connected</string>
+    <string name="b23_link_no_machine_detail">This link opens as soon as one of your computers connects.</string>
+</resources>

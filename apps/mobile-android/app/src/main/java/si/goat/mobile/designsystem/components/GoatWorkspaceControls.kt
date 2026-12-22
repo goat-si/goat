@@ -44,6 +44,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -58,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
+import si.goat.mobile.designsystem.theme.readerTextStyle
 
 /**
  * Shared compact pill chip matching RN `Chip` (components/ui/Chip.tsx:16-102) and native iOS
@@ -78,6 +81,9 @@ fun GoatCompactChip(
     val textColor = if (selected) colors.onPrimary else colors.foreground
     val iconColor = if (selected) colors.onPrimary else colors.foregroundMuted
     val border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border)
+    // The label follows the reader's text size and the phone's font size, and its icons and widest width follow the label.
+    val textScale = LocalGoatTextAppearance.current.textScale * LocalDensity.current.fontScale
+    val iconSize = 14.dp * textScale
 
     Box(
         modifier = modifier
@@ -106,23 +112,23 @@ fun GoatCompactChip(
                         imageVector = leadingIcon,
                         contentDescription = null,
                         tint = iconColor,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    style = readerTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp)),
                     color = textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 160.dp),
+                    modifier = Modifier.widthIn(max = 160.dp * textScale),
                 )
                 if (trailingIcon != null) {
                     Icon(
                         imageVector = trailingIcon,
                         contentDescription = null,
                         tint = iconColor,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
             }

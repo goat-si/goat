@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsConfirmation
@@ -82,11 +83,13 @@ internal fun SettingsGoatBotScreen(
         if (!supported) {
             item {
                 Text(
-                    text = if (snapshot.environments.isEmpty()) {
-                        "Pair a machine to choose where GOAT Bot runs."
-                    } else {
-                        "Update GOAT on your computer to choose where GOAT Bot runs."
-                    },
+                    text = localizedSettingsText(
+                        if (snapshot.environments.isEmpty()) {
+                            "Pair a machine to choose where GOAT Bot runs."
+                        } else {
+                            "Update GOAT on your computer to choose where GOAT Bot runs."
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -97,6 +100,7 @@ internal fun SettingsGoatBotScreen(
                     AutomationInsetSection(title = stringResource(R.string.settings_suite_profile)) {
                         AutomationValueRow(
                             label = botName,
+                            labelIsName = true,
                             value = when {
                                 !homeConnected -> stringResource(R.string.settings_suite_offline)
                                 !prefs.canEditProfile -> "Permission required"
@@ -189,6 +193,7 @@ internal fun SettingsGoatBotScreen(
                                 val enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating
                                 AutomationValueRow(
                                     label = member.name,
+                                    labelIsName = true,
                                     value = when {
                                         !homeConnected -> stringResource(R.string.settings_suite_offline)
                                         !prefs.canManageMembers || !member.canManage -> "Permission required"
@@ -221,6 +226,7 @@ internal fun SettingsGoatBotScreen(
                                     HorizontalDivider(color = colors.divider)
                                     AutomationValueRow(
                                         label = member.name,
+                                        labelIsName = true,
                                         value = stringResource(if (!homeConnected) R.string.settings_suite_offline else R.string.settings_suite_restore),
                                         enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating,
                                         onClick = {
@@ -239,12 +245,14 @@ internal fun SettingsGoatBotScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "The computer where GOAT Bot answers and receives work.",
+                        text = localizedSettingsText("The computer where GOAT Bot answers and receives work."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
+                    val status = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating)
                     Text(
-                        text = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating),
+                        // A computer's own name is shown as it is.
+                        text = if (status == home?.label || status == prefs.homeComputer) status else localizedSettingsText(status),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foreground,
                     )
@@ -258,6 +266,7 @@ internal fun SettingsGoatBotScreen(
                         val writable = SettingsGoatBotLogic.isWritable(snapshot, env.id)
                         AutomationValueRow(
                             label = env.label,
+                            labelIsName = true,
                             value = SettingsGoatBotLogic.computerRowValue(snapshot, env),
                             enabled = env.connected && writable && !state.isMutating,
                             onClick = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + env.id)) },
@@ -370,7 +379,7 @@ internal fun SettingsGoatBotScreen(
                             AutomationValueRow(
                                 label = "Add a backup model",
                                 value = when {
-                                    full -> "Up to ${prefs.backupLimit}"
+                                    full -> stringResource(R.string.b23_bot_backup_limit, prefs.backupLimit.toString())
                                     backupPickerOpen -> "Hide"
                                     else -> null
                                 },
@@ -407,6 +416,7 @@ internal fun SettingsGoatBotScreen(
                                         val cross = choice.provider != fromProvider
                                         AutomationValueRow(
                                             label = choice.label,
+                                            labelIsName = true,
                                             subtitle = if (cross) "${choice.provider} (another provider)" else choice.provider,
                                             value = null,
                                             enabled = backupAllowed,

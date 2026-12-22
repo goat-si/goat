@@ -56,6 +56,7 @@ import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.pages.selected
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * New scheduled task route screen (RN SettingsScheduledTasksRouteScreen.tsx:324-327).
@@ -114,6 +115,7 @@ internal fun SettingsScheduledTaskEditorContent(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    val shownTitle = localizedSettingsText(title)
     val initialSaves = remember { state.saveCompletions }
     val initialDeletes = remember { state.deleteCompletions }
     var editMenuOpen by remember { mutableStateOf(false) }
@@ -153,20 +155,20 @@ internal fun SettingsScheduledTaskEditorContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { viewModel.requestBack(actions.back) }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"))
             }
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            Text(shownTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             val task = state.draft?.task
             if (isEdit && task != null) {
                 val canOperate = state.activeEnvironment?.canOperate == true && !state.saving && !state.acting
                 Box {
                     IconButton(onClick = { editMenuOpen = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Task actions")
+                        Icon(Icons.Rounded.MoreVert, contentDescription = localizedSettingsText("Task actions"))
                     }
                     DropdownMenu(expanded = editMenuOpen, onDismissRequest = { editMenuOpen = false }) {
                         if (task.schedule !is ScheduledTaskSchedule.Webhook) {
                             DropdownMenuItem(
-                                text = { Text("Run now") },
+                                text = { Text(localizedSettingsText("Run now")) },
                                 enabled = canOperate,
                                 onClick = {
                                     editMenuOpen = false
@@ -175,7 +177,7 @@ internal fun SettingsScheduledTaskEditorContent(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text("Delete", color = colors.danger) },
+                            text = { Text(localizedSettingsText("Delete"), color = colors.danger) },
                             enabled = state.canManage && !state.busy,
                             onClick = {
                                 editMenuOpen = false
@@ -200,18 +202,18 @@ internal fun SettingsScheduledTaskEditorContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator()
-                        Text("Loading task\u2026", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Loading task\u2026"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                     }
                 }
                 state.loadError != null && state.draft == null -> item {
-                    Text(state.loadError!!, style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                    Text(localizedSettingsText(state.loadError!!), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
                 }
                 state.taskMissing -> item {
-                    Text("This task no longer exists.", style = MaterialTheme.typography.bodyLarge, color = colors.danger)
+                    Text(localizedSettingsText("This task no longer exists."), style = MaterialTheme.typography.bodyLarge, color = colors.danger)
                 }
                 state.draft == null -> item {
                     Text(
-                        "Connect an environment to create a scheduled task.",
+                        localizedSettingsText("Connect an environment to create a scheduled task."),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foregroundMuted,
                     )
@@ -221,7 +223,7 @@ internal fun SettingsScheduledTaskEditorContent(
                     if (state.environmentUnavailable) {
                         item {
                             Text(
-                                "This environment is disconnected. Reconnect before saving.",
+                                localizedSettingsText("This environment is disconnected. Reconnect before saving."),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.danger,
                             )
@@ -229,7 +231,7 @@ internal fun SettingsScheduledTaskEditorContent(
                     }
                     state.statusNotice?.let { notice ->
                         item {
-                            Text(notice, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                            Text(localizedSettingsText(notice), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                         }
                     }
                     item {
@@ -246,7 +248,7 @@ internal fun SettingsScheduledTaskEditorContent(
                         }
                     }
                     item {
-                        TaskSectionCard("Task") {
+                        TaskSectionCard(localizedSettingsText("Task")) {
                             TaskFormField(
                                 label = "Name",
                                 value = draft.title,
@@ -270,7 +272,7 @@ internal fun SettingsScheduledTaskEditorContent(
                                         ownerKey = dictationKey,
                                         draft = voiceDraft,
                                         transcriber = transcriber,
-                                        label = draft.title.ifBlank { title },
+                                        label = draft.title.ifBlank { shownTitle },
                                         enabled = state.canSave,
                                     )
                                 }
@@ -282,7 +284,7 @@ internal fun SettingsScheduledTaskEditorContent(
                     if (draft.schedule.mode == ScheduleMode.FIXED_TIME) {
                         item {
                             Text(
-                                "Time uses the environment's time zone, which may differ from your phone's.",
+                                localizedSettingsText("Time uses the environment's time zone, which may differ from your phone's."),
                                 modifier = Modifier.padding(horizontal = 4.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
@@ -309,11 +311,13 @@ internal fun SettingsScheduledTaskEditorContent(
                             modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                         ) {
                             Text(
-                                when {
-                                    state.saving -> "Saving\u2026"
-                                    draft.task != null -> "Save changes"
-                                    else -> "Create task"
-                                },
+                                localizedSettingsText(
+                                    when {
+                                        state.saving -> "Saving\u2026"
+                                        draft.task != null -> "Save changes"
+                                        else -> "Create task"
+                                    },
+                                ),
                             )
                         }
                     }
@@ -325,9 +329,9 @@ internal fun SettingsScheduledTaskEditorContent(
     state.alertDialog?.let { dialog ->
         AlertDialog(
             onDismissRequest = viewModel::dismissAlert,
-            title = { Text(dialog.titleRes?.let { stringResource(it) } ?: dialog.title) },
-            text = { Text(dialog.message) },
-            confirmButton = { TextButton(onClick = viewModel::dismissAlert) { Text("OK") } },
+            title = { Text(dialog.titleRes?.let { stringResource(it) } ?: localizedSettingsText(dialog.title)) },
+            text = { Text(localizedSettingsText(dialog.message)) },
+            confirmButton = { TextButton(onClick = viewModel::dismissAlert) { Text(localizedSettingsText("OK")) } },
             containerColor = colors.card,
         )
     }
@@ -335,12 +339,12 @@ internal fun SettingsScheduledTaskEditorContent(
     state.pendingDeleteTitle?.let { deleteTitle ->
         AlertDialog(
             onDismissRequest = viewModel::dismissDelete,
-            title = { Text(deleteTitle) },
+            title = { Text(localizedSettingsText(deleteTitle)) },
             text = { Text(state.draft?.task?.title.orEmpty()) },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmDelete) { Text("Delete", color = colors.danger) }
+                TextButton(onClick = viewModel::confirmDelete) { Text(localizedSettingsText("Delete"), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = viewModel::dismissDelete) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissDelete) { Text(localizedSettingsText("Cancel")) } },
             containerColor = colors.card,
         )
     }
@@ -351,21 +355,21 @@ internal fun SettingsScheduledTaskEditorContent(
         AlertDialog(
             onDismissRequest = viewModel::dismissRotateWebhook,
             title = {
-                Text(if (signingSecret) stringResource(R.string.scheduled_tasks_rotate_signing_secret_title) else "Rotate URL?")
+                Text(if (signingSecret) stringResource(R.string.scheduled_tasks_rotate_signing_secret_title) else localizedSettingsText("Rotate URL?"))
             },
             text = {
                 Text(
                     if (signingSecret) {
                         stringResource(R.string.scheduled_tasks_rotate_signing_secret_detail)
                     } else {
-                        "The current URL stops working immediately."
+                        localizedSettingsText("The current URL stops working immediately.")
                     },
                 )
             },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmRotateWebhook) { Text("Rotate", color = colors.danger) }
+                TextButton(onClick = viewModel::confirmRotateWebhook) { Text(localizedSettingsText("Rotate"), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = viewModel::dismissRotateWebhook) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissRotateWebhook) { Text(localizedSettingsText("Cancel")) } },
             containerColor = colors.card,
         )
     }
@@ -375,14 +379,14 @@ internal fun SettingsScheduledTaskEditorContent(
     if (state.pendingDiscardConfirm) {
         AlertDialog(
             onDismissRequest = viewModel::dismissDiscard,
-            title = { Text("Discard changes?") },
-            text = { Text("Your unsaved changes will be lost.") },
+            title = { Text(localizedSettingsText("Discard changes?")) },
+            text = { Text(localizedSettingsText("Your unsaved changes will be lost.")) },
             confirmButton = {
                 TextButton(onClick = { viewModel.confirmDiscard(actions.back) }) {
-                    Text("Discard changes", color = colors.danger)
+                    Text(localizedSettingsText("Discard changes"), color = colors.danger)
                 }
             },
-            dismissButton = { TextButton(onClick = viewModel::dismissDiscard) { Text("Keep editing") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissDiscard) { Text(localizedSettingsText("Keep editing")) } },
             containerColor = colors.card,
         )
     }
@@ -397,7 +401,7 @@ private fun ScheduledTaskScheduleSection(
     val colors = GoatTheme.colors
     val schedule = draft.schedule
     val timeZone = state.activeEnvironment?.timeZone
-    TaskSectionCard("Schedule") {
+    TaskSectionCard(localizedSettingsText("Schedule")) {
         ScheduleModeSegmentedRow(
             modes = state.scheduleModes,
             selected = schedule.mode,
@@ -429,7 +433,7 @@ private fun ScheduledTaskScheduleSection(
                 )
                 if (!timeValid) {
                     Text(
-                        "Enter a valid 24-hour time such as 09:00.",
+                        localizedSettingsText("Enter a valid 24-hour time such as 09:00."),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
@@ -437,22 +441,25 @@ private fun ScheduledTaskScheduleSection(
                 }
                 HorizontalDivider(color = colors.divider)
                 val daysSet = schedule.weekdays.toSet()
+                val everyDay = localizedSettingsText("Every day")
+                val weekdaysOnly = localizedSettingsText("Weekdays")
+                val dayNames = SCHEDULED_TASK_DAYS.map { (index, day) -> index to localizedSettingsText(day) }
                 val choices = buildList {
-                    add(TaskMenuChoice("every_day", "Every day", daysSet.size == 7))
+                    add(TaskMenuChoice("every_day", everyDay, daysSet.size == 7))
                     add(
                         TaskMenuChoice(
                             "weekdays",
-                            "Weekdays",
+                            weekdaysOnly,
                             daysSet.size == 5 && listOf(1, 2, 3, 4, 5).all { it in daysSet },
                         ),
                     )
-                    SCHEDULED_TASK_DAYS.forEach { (index, dayLabel) ->
+                    dayNames.forEach { (index, dayLabel) ->
                         add(TaskMenuChoice(index.toString(), dayLabel, index in daysSet))
                     }
                 }
                 TaskSelectRow(
                     label = "Repeat",
-                    value = repeatLabel(schedule.weekdays),
+                    value = localizedRepeatLabel(schedule.weekdays),
                     enabled = state.canSave,
                     choices = choices,
                     onSelect = { id ->
@@ -483,14 +490,14 @@ private fun ScheduledTaskScheduleSection(
                 val parsed = parseIntervalMinutes(schedule.intervalMinutes)
                 if (!parsed.isFinite() || parsed < 1.0) {
                     Text(
-                        "Intervals must be at least 1 minute. Update this interval before saving.",
+                        localizedSettingsText("Intervals must be at least 1 minute. Update this interval before saving."),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
                     )
                 } else if ((draft.task?.schedule as? ScheduledTaskSchedule.Interval)?.everyMs?.let { it < 60_000L } == true) {
                     Text(
-                        "This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.",
+                        localizedSettingsText("This task previously ran more than once per minute. Saving requires an interval of at least 1 minute."),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
@@ -534,7 +541,7 @@ private fun ScheduleModeSegmentedRow(
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                         Text(
-                            mode.label,
+                            localizedSettingsText(mode.label),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isSelected) colors.onPrimary else colors.foregroundMuted,
                             maxLines = 1,

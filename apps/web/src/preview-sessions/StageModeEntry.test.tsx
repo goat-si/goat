@@ -74,7 +74,7 @@ it("loads the stage only while open, beside the same transcript element, in plac
   await canvas.render();
   const transcript = canvas.container.querySelector("[data-test-transcript]");
   expect(canvas.container.querySelector("[data-stage-surface-pane]")).toBeNull();
-  expect(canvas.container.querySelector('aside[aria-label="Agents on screen"]')).not.toBeNull();
+  await vi.waitFor(() => expect(canvas.container.querySelector('aside[aria-label="Agents on screen"]')).not.toBeNull());
   await act(async () => usePreviewSessionStack.getState().setStage("stage-thread", true));
   await vi.waitFor(() => expect(canvas.container.querySelector("[data-stage-surface-pane]")).not.toBeNull());
   await vi.waitFor(() => expect(canvas.container.querySelector("[data-stage-rail]")).not.toBeNull());

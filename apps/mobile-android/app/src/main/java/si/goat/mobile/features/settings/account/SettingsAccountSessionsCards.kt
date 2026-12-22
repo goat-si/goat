@@ -42,6 +42,7 @@ import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Active temporary web sessions section matching RN ActiveWebSessionsSection.tsx:210-355.
@@ -115,7 +116,7 @@ internal fun ActiveWebSessionsCard(
                             .border(GoatLayout.BorderWidth, colors.dangerBorder, noticeShape),
                     ) {
                         Text(
-                            "Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest.",
+                            localizedSettingsText("Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -132,7 +133,7 @@ internal fun ActiveWebSessionsCard(
                             .border(GoatLayout.BorderWidth, colors.border, noticeShape),
                     ) {
                         Text(
-                            notice,
+                            localizedSettingsText(notice),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foreground,
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -142,7 +143,7 @@ internal fun ActiveWebSessionsCard(
                 snapshot.webSessionsError?.let { errorMsg ->
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            errorMsg.ifBlank { "Could not load active web sessions." },
+                            localizedSettingsText(errorMsg.ifBlank { "Could not load active web sessions." }),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                         )
@@ -160,7 +161,7 @@ internal fun ActiveWebSessionsCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
-                        Text("Checking active web sessions\u2026", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Checking active web sessions\u2026"), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                     sessions.isEmpty() -> Text(
                         stringResource(R.string.settings_suite_account_no_web_sessions),
@@ -171,11 +172,13 @@ internal fun ActiveWebSessionsCard(
                         sessions.forEach { session ->
                             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             val revoking = state.revokingWebSessionId == session.sessionId
+                            val unnamedBrowser = localizedSettingsText("Temporary browser")
                             val browser = listOfNotNull(session.browserLabel, session.ipRegion)
                                 .filter { it.isNotBlank() }
                                 .joinToString(" \u00b7 ")
-                                .ifBlank { "Temporary browser" }
-                            val status = (if (session.connected) "Connected" else "Idle") + " \u00b7 " + session.remainingLabel
+                                .ifBlank { unnamedBrowser }
+                            val status = localizedSettingsText(if (session.connected) "Connected" else "Idle") + " \u00b7 " +
+                                localizedSettingsText(session.remainingLabel)
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -258,7 +261,7 @@ internal fun MeshDevicesRevokeCard(
                             .border(GoatLayout.BorderWidth, colors.border, noticeShape),
                     ) {
                         Text(
-                            notice,
+                            localizedSettingsText(notice),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foreground,
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -289,10 +292,11 @@ internal fun MeshDevicesRevokeCard(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(device.subtitle(), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val subtitle = device.subtitle().split(" \u00b7 ").map { localizedSettingsText(it) }.joinToString(" \u00b7 ")
+                                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 AccountBorderedActionPill(
-                                    label = if (revoking) "Revoking\u2026" else "Revoke",
+                                    label = localizedSettingsText(if (revoking) "Revoking\u2026" else "Revoke"),
                                     danger = true,
                                     enabled = state.revokingDeviceId == null,
                                     onClick = { viewModel.request(SettingsConfirmation.RevokeDevice(device.id, device.displayName)) },

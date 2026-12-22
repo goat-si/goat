@@ -80,6 +80,11 @@ internal object DurableAttachmentCopies {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = ConcurrentHashMap<String, Deferred<File?>>()
 
+    /** Copies for a thread's draft that are still running, by address, and those a queued message took over. */
+    private val threadCopies = ConcurrentHashMap<String, Deferred<File?>>()
+    private val takenByOutbox = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var app: Context? = null
+
     /** Starts copying [uri] for a new task now, while its permission is fresh; [obtain] hands the result over. */
     fun start(context: Context, uri: String, name: String) {
         started[uri] = copyAsync(context, DRAFTS, uri, name)
@@ -113,16 +118,28 @@ internal object DurableAttachmentCopies {
     fun keepPicked(context: Context, threadKey: String, picked: List<ComposerAttachment>, drafts: ThreadDraftStore) =
         copyAddresses(context, threadKey, picked.filter { it.hasTemporaryAddress }.map { it.uriString.orEmpty() to it.name }, drafts)
 
+    /** [attachments] of a message about to wait in the outbox, each reading from this app's own copy where one can be made. */
+    suspend fun forOutbox(attachments: List<ComposerAttachment>): List<ComposerAttachment> = attachments.map { attachment ->
+        val uri = attachment.uriString?.takeIf { it.startsWith("content:", ignoreCase = true) } ?: return@map attachment
+        val running = threadCopies[uri]?.also { takenByOutbox += uri }
+        val local = running?.await()?.takeIf { it.exists() }
+            ?: app?.let { copyAsync(it, "$THREADS/outbox", uri, attachment.name).await() }
+        if (local == null) attachment else attachment.withLocalCopy(uri, local)
+    }
+
     private fun copyAddresses(context: Context, threadKey: String, files: List<Pair<String, String>>, drafts: ThreadDraftStore) {
         if (files.isEmpty()) return
         val threads = File(context.noBackupFilesDir, THREADS)
         scope.launch { sweepThreadCopies(threads, drafts) }
         for ((uri, name) in files) {
             val copy = copyAsync(context, THREADS + "/" + Uri.encode(threadKey), uri, name)
+            threadCopies[uri] = copy
             scope.launch {
-                val local = copy.await() ?: return@launch
+                val local = copy.await()
+                threadCopies.remove(uri, copy)
+                if (local == null) return@launch
                 val draft = drafts.mutate(threadKey) { draft -> draft.copy(attachments = draft.attachments.map { it.withLocalCopy(uri, local) }) }
-                if (!draft.uses(local)) local.delete()
+                if (!draft.uses(local) && !takenByOutbox.remove(uri)) local.delete()
             }
         }
     }
@@ -139,8 +156,8 @@ internal object DurableAttachmentCopies {
     private fun isOlder(file: File, ageMs: Long): Boolean = file.lastModified() in 1L until System.currentTimeMillis() - ageMs
 
     private fun copyAsync(context: Context, folder: String, uri: String, name: String): Deferred<File?> {
-        val app = context.applicationContext
-        return scope.async { copy(app, File(app.noBackupFilesDir, folder), uri, name) }
+        val owner = context.applicationContext.also { app = it }
+        return scope.async { copy(owner, File(owner.noBackupFilesDir, folder), uri, name) }
     }
 
     private fun copy(context: Context, folder: File, uri: String, name: String): File? {

@@ -5,51 +5,15 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.InboxItemKind
-import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.settings.SettingsDecisionItem
-import si.goat.mobile.features.settings.SettingsDecisionState
-import java.text.DateFormat
 import java.time.Instant
-import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Canonical parser for GOAT 2 `decision_list` / `decision.list` RPC payloads
+ * Canonical parser for GOAT 2 decision records
  * (`packages/contracts/src/decisions.ts:9-76`).
  */
 internal object DecisionHistoryParser {
-    const val METHOD_DECISION_LIST = "decision_list"
-
-    fun buildListParams(status: String?, limit: Int = 100): JSONObject = JSONObject().apply {
-        put("limit", limit.coerceIn(1, 200))
-        status?.trim()?.takeIf { it.isNotEmpty() }?.let { put("status", it) }
-    }
-
-    fun isUnsupportedDecisionListFailure(failure: CoreValueResult.Failure): Boolean {
-        val code = failure.errorCode?.trim()?.lowercase(Locale.US).orEmpty()
-        if (code in setOf("bad_frame", "invalid_frame", "unsupported", "method_not_found", "-32601", "unknown_frame", "not_available")) {
-            return true
-        }
-        val msg = failure.message.lowercase(Locale.US)
-        return msg.contains("bad_frame") ||
-            msg.contains("unknown variant") ||
-            msg.contains("unsupported") ||
-            msg.contains("unknown frame") ||
-            msg.contains("method not found")
-    }
-
-    fun hasCanonicalItemsArray(rawJson: String): Boolean {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
-        val payload = root.optJSONObject("decisionList")
-            ?: root.optJSONObject("decisions")
-            ?: root.optJSONObject("value")
-            ?: root
-        return payload.optJSONArray("items") != null || root.optJSONArray("items") != null
-    }
-
     fun parseHistoryPage(rawJson: String, fallbackEnvironmentId: String): DecisionHistoryPage {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return DecisionHistoryPage(emptyList())
         val payload = root.optJSONObject("decisionList")
@@ -78,37 +42,6 @@ internal object DecisionHistoryParser {
         }
         val truncated = payload.optBoolean("truncated", root.optBoolean("truncated", false))
         return DecisionHistoryPage(items = items, truncated = truncated, unavailableHosts = unavailableHosts)
-    }
-
-    fun parseSettingsItems(
-        rawJson: String,
-        fallbackEnvironmentId: String,
-        hostLabelFallback: String? = null,
-    ): List<SettingsDecisionItem> = parseHistoryPage(rawJson, fallbackEnvironmentId).items.map { rec ->
-        val resolvedAnswer = rec.answer?.takeIf { it.isNotBlank() }?.let { ans ->
-            rec.options.firstOrNull { it.id == ans }?.label ?: ans
-        }
-        val expiresLabel = rec.expiresAtMs?.let { ms ->
-            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
-        }
-        SettingsDecisionItem(
-            id = rec.id,
-            title = rec.title,
-            state = when (rec.status) {
-                DecisionStatus.OPEN -> SettingsDecisionState.OPEN
-                DecisionStatus.ANSWERED -> SettingsDecisionState.ANSWERED
-                DecisionStatus.EXPIRED -> SettingsDecisionState.EXPIRED
-                DecisionStatus.WITHDRAWN -> SettingsDecisionState.WITHDRAWN
-            },
-            roleLabel = rec.requiredProfile,
-            answer = resolvedAnswer,
-            expiresLabel = expiresLabel,
-            context = rec.context,
-            environmentId = rec.environmentId ?: fallbackEnvironmentId,
-            hostLabel = rec.host ?: hostLabelFallback,
-            humanRequired = rec.humanRequired,
-            answeredBy = rec.answeredByLabel ?: rec.answeredBy,
-        )
     }
 
     private fun parseRecord(obj: JSONObject, fallbackEnvironmentId: String): DecisionRecord? {
@@ -201,50 +134,14 @@ internal object DecisionHistoryParser {
 }
 
 /**
- * Live [ReviewDecisionsRepository] wired into [DecisionHistoryScreen].
- *
- * Queries canonical `decision_list` when supported by the host; on GOAT 2 hosts whose WS
- * `ClientFrame` does not expose `decision_list` (`bad_frame` / `unsupported`), latches the
- * unsupported state per environment and projects real open + closed decisions from the host's
- * live `subscribe_inbox` / `settingsSuite` snapshot (matching RN `decisionMethod.ts:477-513`).
+ * Live [ReviewDecisionsRepository] of [DecisionHistoryScreen]: the open decisions of the computer's inbox feed, plus the
+ * ones this phone saw leave it. A phone cannot ask for decisions. decision_list is no phone frame (ClientFrame in
+ * goat2-contracts subscribe.rs), so asking only made every computer, and every one behind a Hub, answer bad_frame.
  */
-internal class LiveReviewDecisionsRepository(
-    private val coreClient: GoatCoreClient?,
-    private val rpc: LiveViewHostRpc? = coreClient as? LiveViewHostRpc,
-) : ReviewDecisionsRepository {
-    private val unsupportedRpcEnvs = ConcurrentHashMap.newKeySet<String>()
+internal class LiveReviewDecisionsRepository(private val coreClient: GoatCoreClient?) : ReviewDecisionsRepository {
     private val seenDecisionsByEnv = ConcurrentHashMap<String, MutableMap<String, DecisionRecord>>()
 
-    override suspend fun loadDecisions(query: DecisionHistoryQuery): Result<DecisionHistoryPage> {
-        val envId = query.environmentId
-        val liveRpc = rpc
-        if (liveRpc != null && envId !in unsupportedRpcEnvs) {
-            val params = DecisionHistoryParser.buildListParams(status = query.status, limit = query.limit)
-            when (
-                val res = liveRpc.performLiveViewRpc(
-                    environmentId = envId,
-                    method = DecisionHistoryParser.METHOD_DECISION_LIST,
-                    params = params,
-                    clientRequestId = "crq-${UUID.randomUUID()}",
-                )
-            ) {
-                is CoreValueResult.Success -> {
-                    if (DecisionHistoryParser.hasCanonicalItemsArray(res.value)) {
-                        return Result.success(DecisionHistoryParser.parseHistoryPage(res.value, envId))
-                    }
-                    unsupportedRpcEnvs.add(envId)
-                }
-                is CoreValueResult.Failure -> {
-                    if (DecisionHistoryParser.isUnsupportedDecisionListFailure(res)) {
-                        unsupportedRpcEnvs.add(envId)
-                    } else if (coreClient == null) {
-                        return Result.failure(IllegalStateException(res.message))
-                    }
-                }
-            }
-        }
-        return projectFromClientSnapshot(query)
-    }
+    override suspend fun loadDecisions(query: DecisionHistoryQuery): Result<DecisionHistoryPage> = projectFromClientSnapshot(query)
 
     private fun projectFromClientSnapshot(query: DecisionHistoryQuery): Result<DecisionHistoryPage> {
         val client = coreClient ?: return Result.success(DecisionHistoryPage(emptyList()))

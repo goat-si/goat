@@ -206,6 +206,8 @@ internal object MermaidFlowchartParser {
                     if (parsed.node.id.isNotEmpty() && !register(parsed, isStandalone = true)) {
                         return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(maxNodes))
                     }
+                } else {
+                    return MermaidParser.unsupportedLine(trimmed)
                 }
             }
         }
