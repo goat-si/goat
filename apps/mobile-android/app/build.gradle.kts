@@ -546,6 +546,9 @@ dependencies {
         implementation(libs.firebase.messaging)
     }
 
+    // Terminal emulation: libghostty-vt with its canvas view (native/android/libs/goat-terminal-core).
+    implementation(project(":goat-terminal-core"))
+
     if (includeSharedNativeLibs) {
         if (findProject(":goat-platform-core") != null) {
             implementation(project(":goat-platform-core"))
@@ -698,6 +701,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta21NewTaskScreensTest",
     "si.goat.mobile.Beta21PullRequestsParityTest",
     "si.goat.mobile.Beta21ThreadDetailWiringTest",
+    "si.goat.mobile.Beta22GhosttyTerminalTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",

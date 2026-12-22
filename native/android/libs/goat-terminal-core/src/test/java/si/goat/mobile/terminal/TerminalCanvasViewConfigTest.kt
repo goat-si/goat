@@ -15,6 +15,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalCanvasViewConfigTest {
+  @Suppress("DEPRECATION")
   @Test
   fun configurationChangeRefreshesDensityScaledDensityPaddingAndCellMetrics() {
     val context = RuntimeEnvironment.getApplication()

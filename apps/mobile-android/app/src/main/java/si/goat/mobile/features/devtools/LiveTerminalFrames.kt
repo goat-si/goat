@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.json.JSONObject
@@ -13,6 +14,8 @@ import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.devtools.terminal.TerminalAccess
+import si.goat.mobile.features.devtools.terminal.TerminalRawOutput
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 
 /**
@@ -258,6 +261,21 @@ internal class LiveTerminalFrameState(
     private val revisionCounter = AtomicLong(1L)
     private val sessionPublishGen = ConcurrentHashMap<String, Long>()
 
+    /** Unlike a buffer, never replaced: an open terminal screen keeps reading the one it started with. */
+    private val rawOutputs = ConcurrentHashMap<String, TerminalRawOutput>()
+    private val _accessByHost = MutableStateFlow<Map<String, TerminalAccess>>(emptyMap())
+
+    /** What each paired host lets this phone do with terminals, by the id the host names itself with. */
+    val accessByHost: StateFlow<Map<String, TerminalAccess>> = _accessByHost.asStateFlow()
+
+    fun acceptHello(hello: JSONObject) {
+        val hostId = hello.optNonNullString("environmentId") ?: return
+        _accessByHost.update { it + (hostId to TerminalAccess.fromHello(hello)) }
+    }
+
+    /** The terminal's output for an emulator: every byte, where [TerminalSessionItem.outputLines] is a log of lines. */
+    fun rawOutput(sessionId: String): TerminalRawOutput = rawOutputs.computeIfAbsent(sessionId) { TerminalRawOutput() }
+
     /** Diagnostic counter incremented each time a session's scrollback list is rebuilt/copied. */
     internal val scrollbackRebuildCount = AtomicLong(0L)
 
@@ -382,6 +400,7 @@ internal class LiveTerminalFrameState(
             buf.pendingFlushJob?.cancel()
             buf.pendingFlushJob = null
             buf.resetOutput()
+            rawOutput(sessionId).clear()
             buf.session = buf.session.copy(
                 outputLines = emptyList(),
                 metadata = buf.session.metadata.copy(scrollbackLines = 0),
@@ -407,6 +426,7 @@ internal class LiveTerminalFrameState(
     fun removeSession(sessionId: String) {
         val gen = synchronized(lock) {
             buffers.remove(sessionId)?.pendingFlushJob?.cancel()
+            rawOutputs[sessionId]?.clear()
             revisionCounter.incrementAndGet()
         }
         synchronized(publishLock) {
@@ -444,7 +464,7 @@ internal class LiveTerminalFrameState(
     fun clearEnvironment(environmentId: String) {
         val (removedIds, gen) = synchronized(lock) {
             val ids = buffers.values.filter { it.session.environmentId == environmentId }.map { it.session.sessionId }
-            ids.forEach { buffers.remove(it)?.pendingFlushJob?.cancel() }
+            ids.forEach { buffers.remove(it)?.pendingFlushJob?.cancel(); rawOutputs[it]?.clear() }
             ids to revisionCounter.incrementAndGet()
         }
         synchronized(publishLock) {
@@ -493,6 +513,9 @@ internal class LiveTerminalFrameState(
             // A replay starts further back; what is shown already does not go back with it.
             val nextCursor = buf.shownUntil?.takeIf { cursorObj != null && it.byteOffset > frameCursor.byteOffset } ?: frameCursor
             if (cursorObj != null) buf.shownUntil = nextCursor
+            // After a gap the screen's state is unknown, so an emulator starts over with what the host still has.
+            val skippedOutput = root.optBoolean("gap", false) && unseen.isNotEmpty()
+            rawOutput(terminalId).write(unseen, startsOver = startsOver || skippedOutput)
             val bells = if (unseen.isNotEmpty()) buf.appendChunk(unseen) else 0L
             // New output proves the shell is alive again after a drop. An ended shell stays ended: a subscription to it
             // replays its old output first.
