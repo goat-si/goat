@@ -257,6 +257,7 @@ extension LiveGoatCoreClient {
         _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
+        LiveSubscriptionHub.shared.moveSubscriptions(of: self, environmentID: environmentID, to: sock)
         if hasRemotePoolHubBotsToFetch() { scheduleRemotePoolHubBotHydrationInBackground() }
         scheduleOutboxDrainOnReconnect(environmentID: environmentID, socketID: sock)
         return true

@@ -25,10 +25,13 @@ public protocol NativeOutboxFailureRecordingBridge: AnyObject, Sendable {
         socketGeneration: UInt64,
         reason: String
     ) throws
+    /// When the earliest waiting retry may go again, or nil when nothing waits.
+    func nextOutboxRetryDeadline(environmentID: String) throws -> UInt64?
 }
 
 public extension NativeOutboxFailureRecordingBridge {
     var usesNativeOutboxDispatch: Bool { false }
+    func nextOutboxRetryDeadline(environmentID: String) throws -> UInt64? { nil }
     func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])? {
         nil
     }
@@ -53,6 +56,10 @@ public extension NativeOutboxFailureRecordingBridge {
 #if canImport(GoatClientCore)
 extension UniFFINativeClientBridge: NativeOutboxFailureRecordingBridge {
     public var usesNativeOutboxDispatch: Bool { true }
+
+    public func nextOutboxRetryDeadline(environmentID: String) throws -> UInt64? {
+        try composerOutbox.nextRetryDeadlineMs(environmentId: environmentID)
+    }
 
     public func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])? {
         let now = LiveGoatCoreClient.outboxNowMs()
@@ -117,6 +124,33 @@ extension UniFFINativeClientBridge: NativeOutboxFailureRecordingBridge {
 }
 #endif
 
+/// One pending outbox retry per client and machine.
+final class LiveOutboxRetryTimers: @unchecked Sendable {
+    static let shared = LiveOutboxRetryTimers()
+    private struct Key: Hashable { let client: ObjectIdentifier; let environmentID: String }
+    private let lock = NSLock()
+    private var timers: [Key: DispatchWorkItem] = [:]
+
+    func arm(client: LiveGoatCoreClient, environmentID: String, afterMs: UInt64) {
+        let key = Key(client: ObjectIdentifier(client), environmentID: environmentID)
+        let work = DispatchWorkItem { [weak self, weak client] in
+            self?.lock.withLock { _ = self?.timers.removeValue(forKey: key) }
+            guard let client else { return }
+            Task.detached(priority: .userInitiated) { await client.drainPendingOutbox(environmentID: environmentID) }
+        }
+        lock.withLock {
+            timers[key]?.cancel()
+            timers[key] = work
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(Int(afterMs)), execute: work)
+    }
+
+    func cancel(client: LiveGoatCoreClient, environmentID: String) {
+        let key = Key(client: ObjectIdentifier(client), environmentID: environmentID)
+        lock.withLock { timers.removeValue(forKey: key) }?.cancel()
+    }
+}
+
 extension String {
     /// Trims leading/trailing whitespace and newlines, returning `nil` when blank.
     var trimmedNonEmpty: String? {
@@ -156,7 +190,22 @@ extension LiveGoatCoreClient {
         #if canImport(GoatClientCore)
         if let handle = nativeComposerOutboxHandle { return try handle.nextRetryDeadlineMs(environmentId: environmentID) }
         #endif
-        _ = environmentID; return nil
+        guard let environmentID, let retrying = bridge as? any NativeOutboxFailureRecordingBridge else { return nil }
+        return try retrying.nextOutboxRetryDeadline(environmentID: environmentID)
+    }
+
+    /// Sends a message that waits for its retry again on the socket that is already open. Without it a retry only ran when
+    /// the socket was replaced. Runs after every drain; a drain that leaves nothing waiting clears the timer.
+    func armOutboxRetryTimer(environmentID envID: String) {
+        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }),
+              let deadline = try? nextOutboxRetryDeadlineMs(environmentID: envID) else {
+            LiveOutboxRetryTimers.shared.cancel(client: self, environmentID: envID)
+            return
+        }
+        let now = Self.outboxNowMs()
+        // A deadline that has passed right after a drain means something else holds the message back, such as an open edit.
+        let waitMs = deadline > now ? deadline - now + 20 : 5_000
+        LiveOutboxRetryTimers.shared.arm(client: self, environmentID: envID, afterMs: min(waitMs, 300_000))
     }
 
     public func rebasePersistedDraftAttachments(environmentID: String, scopeID: String, currentDocumentsURI: String, nowMs: UInt64? = nil) throws -> NativeComposerDraftRecord {
@@ -259,6 +308,8 @@ extension LiveGoatCoreClient {
         defer {
             if lock.withLock({ outboxDrainInFlightByEnv.remove(envID); return outboxDrainPendingByEnv.remove(envID) != nil }) {
                 Task.detached(priority: .userInitiated) { [weak self] in await self?.drainPendingOutbox(environmentID: envID) }
+            } else {
+                armOutboxRetryTimer(environmentID: envID)
             }
         }
         let startGen = lock.withLock { outboxGenerationByEnv[envID] ?? 0 }

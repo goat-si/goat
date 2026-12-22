@@ -313,7 +313,8 @@ extension Build23ThreadDetailSteerSyncTests {
         let host = try await makeHost(lines: { lines })
         let vm = await openThread(host)
         XCTAssertTrue(vm.turnControl.isProviderStarting)
-        XCTAssertEqual(vm.runState.phase, .starting)
+        XCTAssertEqual(vm.runState.phase, .running)
+        XCTAssertFalse(vm.runState.canSteer, "There is no turn to steer yet")
         XCTAssertEqual(vm.turnStatusLabel(locale: Self.en)?.hasPrefix("Starting"), true)
         XCTAssertFalse(LiveGoatCoreClient.isProviderStarting(lines: Self.running))
     }
