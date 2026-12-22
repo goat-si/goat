@@ -12,6 +12,45 @@ public enum NewTaskPickerSelectionOutcome: Sendable, Equatable {
     case failed
 }
 
+// MARK: - The default machine
+
+extension NewTaskFlowStore {
+    /// Moves a new draft to the "Default machine" (RN initialDraftMachine.ts): the same project there, else No project, never
+    /// another checkout. One reached through a paired computer is opened first. One that is away leaves the draft where it is
+    /// and says so.
+    func startOnDefaultMachine(_ draftId: String) {
+        guard let target = context?.environments.first(where: \.isDefault), let record = store.record(draftId),
+              let environmentId = record.environmentId, environmentId != target.id else { return }
+        let suggested = project(for: record)
+        let current = context?.environment(environmentId)?.label ?? environmentId
+        guard target.isConnected else {
+            return setDraftNotice("\(target.label) is offline, so this task starts on \(current).", draftId: draftId)
+        }
+        guard let fleet = client as? any GoatCoreNewTaskFleetClient, fleet.fleetTarget(environmentId: target.id) != nil else {
+            return place(draftId, on: target.id, carrying: suggested)
+        }
+        defaultMachineMoves[draftId] = Task { @MainActor in
+            defer { self.defaultMachineMoves[draftId] = nil }
+            let opened = try? await fleet.openFleetMachine(environmentId: target.id)
+            // The person may have chosen a project, machine or workspace while it opened.
+            guard let latest = self.store.record(draftId), latest.environmentId == record.environmentId,
+                  latest.projectId == record.projectId, latest.workspaceFollowsProject == true else { return }
+            guard let opened else {
+                return self.setDraftNotice("Could not open \(target.label), so this task starts on \(current).", draftId: draftId)
+            }
+            self.replaceProjects(opened, onMachine: target.id)
+            self.place(draftId, on: target.id, carrying: suggested)
+        }
+    }
+
+    private func place(_ draftId: String, on environmentId: String, carrying suggested: NewTaskProjectOption?) {
+        let there = context?.projects.filter { $0.environmentId == environmentId && !$0.isArchived } ?? []
+        let match = suggested?.isScratch == true ? nil
+            : matchCarriedNewTaskFleetProject(projectsOnTarget: there.filter { !$0.isScratch }, selectedProject: suggested)
+        retarget(draftId, environmentId: environmentId, projectId: match?.id ?? newTaskNoProjectStartLocationID)
+    }
+}
+
 // MARK: - The project's default workspace
 
 extension NewTaskFlowStore {

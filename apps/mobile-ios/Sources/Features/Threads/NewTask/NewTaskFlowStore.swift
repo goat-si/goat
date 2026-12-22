@@ -129,6 +129,8 @@ public final class NewTaskFlowStore {
     /// Shares this run already put into their draft, so a file the person removed does not come back.
     @ObservationIgnored private var receivedShares: Set<String> = []
     @ObservationIgnored private var shareReplay: Task<Void, Never>?
+    /// New drafts whose default machine is still being opened through another one.
+    @ObservationIgnored var defaultMachineMoves: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var imagePastes: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     /// The project a New thread starts in, for a share whose draft has to be made again.
     @ObservationIgnored var defaultProject: (@MainActor () -> NewTaskProjectRef?)?
@@ -438,6 +440,7 @@ public final class NewTaskFlowStore {
         setPullRequestLink(nil, draftId: draftId)
         store.update(draftId) { record in
             record.workspace.branch = branch
+            record.workspaceFollowsProject = false
             if record.workspace.mode == .local { record.workspace.worktreePath = branch.worktreePath }
         }
     }
@@ -533,7 +536,7 @@ public final class NewTaskFlowStore {
         shareHandoff.finish(draftId)
     }
 
-    /// Adds pasted images once their files are written; a send waits for them (`isSettingUp`).
+    /// Adds pasted or picked files once they are written; a send waits for them (`isSettingUp`).
     func addPastedImages(draftId: String, _ work: @escaping @MainActor () async -> Void) {
         let id = UUID(), earlier = imagePastes[draftId]?.task
         imagePastes[draftId] = (id, Task { @MainActor in
@@ -559,14 +562,16 @@ public final class NewTaskFlowStore {
     }
 
     func finishAttaching(draftId: String) async {
+        await defaultMachineMoves[draftId]?.value
         await shareReplay?.value
         await incomingShares[draftId]?.value
         await imagePastes[draftId]?.task.value
     }
 
-    /// Files still being copied into the draft, or a pull request still being looked up: a send waits for both.
+    /// Files still being copied into the draft, a pull request still being looked up, or the default machine still being
+    /// opened: a send waits for each.
     func isSettingUp(_ draftId: String) -> Bool {
-        incomingShares[draftId] != nil || imagePastes[draftId] != nil || isPullRequestPending(draftId)
+        incomingShares[draftId] != nil || imagePastes[draftId] != nil || defaultMachineMoves[draftId] != nil || isPullRequestPending(draftId)
     }
 
     /// Waits until a branch checkout for this draft has ended and its result is saved.

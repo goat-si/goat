@@ -242,7 +242,114 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
         XCTAssertEqual(preferred, Self.other)
     }
 
+    private func deliverRepository(_ id: String, from environmentID: String, _ client: LiveGoatCoreClient) {
+        client.frames.catalog.updateProjects(from: ["projects": [[
+            "id": id, "title": "goat", "workspaceRoot": "/w/goat", "isGitRepository": true, "repositoryIdentity": ["canonicalKey": "github.com/goat-si/goat"],
+        ]]], environmentID: environmentID)
+    }
+
+    /// What tapping New thread does: the route names the last project, and the draft screen makes its model from it.
+    private func newThread(_ flow: NewTaskFlowStore, _ id: String, project: String, on environmentID: String = active) -> NewTaskDraftViewModel {
+        NewTaskDraftModelCache(flow: flow).model(for: GoatThreadDraft(
+            requestId: id, environmentId: environmentID, projectId: project, defaultMachine: true
+        ))
+    }
+
+    func testNewThreadMovesTheLastProjectToTheDefaultMachine() async throws {
+        let (client, _, _) = makeClient()
+        deliverRepository("goat-a", from: Self.active, client)
+        deliverRepository("goat-b", from: Self.other, client)
+        setDefaultMachine(Self.other, client)
+        let flow = makeFlow(client)
+        await flow.loadContext()
+        let model = newThread(flow, "moved", project: "goat-a")
+        XCTAssertEqual(model.record?.environmentId, Self.other)
+        XCTAssertEqual(model.record?.projectId, "goat-b")
+        // A draft for a named project, as other screens open it, stays there.
+        let named = NewTaskDraftModelCache(flow: flow).model(for: draft("named", project: "goat-a"))
+        XCTAssertEqual(named.record?.environmentId, Self.active)
+        // Coming back to the draft does not move it again.
+        flow.retarget("moved", environmentId: Self.active, projectId: "goat-a")
+        XCTAssertEqual(newThread(flow, "moved", project: "goat-a").record?.environmentId, Self.active)
+    }
+
+    func testWithoutACopyThereNewThreadStartsWithNoProject() async throws {
+        let (client, _, _) = makeClient()
+        deliverRepository("goat-a", from: Self.active, client)
+        setDefaultMachine(Self.other, client)
+        let flow = makeFlow(client)
+        await flow.loadContext()
+        let model = newThread(flow, "none", project: "goat-a")
+        XCTAssertEqual(model.record?.environmentId, Self.other)
+        XCTAssertEqual(model.record?.projectId, newTaskNoProjectStartLocationID, "never another checkout")
+    }
+
+    func testAnOfflineDefaultMachineIsSaid() async throws {
+        let (client, _, _) = makeClient(connected: [Self.active])
+        deliverRepository("goat-a", from: Self.active, client)
+        setDefaultMachine(Self.other, client)
+        let flow = makeFlow(client)
+        await flow.loadContext()
+        let model = newThread(flow, "offline", project: "goat-a")
+        XCTAssertEqual(model.record?.environmentId, Self.active)
+        XCTAssertEqual(model.draftNotice, "Laptop is offline, so this task starts on Studio.")
+    }
+
+    func testNewThreadOpensADefaultMachineBehindAnotherOne() async throws {
+        let (client, bridge, calls) = makeClient()
+        client.frames.catalog.updateFleet(from: LiveGoatCoreClientProjections.parseJSONObject(Self.fleet) ?? [:], transportEnvironmentID: Self.active)
+        deliverRepository("goat-a", from: Self.active, client)
+        setDefaultMachine("peer-1", client)
+        bridge.rpcResponder = { method, params in
+            calls.add(method, params)
+            return method == "get_machine_new_thread_options"
+                ? (true, #"{"machineNewThreadOptions":{"projects":[{"id":"goat-far","title":"goat","workspaceRoot":"/far/goat","repositoryIdentity":{"canonicalKey":"github.com/goat-si/goat"}}],"providers":[],"worktreeProjectIds":["goat-far"]}}"#, nil)
+                : (true, "{}", nil)
+        }
+        let flow = makeFlow(client)
+        await flow.loadContext()
+        let model = newThread(flow, "far", project: "goat-a")
+        model.text = "Fix it"
+        model.configuration = ComposerConfiguration(modelID: "default")
+        // A send while the machine opens waits, then asks again, because the task moved.
+        let sent = await model.send()
+        XCTAssertNil(sent)
+        XCTAssertTrue(calls.params("start_thread").isEmpty)
+        XCTAssertEqual(model.alert?.message, "It now starts on Peer. Send again to start it there.")
+        XCTAssertEqual(model.record?.environmentId, "peer-1")
+        XCTAssertEqual(model.record?.projectId, "goat-far")
+        XCTAssertEqual(model.text, "Fix it")
+    }
+
+    func testPickingTheShownBranchIsAChoice() async throws {
+        let (client, _, _) = makeClient()
+        deliverProject(mode: "worktree", to: client)
+        let (flow, model) = await openDraft("branch", client)
+        await model.loadInitialBranchIfNeeded()
+        let picked = await flow.selectBranch(try XCTUnwrap(model.workspace.branch), draftId: "branch")
+        XCTAssertTrue(picked)
+        deliverProject(mode: "local", to: client)
+        await flow.refreshContext()
+        XCTAssertEqual(model.workspace.mode, .worktree)
+    }
+
     // MARK: - NQ-05: photos over 10 MB
+
+    func testASendWaitsForAPhotoThatIsStillBeingAdded() async throws {
+        let (client, _, _) = makeClient()
+        deliverProject(mode: "local", to: client)
+        let (flow, model) = await openDraft("adding", client)
+        model.importPickedData(Data("tiny".utf8), fileExtension: "jpg")
+        XCTAssertTrue(flow.isSettingUp("adding"))
+        await flow.finishAttaching(draftId: "adding")
+        XCTAssertEqual(model.attachments.count, 1)
+        let file = directory.appendingPathComponent("notes.txt")
+        try Data("notes".utf8).write(to: file)
+        model.importPickedFileURLs([file])
+        XCTAssertTrue(flow.isSettingUp("adding"))
+        await flow.finishAttaching(draftId: "adding")
+        XCTAssertEqual(model.attachments.map(\.fileName).last, "notes.txt")
+    }
 
     /// Random pixels do not compress, so the file is really over the limit.
     private func writeNoise(_ name: String, width: Int, height: Int, type: UTType, orientation: Int = 1, alpha: Bool = false) throws -> URL {
@@ -463,6 +570,22 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
         await model.selectComputer(Self.active)
         XCTAssertNil(model.error)
         XCTAssertEqual(names(model), ["Gmail on node-\(Self.active)"])
+    }
+
+    func testAComputerRemovedWhileShownTakesItsConnectorsAlong() async throws {
+        let (client, bridge, _) = makeClient()
+        serveConnectors(bridge)
+        let model = makeConnectorsModel(client)
+        await model.refresh()
+        await model.selectComputer(Self.other)
+        client.lock.withLock {
+            client.machineOrder.removeAll { $0 == Self.other }
+            client.pairedMachines[Self.other] = nil
+            client.connectionStatusByEnv[Self.active] = .offline
+        }
+        await model.refresh(preservingSnapshotOnFailure: true)
+        XCTAssertEqual(model.selectedComputerID, Self.active)
+        XCTAssertNil(model.snapshot, "the removed computer's connectors must not show under another name")
     }
 
     // MARK: - Pictures of the changed page

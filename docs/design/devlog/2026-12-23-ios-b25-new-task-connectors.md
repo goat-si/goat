@@ -34,8 +34,15 @@ Baseline `489e0e1c2d`. The findings come from the Build 25 audit of unimplemente
 - **Default machine**: read from the computer that Settings saves it on, the first one online. "Last used" shares its memory with
   the New terminal sheet and is updated when a thread starts. A machine that is unknown leaves the active one, and so does a last
   used one that is offline.
-- **Last project**: New thread with a remembered project still opens on that project's machine, as React Native does. The Default
-  machine decides when the project picker opens or no project is known.
+- **Last project**: New thread moves the remembered project to the Default machine, as React Native does
+  (`initialDraftMachine.ts`). Without exactly one copy of the project there it starts with No project, never in another checkout.
+  A machine reached through a paired computer is opened first. A first version of this branch left the draft on the project's old
+  machine and called that React Native's behaviour. The independent review found the mistake.
+- **"Last used" counts too**: it is the default setting, so opening a thread on one machine and tapping New thread can start on the
+  machine used last. React Native does the same.
+- **Away or slow**: an offline Default machine leaves the draft where it is, with a notice (React Native blocks the screen). A send
+  tapped while the machine is still being opened does not start the task. It says where the task moved and asks to send again.
+- **Picked files**: a send now waits for photos and files that are still being added. Resizing had made that gap longer.
 - **Photos**: at most 2,000 pixels on the longer side, JPEG at 0.85, up to three smaller attempts. An image with transparency stays
   a PNG. Animations and files that cannot be decoded are still refused with the 10 MB message.
 - **Connector state**: only `connected` with `healthy` reads "Connected". Failed and Expired have their own labels, where Web shows
@@ -56,13 +63,14 @@ Baseline `489e0e1c2d`. The findings come from the Build 25 audit of unimplemente
 Observed on 2026-12-23 on the source of this branch:
 
 - Tests first: 7 tests for GP-14, ST-02, NQ-05, GP-01 and GP-03 all failed on the baseline sources. The two NQ-01 tests passed there.
+- After the first review: 7 more tests, all failing on the reviewed commit `ec3855975c`, for the default machine of a remembered
+  project, files still being added, a picked branch and a removed computer.
 - GP-02, GP-17 and the late branch answer: the tests failed with the old logic put back into the finished code.
 - `swift build --build-tests` in `apps/mobile-ios`: passed, 0 warnings.
-- `swift test`: 5,121 XCTest tests, 85 skipped, 0 failures, and 867 Swift Testing tests, 0 failures. The snapshot test was added
-  after this run.
+- `swift test`: 5,129 XCTest tests, 86 skipped, 0 failures, and 867 Swift Testing tests, 0 failures.
 - `GOAT2Native`, Debug, for the simulator: passed.
-- iOS Simulator: `Build25NewTaskConnectorsTests`, `SettingsRowButtonIsolationTests`, `LiveBlindSpot3MediaPreviewConnTests` (44 tests)
-  and `SettingsConnectorActionsTests` (18 tests) passed.
+- iOS Simulator: `Build25NewTaskConnectorsTests`, `SettingsRowButtonIsolationTests`, `LiveBlindSpot3MediaPreviewConnTests`,
+  `S8cNewTaskIntegrationTests` (59 tests) and `SettingsConnectorActionsTests` (18 tests) passed.
 - The Connectors page was rendered headless in Light and Dark from test data and looked at.
 - `scripts/check-native-mobile-ratchets.ts --ios`: `ios-swift-file-lines-over-800` 0 / 0.
 - One existing assertion changed with the coordinator's approval: `LiveBlindSpot3MediaPreviewConnTests` expected a held action to

@@ -122,11 +122,12 @@ extension NewTaskDraftViewModel {
         let scopedInputs = urls.map { url in
             DraftScopedURL(url: url, didStartScope: url.startAccessingSecurityScopedResource())
         }
-        Task { @MainActor [weak self] in
+        flow.addPastedImages(draftId: draftId) { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) {
                 Self.stagePickedFiles(scopedInputs)
             }.value
-            guard let self else { return }
+            // A draft discarded meanwhile stays gone.
+            guard let self, self.flow.store.record(self.draftId) != nil else { return }
             for item in outcome.items {
                 self.addAttachment(item)
             }
@@ -143,7 +144,7 @@ extension NewTaskDraftViewModel {
     public func importPickedData(_ data: Data, fileExtension: String) {
         let ext = fileExtension.isEmpty ? "jpg" : fileExtension
         let fileID = makeID()
-        Task { @MainActor [weak self] in
+        flow.addPastedImages(draftId: draftId) { [weak self] in
             let result = await Task.detached(priority: .userInitiated) { () -> Result<ComposerAttachmentItem, any Error> in
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent("goat-newtask-picks", isDirectory: true)
@@ -167,7 +168,7 @@ extension NewTaskDraftViewModel {
                     return .failure(error)
                 }
             }.value
-            guard let self else { return }
+            guard let self, self.flow.store.record(self.draftId) != nil else { return }
             switch result {
             case .success(let item):
                 self.addAttachment(item)

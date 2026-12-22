@@ -560,7 +560,10 @@ final class SettingsBotConnectorsModel {
         guard let computerService, let listed = try await computerService.connectorComputers() else { return try await load() }
         guard revision == requestRevision else { return nil }
         computers = listed
-        if selectedComputer == nil { selectedComputerID = (listed.first(where: \.connected) ?? listed.first)?.id }
+        if selectedComputer == nil {
+            selectedComputerID = (listed.first(where: \.connected) ?? listed.first)?.id
+            snapshot = nil
+        }
         guard let selectedComputerID else { return .noComputer }
         return try await computerService.loadConnectors(environmentID: selectedComputerID)
     }
