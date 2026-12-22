@@ -30,6 +30,7 @@ import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.settings.SettingsSuiteService
 import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.storage.AppPreferencesStore
 import si.goat.mobile.core.auth.AppThemeMode
@@ -42,6 +43,9 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.DiffScope
+import si.goat.mobile.core.ffi.PenOpenSocketRequest
+import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.git.GitHostCalls
 import si.goat.mobile.features.bots.GoatBotLibraryClient
@@ -82,6 +86,56 @@ import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
 import si.goat.mobile.core.models.WorkspaceSnapshot
 
 /**
+ * A [GoatCoreClient] that forwards to another one. The app binds a chain of these around the live client, so code that
+ * needs the live client asks [unwrapLiveCoreClient] instead of testing for a concrete class: every new wrapper
+ * implements this and keeps working.
+ */
+internal interface GoatCoreClientWrapper {
+    /** The client this one forwards to, or null while startup still gates it. */
+    val wrappedCoreClient: GoatCoreClient?
+}
+
+/** The live client behind any wrappers; null for demo and unbound clients, and while startup still gates it. */
+internal tailrec fun GoatCoreClient.unwrapLiveCoreClient(): LiveGoatCoreClient? {
+    if (this is LiveGoatCoreClient) return this
+    val inner = (this as? GoatCoreClientWrapper)?.wrappedCoreClient ?: return null
+    return inner.unwrapLiveCoreClient()
+}
+
+/** Whether this client serves a paired host. Already true while startup gates it, so callers may cache the answer. */
+internal fun GoatCoreClient.isLiveBacked(): Boolean = this is LiveGoatCoreClient || this is GoatCoreClientWrapper
+
+/** The Rust Pen transport that the live client's sockets share, or null without the native bridge. */
+internal val LiveGoatCoreClient.rawPenTransport: Any?
+    get() = (runtime.bridge as? UniFFINativeClientBridge)?.penTransport
+
+/**
+ * Dial options for one more Pen socket to the connected host [environmentId] (live voice, device video), next to its
+ * main socket. Null when that host is not directly connected. Reads the phone key, so call it off the main thread.
+ * Mirrors iOS `LiveGoatCoreClient+Voice.swift` `openLiveVoiceV2Socket`.
+ */
+internal fun LiveGoatCoreClient.sidePenSocketRequest(environmentId: String, wsPath: String, purpose: String): PenOpenSocketRequest? {
+    val envId = environmentId.trim().ifEmpty { return null }
+    if (runtime.resolveAttachedSocket(envId) == null) return null
+    val host = runtime.hostLookup(envId) ?: return null
+    val identity = phoneIdentityFor(host)
+    val fallbackRelays = runCatching { runtime.bridge.compiledRelays() }.getOrElse { penChannel.compiledDefaultRelays() }
+    return PenOpenSocketRequest(
+        socketId = "$purpose-${UUID.randomUUID()}",
+        generation = 1L,
+        nodeId = host.nodeId,
+        remoteNoisePubB64 = host.remoteNoisePubB64,
+        localNoiseKeyB64 = identity.noiseKeyB64,
+        localSignKeyB64 = "",
+        relays = MobileWireFfi.resolvePenRelays(host.relays, host.direct, fallbackRelays),
+        fallbackRelays = if (host.direct.isNotEmpty() && host.relays.isEmpty()) emptyList() else fallbackRelays,
+        direct = host.direct,
+        service = LiveGoatCoreClientPairing.PEN_SERVICE_NAME,
+        wsPath = wsPath,
+    )
+}
+
+/**
  * Fail-closed cutover gate wrapping the live [GoatCoreClient] (1:1 mirror of iOS
  * `CutoverGatedGoatCoreClient.swift`).
  *
@@ -101,6 +155,7 @@ class CutoverGatedGoatCoreClient private constructor(
     private val resolver: suspend () -> GoatCoreClient?,
     private val delegates: CutoverGatedGoatCoreClientDelegates,
 ) : GoatCoreClient,
+    GoatCoreClientWrapper,
     si.goat.mobile.features.threads.detail.ThreadResendActionsClient,
     ThreadRequestCalls by delegates,
     GitHostCalls by delegates,
@@ -199,6 +254,9 @@ class CutoverGatedGoatCoreClient private constructor(
     }
 
     private fun gateReason(state: CutoverMigrationState = cutoverState.value): String = gateReasonFor(state)
+
+    override val wrappedCoreClient: GoatCoreClient?
+        get() = if (isCutoverAllowed(cutoverState.value)) resolvedClientFlow.value else null
 
     /**
      * Forwards [GoatCoreClient.supportsNewTaskCatalog] from the already-resolved underlying client

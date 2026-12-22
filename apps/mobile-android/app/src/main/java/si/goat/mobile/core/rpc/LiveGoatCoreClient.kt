@@ -360,6 +360,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     override val pairingHost: PairingHost by lazy { hostConnector.buildPairingHost(workspace, cloudAuthController) }
+    internal fun phoneIdentityFor(host: si.goat.mobile.core.transport.PersistedPairedHost): si.goat.mobile.core.ffi.PenPhoneIdentityRecord = pairingController.phoneIdentityFor(host)
     fun ffiMetricsSnapshot(): FfiBoundaryMetricsSnapshot = runCatching { bridge.ffiMetrics() }.getOrDefault(FfiBoundaryMetricsSnapshot())
     internal fun scheduleDrain() = runtime.scheduleDrain()
     internal fun hasPendingReconnectTimer(environmentId: String): Boolean = runtime.reconnect.hasPendingTimer(environmentId)

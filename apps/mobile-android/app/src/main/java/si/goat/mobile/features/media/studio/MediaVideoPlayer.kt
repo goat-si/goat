@@ -56,8 +56,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.isLiveBacked
 import si.goat.mobile.core.media.LiveMediaHostCalls
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.media.MediaHostCalls
@@ -105,9 +105,7 @@ internal fun extractFleetRoutedFields(
 }
 
 private fun isLiveMediaHost(hostCalls: MediaHostCalls): Boolean =
-    hostCalls is LiveGoatCoreClient ||
-        hostCalls is CutoverGatedGoatCoreClient ||
-        hostCalls is LiveMediaHostCalls
+    hostCalls is LiveMediaHostCalls || (hostCalls as? GoatCoreClient)?.isLiveBacked() == true
 
 /**
  * Resolves a video source for streaming playback: direct URLs play as-is, while host-relative /
