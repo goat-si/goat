@@ -19,12 +19,13 @@ public enum RustGithubAlertKind: String, Sendable, Equatable, Hashable {
     public var label: String { label(locale: GoatL10n.activeLocale) }
 
     public func label(locale: Locale) -> String {
+        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .note: return "Note"
-        case .tip: return "Tip"
-        case .important: return "Important"
-        case .warning: return "Warning"
-        case .caution: return "Caution"
+        case .note: return isKorean ? "참고" : "Note"
+        case .tip: return isKorean ? "팁" : "Tip"
+        case .important: return isKorean ? "중요" : "Important"
+        case .warning: return isKorean ? "경고" : "Warning"
+        case .caution: return isKorean ? "주의" : "Caution"
         }
     }
 }
@@ -215,22 +216,22 @@ public struct MarkdownContentIndent: Sendable, Equatable, Hashable {
 /// Projected rich Markdown document ready for `ThreadMarkdownRendererView`.
 public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
     public internal(set) var blocks: [MarkdownBlock]
-    public let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]]
-    public let inlineSpansByBlockID: [Int: [MarkdownInlineSpan]]
-    public let listItemSpansByBlockID: [Int: [[MarkdownInlineSpan]]]
-    public let listItemMarkersByBlockID: [Int: [String]]
-    public let tableCellSpansByBlockID: [Int: RustRichTableCellSpans]
-    public let detailsChildBlocksByBlockID: [Int: [MarkdownBlock]]
-    public let blockquoteAlertByBlockID: [Int: RustGithubAlertKind]
+    public internal(set) var tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]]
+    public internal(set) var inlineSpansByBlockID: [Int: [MarkdownInlineSpan]]
+    public internal(set) var listItemSpansByBlockID: [Int: [[MarkdownInlineSpan]]]
+    public internal(set) var listItemMarkersByBlockID: [Int: [String]]
+    public internal(set) var tableCellSpansByBlockID: [Int: RustRichTableCellSpans]
+    public internal(set) var detailsChildBlocksByBlockID: [Int: [MarkdownBlock]]
+    public internal(set) var blockquoteAlertByBlockID: [Int: RustGithubAlertKind]
     public internal(set) var trailingFenceOpen: Bool
-    public var inlineStylesByBlockID: [Int: MarkdownSpanStyles] = [:]
-    public var listItemStylesByBlockID: [Int: [MarkdownSpanStyles]] = [:]
+    public internal(set) var inlineStylesByBlockID: [Int: MarkdownSpanStyles] = [:]
+    public internal(set) var listItemStylesByBlockID: [Int: [MarkdownSpanStyles]] = [:]
     /// The widest marker of each item's list, for a list drawn in pieces: a piece alone does not know the others' markers.
-    public var listItemColumnMarkersByBlockID: [Int: [String]] = [:]
+    public internal(set) var listItemColumnMarkersByBlockID: [Int: [String]] = [:]
     /// The blocks of a list or quote that holds more than text, in order. Its own block keeps the flattened text.
-    public var containerChildBlocksByBlockID: [Int: [MarkdownBlock]] = [:]
+    public internal(set) var containerChildBlocksByBlockID: [Int: [MarkdownBlock]] = [:]
     /// The indent of blocks that belong to a list item.
-    public var contentIndentByBlockID: [Int: MarkdownContentIndent] = [:]
+    public internal(set) var contentIndentByBlockID: [Int: MarkdownContentIndent] = [:]
 
     public static let empty = RustRichMarkdownParsedDocument(
         blocks: [],
@@ -243,15 +244,4 @@ public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
         blockquoteAlertByBlockID: [:],
         trailingFenceOpen: false
     )
-
-    /// `blocks` with every list that holds more than text replaced by its pieces.
-    public var renderBlocks: [MarkdownBlock] { blocks }
-
-    /// The document of blocks held by one of this document's blocks.
-    func child(blocks: [MarkdownBlock], trailingFenceOpen: Bool) -> Self {
-        var child = self
-        child.blocks = blocks
-        child.trailingFenceOpen = trailingFenceOpen
-        return child
-    }
 }
