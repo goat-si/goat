@@ -175,20 +175,32 @@ describe("another machine's asks, answered from the Inbox", () => {
     }] } as unknown as HostFrame));
     list(summary);
     let seq = 0;
+    type FarView = ReturnType<HostClient["getSnapshot"]>["state"]["threads"][string];
+    /** Resolves when the client tells its subscribers (once per animation frame) that Peer A's thread got there. */
+    const farThread = (reached: (view: FarView | undefined) => boolean) => new Promise<void>((resolve) => {
+      const stop = client.subscribe(() => {
+        if (!reached(client.getSnapshot().state.threads[threadKey("far", machine)])) return;
+        stop();
+        resolve();
+      });
+    });
     const emitLines = async (...lines: Record<string, unknown>[]) => {
       const sub = sent("subscribe_thread").findLast((f) => f.machine?.nodeId === machine.nodeId);
       if (!sub) throw new Error("the selected ask's thread is not read from its machine");
       await act(async () => {
+        const last = seq + lines.length;
+        const read = farThread((view) => view?.caughtUp === true && view.cursor?.seq === last);
         for (const line of lines) transport.emit({ type: "thread_event", subId: sub.subId, threadId: "far", machine, line: { v: 1, seq: ++seq, at, ...line } } as unknown as HostFrame);
         transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: "far", machine, cursor: { epoch: "e1", seq } } as unknown as HostFrame);
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await read;
       });
     };
     const failThread = async () => {
       const sub = sent("subscribe_thread").findLast((f) => f.machine?.nodeId === machine.nodeId)!;
       await act(async () => {
+        const failed = farThread((view) => view?.caughtUp === false);
         transport.emit({ type: "error", subId: sub.subId, code: "remote_unreachable", message: "Peer A is offline or unreachable" } as unknown as HostFrame);
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await failed;
       });
     };
     const opened = (requestId: string, runId: string, context?: string, asked = summary) => ({ type: "request.opened", requestId, runId, itemId: null, kind, summary: asked, ...(context ? { context } : {}) });
