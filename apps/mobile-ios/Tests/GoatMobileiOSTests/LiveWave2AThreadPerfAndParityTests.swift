@@ -699,6 +699,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
 
         // Cancelling a queued entry while editing clears `editingQueuedEntry` and restores stashed draft;
         // draining via `applyLoadedDetail` also clears `editingQueuedEntry` without zombie re-insertion.
+        // Offline again, so the message is still waiting when it is cancelled.
+        let secondSocketID = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-1") }
         vm.draftText = "unsent draft"
         await vm.queueCurrentDraftToOutbox()
         let q2 = try XCTUnwrap(vm.outboxEntries.last)
@@ -709,6 +711,7 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         await vm.cancelOutboxEntry(id: q2.id)
         XCTAssertNil(vm.editingQueuedEntry)
         XCTAssertEqual(vm.draftText, "keep my wip")
+        client.lock.withLock { client.socketIDByEnv["env-1"] = secondSocketID }
 
         // Scoped remote thread (`env-1::goat2-remote:peer-2:thr-r`) must have `canClearSession == false`
         let remoteVM = ThreadDetailViewModel(

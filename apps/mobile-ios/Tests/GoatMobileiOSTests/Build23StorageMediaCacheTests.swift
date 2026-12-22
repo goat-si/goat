@@ -383,6 +383,16 @@ final class Build23StorageMediaCacheTests: XCTestCase {
         return data as Data
     }
 
+    /// The colours a playing GIF must show. A Mac with Reduce Motion on, as CI runners can be, keeps the first frame.
+    @MainActor
+    private func assertPlays(_ colours: Set<[UInt8]>, line: UInt = #line) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertEqual(colours.subtracting([[0, 0], [1, 1]]), [[1, 0]], "Reduce Motion keeps the first frame", line: line)
+        } else {
+            XCTAssertTrue(colours.isSuperset(of: [[1, 0], [0, 1]]), "Reduce Motion is off: \(colours)", line: line)
+        }
+    }
+
     /// Shows the view in a window and returns the distinct colours of one pixel, by default near its top left corner.
     @MainActor
     private func topLeftColours(of view: some View, atCentre: Bool = false) async throws -> Set<[UInt8]> {
@@ -412,7 +422,7 @@ final class Build23StorageMediaCacheTests: XCTestCase {
         let decoded = await GoatImageCache(diskCache: nil).decode(data: Self.gif)
         let image = try XCTUnwrap(decoded)
         let playing = try await topLeftColours(of: GoatAnimatedImageView(image: image))
-        XCTAssertTrue(playing.isSuperset(of: [[1, 0], [0, 1]]), "\(playing)")
+        assertPlays(playing)
         let held = try await topLeftColours(of: GoatAnimatedImageView(image: image, isPlaying: false))
         XCTAssertEqual(held.subtracting([[0, 0], [1, 1]]), [[1, 0]])
     }
@@ -422,7 +432,7 @@ final class Build23StorageMediaCacheTests: XCTestCase {
         let decoded = await GoatImageCache(diskCache: nil).decode(data: try Self.wideGIF())
         let slot = ThreadMarkdownImageSlot(phase: .loaded(try XCTUnwrap(decoded)))
         let colours = try await topLeftColours(of: slot, atCentre: true)
-        XCTAssertTrue(colours.isSuperset(of: [[1, 0], [0, 1]]), "\(colours)")
+        assertPlays(colours)
     }
     #endif
 

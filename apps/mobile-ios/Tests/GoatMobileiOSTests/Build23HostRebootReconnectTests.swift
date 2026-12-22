@@ -46,16 +46,18 @@ final class Build23HostRebootReconnectTests: XCTestCase {
         )
     }
 
-    private func drop(_ bridge: FakeNativeClientBridge, socketID: String, code: UInt16) {
+    private func drop(_ bridge: FakeNativeClientBridge, socketID: String, code: UInt16, refusal: String? = nil) {
+        let detail = "closeCode=\(code)" + (refusal.map { " refusalReason=\($0)" } ?? "")
         bridge.triggerWake(with: NativeChangeBatch(
-            changes: [.socketStateChanged(environmentID: Self.hub, socketID: socketID, state: "disconnected", detail: "closeCode=\(code)")],
+            changes: [.socketStateChanged(environmentID: Self.hub, socketID: socketID, state: "disconnected", detail: detail)],
             hasMore: false
         ))
     }
 
-    /// Pen's close as the native bridge reports it: the state change, then the listener with the refusal reason.
+    /// Pen's close as the native bridge reports it: the state change, then the listener with the refusal reason. Rust
+    /// stores the reason before the state change (pen_bridge.rs), so the client can already read it there.
     private func dropFromPen(_ bridge: FakeNativeClientBridge, socketID: String, code: UInt16, refusal: String?) {
-        drop(bridge, socketID: socketID, code: code)
+        drop(bridge, socketID: socketID, code: code, refusal: refusal)
         bridge.socketCloseDetailHandler?(Self.hub, socketID, code, "closed", refusal)
     }
 
