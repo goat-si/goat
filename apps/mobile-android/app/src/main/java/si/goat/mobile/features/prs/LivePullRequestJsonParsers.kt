@@ -166,6 +166,7 @@ internal object LivePullRequestJsonParsers {
             behindBy = metaObj.optIntOrNull("behindBy"),
             baseComparison = parseBaseComparison(metaObj.optString("baseComparison")),
             maintainerCanModify = metaObj.optBoolOrNull("maintainerCanModify"),
+            mergeQueue = LivePullRequestWorkflowParsers.mergeQueue(metaObj.optJSONObject("mergeQueue")),
         )
         return if (metaObj.has("capabilities") || metaObj.has("viewerPermissions")) applyCapabilitiesPayload(base, metaObj) else base
     }
@@ -218,6 +219,8 @@ internal object LivePullRequestJsonParsers {
                 stacks = caps.optBoolean("stacks", detail.capabilities.stacks),
                 labels = caps.optBoolean("labels", detail.capabilities.labels),
                 mentions = caps.optBoolean("mentions", detail.capabilities.mentions),
+                workflowRuns = caps.optBoolean("workflowRuns", false),
+                forgeActions = LivePullRequestWorkflowParsers.actionKinds(caps),
             )
         } ?: detail.capabilities
         val nextPerms = payload.optJSONObject("viewerPermissions")?.let { p ->
@@ -235,6 +238,7 @@ internal object LivePullRequestJsonParsers {
                 labels = p.optBoolOrNull("labels"),
                 editChangeRequest = p.optBoolOrNull("editChangeRequest"),
                 maintainerEdits = p.optBoolOrNull("maintainerEdits"),
+                forgeActions = LivePullRequestWorkflowParsers.actionKinds(p),
             )
         } ?: detail.viewerPermissions
         return detail.copy(
