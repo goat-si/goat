@@ -19,7 +19,7 @@ fn factory(logged_in: bool) -> ClaudeEngineFactory {
 async fn signed_in_cli_is_ready_with_models() {
     let probe = factory(true).probe().await.unwrap();
     assert!(probe.installed);
-    assert_eq!(probe.version.as_deref(), Some("2.1.332"));
+    assert_eq!(probe.version.as_deref(), Some("2.1.355"));
     assert_eq!(probe.cli, Some(ServerProviderCli::Present));
     assert_eq!(probe.status, ServerProviderState::Ready);
     assert_eq!(probe.auth.status, ServerProviderAuthStatus::Authenticated);

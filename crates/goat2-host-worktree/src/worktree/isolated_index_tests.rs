@@ -140,3 +140,220 @@ fn resolves_linked_worktree_gitdir_pointer_and_unborn_repo_and_rejects_symlinks(
         assert!(IsolatedGitIndex::for_repo(&sym_index).is_err());
     }
 }
+
+fn index_of(repo: &Path) -> PathBuf {
+    repo.join(".git").join("index")
+}
+
+/// The `sharedindex.*` files in `dir`.
+fn shared_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("sharedindex.")
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A repository with a split index: the entries in the shared file, one later change in the index.
+fn split_repo(dir: &Path, init_args: &[&str], version: &str) {
+    fs::create_dir_all(dir).unwrap();
+    let mut init = vec!["init", "-b", "main"];
+    init.extend(init_args);
+    git(dir, &init, &[]);
+    git(dir, &["config", "user.name", "Test"], &[]);
+    git(dir, &["config", "user.email", "test@example.com"], &[]);
+    git(dir, &["config", "splitIndex.maxPercentChange", "100"], &[]);
+    let nested = dir.join("d".repeat(200)).join("e".repeat(200));
+    fs::create_dir_all(&nested).unwrap();
+    for n in 0..12 {
+        fs::write(dir.join(format!("file-{n}.txt")), format!("{n}\n")).unwrap();
+        fs::write(nested.join(format!("{n}-{}", "f".repeat(n))), "x\n").unwrap();
+    }
+    git(dir, &["add", "."], &[]);
+    git(dir, &["update-index", "--index-version", version], &[]);
+    git(dir, &["update-index", "--split-index"], &[]);
+    fs::write(dir.join("later.txt"), "later\n").unwrap();
+    git(dir, &["add", "later.txt"], &[]);
+    assert_eq!(shared_files(&dir.join(".git")).len(), 1, "a split index");
+}
+
+/// Every file git keeps for the index of `repo`, with its bytes.
+fn live_state(repo: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut paths = shared_files(&repo.join(".git"));
+    paths.push(index_of(repo));
+    paths
+        .into_iter()
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect()
+}
+
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).unwrap().next().is_none()
+}
+
+#[test]
+fn copies_the_shared_index_of_a_split_index_and_removes_it_on_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("scratch");
+    for (name, init_args, version) in [
+        ("v2", &[][..], "2"),
+        ("v4", &[], "4"),
+        ("sha256", &["--object-format=sha256"], "2"),
+        ("sha256-v4", &["--object-format=sha256"], "4"),
+    ] {
+        let repo = tmp.path().join(name);
+        split_repo(&repo, init_args, version);
+        let expected = git(&repo, &["write-tree"], &[]);
+        let files = git(&repo, &["ls-files", "-s"], &[]);
+        let before = live_state(&repo);
+        let shared = shared_files(&repo.join(".git")).remove(0);
+
+        let isolated = IsolatedGitIndex::for_repo_in(&repo, &scratch).expect("isolate");
+        let copy = isolated.temp_dir.join(shared.file_name().unwrap());
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(&shared).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{name}");
+        }
+
+        // Git prunes the live shared index: the copy still answers for every entry.
+        let aside = tmp.path().join("aside");
+        fs::rename(&shared, &aside).unwrap();
+        let (k, v) = isolated.env_pair();
+        assert_eq!(git(&repo, &["ls-files", "-s"], &[(&k, &v)]), files);
+        assert_eq!(git(&repo, &["write-tree"], &[(&k, &v)]), expected);
+        fs::rename(&aside, &shared).unwrap();
+        assert_eq!(live_state(&repo), before, "{name}");
+
+        drop(isolated);
+        assert!(is_empty(&scratch), "{name}: nothing is left behind");
+    }
+}
+
+#[test]
+fn an_index_that_is_no_longer_split_needs_no_shared_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    split_repo(&repo, &[], "2");
+    git(&repo, &["update-index", "--no-split-index"], &[]);
+    // The old shared index stays until git expires it.
+    assert_eq!(shared_files(&repo.join(".git")).len(), 1);
+    let isolated = IsolatedGitIndex::for_repo(&repo).expect("isolate");
+    assert!(shared_files(&isolated.temp_dir).is_empty());
+}
+
+#[test]
+fn writes_with_the_no_split_options_leave_the_live_git_directory_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    init_repo(&plain);
+    let split = tmp.path().join("split");
+    split_repo(&split, &[], "2");
+    for repo in [&plain, &split] {
+        git(repo, &["config", "core.splitIndex", "true"], &[]);
+        git(
+            repo,
+            &["config", "splitIndex.sharedIndexExpire", "now"],
+            &[],
+        );
+        let before = live_state(repo);
+        let isolated = IsolatedGitIndex::for_repo(repo).expect("isolate");
+        let (k, v) = isolated.env_pair();
+        fs::write(repo.join("new.txt"), "new\n").unwrap();
+        let mut add = NO_SPLIT_INDEX.to_vec();
+        add.extend(["add", "-A"]);
+        git(repo, &add, &[(&k, &v)]);
+        let listed = git(repo, &["ls-files", "new.txt"], &[(&k, &v)]);
+        assert_eq!(listed, "new.txt");
+        assert_eq!(live_state(repo), before);
+    }
+}
+
+#[test]
+fn a_shared_index_that_is_missing_or_not_a_plain_file_fails_and_leaves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("scratch");
+    let repo = tmp.path().join("repo");
+    split_repo(&repo, &[], "2");
+    let shared = shared_files(&repo.join(".git")).remove(0);
+    let aside = tmp.path().join("aside");
+    fs::rename(&shared, &aside).unwrap();
+    // A lock nobody releases: the retry waits a bounded time, then the error comes back.
+    let lock = repo.join(".git").join("index.lock");
+    fs::write(&lock, b"held").unwrap();
+    let live = fs::read(index_of(&repo)).unwrap();
+
+    let missing = IsolatedGitIndex::for_repo_in(&repo, &scratch).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    assert!(missing.to_string().contains("sharedindex."), "{missing}");
+    assert!(is_empty(&scratch));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&aside, &shared).unwrap();
+        assert!(IsolatedGitIndex::for_repo_in(&repo, &scratch).is_err());
+        assert!(is_empty(&scratch), "a symlink is not followed");
+        fs::remove_file(&shared).unwrap();
+        // A FIFO would block a reader that waits for its writer.
+        let made = Command::new("mkfifo").arg(&shared).status().unwrap();
+        assert!(made.success());
+        let fifo = IsolatedGitIndex::for_repo_in(&repo, &scratch).unwrap_err();
+        assert_eq!(fifo.kind(), io::ErrorKind::InvalidData);
+        assert!(is_empty(&scratch));
+        fs::remove_file(&shared).unwrap();
+    }
+    fs::create_dir(&shared).unwrap();
+    assert!(IsolatedGitIndex::for_repo_in(&repo, &scratch).is_err());
+    assert!(is_empty(&scratch));
+    assert_eq!(fs::read(index_of(&repo)).unwrap(), live);
+    assert_eq!(fs::read(&lock).unwrap(), b"held");
+}
+
+/// Git removed the shared index the copied index named and is about to rename `index.lock` over the
+/// index: the retry reads the new pair.
+#[test]
+fn a_git_that_replaces_the_split_index_meanwhile_is_retried_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("scratch");
+    let repo = tmp.path().join("repo");
+    split_repo(&repo, &[], "2");
+    let expected = git(&repo, &["write-tree"], &[]);
+    let git_dir = repo.join(".git");
+    // The state in the middle of git's update: the new index is complete but still the lock file.
+    let old_index = fs::read(index_of(&repo)).unwrap();
+    git(&repo, &["update-index", "--no-split-index"], &[]);
+    let lock = git_dir.join("index.lock");
+    fs::rename(index_of(&repo), &lock).unwrap();
+    fs::write(index_of(&repo), old_index).unwrap();
+    fs::remove_file(shared_files(&git_dir).remove(0)).unwrap();
+
+    let isolated = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Git commits once the first attempt has made its private folder and copied the index.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let copied = || {
+                fs::read_dir(&scratch).is_ok_and(|mut dirs| {
+                    dirs.any(|dir| dir.is_ok_and(|dir| dir.path().join("index").exists()))
+                })
+            };
+            while !copied() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            fs::rename(&lock, index_of(&repo)).unwrap();
+        });
+        IsolatedGitIndex::for_repo_in(&repo, &scratch)
+    })
+    .expect("the retry succeeds");
+    let (k, v) = isolated.env_pair();
+    assert_eq!(git(&repo, &["write-tree"], &[(&k, &v)]), expected);
+    drop(isolated);
+    assert!(is_empty(&scratch));
+}

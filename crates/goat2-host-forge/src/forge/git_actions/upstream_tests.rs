@@ -90,6 +90,28 @@ async fn non_origin_remote_is_default_base() {
 
 #[tokio::test]
 async fn recorded_remote_base_takes_precedence_over_default() {
+    recorded_remote_base_is_used("goat2-merge-base").await;
+}
+
+#[tokio::test]
+async fn base_recorded_by_an_earlier_build_is_still_used() {
+    recorded_remote_base_is_used("t3-merge-base").await;
+}
+
+#[tokio::test]
+async fn a_ref_from_an_earlier_build_does_not_override_a_new_base() {
+    let (_dir, _, work) = repo();
+    let set = |key: &str, value: &str| run(&work, &["config", key, value]);
+    set("branch.feat/x.goat2-merge-base", "main");
+    set("branch.feat/x.t3-merge-base", "old");
+    set("branch.feat/x.t3-merge-base-ref", "refs/remotes/origin/old");
+    assert_eq!(
+        super::upstream::recorded_base(&Git::default(), &work, "feat/x").await,
+        (Some("main".into()), None)
+    );
+}
+
+async fn recorded_remote_base_is_used(key: &str) {
     let (_dir, _, work) = repo();
     run(&work, &["checkout", "-b", "integration"]);
     run(&work, &["commit", "--allow-empty", "-m", "base"]);
@@ -97,13 +119,13 @@ async fn recorded_remote_base_takes_precedence_over_default() {
     run(&work, &["checkout", "-b", "feat/x"]);
     run(
         &work,
-        &["config", "branch.feat/x.t3-merge-base", "integration"],
+        &["config", &format!("branch.feat/x.{key}"), "integration"],
     );
     run(
         &work,
         &[
             "config",
-            "branch.feat/x.t3-merge-base-ref",
+            &format!("branch.feat/x.{key}-ref"),
             "refs/remotes/origin/integration",
         ],
     );

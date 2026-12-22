@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.features.settings.SettingsProjectGrouping
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.transport.FleetSelectionState
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -112,6 +113,7 @@ internal data class ThreadsPartitionFilterInputs(
     val selectedMachineId: String?,
     val projectKey: String?,
     val shelves: ThreadsShelfPreferences,
+    val groupingMode: SettingsProjectGrouping = SettingsProjectGrouping.REPOSITORY,
 )
 
 internal data class ThreadsListSeamInputs(
@@ -138,6 +140,7 @@ internal data class ThreadsHeavyProjection(
     val selectedMachineId: String?,
     val selectedProjectKey: String?,
     val shelves: ThreadsShelfPreferences,
+    val projectGrouping: ThreadProjectGrouping,
     val availableProjects: List<ThreadProjectOption>,
     val metadataByThreadId: Map<String, ThreadListItemMetadata>,
     val partition: ThreadListV2PartitionResult,
@@ -159,18 +162,26 @@ internal class ThreadsProjectOptionsCache {
     private var cachedHosts: List<HostConnectionSummary>? = null
     private var cachedMachineId: String? = null
     private var cachedOptions: List<ThreadProjectOption> = emptyList()
+    private var cachedGrouping: ThreadProjectGrouping = ThreadProjectGrouping.Default
+
+    fun groupingFor(mode: SettingsProjectGrouping, projects: List<PaletteProject>): ThreadProjectGrouping {
+        val cached = cachedGrouping
+        return if (cached.mode == mode && cached.projects === projects) cached else ThreadProjectGrouping(mode, projects)
+    }
 
     fun getOrCompute(
         paletteProjects: List<PaletteProject>,
         threads: List<ThreadSummary>,
         hosts: List<HostConnectionSummary>,
         selectedMachineId: String?,
+        grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
     ): List<ThreadProjectOption> {
         if (
             cachedProjects === paletteProjects &&
             cachedThreads === threads &&
             cachedHosts === hosts &&
-            cachedMachineId == selectedMachineId
+            cachedMachineId == selectedMachineId &&
+            cachedGrouping === grouping
         ) {
             return cachedOptions
         }
@@ -179,7 +190,9 @@ internal class ThreadsProjectOptionsCache {
             threads = threads,
             hosts = hosts,
             selectedMachineId = selectedMachineId,
+            grouping = grouping,
         )
+        cachedGrouping = grouping
         cachedProjects = paletteProjects
         cachedThreads = threads
         cachedHosts = hosts
@@ -351,16 +364,19 @@ internal fun computeThreadsHeavyProjection(
     }
     val hostLabelsById = effectiveWorkspace.hosts.associate { it.id to it.name }
     val selectedMachineId = filters.selectedMachineId
+    val grouping = projectOptionsCache.groupingFor(filters.groupingMode, seamInputs.projects)
+    val projectKey = filters.projectKey?.takeIf(grouping::fits)
     val projectOptions = projectOptionsCache.getOrCompute(
         paletteProjects = seamInputs.projects,
         threads = effectiveWorkspace.threads,
         hosts = effectiveWorkspace.hosts,
         selectedMachineId = selectedMachineId,
+        grouping = grouping,
     )
-    val effectiveProjectKey = filters.projectKey?.let(::normalizeProjectKey)?.takeIf { key ->
+    val effectiveProjectKey = projectKey?.let(::normalizeProjectKey)?.takeIf { key ->
         projectOptions.any { it.key == key }
     }
-    val isDisjointScope = selectedMachineId != null && filters.projectKey != null && effectiveProjectKey == null
+    val isDisjointScope = selectedMachineId != null && projectKey != null && effectiveProjectKey == null
     val hasMoreFromHost = localState.indexHasMore ?: effectiveWorkspace.threadPagination.hasMore
     val unloadedMoreCount = when {
         localState.indexHasMore != null -> localState.indexHiddenCount
@@ -372,6 +388,7 @@ internal fun computeThreadsHeavyProjection(
     val partition = buildThreadListV2Partition(
         ThreadListV2Input(
             threads = effectiveWorkspace.threads,
+            projectGrouping = grouping,
             metadataByThreadId = reconciledMetadata,
             pendingDrafts = seamInputs.drafts,
             selectedMachineId = selectedMachineId,
@@ -429,8 +446,9 @@ internal fun computeThreadsHeavyProjection(
         workspace = effectiveWorkspace,
         fleetMachines = fleetMachines,
         selectedMachineId = selectedMachineId,
-        selectedProjectKey = filters.projectKey,
+        selectedProjectKey = projectKey,
         shelves = filters.shelves,
+        projectGrouping = grouping,
         availableProjects = projectOptions,
         metadataByThreadId = reconciledMetadata,
         partition = partition,
@@ -490,6 +508,7 @@ internal fun combineHeavyProjectionWithChrome(
         fleetHubId = hubId,
         availableProjects = heavy.availableProjects,
         selectedProjectKey = heavy.selectedProjectKey,
+        projectGrouping = heavy.projectGrouping,
         terminalsSelected = tabFilter == ThreadsTabFilter.TERMINALS,
         runningTerminalsCount = runningTerminalsCount,
         terminalRoster = scopedTerminals,

@@ -101,7 +101,16 @@ pub(super) struct CachedClaudeUsage {
 }
 
 pub(super) type ClaudeUsageCache = Arc<Mutex<HashMap<String, CachedClaudeUsage>>>;
-pub(super) type ClaudeModelRoutes = Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>;
+/// What the last authoritative probe of an instance said about its models.
+#[derive(Debug, Default)]
+pub(super) struct ProbedModels {
+    /// Canonical slug to wire model (Bedrock and Vertex).
+    pub(super) routes: BTreeMap<String, String>,
+    /// Models that cannot run with thinking off ([crate::models::mandatory_thinking_models]).
+    pub(super) mandatory_thinking: BTreeSet<String>,
+}
+
+pub(super) type ClaudeModelRoutes = Arc<Mutex<HashMap<String, ProbedModels>>>;
 
 pub(super) fn resolve_instance_model_id(
     model_routes: &ClaudeModelRoutes,
@@ -113,7 +122,7 @@ pub(super) fn resolve_instance_model_id(
         .ok()
         .and_then(|map| {
             map.get(instance_id)
-                .map(|routes| crate::models::resolve_routed_model(model_id, routes))
+                .map(|probed| crate::models::resolve_routed_model(model_id, &probed.routes))
         })
         .unwrap_or_else(|| model_id.to_owned())
 }
@@ -123,6 +132,16 @@ pub(super) fn apply_instance_model_route(
     instance_id: &str,
     model: &mut CompiledModel,
 ) {
+    let mandatory = model_routes.lock().is_ok_and(|map| {
+        map.get(instance_id).is_some_and(|probed| {
+            crate::models::thinking_names(&model.api_model_id)
+                .iter()
+                .any(|name| probed.mandatory_thinking.contains(name))
+        })
+    });
+    if mandatory {
+        model.require_thinking();
+    }
     model.api_model_id = resolve_instance_model_id(model_routes, instance_id, &model.api_model_id);
 }
 
@@ -384,14 +403,19 @@ impl EngineFactory for ClaudeEngineFactory {
             mut usage,
             scoped_limit_names: names,
             model_routes: routes,
+            mandatory_thinking,
         } = crate::probe::probe_with_usage(&launch, &target.instance_id).await;
         if let Some(routes) = routes
             && let Ok(mut route_map) = self.model_routes.lock()
         {
-            if routes.is_empty() {
+            if routes.is_empty() && mandatory_thinking.is_empty() {
                 route_map.remove(target.instance_id.as_str());
             } else {
-                route_map.insert(target.instance_id.to_string(), routes);
+                let probed = ProbedModels {
+                    routes,
+                    mandatory_thinking,
+                };
+                route_map.insert(target.instance_id.to_string(), probed);
             }
         }
         if let Ok(mut cache) = self.usage_cache.lock() {

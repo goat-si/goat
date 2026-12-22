@@ -150,6 +150,32 @@ object LiveVoiceV2Codec {
             }
         }
 
+    private fun decodeWork(o: JSONObject): LiveV2WorkNotice? {
+        val summary = if (o.has("summary") && !o.isNull("summary")) validText(o.optStringOrNull("summary")) ?: return null else null
+        val links = o.optJSONArray("links")
+        val actions = o.optJSONArray("actions")
+        if ((links?.length() ?: 0) > LIVE_V2_MAX_CARDS || (actions?.length() ?: 0) > LIVE_V2_MAX_CARDS) return null
+        return LiveV2WorkNotice(
+            jobId = validId(o.optStringOrNull("jobId")) ?: return null,
+            revision = optU32(o, "revision") ?: return null,
+            state = LiveV2WorkState.fromWire(validId(o.optStringOrNull("state")) ?: return null),
+            targetRef = validId(o.optStringOrNull("targetRef")) ?: return null,
+            title = validText(o.optStringOrNull("title"))?.takeIf { it.isNotBlank() } ?: return null,
+            activity = LiveV2Activity.fromWire(o.optStringOrNull("activity")),
+            summary = summary,
+            threadLabel = (0 until (links?.length() ?: 0)).firstNotNullOfOrNull { i ->
+                links?.optJSONObject(i)?.takeIf { it.optStringOrNull("kind") == "thread" }
+                    ?.let { validText(it.optStringOrNull("label")) }?.takeIf { it.isNotBlank() }
+            },
+            requestId = optValidId(o, "requestId") { return null },
+            canApprove = (0 until (actions?.length() ?: 0)).any { actions?.optStringOrNull(it) == "approve" },
+        )
+    }
+
+    /** One unreadable job must not cost the snapshot that restores the conversation. */
+    private fun decodeJobs(arr: JSONArray?): List<LiveV2WorkNotice> =
+        (0 until (arr?.length() ?: 0)).mapNotNull { i -> arr?.optJSONObject(i)?.let(::decodeWork) }.takeLast(LIVE_V2_MAX_CARDS)
+
     fun decodeServerFrame(raw: String, binding: LiveV2Binding): LiveV2ServerFrame? {
         if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) return null
         val j = runCatching { JSONObject(raw) }.getOrNull() ?: return null
@@ -174,12 +200,9 @@ object LiveVoiceV2Codec {
                     val g = gensArr.optJSONObject(i) ?: return null
                     LiveV2GenerationState(validId(g.optStringOrNull("turnId")) ?: return null, validId(g.optStringOrNull("outputGeneration")) ?: return null, g.opt("cut") as? Boolean ?: return null)
                 }
-                LiveV2ServerPayload.Snapshot(LiveV2Snapshot(optU32(p, "throughSeq") ?: return null, decodeSegments(p.optJSONArray("activeSegments")) ?: return null, decodeSegments(p.optJSONArray("recentFinals")) ?: return null, gens))
+                LiveV2ServerPayload.Snapshot(LiveV2Snapshot(optU32(p, "throughSeq") ?: return null, decodeSegments(p.optJSONArray("activeSegments")) ?: return null, decodeSegments(p.optJSONArray("recentFinals")) ?: return null, gens, decodeJobs(p.optJSONArray("jobs"))))
             }
-            "work" -> {
-                val summary = if (p.has("summary") && !p.isNull("summary")) validText(p.optStringOrNull("summary")) ?: return null else null
-                LiveV2ServerPayload.Work(LiveV2WorkNotice(validId(p.optStringOrNull("jobId")) ?: return null, optU32(p, "revision") ?: return null, validId(p.optStringOrNull("state")) ?: return null, validId(p.optStringOrNull("targetRef")) ?: return null, validText(p.optStringOrNull("title"))?.takeIf { it.isNotBlank() } ?: return null, summary))
-            }
+            "work" -> LiveV2ServerPayload.Work(decodeWork(p) ?: return null)
             "error", "closed" -> {
                 val code = LiveV2ErrorCode.fromWire(p.optStringOrNull("code")) ?: return null
                 val rec = p.opt("recoverable") as? Boolean ?: return null
@@ -255,6 +278,27 @@ object LiveVoiceV2Codec {
         val it = o.keys()
         while (it.hasNext()) { val k = it.next(); o.optStringOrNull(k)?.trim()?.takeIf { s -> s.isNotEmpty() }?.let { v -> put(k, v) } }
     }
+}
+
+/** The started session as the Rust client core's `session_started` event carries it. */
+internal fun liveV2StartedSessionJson(started: LiveV2StartedSession): JSONObject {
+    val mediaJson = when (val m = started.media) {
+        is LiveV2Media.CodexWebrtc -> JSONObject().put("kind", "codex_webrtc").put("answer", m.answer)
+        is LiveV2Media.OpenaiWebrtc -> JSONObject().put("kind", "openai_webrtc").put("answer", m.answer)
+        is LiveV2Media.GeminiPcm -> JSONObject().put("kind", "gemini_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+        is LiveV2Media.XaiPcm -> JSONObject().put("kind", "xai_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+        is LiveV2Media.LocalStt -> JSONObject().put("kind", "local_stt").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+    }
+    val acceptedJson = JSONObject()
+        .put("canType", started.acceptedFeatures.canType)
+        .put("canSaveSummary", started.acceptedFeatures.canSaveSummary)
+        .put("playbackFeedback", started.acceptedFeatures.playbackFeedback)
+        .put("workScopes", JSONArray(started.acceptedFeatures.workScopes.map { it.wireValue }))
+        .put("observations", JSONArray(started.acceptedFeatures.observations.map { it.wireValue }))
+    return JSONObject()
+        .put("sessionId", started.sessionId).put("epoch", started.epoch)
+        .put("scopeRevision", started.scopeRevision).put("acceptedFeatures", acceptedJson)
+        .put("media", mediaJson).put("expiresAt", started.expiresAt)
 }
 
 /** Wire client for GOAT 2 Live Voice v2 HTTP + R-19D binary WebSocket endpoints and BYOK vault endpoints. */

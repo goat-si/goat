@@ -4926,7 +4926,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
           "type": "string"
         },
         {
@@ -7233,7 +7233,7 @@
     },
     "PullRequestSearchCursor": {
       "additionalProperties": false,
-      "description": "Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).",
+      "description": "Continuation of a cross-repository search (`ProviderAcrossListCursor` plus a scope hash).",
       "properties": {
         "scopeHash": {
           "pattern": "^[0-9a-f]{64}$",
@@ -11919,6 +11919,20 @@
               "type": "null"
             }
           ]
+        },
+        "hubStandbyMachines": {
+          "description": "Replaces [crate::HostSettings::hub_standby_machines]; an empty list lets GOAT choose.\nAbsent leaves it; null is invalid. A person's setting.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "hubStandbyReplication": {
+          "description": "Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
         },
         "keepAwakeDisplay": {
           "description": "Sets [crate::HostSettings::keep_awake_display]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",

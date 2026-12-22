@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// GOAT 2 project icon (owner 2026-12-11): the coloured T3 "[G2]" monogram of the title is retired. A project shows the
+// GOAT 2 project icon (owner 2026-12-11): the coloured "[G2]" monogram of the title is retired. A project shows the
 // icon a person chose, else its repository logo, else a neutral folder.
 import { act } from "react";
 import { createRoot } from "react-dom/client";

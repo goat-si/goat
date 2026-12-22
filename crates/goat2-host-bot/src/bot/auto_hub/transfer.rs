@@ -20,6 +20,7 @@ mod adoption;
 mod migration;
 mod replication;
 mod retry;
+mod standby;
 mod store;
 #[cfg(test)]
 pub(super) mod tests;
@@ -29,6 +30,7 @@ pub(super) use adoption::{Adoption, grant, seal, verify_grant};
 use migration::*;
 pub(super) use migration::{adopt, cancel, switch};
 use replication::*;
+pub(super) use standby::Standby;
 use store::{CHUNK, Store, hash};
 pub(super) use wire::receive;
 use wire::*;
@@ -77,6 +79,8 @@ struct View {
     members: BTreeSet<String>,
     voters: BTreeSet<String>,
     online: BTreeSet<String>,
+    /// Heard within an election, even while it still takes the last entries. Only a leader hears.
+    heard: BTreeSet<String>,
     fence: Option<u64>,
 }
 
@@ -142,17 +146,18 @@ impl View {
             .filter(|m| m.voter)
             .map(|m| m.machine.clone())
             .collect();
-        let online = status
-            .members
-            .iter()
-            .filter(|m| {
-                m.caught_up == Some(true)
-                    && m.last_heard_ms
-                        .is_some_and(|ms| ms <= status.timings.election_max_ms)
+        let live = || {
+            status.members.iter().filter(|m| {
+                m.last_heard_ms
+                    .is_some_and(|ms| ms <= status.timings.election_max_ms)
                     && members.contains(&m.machine)
             })
+        };
+        let online = live()
+            .filter(|m| m.caught_up == Some(true))
             .map(|m| m.machine.clone())
             .collect();
+        let heard = live().map(|m| m.machine.clone()).collect();
         Ok(Self {
             node,
             me,
@@ -163,6 +168,7 @@ impl View {
             members,
             voters,
             online,
+            heard,
             fence,
         })
     }
@@ -262,6 +268,7 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
     // whose learners transiently lag behind a recent Raft commit and would otherwise trigger
     // `unprotected_alone`).
     if let Ok(v) = View::read(host).await
+        && !standby::paused(host, &v)
         && (!local_owner(&v) || unprotected_alone(&v))
     {
         settle(&v).await;
@@ -305,13 +312,28 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
         v = View::read(host).await?;
     }
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
+    let paused = standby::paused(host, &v);
+    if paused && v.hub.dirty.is_none() {
+        if ordinary
+            && v.hub.clean.is_some()
+            && v.me == v.leader
+            && active_roster(host, &v.hub).is_ok()
+        {
+            standby::withdraw(&v).await?;
+            v = View::read(host).await?;
+        }
+        // A roster edit clears the old receipts itself when it publishes.
+        if v.hub.dirty.is_none() && (v.hub.clean.is_none() || !ordinary) {
+            return standby::lease(host, &v).await;
+        }
+    }
     let sealed = if v.hub.dirty.is_some() {
         let key = v.stream()?;
         spool(host, move |db| db.meta(OUT, &key)).await?.is_some()
     } else {
         false
     };
-    let unprotected = ordinary && unprotected_alone(&v);
+    let unprotected = ordinary && (unprotected_alone(&v) || paused && sole_owner(&v));
     let local = ordinary && !unprotected && (local_owner(&v) || (sealed && sole_owner(&v)));
     require(
         !sealed || local || unprotected,
@@ -329,7 +351,7 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
         reserve(host, &v, None).await?;
     } else {
         let reply = if local {
-            reserve_follower(host, &v, sealed).await?
+            reserve_follower(host, &v, sealed, paused).await?
         } else {
             call(host, &v, &v.leader, Request::Reserve {}).await?
         };
@@ -413,20 +435,21 @@ pub(super) async fn claim_timers(
     let g = gates(host)?;
     let _copy = g.copying.try_lock().map_err(|_| "Hub copy in progress")?;
     let mut before = View::read(host).await?;
-    if settle(&before).await {
+    if !standby::paused(host, &before) && settle(&before).await {
         before = View::read(host).await?;
     }
-    if solo(&before) || unprotected_alone(&before) {
+    if standby::paused(host, &before) || solo(&before) || unprotected_alone(&before) {
         let _writer = begin_settled(host).await?;
         let after = View::read(host).await?;
         require(
-            (solo(&after) || unprotected_alone(&after))
-                && after.hub.clean.is_none()
-                && after
-                    .hub
-                    .dirty
-                    .as_ref()
-                    .is_none_or(|dirty| dirty.replicas.is_empty()),
+            after.hub.clean.is_none()
+                && (standby::paused(host, &after)
+                    || (solo(&after) || unprotected_alone(&after))
+                        && after
+                            .hub
+                            .dirty
+                            .as_ref()
+                            .is_none_or(|dirty| dirty.replicas.is_empty())),
             "Hub membership changed",
         )?;
         claim();
@@ -483,11 +506,20 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
     if background && v.hub.dirty.is_some() {
         return replicate(host, &v, Some(guard)).await;
     }
+    // Without standby copies only a roster edit still needs a pending revision certified.
+    if standby::paused(host, &v) && (_producer.is_some() || v.hub.dirty.is_none()) {
+        return standby::lease(host, &v).await;
+    }
     seal_pending(host, &v).await
 }
 
 pub(super) async fn tick(host: &Host) -> Outcome<()> {
     let mut v = View::read(host).await?;
+    standby::look(host, &v).await;
+    if standby::paused(host, &v) {
+        return standby::idle(host, &v).await;
+    }
+    standby::request(host, &v).await?;
     if v.me == v.leader && v.hub.ready() {
         let clean = v.hub.clean.as_ref();
         let missing = v.online.iter().any(|m| {
@@ -525,6 +557,12 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             v = View::read(host).await?;
         }
     }
+    if v.me != v.hub.owner
+        && let Some(t) = &v.hub.transfer
+    {
+        let reachable = v.online.contains(&t.target) && v.online.contains(&v.hub.owner);
+        standby::give_up(host, &v, !reachable).await?;
+    }
     if !solo(&v) && v.me == v.hub.owner && v.hub.dirty.is_some() {
         let g = gates(host)?;
         let key = (v.hub.clone(), v.leader.clone(), v.term, v.online.clone());
@@ -535,6 +573,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         if !matches!(&flushed, Err(error) if retry::busy(error)) {
             g.background.record(key, &flushed);
         }
+        standby::give_up(host, &v, flushed.is_err()).await?;
         flushed?;
         v = View::read(host).await?;
     }
@@ -588,6 +627,12 @@ pub(super) async fn stable_rank(host: &Host, cluster: &str) -> Outcome<rank::Ran
 #[cfg(test)]
 pub(super) async fn replica_bytes(host: &Host, receipt: &HubReceipt) -> Vec<u8> {
     copy(host, receipt).await.unwrap().1
+}
+
+/// Tests: this machine never opened a store of Hub copies.
+#[cfg(test)]
+pub(super) fn no_copies(host: &Host) -> bool {
+    !host.options().data_dir.join("hub-transfer.sqlite").exists()
 }
 
 #[cfg(test)]

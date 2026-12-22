@@ -25,6 +25,9 @@ public final class SettingsScheduledTaskEditorModel {
     public private(set) var secretAlreadyRevealed = false
     public var alertError: SettingsScheduledTaskAlertError?
     public var leaveGuardAlert: SettingsScheduledTaskLeaveGuardAlert?
+    /// Dictation into the prompt (RN ScheduledTaskPromptField.tsx). Nil in tests that do not record.
+    public let voice: VoiceInputViewModel?
+    @ObservationIgnored private let dictationKey = UUID().uuidString
 
     @ObservationIgnored private let createTask: @MainActor (String, GoatScheduledTaskCreateInput) async throws -> GoatScheduledTask
     @ObservationIgnored private let updateTask: @MainActor (String, GoatScheduledTaskUpdateInput) async throws -> GoatScheduledTask
@@ -74,7 +77,8 @@ public final class SettingsScheduledTaskEditorModel {
             loadTasks: { try await client.loadScheduledTasks(environmentID: $0) },
             readRoutineCrud: { try await client.readHostRoutineCrud(environmentID: $0) },
             copyText: copyText ?? { SystemReportCopier().copy($0) },
-            onDidMutate: onDidMutate
+            onDidMutate: onDidMutate,
+            voiceInput: ComposerDictationEngine.makeVoiceInput(client: client)
         )
     }
 
@@ -86,8 +90,10 @@ public final class SettingsScheduledTaskEditorModel {
         loadTasks: (@MainActor (String) async throws -> GoatScheduledTasksResult)? = nil,
         readRoutineCrud: (@MainActor (String) async throws -> Bool?)? = nil,
         copyText: @escaping @MainActor (String) -> Bool = { SystemReportCopier().copy($0) },
-        onDidMutate: (@MainActor (String) async -> Void)? = nil
+        onDidMutate: (@MainActor (String) async -> Void)? = nil,
+        voiceInput: VoiceInputViewModel? = nil
     ) {
+        self.voice = voiceInput
         self.baselineTask = session.task
         self.environmentLabel = session.environmentLabel
         self.availableEnvironments = session.availableEnvironments
@@ -222,12 +228,46 @@ public final class SettingsScheduledTaskEditorModel {
     }
 
     public var canSubmit: Bool {
-        isPageActive && !didSave && canManage && !isWebhookReadOnly && !isSaving && !environmentUnavailable && isConnected(draft.environmentID)
+        isPageActive && !didSave && canManage && !isWebhookReadOnly && !isSaving && !isDictating
+            && !environmentUnavailable && isConnected(draft.environmentID)
+    }
+
+    // MARK: - Prompt dictation
+
+    /// Recording or transcribing: the prompt is locked and the task cannot be saved until the transcript arrives.
+    public var isDictating: Bool { voice?.state.blocksSubmission == true }
+    public var isPromptLocked: Bool { isSaving || isWebhookReadOnly || isDictating }
+    /// The mic shows only when something can transcribe.
+    public var showsDictation: Bool { !isWebhookReadOnly && (isDictating || voice?.isAvailable == true) }
+
+    /// The caret is always at the end, so a transcript is added after the prompt. The machine is part of the key: a
+    /// transcript never lands in a draft for another machine.
+    private var promptSnapshot: VoiceDraftSnapshot {
+        VoiceDraftSnapshot(
+            ownerKey: "scheduled-task:\(dictationKey):\(draft.environmentID)", text: draft.prompt,
+            selectionStart: draft.prompt.count, selectionEnd: draft.prompt.count, revision: 0
+        )
+    }
+
+    public func startDictation() async {
+        guard showsDictation, !isSaving, isPageActive else { return }
+        await voice?.start(
+            draftSnapshot: promptSnapshot, readDraft: { [weak self] in self?.promptSnapshot },
+            onCommit: { [weak self] text, _ in self?.draft.prompt = text }
+        )
+    }
+
+    public func finishDictation() async { _ = await voice?.stopAndTranscribe() }
+
+    public func cancelDictation() {
+        guard isDictating, let voice else { return }
+        Task { await voice.cancel() }
     }
 
     public func selectEnvironment(_ id: String) {
         guard !isEnvironmentLocked, !isSaving, id != draft.environmentID,
               let target = availableEnvironments.first(where: { $0.id == id }) else { return }
+        cancelDictation()
         connectionGeneration += 1
         accessGeneration += 1
         connectionRefreshTask?.cancel()
@@ -515,6 +555,7 @@ public final class SettingsScheduledTaskEditorModel {
     /// so a completion arriving after leave can never retain or store a plaintext secret.
     public func handleDisappear() {
         isPageActive = false
+        cancelDictation()
         connectionRefreshTask?.cancel()
         connectionRefreshTask = nil
         connectionRefreshTaskID &+= 1

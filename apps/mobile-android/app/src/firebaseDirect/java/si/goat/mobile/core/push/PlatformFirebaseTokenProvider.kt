@@ -11,7 +11,11 @@ internal object PlatformFirebaseTokenProvider : FirebaseTokenProvider {
 
     override fun fetchToken(onResult: (String?) -> Unit) {
         runCatching {
-            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+            val messaging = FirebaseMessaging.getInstance()
+            // The SDK reads the manifest opt-out once per install, so an install that already let Google Play services
+            // draw its pushes keeps doing so until it is told here.
+            messaging.setNotificationDelegationEnabled(false)
+            messaging.token.addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     onResult(task.result)
                 } else {

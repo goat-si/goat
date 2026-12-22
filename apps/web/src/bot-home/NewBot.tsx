@@ -49,7 +49,7 @@ interface SavedNewBotDraft {
   readonly pickedMachine: MachineRef | null | undefined;
 }
 
-// Preserved when the user jumps out of New Bot to configure Media Studio so unsaved form input is not lost.
+// Preserved when the user jumps out of New Bot to Media Studio or Settings > Providers so unsaved form input is not lost.
 let preservedMediaSetupDraft: SavedNewBotDraft | null = null;
 function takePreservedMediaSetupDraft(): SavedNewBotDraft | null {
   const saved = preservedMediaSetupDraft;
@@ -243,6 +243,11 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
     clearPreservedMediaSetupDraft();
     onClose();
   };
+  // Leaving for a setup page: the dialog covers the whole window, so it closes and keeps what was typed.
+  const leaveForSetup = () => {
+    savePreservedMediaSetupDraft({ name, purpose, face, modelSelection: pickedSelection, pickedMachine: draft.pickedMachine });
+    onClose();
+  };
   // Keep an explicit pick even if it disappears so submit explains why it cannot be used.
   const savedDefault = useWelcomeDefault(machine === null && !blocked);
   const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries) : savedDefault);
@@ -300,14 +305,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
                 disabled={busy}
                 onChange={(next) => setFace({ ...next, goat: false })}
                 onOpenMediaSettings={() => {
-                  savePreservedMediaSetupDraft({
-                    name,
-                    purpose,
-                    face,
-                    modelSelection: pickedSelection,
-                    pickedMachine: draft.pickedMachine,
-                  });
-                  onClose();
+                  leaveForSetup();
                   openMediaStudio();
                 }}
               />
@@ -331,7 +329,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
                     <div style={label}>{t("welcome.providers.modelLabel")}</div>
-                    <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} />
+                    <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} onOpenProviders={leaveForSetup} />
                   </div>
                 </div>
               ) : null}

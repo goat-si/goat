@@ -34,6 +34,11 @@ learnerNodeIds?: Array<string>,
  */
 switchableNodeIds?: Array<string>,
 /**
+ * Machines that hold a verified, current standby copy of the bots. Empty when none does; absent
+ * on hosts that do not report it.
+ */
+standbyCopyNodeIds?: Array<string>,
+/**
  * This host's own role, while it is a member of a running record; absent otherwise (null is
  * invalid).
  */

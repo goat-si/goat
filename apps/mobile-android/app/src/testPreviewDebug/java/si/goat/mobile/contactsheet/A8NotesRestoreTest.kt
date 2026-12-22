@@ -129,6 +129,7 @@ class A8NotesRestoreTest {
 
         ui.assertShows("Synced with hub")
         ui.click("Edit markdown")
+        ui.click("Show markdown")
         val editedBody = "# Android release checklist\n\nEdited before rotation"
         setTextField("Note markdown", editedBody)
         ui.click("done")
@@ -176,6 +177,7 @@ class A8NotesRestoreTest {
         assertFalse("Must not show hub read error for unsaved new note", hasVisibleText("Note not found on hub."))
 
         val newBody = "# Fresh note\n\nSurvives second rotation"
+        ui.click("Show markdown")
         setTextField("Note markdown", newBody)
         ui.click("doing")
         ui.assertShows("Unsaved edits")
@@ -206,6 +208,7 @@ class A8NotesRestoreTest {
 
         ui.assertShows("Saved on this phone · syncs when connected")
         ui.click("Edit markdown")
+        ui.click("Show markdown")
         val unsavedOverride = "# Field sync notes\n\nUnsaved edits over existing outbox row"
         setTextField("Note markdown", unsavedOverride)
         ui.assertShows("Unsaved edits")
@@ -364,7 +367,8 @@ class A8NotesRestoreTest {
         val target = allNodes().firstOrNull { node ->
             label in ui.labelsOf(node) && node.config.getOrNull(SemanticsActions.SetText)?.action != null
         } ?: throw AssertionError("No editable node labelled '$label'")
-        target.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        // The formatted editor refuses to replace text whose hidden marks the caller cannot see.
+        assertTrue("'$label' refused the text", target.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value)))
         ui.settle(300)
     }
 

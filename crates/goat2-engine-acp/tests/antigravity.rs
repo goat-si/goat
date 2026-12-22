@@ -4376,13 +4376,13 @@ async fn an_idle_native_subagent_without_wire_conversation_id_completes_via_disk
     let done_transcript = transcript_of(CHILD_DONE);
     let bg_wait_transcript = transcript_of(CHILD_BG_WAIT);
 
-    // Pre-existing descriptor from an earlier turn with the same role ("T3 Code Auditor"), already
+    // Pre-existing descriptor from an earlier turn with the same role ("GOAT Auditor"), already
     // DONE on disk BEFORE this turn starts: must NEVER be bound by the new turn.
     std::fs::write(
         subagents_dir.join(format!("{CHILD_STALE}.json")),
         serde_json::to_string(&json!({
             "conversationId": CHILD_STALE,
-            "subagentDescriptor": {"typeName": "self", "role": "T3 Code Auditor"},
+            "subagentDescriptor": {"typeName": "self", "role": "GOAT Auditor"},
             "state": "SUBAGENT_STATE_ALIVE",
             "spawnStepIndex": 5
         }))
@@ -4405,14 +4405,14 @@ async fn an_idle_native_subagent_without_wire_conversation_id_completes_via_disk
         &[
             // Real agy ACP wire shape: invoke_subagent completes with NO rawOutput/content/conversationId.
             json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_done", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
-                "rawInput": {"Role": "T3 Code Auditor", "Prompt": "Audit T3 Code", "Model": "inherit", "TypeName": "self"}}}),
+                "rawInput": {"Role": "GOAT Auditor", "Prompt": "Audit GOAT", "Model": "inherit", "TypeName": "self"}}}),
             json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_bg", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
                 "rawInput": {"Role": "Slow Runner", "Prompt": "Run slow tests", "Model": "inherit", "TypeName": "self"}}}),
             json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_done", "status": "completed"}}),
             json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_bg", "status": "completed"}}),
             // Runtime writes both child descriptors and transcripts on disk (never echoing child tools on wire).
             json!({"appendFile": done_desc_path.to_str().unwrap(), "lines": [
-                {"conversationId": CHILD_DONE, "subagentDescriptor": {"typeName": "self", "role": "T3 Code Auditor"}, "state": "SUBAGENT_STATE_ALIVE", "spawnStepIndex": 37}
+                {"conversationId": CHILD_DONE, "subagentDescriptor": {"typeName": "self", "role": "GOAT Auditor"}, "state": "SUBAGENT_STATE_ALIVE", "spawnStepIndex": 37}
             ]}),
             json!({"appendFile": bg_desc_path.to_str().unwrap(), "lines": [
                 {"conversationId": CHILD_BG_WAIT, "subagentDescriptor": {"typeName": "self", "role": "Slow Runner"}, "state": "SUBAGENT_STATE_ALIVE", "spawnStepIndex": 37}
@@ -4424,7 +4424,7 @@ async fn an_idle_native_subagent_without_wire_conversation_id_completes_via_disk
                 {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Waiting for tests to finish.", "tool_calls": []}
             ]}),
             json!({"appendFile": done_transcript.to_str().unwrap(), "lines": [
-                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Audit T3 Code"},
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Audit GOAT"},
                 {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{SESSION_ID}\"")}}]},
                 {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Message sent"},
                 {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Completed the read-only audit and sent the full report to the parent agent.", "tool_calls": []}

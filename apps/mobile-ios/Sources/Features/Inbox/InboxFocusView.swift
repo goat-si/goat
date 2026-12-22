@@ -31,38 +31,38 @@ struct InboxFocusView: View {
                 GoatBotGlyphView(size: 18, inkColor: palette.icon.color, eyeColor: palette.screen.color)
                     .accessibilityHidden(true)
                 Text("\(threadLabel) · \(machineLabel)")
-                    .font(.system(size: 13, weight: .medium))
+                    .goatScaledFont(size: 13, weight: .medium)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
+                    .goatSingleLineLabel()
                 Spacer(minLength: 8)
                 Text(inboxFocusStatusLabel(position: position, total: total))
-                    .font(.system(size: 13))
+                    .goatScaledFont(size: 13)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
             }
             .padding(.horizontal, 4)
             if let parent = item.parentTitle, !parent.isEmpty {
                 Text("Asked by an agent in \(parent)")
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 4)
             }
             if item.routedToParent {
                 Text("\(item.parentTitle ?? "Its parent agent") is handling this first. You can still answer.")
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 4)
             }
             if let escalation = item.escalation {
                 Text("Handed to you by \(escalation.by): \(escalation.reason)")
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 4)
             }
             focusBody
             if let error = viewModel.itemErrors[item.id] {
                 Text(error)
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.danger.color)
             }
             HStack(spacing: 8) {
@@ -90,7 +90,7 @@ struct InboxFocusView: View {
                 }
             }
             Text("To answer with attachments, open the thread.")
-                .font(.system(size: 13))
+                .goatScaledFont(size: 13)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 4)
         }

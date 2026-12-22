@@ -6,7 +6,6 @@ import {
   legacyEnvName,
   normalizeLegacyEnv,
   withLegacyEnvAliases,
-  withLegacyEnvNames,
 } from "./legacyT3Names.ts";
 
 describe("legacy env names", () => {
@@ -65,24 +64,5 @@ describe("normalizeLegacyEnv", () => {
     expect(env).toEqual({ GOAT_HOME: "/old", PATH: "/bin" });
     delete env.GOAT_HOME;
     expect(withLegacyEnvAliases(env).GOAT_HOME).toBeUndefined();
-  });
-});
-
-describe("withLegacyEnvNames", () => {
-  it("adds the legacy spelling older builds read", () => {
-    expect(
-      withLegacyEnvNames({ GOAT_HOME: "/h", GOAT_SSH_AUTH_SECRET: "s", PATH: "/bin" }),
-    ).toEqual({
-      GOAT_HOME: "/h",
-      T3CODE_HOME: "/h",
-      GOAT_SSH_AUTH_SECRET: "s",
-      T3_SSH_AUTH_SECRET: "s",
-      PATH: "/bin",
-    });
-  });
-
-  it("hands older builds the GOAT value when both spellings disagree", () => {
-    const env = withLegacyEnvNames({ GOAT_HOME: "/new", T3CODE_HOME: "/old" }); // goat-rename: legacy
-    expect(env.T3CODE_HOME).toBe("/new"); // goat-rename: legacy
   });
 });

@@ -103,7 +103,7 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
   const presentation = resolveUserMessagePresentation(row.message);
   // A report from a thread this one launched arrives framed for the agent; people see clean report cards.
   const reports =
-    presentation.attribution === "agent" || presentation.attribution === "t3code"
+    presentation.attribution === "agent" || presentation.attribution === "goat2"
       ? parseRemoteReports(presentation.text)
       : null;
   // A pull request watch update is GOAT's own event, never a person's message.
@@ -506,9 +506,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const isSteerRow = row.message.inputIntent === "steer" || row.message.inputIntent === "promoted_queued_to_steer";
   const runId = !isSteerRow && branchCtx && row.projectedItem?.item.runId ? branchCtx.resolveLocalRunId(row.projectedItem.item.runId) : null;
   const siblingInfo = runId ? (branchCtx?.branches.siblingsByRunId.get(runId) ?? null) : null;
-  const canRewindThisRow = branchCtx !== null && runId !== null && !folded && userMessage.attribution !== "t3code" && userMessage.attribution !== "guest";
+  const canRewindThisRow = branchCtx !== null && runId !== null && !folded && userMessage.attribution !== "goat2" && userMessage.attribution !== "guest";
   const branchDisabled = activity.isWorking || (branchCtx?.switching ?? false);
-  const canForkThisRow = !isSteerRow && !folded && userMessage.attribution !== "t3code" && userMessage.attribution !== "guest";
+  const canForkThisRow = !isSteerRow && !folded && userMessage.attribution !== "goat2" && userMessage.attribution !== "guest";
   // Edit replaces the bubble with the inline editor (owner v2 spec 2026-12-16); the hover bar stays for focus return.
   const editing =
     canRewindThisRow && branchCtx.editing?.messageId === row.message.id && branchCtx.editing.targetRunId === runId
@@ -532,10 +532,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           onOpenThread={ctx.onOpenThread}
         />
       ) : null}
-      {userMessage.attribution === "t3code" ? (
+      {userMessage.attribution === "goat2" ? (
         <p
           className="me-1 text-2xs text-muted-foreground/70"
-          data-user-message-attribution="t3code"
+          data-user-message-attribution="goat2"
         >
           Sent by GOAT
         </p>

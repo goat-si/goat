@@ -240,24 +240,15 @@ class Wave12F3BotHomeTest {
     @Test
     fun editButtonHiddenForMainBotDeletedOrWithoutDestination() {
         // RN MobileNewBotNameRow.tsx:20,51 & MobileBotWork.tsx:887: Edit is absent for the main bot.
-        assertFalse(
-            GoatBotHomeTargets.canEditBot(
-                snapshot = baseSnapshot(isMember = false, canEditBot = true),
-                canOpenSettingsGoatBot = true,
-            ),
-        )
-        // Member bot without registered destination stays hidden.
+        assertFalse(GoatBotHomeTargets.canEditBot(baseSnapshot(isMember = false, canEditBot = true)))
+        // RN opens the member's own edit sheet (MobileNewBotNameRow.tsx:36,51), so an editable member needs no route.
         val member = baseSnapshot(isMember = true, canEditBot = true)
-        assertFalse(GoatBotHomeTargets.canEditBot(member, canOpenSettingsGoatBot = false))
-        assertNull(GoatBotHomeTargets.editBotRoute(member, canOpenSettingsGoatBot = false))
+        assertTrue(GoatBotHomeTargets.canEditBot(member))
         // Deleted, offline, or non-editable member stays hidden.
-        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(memberDeleted = true), canOpenSettingsGoatBot = true))
-        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(canEditBot = false), canOpenSettingsGoatBot = true))
-        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(isOnline = false), canOpenSettingsGoatBot = true))
-        // RN opens the member's own edit sheet (MobileNewBotNameRow.tsx:36,51). Android has no member edit screen,
-        // and the GOAT Bot settings page cannot edit one member, so Edit and member Customize stay hidden.
-        assertFalse(GoatBotHomeTargets.canEditBot(member, canOpenSettingsGoatBot = true))
-        assertNull(GoatBotHomeTargets.editBotRoute(member, canOpenSettingsGoatBot = true))
+        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(memberDeleted = true)))
+        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(canEditBot = false)))
+        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(isOnline = false)))
+        // The GOAT Bot settings page cannot edit one member, so a member's Customize never opens it.
         assertNull(GoatBotHomeTargets.customizeTarget(member, canOpenSettingsGoatBot = true))
     }
 

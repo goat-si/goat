@@ -217,6 +217,7 @@ class LiveTF5DUiOutboxContrastMarkdownTest {
 
     @Test
     fun mediaSharePreparesFileProviderUriOnApi28AndApi34WithoutMediaStore() = runTest {
+        resetFileProviderFolders()
         val context = RuntimeEnvironment.getApplication()
         val fakeHostCalls = object : MediaHostCalls {
             override suspend fun fetchMediaBytes(

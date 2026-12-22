@@ -12,12 +12,12 @@ struct InboxMachineCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(label)
-                    .font(.system(size: 14, weight: .medium))
+                    .goatScaledFont(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
+                    .goatSingleLineLabel()
                 Spacer(minLength: 8)
                 Text("\(count)")
-                    .font(.system(size: 14, weight: .medium))
+                    .goatScaledFont(size: 14, weight: .medium)
                     .foregroundStyle(palette.attention.color)
                     .goatTabularDigits()
             }
@@ -49,12 +49,12 @@ struct InboxUndoRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Text(title)
-                    .font(.system(size: 13, weight: .regular))
+                    .goatScaledFont(size: 13, weight: .regular)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
+                    .goatSingleLineLabel()
                 Spacer(minLength: 8)
                 Text(undoLabel)
-                    .font(.system(size: 13, weight: .semibold))
+                    .goatScaledFont(size: 13, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
             }
             .padding(.horizontal, 16)
@@ -84,17 +84,17 @@ struct InboxRowHeader: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .goatScaledFont(size: 15, weight: .semibold)
                         .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
+                        .goatSingleLineLabel()
                     Text(subtitle)
-                        .font(.system(size: 13, weight: .regular))
+                        .goatScaledFont(size: 13, weight: .regular)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
+                        .goatSingleLineLabel()
                 }
                 Spacer(minLength: 8)
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 12, weight: .medium))
+                    .goatScaledFont(size: 12, weight: .medium)
                     .foregroundStyle(palette.iconMuted.color)
                     .accessibilityHidden(true)
             }
@@ -121,7 +121,7 @@ struct InboxCustomAnswerField: View {
         TextField(placeholder, text: $text, axis: .vertical)
             .disabled(isDisabled)
             .textFieldStyle(.plain)
-            .font(.system(size: 14))
+            .goatScaledFont(size: 14)
             .foregroundStyle(palette.foreground.color)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -178,7 +178,7 @@ struct InboxSecretField: View {
         .textInputAutocapitalization(.never)
         .textContentType(nil)
         #endif
-        .font(.system(size: 15))
+        .goatScaledFont(size: 15)
         .foregroundStyle(palette.foreground.color)
         .padding(.horizontal, 14)
         .frame(minHeight: 48)
@@ -213,7 +213,7 @@ struct InboxSubmitPill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .goatScaledFont(size: 12, weight: .semibold)
                 .foregroundStyle(InboxSendPillStyle.colors(isEnabled: isEnabled, palette: palette).foreground.color)
                 .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(InboxSendPillStyle.colors(isEnabled: isEnabled, palette: palette).background.color)
@@ -234,11 +234,11 @@ struct InboxEmptyState: View {
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(InboxEmptyCopy.title)
-                .font(.system(size: 17, weight: .semibold))
+                .goatScaledFont(size: 17, weight: .semibold)
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
             Text(InboxEmptyCopy.detail)
-                .font(.system(size: 14, weight: .regular))
+                .goatScaledFont(size: 14, weight: .regular)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
         }
@@ -253,7 +253,7 @@ struct InboxLoadingSkeleton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Loading requests…")
-                .font(.system(size: 14))
+                .goatScaledFont(size: 14)
                 .foregroundStyle(palette.foregroundMuted.color)
             ForEach(0..<3, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 12) {

@@ -18,6 +18,8 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 data class ThreadGroupsUiState(
     val groups: List<ThreadGroupRecord> = emptyList(),
     val live: Boolean = false,
+    /** The host has sent its list, so an empty [groups] means that it has none. */
+    val loaded: Boolean = false,
     val nextCursor: String? = null,
     val hasMore: Boolean = false,
     val collapsedGroupIds: Set<String> = emptySet(),
@@ -145,6 +147,7 @@ internal class ThreadGroupsAndAttentionController(
                         nextCursor = parsed.nextCursor,
                         hasMore = parsed.hasMore,
                         live = true,
+                        loaded = true,
                         errorMessage = null,
                     )
                 }
@@ -258,13 +261,32 @@ internal class ThreadGroupsAndAttentionController(
         dispatchOrchestration(busyKey = groupId, isCreate = false, params = params, onSuccess = ::applyUpdatedGroup)
     }
 
+    /**
+     * Adds a thread to a group and takes it out of the other groups a person made, as web does
+     * (`apps/web/src/orchestration/sectionMenu.ts:45-86`). A group that an agent made keeps the thread.
+     */
     fun addMember(groupId: String, member: ThreadGroupMemberInputSpec, expectedRevision: Long?) {
         val params = ThreadGroupsWireCodec.updateGroupParams(
             groupId = groupId,
             expectedRevision = expectedRevision,
             addMembers = listOf(member),
         ) ?: return
-        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params, onSuccess = ::applyUpdatedGroup)
+        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params) { root ->
+            applyUpdatedGroup(root)
+            leaveOtherPersonGroups(groupId, member)
+        }
+    }
+
+    private fun leaveOtherPersonGroups(joinedGroupId: String, member: ThreadGroupMemberInputSpec) {
+        val threadId = rawThreadIdOf(member.threadId)
+        _groupsState.value.groups
+            .filter { it.groupId != joinedGroupId && it.createdBy == "person" }
+            .forEach { group ->
+                val machineId = member.machineId ?: group.ownerMachine
+                if (group.members.any { it.threadId == threadId && it.machineId == machineId }) {
+                    removeMember(group.groupId, ThreadGroupMemberRefSpec(threadId, member.machineId), group.revision)
+                }
+            }
     }
 
     fun removeMember(groupId: String, member: ThreadGroupMemberRefSpec, expectedRevision: Long?) {

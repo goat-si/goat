@@ -56,7 +56,13 @@ data class WorktreeInventoryRow(
     val lastUsedAt: String? = null,
     val cleanup: WorktreeInventoryCleanup? = null,
     val buildArtifacts: WorktreeBuildArtifacts? = null,
-)
+) {
+    /** The host always refuses the main checkout and a busy thread's worktree (remove_host.rs). */
+    val removable: Boolean get() = !main && threads.none { it.busy }
+}
+
+/** The host's answer to `remove_worktree` (`WorktreeRemoval`, worktree_inventory.rs). */
+data class WorktreeRemoval(val removed: Boolean, val branch: String? = null)
 
 data class WorktreeSnapshot(
     val threadId: String,
@@ -93,7 +99,7 @@ data class ThreadWorkspaceStatus(
 
 enum class WorktreeInventoryFilter { ALL, MANAGED, DIRTY, CLEANUP_PLANNED }
 
-/** Host RPC seam for Worktree Inventory and Thread Workspace Status (`list_worktrees`, `get_thread_workspace_status`). */
+/** Host RPC seam for Worktree Inventory (`list_worktrees`, `get_thread_workspace_status`, `remove_worktree`). */
 interface WorktreeInventoryHostCalls {
     suspend fun listWorktrees(
         environmentId: String? = null,
@@ -104,4 +110,15 @@ interface WorktreeInventoryHostCalls {
         environmentId: String,
         threadId: String,
     ): CoreValueResult<ThreadWorkspaceStatus>
+
+    /** Removes the worktree at [path]. Without [force] unsaved work is refused with [REASON_UNSAVED_WORK]. */
+    suspend fun removeWorktree(
+        environmentId: String?,
+        path: String,
+        force: Boolean,
+    ): CoreValueResult<WorktreeRemoval>
+
+    companion object {
+        const val REASON_UNSAVED_WORK = "unsaved_work"
+    }
 }

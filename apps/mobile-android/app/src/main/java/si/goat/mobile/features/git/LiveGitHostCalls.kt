@@ -17,6 +17,10 @@ internal class LiveGitHostCalls(
     private val runtime: LiveGoatCoreClientRuntime,
 ) : GitHostCalls {
 
+    init {
+        LiveHostRuntimeRegistry.register(runtime)
+    }
+
     private data class DecodedThreadRoute(
         val targetEnvId: String,
         val remoteNodeId: String?,
@@ -105,20 +109,25 @@ internal class LiveGitHostCalls(
         }
     }
 
-    override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean): CoreValueResult<GitThreadStatusSnapshot> =
-        runGitRpc(
+    override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean): CoreValueResult<GitThreadStatusSnapshot> {
+        // The wire status names no folder; the one it was asked for is what live subscriptions must watch.
+        var requestedCwd: String? = null
+        return runGitRpc(
             environmentId, threadId, METHOD_GIT_STATUS,
-            buildParams = { rawTid, _ ->
+            buildParams = { rawTid, cwd ->
+                requestedCwd = cwd
                 if (rawTid.isNotEmpty()) put("threadId", rawTid)
                 put("includeBranchChanges", true)
                 put("includePr", true)
                 if (refresh) put("refreshUpstream", true)
             },
             parse = { outer ->
-                if (outer.length() == 0) GitThreadStatusSnapshot(isRepo = false)
-                else parseGitStatusObject(outer.optJSONObject("gitStatus") ?: outer.optJSONObject("status") ?: outer)
+                val status = if (outer.length() == 0) GitThreadStatusSnapshot(isRepo = false)
+                else GitStatusParser.parse(outer.optJSONObject("gitStatus") ?: outer.optJSONObject("status") ?: outer)
+                status.copy(cwd = status.cwd ?: requestedCwd)
             },
         )
+    }
 
     override suspend fun listGitBranches(
         environmentId: String,
@@ -335,7 +344,7 @@ internal class LiveGitHostCalls(
         },
         parse = { outer ->
             if (outer.length() == 0) GitThreadStatusSnapshot(isRepo = false)
-            else parseGitStatusObject(outer.optJSONObject("gitStatus") ?: outer.optJSONObject("status") ?: outer)
+            else GitStatusParser.parse(outer.optJSONObject("gitStatus") ?: outer.optJSONObject("status") ?: outer)
         },
     )
 
@@ -431,63 +440,7 @@ internal class LiveGitHostCalls(
     }
 
     private fun unwrapStatus(outer: JSONObject, root: JSONObject, key: String = "status"): GitThreadStatusSnapshot? =
-        (root.optJSONObject(key) ?: outer.optJSONObject("gitStatus"))?.let(::parseGitStatusObject)
-
-    private fun parseGitStatusObject(obj: JSONObject): GitThreadStatusSnapshot {
-        val wt = obj.optJSONObject("workingTree")
-        val filesArr = wt?.optJSONArray("files") ?: obj.optJSONArray("files") ?: JSONArray()
-        val files = buildList(filesArr.length()) {
-            for (i in 0 until filesArr.length()) {
-                val f = filesArr.optJSONObject(i) ?: continue
-                val path = f.optString("path").ifBlank { continue }
-                add(GitChangedFile(path, f.optInt("insertions", 0), f.optInt("deletions", 0)))
-            }
-        }
-        val pr = obj.optJSONObject("pr")?.let { p ->
-            p.optInt("number", 0).takeIf { it > 0 }?.let { num ->
-                GitBranchPrInfo(num, p.optString("state", "open"), p.optString("url").ifBlank { null })
-            }
-        }
-        val branch = obj.optString("refName").ifBlank { obj.optString("branch").ifBlank { null } }
-        val scp = obj.optJSONObject("sourceControlProvider")
-        val repoHost = obj.optString("repositoryHost").ifBlank {
-            scp?.optString("host").orEmpty().ifBlank {
-                scp?.optString("baseUrl").orEmpty().removePrefix("https://").removePrefix("http://").substringBefore('/').ifBlank { null }
-            }
-        }
-        return GitThreadStatusSnapshot(
-            isRepo = obj.optBoolean("isRepo", true),
-            refName = branch,
-            threadBranch = obj.optString("threadBranch").ifBlank { branch },
-            isDefaultRef = obj.optBoolean("isDefaultRef", obj.optBoolean("isDefaultBranch", false)),
-            hasPrimaryRemote = obj.optBoolean("hasPrimaryRemote", obj.optBoolean("hasRemote", true)),
-            hasUpstream = obj.optBoolean("hasUpstream", false),
-            aheadCount = obj.optInt("aheadCount", obj.optInt("ahead", 0)),
-            behindCount = obj.optInt("behindCount", obj.optInt("behind", 0)),
-            aheadOfDefaultCount = if (obj.has("aheadOfDefaultCount") && !obj.isNull("aheadOfDefaultCount")) obj.optInt("aheadOfDefaultCount") else null,
-            hasWorkingTreeChanges = obj.optBoolean("hasWorkingTreeChanges", wt?.optBoolean("hasChanges", files.isNotEmpty()) ?: files.isNotEmpty()),
-            workingTreeFiles = files,
-            pr = pr,
-            sourceControlProviderKind = parseSourceControlProviderKind(scp?.optString("kind")),
-            cwd = obj.optString("cwd").ifBlank { null },
-            worktreePath = obj.optString("worktreePath").ifBlank { wt?.optString("rootPath").orEmpty().ifBlank { null } },
-            repositoryHost = repoHost,
-            repositoryName = obj.optString("repositoryName").ifBlank { scp?.optString("repository").orEmpty().ifBlank { null } },
-        )
-    }
-
-    private fun parseSourceControlProviderKind(raw: String?): GitSourceControlProviderKind =
-        when (raw?.trim()?.lowercase()?.replace('-', '_')) {
-            "github", null, "" -> GitSourceControlProviderKind.GITHUB
-            "gitlab" -> GitSourceControlProviderKind.GITLAB
-            "bitbucket" -> GitSourceControlProviderKind.BITBUCKET
-            "forgejo", "gitea" -> GitSourceControlProviderKind.FORGEJO
-            "azure_devops", "azuredevops" -> GitSourceControlProviderKind.AZURE_DEVOPS
-            "gitcafe" -> GitSourceControlProviderKind.GITCAFE
-            "cursor_origin", "cursororigin" -> GitSourceControlProviderKind.CURSOR_ORIGIN
-            "default" -> GitSourceControlProviderKind.DEFAULT
-            else -> GitSourceControlProviderKind.UNKNOWN
-        }
+        (root.optJSONObject(key) ?: outer.optJSONObject("gitStatus"))?.let(GitStatusParser::parse)
 
     private fun parseBranchPage(outer: JSONObject): GitBranchPage {
         if (outer.length() == 0) return GitBranchPage(emptyList())

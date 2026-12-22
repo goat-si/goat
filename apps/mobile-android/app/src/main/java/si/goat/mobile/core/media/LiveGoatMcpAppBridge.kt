@@ -157,7 +157,7 @@ internal class LiveGoatMcpAppBridge(
                         id,
                         JSONObject()
                             .put("protocolVersion", params.optString("protocolVersion").trim().ifEmpty { "2026-01-26" })
-                            .put("hostInfo", JSONObject().put("name", "goat").put("version", "2.0.0"))
+                            .put("hostInfo", JSONObject().put("name", "goat2").put("version", "2.0.0"))
                             .put(
                                 "hostCapabilities",
                                 JSONObject()

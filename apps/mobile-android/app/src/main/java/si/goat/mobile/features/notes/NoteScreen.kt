@@ -83,7 +83,8 @@ fun NoteDestination(
     val environmentId = route.environmentId
     val path = route.path
     val row: NoteOutboxRow? = outboxRows.find { it.environmentId == environmentId && it.path == path }
-    val hostOnline = workspace.hosts.find { it.id == environmentId }?.isOnline != false && !workspace.isOffline
+    // The workspace flag describes the active host, so it only decides for a host the list does not have.
+    val hostOnline = workspace.hosts.find { it.id == environmentId }?.isOnline ?: !workspace.isOffline
 
     var access by remember(environmentId) {
         mutableStateOf(NotesEnvironmentAccess(canWrite = true, connected = hostOnline, knownEnvironment = true))
@@ -94,7 +95,9 @@ fun NoteDestination(
         path,
         stateSaver = NoteEditorSavedStateSaver,
     ) {
-        mutableStateOf(NoteEditorSavedState.initial(environmentId, path, row))
+        // Editing opens formatted, like RN; the toolbar switches to the raw markdown.
+        val initial = NoteEditorSavedState.initial(environmentId, path, row).copy(showSourceInToolbar = false)
+        mutableStateOf(initial.continuing(row))
     }
     val createSessionMarker = remember(environmentId, path, editorState.createSessionMarker) {
         NotesCreateSession.consumeCreatingMarker(environmentId, path, editorState.createSessionMarker)
@@ -134,12 +137,16 @@ fun NoteDestination(
         editorState = editorState.withBody(next.text, next.selection.start, next.selection.end, markDirty)
     }
 
+    fun replaceBody(text: String, selection: TextRange) = updateBody(TextFieldValue(text, selection), markDirty = true)
+
     fun adopt(document: NoteDocumentItem) {
         note = document
         bodyField = TextFieldValue(document.body, TextRange(document.body.length))
         editorState = editorState.withDocument(document)
         undoHistory.reset(document.body)
     }
+
+    NotesOutboxWorkerEffect(coreClient)
 
     LaunchedEffect(coreClient, environmentId, path) {
         runCatching { outboxController.restore() }
@@ -149,7 +156,7 @@ fun NoteDestination(
                     .find { it.environmentId == environmentId && it.path == path }
                 if (restoredRow != null && !editorState.dirty && !editorState.editing) {
                     bodyField = TextFieldValue(restoredRow.body, TextRange(restoredRow.body.length))
-                    editorState = editorState.withRestoredOutboxRow(restoredRow)
+                    editorState = editorState.withRestoredOutboxRow(restoredRow).continuing(restoredRow)
                     undoHistory.reset(restoredRow.body)
                 }
             }
@@ -308,9 +315,53 @@ fun NoteDestination(
         }
     }
 
+    fun openLink(href: String) {
+        val unopened = context.getString(R.string.a8_notes_err_could_not_open_file)
+        fun openUrl(url: String) {
+            runCatching { uriHandler.openUri(url) }
+                .onSuccess { error = null }
+                .onFailure { err -> error = err.message ?: unopened }
+        }
+        val filePath = resolveNoteFilePath(path, href)
+        if (filePath == null) {
+            if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) openUrl(href)
+            return
+        }
+        scope.launch {
+            when (val loaded = loadNoteFile(coreClient, environmentId, filePath, "attachment")) {
+                is CoreValueResult.Failure -> error = loaded.message.ifBlank { unopened }
+                is CoreValueResult.Success -> when (val file = loaded.value) {
+                    is NoteFile.External -> openUrl(file.url)
+                    is NoteFile.Downloaded -> {
+                        val opened = AttachmentFileViewer.openBytesInFileViewer(
+                            context = context,
+                            fileName = filePath.substringAfterLast('/').ifBlank { "attachment" },
+                            mimeType = file.payload.mimeType,
+                            bytes = file.payload.bytes,
+                        )
+                        error = when (opened) {
+                            ExternalViewerOpenResult.Opened -> null
+                            is ExternalViewerOpenResult.NoHandler -> opened.message
+                            is ExternalViewerOpenResult.Failed -> opened.message
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val bodyAvailable = hasSnapshot || note != null || row != null || isCreate
     val support = remember(bodyField.text) { noteEditorSupport(bodyField.text) }
     val sourceReason = (support as? NoteEditorSupport.Source)?.reason?.resolve()
+    val showSource = showSourceInToolbar || support is NoteEditorSupport.Source
+    val imageHost = remember(coreClient, path) { NoteImageHost(coreClient, path) }
+    val images = NoteImages(
+        host = imageHost,
+        environmentId = environmentId,
+        notePath = path,
+        machineLabel = workspace.hosts.find { it.id == environmentId }?.name.orEmpty(),
+        connected = connected,
+    )
     val canDelete = canStart && restored && note != null && row == null && !editing && !dirty && !busy
     val canOpenConflict = navigator.canOpen(GoatRouteName.NoteConflict)
     val canOpenStartWork = navigator.canOpen(GoatRouteName.NoteStartWork)
@@ -358,7 +409,7 @@ fun NoteDestination(
             )
             error?.let { GoatFeedbackBanner(message = it, isDanger = true) }
             outboxErrors[environmentId]?.let { GoatFeedbackBanner(message = it.resolve(), isDanger = true) }
-            if (bodyAvailable && sourceReason != null && !editing) {
+            if (bodyAvailable && sourceReason != null) {
                 Text(
                     text = sourceReason,
                     style = MaterialTheme.typography.bodySmall,
@@ -432,33 +483,33 @@ fun NoteDestination(
                     }
                 }
                 if (editing) {
-                    if (showSourceInToolbar) {
-                        NoteMarkdownEditor(
-                            value = bodyField,
-                            onValueChange = { next ->
-                                val textChanged = next.text != bodyField.text
-                                if (textChanged) {
-                                    undoHistory.record(next.text)
-                                }
-                                updateBody(next, markDirty = textChanged)
-                            },
-                            enabled = isNoteEditorInputEnabled(
-                                canWrite = canWrite,
-                                saving = saving,
-                                autosaving = autosaving,
-                                deleting = deleting,
-                                restored = restored,
-                                hasConflict = row?.state == NoteOutboxState.CONFLICT,
-                            ),
-                        )
-                    } else {
-                        NoteMarkdownReader(
-                            body = bodyField.text,
-                            checkboxesEnabled = false,
-                            onToggleCheckbox = {},
-                            onOpenLink = {},
-                        )
-                    }
+                    NoteLiveEditor(
+                        value = bodyField,
+                        onValueChange = { next ->
+                            val textChanged = next.text != bodyField.text
+                            if (textChanged) {
+                                undoHistory.record(next.text)
+                            }
+                            updateBody(next, markDirty = textChanged)
+                        },
+                        onToggleCheckbox = { slot ->
+                            val updated = toggleNoteCheckbox(bodyField.text, slot.offset, parseNoteCheckboxes(bodyField.text))
+                            if (updated != bodyField.text) {
+                                undoHistory.record(updated)
+                                replaceBody(updated, bodyField.selection)
+                            }
+                        },
+                        onOpenLink = ::openLink,
+                        enabled = isNoteEditorInputEnabled(
+                            canWrite = canWrite,
+                            saving = saving,
+                            autosaving = autosaving,
+                            deleting = deleting,
+                            restored = restored,
+                            hasConflict = row?.state == NoteOutboxState.CONFLICT,
+                        ),
+                        formatted = !showSource,
+                    )
                     DomainButton(
                         label = stringResource(if (saving) R.string.a8_notes_saving else R.string.a8_notes_save_on_phone),
                         tone = DomainButtonTone.Primary,
@@ -477,54 +528,8 @@ fun NoteDestination(
                                 save(updated, status)
                             }
                         },
-                        onOpenLink = { href ->
-                            val filePath = resolveNoteFilePath(path, href)
-                            if (filePath != null) {
-                                scope.launch {
-                                    when (val minted = coreClient.mintNoteFileUrl(environmentId, filePath, "attachment")) {
-                                        is CoreValueResult.Success -> {
-                                            val mintedUrl = minted.value.url.trim()
-                                            if (mintedUrl.startsWith("/")) {
-                                                val downloadEnvId = resolveNoteAssetDownloadEnvId(
-                                                    environmentId = environmentId,
-                                                    catalog = coreClient.newTaskCatalog.value,
-                                                )
-                                                when (val downloaded = coreClient.fetchMediaBytes(downloadEnvId, mintedUrl)) {
-                                                    is CoreValueResult.Success -> {
-                                                        val fileName = filePath.substringAfterLast('/').ifBlank { "attachment" }
-                                                        val opened = AttachmentFileViewer.openBytesInFileViewer(
-                                                            context = context,
-                                                            fileName = fileName,
-                                                            mimeType = downloaded.value.mimeType,
-                                                            bytes = downloaded.value.bytes,
-                                                        )
-                                                        when (opened) {
-                                                            ExternalViewerOpenResult.Opened -> error = null
-                                                            is ExternalViewerOpenResult.NoHandler -> error = opened.message
-                                                            is ExternalViewerOpenResult.Failed -> error = opened.message
-                                                        }
-                                                    }
-                                                    is CoreValueResult.Failure -> error = downloaded.message
-                                                }
-                                            } else if (
-                                                mintedUrl.startsWith("http://", ignoreCase = true) ||
-                                                mintedUrl.startsWith("https://", ignoreCase = true)
-                                            ) {
-                                                runCatching { uriHandler.openUri(mintedUrl) }
-                                                    .onSuccess { error = null }
-                                                    .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
-                                            } else {
-                                                error = context.getString(R.string.a8_notes_err_could_not_open_file)
-                                            }
-                                        }
-                                        is CoreValueResult.Failure -> error = minted.message
-                                    }
-                                }
-                            } else if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
-                                runCatching { uriHandler.openUri(href) }
-                                    .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
-                            }
-                        },
+                        onOpenLink = ::openLink,
+                        images = images,
                     )
                     DomainButton(
                         label = stringResource(R.string.a8_notes_edit_markdown),
@@ -533,9 +538,9 @@ fun NoteDestination(
                         onClick = {
                             editorState = editorState.copy(
                                 baseRevision = row?.baseRevision ?: note?.revision ?: editorState.baseRevision,
-                                showSourceInToolbar = true,
+                                showSourceInToolbar = false,
                                 editing = true,
-                            )
+                            ).continuing(row)
                             undoHistory.reset(bodyField.text)
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -592,7 +597,8 @@ fun NoteDestination(
         if (editing && bodyAvailable) {
             Box(Modifier.navigationBarsPadding()) {
                 NoteEditorToolbar(
-                    showSource = showSourceInToolbar,
+                    showSource = showSource,
+                    canToggleSource = support is NoteEditorSupport.Live,
                     disabled = !canWrite || busy || row?.state == NoteOutboxState.CONFLICT,
                     canUndo = undoHistory.canUndo,
                     canRedo = undoHistory.canRedo,
@@ -610,16 +616,16 @@ fun NoteDestination(
                             command = command,
                         )
                         undoHistory.record(edited.text)
-                        updateBody(TextFieldValue(edited.text, TextRange(edited.cursor)), markDirty = true)
+                        replaceBody(edited.text, TextRange(edited.anchor, edited.cursor))
                     },
                     onUndo = {
                         undoHistory.undo()?.let { prev ->
-                            updateBody(TextFieldValue(prev, TextRange(prev.length)), markDirty = true)
+                            replaceBody(prev, TextRange(noteChangeEnd(bodyField.text, prev)))
                         }
                     },
                     onRedo = {
                         undoHistory.redo()?.let { next ->
-                            updateBody(TextFieldValue(next, TextRange(next.length)), markDirty = true)
+                            replaceBody(next, TextRange(noteChangeEnd(bodyField.text, next)))
                         }
                     },
                     onToggleSource = {
@@ -668,6 +674,13 @@ fun NoteDestination(
 }
 
 internal const val NOTE_AUTOSAVE_DEBOUNCE_MS: Long = 1_500L
+
+/**
+ * Marks the editor's text as a continuation of the draft in [row]. The outbox may deliver that draft while the person
+ * keeps typing; the next save then builds on the delivered revision and does not conflict with the phone's own text.
+ */
+private fun NoteEditorSavedState.continuing(row: NoteOutboxRow?): NoteEditorSavedState =
+    if (row == null) this else copy(savedSnapshotBody = row.body, savedSnapshotStatus = row.status ?: status)
 
 /** Guard for debounced in-editor autosave (S1-P1-19). */
 internal fun shouldTriggerNoteAutosave(

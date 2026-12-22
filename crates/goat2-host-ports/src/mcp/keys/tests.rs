@@ -653,3 +653,82 @@ fn a_poisoned_connection_lock_keeps_keyed_calls_working() {
     store.prune(2).unwrap();
     store.maintain(false);
 }
+
+/// A second connection that has the log open, as a backup tool or another process could: SQLite
+/// then neither checkpoints nor removes the log when the store's own connection closes.
+fn other_connection(data: &Path) -> Connection {
+    let other = Connection::open(data.join(DIR).join(FILE)).unwrap();
+    let _: i64 = other
+        .query_row("SELECT COUNT(*) FROM mcp_keys", [], |r| r.get(0))
+        .unwrap();
+    other
+}
+
+fn wal_len(data: &Path) -> u64 {
+    std::fs::metadata(data.join(DIR).join(format!("{FILE}-wal")))
+        .unwrap()
+        .len()
+}
+
+/// #7004: closing the store empties its log even when SQLite's own close would leave it, after a
+/// panic that poisoned the lock too, and the outcomes stay.
+#[test]
+fn closing_the_store_empties_the_log() {
+    for poison in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let args = json!({"title": "closed"});
+        let store = Arc::new(KeyStore::open(dir.path(), 0).unwrap());
+        store.reserve(&key("k"), &args, 0).unwrap();
+        store
+            .complete(&key("k"), &SurfaceResult::ok(json!({"ran": 1})), 0)
+            .unwrap();
+        if poison {
+            let holder = store.clone();
+            let panicked = std::thread::spawn(move || {
+                let _ = holder.with_db(|_| -> rusqlite::Result<()> { panic!("poison the lock") });
+            })
+            .join();
+            assert!(panicked.is_err() && store.db.is_poisoned());
+        }
+        let other = other_connection(dir.path());
+        assert!(wal_len(dir.path()) > 0, "the outcome is in the log");
+        drop(store);
+        assert_eq!(wal_len(dir.path()), 0, "poison={poison}");
+        drop(other);
+        let reopened = KeyStore::open(dir.path(), 1).unwrap();
+        assert!(matches!(
+            reopened.reserve(&key("k"), &args, 1).unwrap(),
+            Found::Replay(_)
+        ));
+    }
+}
+
+/// Closing never waits for another connection's read (the store's own busy timeout is 5 s), and
+/// what could not be checkpointed is still there at the next open.
+#[test]
+fn closing_the_store_does_not_wait_for_a_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"title": "read"});
+    let store = KeyStore::open(dir.path(), 0).unwrap();
+    let reader = other_connection(dir.path());
+    reader.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM mcp_keys", [], |r| r.get(0))
+        .unwrap();
+    store.reserve(&key("k"), &args, 0).unwrap();
+    let started = std::time::Instant::now();
+    drop(store);
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS / 2),
+        "closing waited {took:?}"
+    );
+    assert!(wal_len(dir.path()) > 0, "the reader still needs the log");
+    reader.execute_batch("COMMIT;").unwrap();
+    drop(reader);
+    let reopened = KeyStore::open(dir.path(), 1).unwrap();
+    assert!(matches!(
+        reopened.reserve(&key("k"), &args, 1).unwrap(),
+        Found::Unknown
+    ));
+}

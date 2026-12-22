@@ -41,19 +41,6 @@ public struct ThreadBranchSwitchResult: Sendable, Equatable {
     }
 }
 
-public struct ThreadBranchSiblingSlot: Identifiable, Sendable, Equatable {
-    public var id: String { runID }
-    public let runID: String
-    public let index: Int
-    public let total: Int
-
-    public init(runID: String, index: Int, total: Int) {
-        self.runID = runID
-        self.index = index
-        self.total = total
-    }
-}
-
 // MARK: - Protocol & Live Client RPCs (`rewind_branch`, `switch_branch`)
 
 public protocol GoatThreadBranchClientProtocol: Sendable {
@@ -136,6 +123,12 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
                 message: "Branch rewind and switching are only available on directly paired hosts."
             )
         }
+        // A peer's thread can be listed without the prefix. The client's own routing says which machine owns it.
+        guard isThreadOnPairedHost(threadID: threadID, machineID: nil) else {
+            throw GoatCoreError.rpcFailure(
+                message: "Branch rewind and switching are only available on directly paired hosts."
+            )
+        }
         let explicitEnv = scoped?.environmentID
         let envID = try resolveEnvironmentID(explicit: explicitEnv)
         let isDirectlyAttached: Bool = lock.withLock { socketIDByEnv[envID] != nil }
@@ -145,6 +138,30 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
             )
         }
         return (envID, raw)
+    }
+
+    /// True when the paired host itself owns the thread. phone_policy.rs:206-215 refuses branch frames that name a machine.
+    func isThreadOnPairedHost(threadID: String, machineID: String?) -> Bool {
+        guard !threadID.contains("goat2-remote:"), !threadID.contains("goat2-fleet-remote:"),
+              let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
+        return target.remoteMachineWire == nil
+    }
+
+    /// The thread's loaded log lines, oldest first.
+    func loadedThreadLines(threadID: String, machineID: String?) -> [[String: Any]] {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return [] }
+        return historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.lines ?? []
+    }
+
+    /// Asks the thread's host once whether it serves rewind and branch switching. An older host leaves the flag out.
+    func servesConversationBranching(threadID: String, machineID: String?) async -> Bool {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
+        let answers = openLiveSubscriptionStream(
+            environmentID: target.transportEnvironmentID, subscribeType: "subscribe_host_status",
+            subIDPrefix: "sub-branching", acceptedFrameTypes: ["host_status"]
+        ) { _, _, _, root, _ in (root["conversationBranching"] as? Bool) ?? false }
+        for await serves in answers { return serves }
+        return false
     }
 
     private static func parseBranchSwitchedResult(
@@ -207,38 +224,95 @@ public final class ThreadBranchState {
     public internal(set) var lastBranchError: String?
     public var pendingRewindRunID: String?
     public var rewindEditedText: String = ""
-    public var siblingRunIDs: [String] = []
-    public var currentSiblingIndex: Int = 0
+    var projection = ThreadBranchProjection.empty
+    /// The paired host owns this thread, rather than a peer it relays to.
+    var isDirectHostThread = false
+    var hostSupportsBranching = false
+    @ObservationIgnored var lastVisible: (input: ThreadDetailSnapshot, projection: ThreadBranchProjection, output: ThreadDetailSnapshot)?
 
     public init() {}
 }
 
 @MainActor
-private enum ThreadBranchStateRegistry {
-    private static let table = NSMapTable<ThreadDetailViewModel, ThreadBranchState>.weakToStrongObjects()
-
-    static func state(for viewModel: ThreadDetailViewModel) -> ThreadBranchState {
-        if let existing = table.object(forKey: viewModel) {
-            return existing
-        }
-        let created = ThreadBranchState()
-        table.setObject(created, forKey: viewModel)
-        return created
-    }
-}
-
-@MainActor
 extension ThreadDetailViewModel {
-    public var branchState: ThreadBranchState {
-        ThreadBranchStateRegistry.state(for: self)
+    private static let branchStates = ThreadDetailSideStates { ThreadBranchState() }
+
+    public var branchState: ThreadBranchState { Self.branchStates.state(for: self) }
+
+    /// Whether Edit and the switcher show at all: the thread's own host serves branching and is connected.
+    var canShowBranchControls: Bool {
+        client is any GoatThreadBranchClientProtocol && branchState.isDirectHostThread && branchState.hostSupportsBranching
+            && !isMachineOffline
     }
 
+    /// Whether they can be used now. They stay visible but disabled while a turn runs, as on the web.
     public var canUseBranchControls: Bool {
-        client is any GoatThreadBranchClientProtocol && !isMachineOffline && !isStreamingActive
+        canShowBranchControls && !isStreamingActive && !branchState.isBranchMutating && !isRevertingCheckpoint
+    }
+
+    func refreshBranchProjection() async {
+        _ = await ThreadDetailLiveAccess.states.state(for: self).resolve(client)
+        applyBranchProjection()
+    }
+
+    /// Reads the loaded log again. Cheap: at most one cached page of lines.
+    func applyBranchProjection() {
+        guard let live = ThreadDetailLiveAccess.states.state(for: self).client else { return }
+        let state = branchState
+        let scopedID = inlineDiffScopedThreadID
+        let next = ThreadBranchProjection.project(lines: live.loadedThreadLines(threadID: scopedID, machineID: machineID))
+        if state.projection != next { state.projection = next }
+        let isDirect = live.isThreadOnPairedHost(threadID: scopedID, machineID: machineID)
+        if state.isDirectHostThread != isDirect { state.isDirectHostThread = isDirect }
+    }
+
+    func refreshBranchSupport() async {
+        guard let live = await ThreadDetailLiveAccess.states.state(for: self).resolve(client) else { return }
+        let scopedID = inlineDiffScopedThreadID
+        guard live.isThreadOnPairedHost(threadID: scopedID, machineID: machineID) else { return }
+        let serves = await live.servesConversationBranching(threadID: scopedID, machineID: machineID)
+        guard !Task.isCancelled else { return }
+        branchState.hostSupportsBranching = serves
+    }
+
+    /// Pages back until the active branch's own turns are loaded. Stops when the host or the phone's page cache has no more.
+    func loadActiveBranch() async {
+        while branchState.projection.isActiveBranchMissing, hasMoreHistory, !Task.isCancelled {
+            guard await loadOlderHistory() else { return }
+            await refreshBranchProjection()
+        }
+    }
+
+    /// The feed's messages on the active branch, queued ones last.
+    var branchVisibleMessages: [ThreadMessageItem] { feedDetail.map(branchVisibleDetail)?.messages ?? [] }
+
+    /// Keeps the last result, so scrolling and typing hand the feed the same arrays instead of filtering again.
+    func branchVisibleDetail(_ detail: ThreadDetailSnapshot) -> ThreadDetailSnapshot {
+        let state = branchState
+        let projection = state.projection
+        guard projection.hasBranches else { return detail }
+        if let last = state.lastVisible, last.projection == projection, last.input == detail { return last.output }
+        let output = projection.visible(detail)
+        state.lastVisible = (detail, projection, output)
+        return output
+    }
+
+    /// The run an edit of this message replaces, or nil when the message cannot be edited here.
+    func branchEditRunID(forMessageID id: String) -> String? {
+        let projection = branchState.projection
+        guard canShowBranchControls, projection.editableMessageIDs.contains(id),
+              let runID = projection.runIDByMessageID[id], !projection.hiddenRunIDs.contains(runID) else { return nil }
+        return runID
+    }
+
+    func branchSiblings(forMessageID id: String) -> ThreadBranchSiblings? {
+        let projection = branchState.projection
+        guard canShowBranchControls, !projection.steerMessageIDs.contains(id), let runID = projection.runIDByMessageID[id] else { return nil }
+        return projection.siblingsByRunID[runID]
     }
 
     public func beginRewindEdit(targetRunID: String, originalText: String) {
-        guard canUseBranchControls, !branchState.isBranchMutating, !isRevertingCheckpoint else { return }
+        guard canUseBranchControls else { return }
         branchState.lastBranchError = nil
         branchState.pendingRewindRunID = targetRunID
         branchState.rewindEditedText = originalText
@@ -248,6 +322,7 @@ extension ThreadDetailViewModel {
         guard !branchState.isBranchMutating else { return }
         branchState.pendingRewindRunID = nil
         branchState.rewindEditedText = ""
+        branchState.lastBranchError = nil
     }
 
     @discardableResult
@@ -260,7 +335,7 @@ extension ThreadDetailViewModel {
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
             let msg = "Branch rewind is unavailable on this host."
             state.lastBranchError = msg
-            sessionActionAlert = ComposerAlert(title: "Could not rewind thread", message: msg)
+            sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale), message: msg)
             return nil
         }
         state.isBranchMutating = true
@@ -268,7 +343,7 @@ extension ThreadDetailViewModel {
         defer { state.isBranchMutating = false }
         do {
             let result = try await branchClient.rewindThreadBranch(
-                threadID: threadID,
+                threadID: inlineDiffScopedThreadID,
                 targetRunID: targetRunID,
                 newText: newText
             )
@@ -276,11 +351,15 @@ extension ThreadDetailViewModel {
             state.pendingRewindRunID = nil
             state.rewindEditedText = ""
             await refreshSilently()
+            await refreshBranchProjection()
             return result
         } catch {
-            let msg = GoatCoreError.userFacingMessage(for: error, fallback: "Could not rewind thread.")
+            let msg = GoatCoreError.userFacingMessage(for: error, fallback: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale))
             state.lastBranchError = msg
-            sessionActionAlert = ComposerAlert(title: "Could not rewind thread", message: msg)
+            // The edit sheet shows the error itself. An alert would sit behind it.
+            if state.pendingRewindRunID == nil {
+                sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale), message: msg)
+            }
             return nil
         }
     }
@@ -292,7 +371,7 @@ extension ThreadDetailViewModel {
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
             let msg = "Branch switching is unavailable on this host."
             state.lastBranchError = msg
-            sessionActionAlert = ComposerAlert(title: "Could not switch branch", message: msg)
+            sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.switchFailed(GoatL10n.activeLocale), message: msg)
             return nil
         }
         state.isBranchMutating = true
@@ -300,16 +379,17 @@ extension ThreadDetailViewModel {
         defer { state.isBranchMutating = false }
         do {
             let result = try await branchClient.switchThreadBranch(
-                threadID: threadID,
+                threadID: inlineDiffScopedThreadID,
                 targetRunID: targetRunID
             )
             state.lastBranchResult = result
             await refreshSilently()
+            await refreshBranchProjection()
             return result
         } catch {
-            let msg = GoatCoreError.userFacingMessage(for: error, fallback: "Could not switch branch.")
+            let msg = GoatCoreError.userFacingMessage(for: error, fallback: ThreadBranchL10n.switchFailed(GoatL10n.activeLocale))
             state.lastBranchError = msg
-            sessionActionAlert = ComposerAlert(title: "Could not switch branch", message: msg)
+            sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.switchFailed(GoatL10n.activeLocale), message: msg)
             return nil
         }
     }
@@ -350,6 +430,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(currentIndex > 0 ? palette.foreground.color : palette.foregroundMuted.color.opacity(0.4))
                         .frame(width: 22, height: 22)
+                        .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex <= 0)
                 .accessibilityLabel(isKo ? "이전 분기" : "Previous branch")
@@ -366,6 +447,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(currentIndex + 1 < siblings.count ? palette.foreground.color : palette.foregroundMuted.color.opacity(0.4))
                         .frame(width: 22, height: 22)
+                        .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex + 1 >= siblings.count)
                 .accessibilityLabel(isKo ? "다음 분기" : "Next branch")
@@ -375,29 +457,6 @@ public struct ThreadBranchSwitcherPillView: View {
             .background(palette.card.color)
             .clipShape(Capsule())
             .buttonStyle(.plain)
-        }
-    }
-}
-
-/// Container mounting `ThreadBranchSwitcherPillView` inside `ThreadDetailView` when sibling branches exist.
-struct ThreadBranchSwitcherContainerView: View {
-    let viewModel: ThreadDetailViewModel
-
-    var body: some View {
-        let state = viewModel.branchState
-        if state.siblingRunIDs.count > 1, state.siblingRunIDs.indices.contains(state.currentSiblingIndex) {
-            HStack {
-                Spacer()
-                ThreadBranchSwitcherPillView(
-                    siblings: state.siblingRunIDs,
-                    currentIndex: state.currentSiblingIndex,
-                    isBusy: state.isBranchMutating
-                ) { targetRunID in
-                    Task { _ = await viewModel.switchBranch(targetRunID: targetRunID) }
-                }
-                Spacer()
-            }
-            .padding(.vertical, 4)
         }
     }
 }

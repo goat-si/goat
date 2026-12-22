@@ -193,6 +193,8 @@ public struct LiveBrowserFloatOverlay: View {
         }, onRelease: { tabId in
             Task { await feeder.release(tabId: tabId) }
         })
+        // Opening a thumbnail is not a tap on the feed, which would drop the composer's keyboard.
+        .threadFeedTapExcluded()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .onAppear { feeder.setForeground(scenePhase == .active); feeder.start() }
         .onDisappear { feeder.stop() }

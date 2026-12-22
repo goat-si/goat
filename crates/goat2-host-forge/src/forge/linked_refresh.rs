@@ -8,7 +8,7 @@
 //!
 //! The host`s PR sync refreshes every due thread in one [ForgeHost::refresh_linked_batch]: the
 //! same pull request under the same credential takes one fingerprint slot and at most one summary
-//! read, whose answer goes to every thread linking it. T3 Code groups linked pull requests the
+//! read, whose answer goes to every thread linking it. The upstream version groups linked pull requests the
 //! same way, per project and pull request across threads
 //! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566` @ e4cf750abd).
 //!

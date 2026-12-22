@@ -235,36 +235,33 @@ async fn preserve_base(
     branch: &str,
     upstream: &Upstream,
 ) -> Result<(), GitActionError> {
-    let base_key = format!("branch.{branch}.t3-merge-base");
+    let base_key = format!("branch.{branch}.goat2-merge-base");
     let legacy_key = format!("branch.{branch}.gh-merge-base");
-    if read_config_value(git, cwd, &base_key).await.is_some()
-        || read_config_value(git, cwd, &legacy_key).await.is_some()
-    {
+    let (recorded, recorded_ref) = super::upstream::recorded_base(git, cwd, branch).await;
+    if recorded.is_some() || read_config_value(git, cwd, &legacy_key).await.is_some() {
         return Ok(());
     }
-    let ref_key = format!("branch.{branch}.t3-merge-base-ref");
+    let ref_key = format!("branch.{branch}.goat2-merge-base-ref");
     let reference = if upstream.remote == "." {
         format!("refs/heads/{}", upstream.branch)
     } else {
         format!("refs/remotes/{}", upstream.reference)
     };
-    git.run(
-        "git_actions.push.preserve_base",
-        cwd,
-        &["config", "--", &base_key, &upstream.branch],
-        GitOptions {
-            env: non_interactive_env(),
-            timeout: Some(QUICK_TIMEOUT),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(map_git_error)?;
-    if read_config_value(git, cwd, &ref_key).await.is_none() {
+    // A ref an earlier build recorded still decides the base. The ref goes first: with a base recorded, the next push
+    // returns above and never adds a missing ref.
+    let reference = recorded_ref.unwrap_or(reference);
+    for (operation, key, value) in [
+        ("git_actions.push.preserve_base_ref", &ref_key, &reference),
+        (
+            "git_actions.push.preserve_base",
+            &base_key,
+            &upstream.branch,
+        ),
+    ] {
         git.run(
-            "git_actions.push.preserve_base_ref",
+            operation,
             cwd,
-            &["config", "--", &ref_key, &reference],
+            &["config", "--", key, value],
             GitOptions {
                 env: non_interactive_env(),
                 timeout: Some(QUICK_TIMEOUT),

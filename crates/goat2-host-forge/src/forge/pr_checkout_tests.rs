@@ -72,11 +72,72 @@ async fn dirty_checkout_is_refused_without_mutation() {
 #[tokio::test]
 async fn fork_branch_avoids_parent_ref_conflicts() {
     let root = repo("checkout_branch_conflict");
-    git(&root, &["branch", "t3code"]);
+    git(&root, &["branch", "goat2"]);
     let branch = choose_branch(&Git::default(), &root, 7, "topic/fix", true)
         .await
         .unwrap();
     assert_eq!(branch, "goat-pr-7-topic-fix");
+}
+
+#[tokio::test]
+async fn fork_branch_from_an_earlier_build_is_reused() {
+    let root = repo("checkout_branch_legacy");
+    git(&root, &["branch", "goat2"]);
+    git(&root, &["branch", "t3code/pr-7/topic/fix"]);
+    let reused = choose_branch(&Git::default(), &root, 7, "topic/fix", true)
+        .await
+        .unwrap();
+    assert_eq!(reused, "t3code/pr-7/topic/fix");
+    let other = choose_branch(&Git::default(), &root, 8, "topic/fix", true)
+        .await
+        .unwrap();
+    assert_eq!(other, "goat-pr-8-topic-fix");
+}
+
+#[tokio::test]
+async fn fork_checkout_reuses_the_branch_that_carries_its_marker() {
+    let root = repo("checkout_branch_marked");
+    let info = CheckoutInfo {
+        number: NonZeroU32::new(7).unwrap(),
+        title: "Fix".into(),
+        url: "https://example.test/team/repo/pull/7".into(),
+        base_branch: "main".into(),
+        head_branch: "topic/fix".into(),
+        head_sha: None,
+        head_repository_name_with_owner: None,
+        is_cross_repository: true,
+        head_ref: "refs/pull/7/head".into(),
+        head_repository_clone_url: None,
+    };
+    let mark = |branch: &str, marker: &str| {
+        git(&root, &["branch", branch]);
+        git(
+            &root,
+            &[
+                "config",
+                &format!("branch.{branch}.goatPullRequest"),
+                marker,
+            ],
+        );
+    };
+    let chosen = async || {
+        checkout_branch(&Git::default(), &root, &info)
+            .await
+            .unwrap()
+    };
+
+    // An unmarked fallback branch and another repository's are not this pull request's.
+    git(&root, &["branch", "goat-pr-7-topic-fix"]);
+    mark("goat-pr-7-topic-fix-2", "example.test/other/repo#7");
+    assert_eq!(chosen().await, "goat2/pr-7/topic/fix");
+    // The first free number does not end the search.
+    mark("goat-pr-7-topic-fix-4", "example.test/team/repo#7");
+    assert_eq!(chosen().await, "goat-pr-7-topic-fix-4");
+    // An ordinary name wins over a fallback, and the current name over the earlier one.
+    mark("t3code/pr-7/topic/fix", "example.test/team/repo#7");
+    assert_eq!(chosen().await, "t3code/pr-7/topic/fix");
+    mark("goat2/pr-7/topic/fix", "example.test/team/repo#7");
+    assert_eq!(chosen().await, "goat2/pr-7/topic/fix");
 }
 
 #[tokio::test]
@@ -85,7 +146,7 @@ async fn fork_branch_uses_v1_sanitized_head_name() {
     let branch = choose_branch(&Git::default(), &root, 7, "Feature/Fix.Bug", true)
         .await
         .unwrap();
-    assert_eq!(branch, "t3code/pr-7/feature/fix-bug");
+    assert_eq!(branch, "goat2/pr-7/feature/fix-bug");
     assert_eq!(sanitize_branch_fragment("Crème/Æther's"), "creme/aethers");
 }
 
@@ -377,7 +438,7 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
     )
     .await
     .unwrap();
-    assert_eq!(branch, "t3code/pr-7/pr-head");
+    assert_eq!(branch, "goat2/pr-7/pr-head");
     assert!(on_head);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), head);
     assert_eq!(

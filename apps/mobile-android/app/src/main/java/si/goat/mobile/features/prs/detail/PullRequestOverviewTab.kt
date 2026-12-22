@@ -4,7 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.ContextWrapper
 import android.net.Uri
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,14 +16,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
 import si.goat.mobile.features.prs.files.pullRequestFilesSectionItems
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import java.lang.ref.WeakReference
+import org.json.JSONObject
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
@@ -29,9 +39,90 @@ import si.goat.mobile.features.prs.data.PullRequestReactionContent
 import si.goat.mobile.features.prs.data.PullRequestUpdateMethod
 import si.goat.mobile.features.prs.ui.PullRequestCardGroup
 import si.goat.mobile.features.prs.ui.PullRequestToolbarClearance
+import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
+internal tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.findComponentActivity()
+    else -> null
+}
+
+/**
+ * The app's new-task drafts, for the helper that starts a new thread. The draft screen reads its text from this store,
+ * which lives in the activity (NewTaskFlowHolder), so the pull request screens hand it over when they are drawn.
+ */
+internal object PullRequestNewTaskDrafts {
+    @Volatile
+    private var store: WeakReference<NewTaskFlowStore>? = null
+
+    fun attach(drafts: NewTaskFlowStore) {
+        if (store?.get() !== drafts) store = WeakReference(drafts)
+    }
+
+    fun current(): NewTaskFlowStore? = store?.get()
+}
+
+/** The text an agent helper leaves in a thread's draft: the pull request, the diff file on screen, then the task prompt. */
+internal object PullRequestHelperPrompts {
+    private const val MAX_CONTEXT_PATH = 2048
+
+    /** Puts the prompt of [task] in a linked thread's draft; typed text stays and an earlier helper's prompt goes. */
+    fun replaceIn(
+        draft: String,
+        pr: PullRequestDetail,
+        task: PullRequestAgentTask,
+        terminology: ChangeRequestTerminology,
+        previousPrompt: String?,
+        filePath: String?,
+    ): String {
+        // The earlier prompt goes first, so this one replaces it even when the file changed in between.
+        val replaced = PullRequestAgentLogic.appendPrompt(draft, PullRequestAgentTask.ASK, terminology, previousPrompt)
+        // The same prompt left by another screen moves to the end; one the person added to stays as it is.
+        val prompt = PullRequestAgentLogic.prompt(task, terminology)
+        val kept = if (prompt.isEmpty()) replaced else replaced.replace(Regex("\n\n" + Regex.escape(prompt) + "(?=\n\n|\\z)"), "")
+        val withContext = if (task == PullRequestAgentTask.ASK && filePath == null) kept else withContext(kept, pr, filePath)
+        return PullRequestAgentLogic.appendPrompt(withContext, task, terminology)
+    }
+
+    /** Fills the draft of a new thread that works in a worktree on the pull request's head. */
+    fun writeNewTask(
+        store: NewTaskFlowStore,
+        requestId: String,
+        project: NewTaskProjectRef,
+        pr: PullRequestDetail,
+        task: PullRequestAgentTask,
+        terminology: ChangeRequestTerminology,
+        filePath: String?,
+    ) {
+        store.update(requestId) {
+            it.copy(
+                project = project,
+                text = PullRequestAgentLogic.appendPrompt(withContext("", pr, filePath), task, terminology),
+                workspaceMode = NewTaskWorkspaceMode.WORKTREE,
+                selectedBranch = pr.headBranch,
+                worktreePath = null,
+                startFromOrigin = false,
+                pullRequestReference = pr.url,
+            )
+        }
+    }
+
+    /** Names the pull request, and the diff file on screen, that a prompt is about (RN pullRequestComposerContext). */
+    private fun withContext(text: String, pr: PullRequestDetail, filePath: String?): String {
+        val file = filePath?.trim()?.take(MAX_CONTEXT_PATH)?.takeIf { it.isNotEmpty() }
+        val context = listOfNotNull(pr.url, file?.let { "File: ${quoted(it)}" })
+            .filter { it !in text }.joinToString("\n")
+        return listOf(text.trimEnd(), context).filter { it.isNotEmpty() }.joinToString("\n\n")
+    }
+
+    /** A JSON string like RN's JSON.stringify; Android's own quoting also escapes each slash. */
+    private fun quoted(path: String): String = JSONObject.quote(path).replace("\\/", "/")
+}
+
+/** The tabs' first row. Every tab draws it, so it also hands the activity's new-task drafts to the agent helpers. */
 @Composable
 internal fun DetailTabHeader(
     state: PullRequestDetailUiState,
@@ -41,6 +132,10 @@ internal fun DetailTabHeader(
     onCopyBranch: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val activity = LocalContext.current.findComponentActivity()
+    SideEffect {
+        if (activity != null) PullRequestNewTaskDrafts.attach(ViewModelProvider(activity)[NewTaskFlowHolder::class.java].store)
+    }
     val availableStatusActions = remember(state.detail, state.actionBusy, state.permissions) {
         PullRequestActionsLogic.STATUS_ACTIONS.filter(state::isActionAvailable)
     }

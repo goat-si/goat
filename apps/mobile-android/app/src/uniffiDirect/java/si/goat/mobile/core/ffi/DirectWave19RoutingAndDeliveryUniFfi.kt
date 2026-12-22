@@ -29,6 +29,7 @@ import expo.modules.goatpenrs.core.remoteCatalogPlanDirectPeerSubscriptions as n
 import expo.modules.goatpenrs.core.remoteCatalogPlanPeerSubscriptions as nativeRemoteCatalogPlanPeerSubscriptions
 import expo.modules.goatpenrs.core.remoteCatalogSynthesizeShellCard as nativeRemoteCatalogSynthesizeShellCard
 import expo.modules.goatpenrs.core.routeHostFrameJson as nativeRouteHostFrameJson
+import expo.modules.goatpenrs.core.sanitizeAssistantReply as nativeSanitizeAssistantReply
 import expo.modules.goatpenrs.core.sanitizeAssistantText as nativeSanitizeAssistantText
 import expo.modules.goatpenrs.core.stripInternalEnvelope as nativeStripInternalEnvelope
 import expo.modules.goatpenrs.core.wireBuildRoutedRpcEnvelope as nativeWireBuildRoutedRpcEnvelope
@@ -399,6 +400,9 @@ internal object DirectWave19RoutingAndDeliveryUniFfi {
 
     fun isSuppressedAssistantMessage(text: String, streaming: Boolean): Boolean? =
         try { nativeIsSuppressedAssistantMessage(text, streaming) } catch (_: LinkageError) { null }
+
+    fun sanitizeAssistantReply(text: String, streaming: Boolean): String? =
+        try { nativeSanitizeAssistantReply(text, streaming) } catch (_: LinkageError) { null }
 
     fun isHiddenInBotChat(input: RustInternalDeliveryInput): Boolean? =
         try { nativeIsHiddenInBotChat(m.toFfiDeliveryInput(input)) } catch (_: LinkageError) { null }

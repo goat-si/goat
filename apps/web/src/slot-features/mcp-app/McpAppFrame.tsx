@@ -585,7 +585,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
         case "ui/initialize": {
           respond({
             protocolVersion: MCP_APP_PROTOCOL_VERSION,
-            hostInfo: { name: "goat", version: "2" },
+            hostInfo: { name: "goat2", version: "2" },
             hostCapabilities: {
               openLinks: {},
               serverTools: {},

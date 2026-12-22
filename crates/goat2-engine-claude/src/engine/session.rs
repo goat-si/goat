@@ -609,7 +609,10 @@ impl EngineSession for ClaudeSession {
             )
         };
         // Effort, thinking and fast mode are launch settings; a live process cannot take them.
-        if model.effort != current_model.effort || model.settings != current_model.settings {
+        if model.effort != current_model.effort
+            || model.settings != current_model.settings
+            || inner.thinking_limits_differ(&current_model, &model)
+        {
             return Err(EngineError::Unsupported(
                 "changing effort, thinking or fast mode needs a new Claude process".into(),
             ));
@@ -652,6 +655,7 @@ impl EngineSession for ClaudeSession {
         }
         if model_changed && let Ok(mut state) = inner.state.lock() {
             state.model.api_model_id = model.api_model_id.clone();
+            state.model.mandatory_thinking = model.mandatory_thinking;
         }
         if mode != current_mode {
             let changed = inner

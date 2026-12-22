@@ -37,7 +37,8 @@ class NewTaskFleetRetryTest {
         store.update("r2") { it.copy(text = "two files", attachments = listOf(image, log)) }
         controller.ensureLoaded("r2", project)
         client.uploadResult = { CoreValueResult.Success(listOf(NewTaskUploadedAttachment("a1", "u1"))) }
-        assertEquals(NewTaskStartOutcome.Ignored, controller.start("r2", project))
+        val refused = controller.start("r2", project)
+        assertTrue("The person must be told why nothing started: $refused", refused is NewTaskStartOutcome.Refused)
         assertEquals(1, client.fleetStarts.size)
         assertEquals(false, store.get("r2").submitting)
     }

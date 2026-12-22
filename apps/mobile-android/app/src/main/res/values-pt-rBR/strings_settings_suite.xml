@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">Zona de perigo</string>
     <string name="settings_suite_remove_checkout">Remover checkout</string>
     <string name="settings_suite_remove_project">Remover projeto</string>
+    <string name="settings_suite_checklist_progress">%1$d de %2$d concluídos</string>
+    <string name="settings_suite_checklist_step_pair_title">Parear um computador</string>
+    <string name="settings_suite_checklist_step_pair_desc">Escaneie um QR code ou cole um link do GOAT no seu computador.</string>
+    <string name="settings_suite_checklist_step_verify_title">Verificar conexão ao vivo</string>
+    <string name="settings_suite_checklist_step_verify_desc">Confirme se o computador pareado está online e acessível.</string>
+    <string name="settings_suite_checklist_step_notifications_title">Ativar notificações</string>
+    <string name="settings_suite_checklist_step_notifications_desc">Receba alertas quando um agente terminar ou precisar de você.</string>
+    <string name="settings_suite_checklist_status_pending">Pendente</string>
+    <string name="settings_suite_checklist_status_attention">Requer atenção</string>
+    <string name="settings_suite_checklist_status_skipped">Pulado</string>
+    <string name="settings_suite_reading_crash_log">Lendo registro de falhas…</string>
+    <string name="settings_suite_crash_log_unavailable_title">Registro de falhas indisponível</string>
+    <string name="settings_suite_crash_log_unavailable_detail">Não foi possível ler o registro de falhas do app.</string>
+    <string name="settings_suite_no_crashes_detail_recent">Nada fechou o app nos últimos 7 dias.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">Não foi possível ler o histórico de falhas do sistema.</string>
+    <string name="settings_suite_thread_streams_empty">Abra uma thread para ver como as atualizações em tempo real chegam.</string>
+    <string name="settings_suite_diagnostics_footer">Cole o relatório em uma issue do GitHub. Ele contém a versão do app e a descrição que o sistema registrou para cada falha. Uma descrição pode citar valores do app, então revise antes de compartilhar. O relatório de fluxos contém apenas IDs, contagens, tamanhos de resposta e horários, nunca o texto das mensagens, e fica neste dispositivo até você colá-lo.</string>
 </resources>

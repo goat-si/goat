@@ -163,7 +163,7 @@ type ThreadFeedEntryContent =
       readonly summaryKind: ToolGroupSummaryKind;
       readonly toolSurface?: WorkLogPresentationEntry["toolSurface"];
       readonly toolIcon?: WorkLogPresentationEntry["toolIcon"];
-      readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request";
+      readonly summaryToolIcon?: "browser" | "device" | "goat2" | "pull-request";
       readonly hasFailure: boolean;
       /** Total lines added and removed, for a settled group of edits that all reported counts. */
       readonly lineCounts?: WorkLogLineCounts;

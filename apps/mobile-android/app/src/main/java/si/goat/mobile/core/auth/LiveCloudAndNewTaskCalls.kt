@@ -1,5 +1,7 @@
 package si.goat.mobile.core.auth
 
+import kotlinx.coroutines.currentCoroutineContext
+import si.goat.mobile.core.models.ScopedUsageWindow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -141,7 +143,7 @@ internal class LiveCloudAndNewTaskCalls(
         CoreValueResult.Success(runtime.performCanonicalRpc(environmentId, "memory_list_files", JSONObject(), freshCid()) is CoreValueResult.Success)
 
     suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> =
-        newTaskAndHistory.loadScopedUsageLedger(target, refresh)
+        newTaskAndHistory.loadScopedUsageLedger(target, refresh, currentCoroutineContext()[ScopedUsageWindow]?.window)
 
     suspend fun consumeUsageResetCredit(
         environmentId: String,

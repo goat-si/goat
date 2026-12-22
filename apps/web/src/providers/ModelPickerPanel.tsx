@@ -4,18 +4,19 @@
 // the only raised card: a borderless search line, the model list (the selected model reads as a tonal row with a heavier
 // name, no check mark; a star shows on hover and stays when starred) and a 36px footer where speed and every other
 // option are dropdowns. Right, on the tray itself, the vertical effort fader with the Persistent (∞) switch on top.
-// A provider that needs you offers its sign-in in place of its list (principle 8: pickers pick).
+// A provider that needs you says what is missing above its dimmed list, with one button (ModelPickerSetup.tsx).
 import { useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useProviderCall } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
-import { openProviders } from "./navigation.ts";
+import { canOpenProviders, openProviders } from "./navigation.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { addedProviders, title, titleParts, iconOf } from "./view.ts";
+import { ModelPickerSetup, setupFirstLabel } from "./ModelPickerSetup.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
-import { FAINT, INK, LINE, MUTED, Logo, text } from "./ui.tsx";
+import { FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./ModelCatalogBadges.tsx";
@@ -37,9 +38,13 @@ const GENERIC_DEFAULT = /^(standard|default|normal|none|auto)$/i;
  * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps the panel
  * open so effort, speed and options follow it.
  */
-export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false, persistence }: {
+export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false, machine = null, onOpenProviders, persistence }: {
   persistence?: PersistenceChoice | undefined;
+  /** The list came from another machine (its name may be unknown). */
   remote?: boolean;
+  /** The other machine these providers belong to; null for this machine. */
+  machine?: MachineRef | null;
+  onOpenProviders?: (() => void) | undefined;
   entries: ServerProviderEntry[];
   /** False while the provider list has not arrived (or another machine's read failed): nothing is known to be missing. */
   loaded?: boolean;
@@ -87,6 +92,13 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     if (query) setQuery("");
     setSelectedTab(key);
     if (scroller.current) scroller.current.scrollTop = 0;
+  };
+
+  // Settings > Providers opens on the machine this picker belongs to, never on the one Settings showed last.
+  const leaveFor = (target: { view?: "add"; instanceId?: string }) => {
+    onClose();
+    onOpenProviders?.();
+    openProviders({ ...target, scopeMachine: machine?.nodeId ?? null });
   };
 
   type Row = { entry: ServerProviderEntry; model: ServerProviderModel };
@@ -173,7 +185,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
             </RailButton>
           ))}
         </div>
-        {!remote && <RailButton label={t("providers.addProvider")} active={false} add onClick={() => { onClose(); openProviders({ view: "add" }); }}>
+        {!remote && canOpenProviders() && <RailButton label={t("providers.addProvider")} active={false} add onClick={() => leaveFor({ view: "add" })}>
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </RailButton>}
       </div>
@@ -189,7 +201,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
               <div style={{ paddingBottom: 3, paddingInline: 8, paddingTop: 7 }}>
                 <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
                   <div style={headerStyle}>{s.title}</div>
-                  {s.entry ? <ProviderLoginBadge entry={s.entry} /> : null}
+                  {s.entry && !s.need ? <ProviderLoginBadge entry={s.entry} /> : null}
                 </div>
                 {s.handoffHint ? (
                   <div data-handoff-hint="" style={{ ...text(12, FAINT), marginTop: 2 }}>
@@ -197,7 +209,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                   </div>
                 ) : null}
               </div>
-              {s.need && s.entry ? remote ? <div style={{ ...text(12, MUTED), padding: 8 }}>{t("providers.modelChip.remoteSetup")}</div> : <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
+              {s.need && s.entry ? <ModelPickerSetup key={s.entry.instanceId} entry={s.entry} need={s.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: s.key })} /> : null}
               <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                 {s.rows.map(({ entry, model }) => {
                   const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
@@ -209,7 +221,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                   return (
                     <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
                       style={{ opacity: blocked ? 0.5 : 1 }}>
-                      <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? t("providers.modelChip.needsYouFirst", { name: title(entry) }) : rowHandoffHint ? handoffHintText : undefined} describe>
+                      <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null) : rowHandoffHint ? handoffHintText : undefined} describe>
                         <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
                           style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
                           {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
@@ -235,7 +247,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
               </div>
             </div>
           ))}
-          {noProviders ? (loaded ? <NoProvidersPanel remote={remote} onClose={onClose} /> : <div data-providers-loading="" style={{ ...text(12, FAINT), padding: "8px 9px" }}>{t("providers.modelChip.loading")}</div>) : sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
+          {noProviders ? (loaded ? <NoProvidersPanel remote={remote} onAdd={canOpenProviders() ? () => leaveFor({ view: "add" }) : null} /> : <div data-providers-loading="" style={{ ...text(12, FAINT), padding: "8px 9px" }}>{t("providers.modelChip.loading")}</div>) : sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
         </div>
         <div data-model-footer="">
           <div data-model-footer-group="start">
@@ -291,63 +303,6 @@ function EffortFaderColumn({ selection, model, persistence, onPick }: { selectio
         disabled={!track || (persistent && persistence?.disabled === true)} dimmed={persistent}
         onCommit={(id) => onPick(effortStepSelection(selection, model, id))} />
     </div>
-  );
-}
-
-/**
- * A provider that needs you, in place of its list (board 2O3S-0 state 4): what is missing (v1 getProviderStatusMessage
- * semantics) and the next step. Sign in / Install / Repair starts it on the host and opens Settings > Providers on the
- * provider, where the flow continues (board 1Q0P-2); its models stay below, dimmed and not pickable.
- */
-function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; need: "sign-in" | "install" | "repair"; onDone: () => void }) {
-  const t = useWebT();
-  const call = useProviderCall();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  const name = titleParts(entry).name;
-  const heading = need === "sign-in" ? t("providers.modelChip.needsSignIn", { name }) : need === "install" ? t("providers.modelChip.notInstalled", { name }) : t("providers.modelChip.needsRepair", { name });
-  const body = need === "sign-in" ? t("providers.modelChip.bodySignIn")
-    : need === "install" ? t("providers.modelChip.bodyInstall")
-    : t("providers.modelChip.bodyRepair", { message: entry.probe.message ?? t("providers.modelChip.cantStart") });
-  const action = need === "sign-in" ? t("providers.auth.signIn") : need === "install" ? t("providers.action.install") : t("providers.action.reinstall");
-  const can = need === "sign-in" ? entry.setup?.canAuthenticate !== false : entry.setup?.canInstall === true;
-  const go = async () => {
-    setBusy(true); setFailure(null);
-    await (async () => {
-      try {
-        if (need === "sign-in") await call("providerAuth.start", { instanceId: entry.instanceId });
-        else await call("providerInstall.start", { instanceId: entry.instanceId });
-        onDone();
-        openProviders({ instanceId: entry.instanceId });
-      } catch (e) {
-        setFailure(e instanceof Error ? e.message : String(e));
-      }
-    })().finally(() => setBusy(false));
-  };
-  return (
-    <>
-      <div data-needs-you={entry.instanceId} style={{ display: "flex", flexDirection: "column", gap: 4, paddingBottom: 12, paddingInline: 10, paddingTop: 10 }}>
-        <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
-          <Logo icon={iconOf(entry)} />
-          <span style={text(14, INK, 600)}>{heading}</span>
-        </div>
-        <div style={text(12, MUTED)}>{body}</div>
-        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-          {can ? (
-            <button type="button" disabled={busy} onClick={() => void go()}
-              style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: 8, cursor: busy ? "default" : "pointer", display: "flex", height: 28, paddingInline: 12, opacity: busy ? 0.6 : 1 }}>
-              <span style={text(12, "var(--goat2-primary-ink, #FFFFFF)", 600)}>{action}</span>
-            </button>
-          ) : null}
-          <button type="button" onClick={() => { onDone(); openProviders({ instanceId: entry.instanceId }); }}
-            style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
-            <span style={text(12, INK, 500)}>{t("providers.modelChip.openProviders")}</span>
-          </button>
-        </div>
-        {failure ? <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>{failure}</div> : null}
-      </div>
-      <div style={{ backgroundColor: LINE, flexShrink: 0, height: 1, marginBottom: 4, marginInline: 10, marginTop: 2 }} />
-    </>
   );
 }
 

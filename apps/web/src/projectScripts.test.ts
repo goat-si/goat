@@ -1,4 +1,3 @@
-import { legacyEnvName } from "@goat2/contracts/legacyT3Names";
 import { shortcutLabelForCommand } from "./keybindings";
 import { describe, expect, it } from "vitest";
 import { ProjectId } from "@goat2/contracts";
@@ -180,7 +179,6 @@ describe("projectScripts helpers", () => {
     expect(env.GOAT_PROJECT_ROOT).toBe("/custom-root");
     expect(env.CUSTOM_FLAG).toBe("1");
     expect(env.GOAT_WORKTREE_PATH).toBeUndefined();
-    // Scripts written before the GOAT rename read the legacy name, overrides included.
-    expect(env[legacyEnvName("GOAT_PROJECT_ROOT")!]).toBe("/custom-root");
+    expect(Object.keys(env).sort()).toEqual(["CUSTOM_FLAG", "GOAT_PROJECT_ROOT"]);
   });
 });

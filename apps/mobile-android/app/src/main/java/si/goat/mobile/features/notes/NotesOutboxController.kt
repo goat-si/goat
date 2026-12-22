@@ -202,7 +202,8 @@ suspend fun deliverNoteWrite(
 }
 
 private data class AcknowledgedSave(
-    val base: String?,
+    /** Every revision an editor may still hold for this text: earlier saves of one flush rebase the later ones. */
+    val bases: Set<String?>,
     val note: NoteDocumentItem,
 )
 
@@ -224,10 +225,11 @@ class NotesOutboxController(
     private val _errors = MutableStateFlow<Map<String, NotesText>>(emptyMap())
     val errors: StateFlow<Map<String, NotesText>> = _errors.asStateFlow()
 
-    private val flushingEnvs = mutableMapOf<String, Deferred<Unit>>()
+    private val flushingEnvs = mutableMapOf<String, Deferred<Boolean>>()
     private val changedDuringFlush = mutableSetOf<String>()
     private val requestedDuringFlush = mutableMapOf<String, Int>()
     private val acknowledged = linkedMapOf<String, AcknowledgedSave>()
+    private val rebasedFrom = mutableMapOf<String, Set<String?>>()
 
     fun getSnapshot(): List<NoteOutboxRow> = _rows.value
 
@@ -269,7 +271,7 @@ class NotesOutboxController(
                 continues != null &&
                 previous != null &&
                 !hasExistingRow &&
-                previous.base == canonicalEdit.baseRevision &&
+                canonicalEdit.baseRevision in previous.bases &&
                 previous.note.body == continues.body &&
                 previous.note.status == continues.status
             ) {
@@ -294,6 +296,7 @@ class NotesOutboxController(
             if (row.inFlight != null || row.localUpdatedAt != version) return@withLock false
             storage.remove(row)
             applyRowUpdateLocked(row.environmentId, row.path, null)
+            rebasedFrom.remove(noteOutboxKey(row.environmentId, row.path))
             true
         }
     }
@@ -306,6 +309,7 @@ class NotesOutboxController(
             if (choice == NoteConflictChoice.MINE && row.current == null) return@withLock
             val next = storage.resolveConflict(row, choice)
             applyRowUpdateLocked(row.environmentId, row.path, next)
+            rebasedFrom.remove(noteOutboxKey(row.environmentId, row.path))
             if (choice == NoteConflictChoice.MINE && environmentId in flushingEnvs) {
                 changedDuringFlush.add(environmentId)
             }
@@ -322,6 +326,7 @@ class NotesOutboxController(
             val tombstone = storage.revokeEnvironment(environmentId, reason, nowMs)
             _rows.value = _rows.value.filterNot { it.environmentId == environmentId }
             acknowledged.keys.removeAll { it.startsWith("$environmentId\u0000") }
+            rebasedFrom.keys.removeAll { it.startsWith("$environmentId\u0000") }
             _errors.value = _errors.value - environmentId
             tombstone
         }
@@ -349,9 +354,9 @@ class NotesOutboxController(
     ) {
         while (true) {
             currentCoroutineContext().ensureActive()
-            var existing: Deferred<Unit>? = null
+            var existing: Deferred<Boolean>? = null
             coroutineScope {
-                var ownedDeferred: Deferred<Unit>? = null
+                var ownedDeferred: Deferred<Boolean>? = null
                 flushMutex.withLock {
                     val running = flushingEnvs[environmentId]
                     if (running != null && running.isActive) {
@@ -391,8 +396,8 @@ class NotesOutboxController(
             }
             val waited = existing ?: return
             try {
-                waited.await()
-                return
+                // A flush whose owner may no longer send leaves this caller's pass undone; run it here then.
+                if (waited.await() || !canSend()) return
             } catch (ce: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw ce
                 // The prior flusher's scope cancelled while this caller is still active: clean up and retry.
@@ -408,11 +413,12 @@ class NotesOutboxController(
         }
     }
 
+    /** Returns false when a joined caller asked for another pass that [canSend] no longer allowed. */
     private suspend fun runFlushLoop(
         environmentId: String,
         send: suspend (NoteWriteRequest) -> NoteDelivery,
         canSend: () -> Boolean,
-    ) {
+    ): Boolean {
         val replayedGenerations = mutableSetOf<Int>()
         do {
             writeMutex.withLock {
@@ -425,9 +431,10 @@ class NotesOutboxController(
             val generation = flushMutex.withLock { requestedDuringFlush[environmentId] }
             val requested = generation != null && generation !in replayedGenerations
             val changed = writeMutex.withLock { environmentId in changedDuringFlush }
-            if (!changed && !requested) break
+            if (!changed && !requested) return true
             if (requested) replayedGenerations.add(generation!!)
         } while (canSend())
+        return false
     }
 
     private suspend fun drainOnce(
@@ -502,10 +509,14 @@ class NotesOutboxController(
                         } else {
                             row
                         }
+                        val key = noteOutboxKey(row.environmentId, row.path)
+                        if (next != null && sentEdit != null) {
+                            rebasedFrom[key] = rebasedFrom[key].orEmpty() + sentEdit.baseRevision
+                        }
                         if (next == null && sentEdit != null) {
-                            val key = noteOutboxKey(row.environmentId, row.path)
+                            val bases = rebasedFrom.remove(key).orEmpty() + sentEdit.baseRevision
                             acknowledged.remove(key)
-                            acknowledged[key] = AcknowledgedSave(sentEdit.baseRevision, delivery.note)
+                            acknowledged[key] = AcknowledgedSave(bases, delivery.note)
                             while (acknowledged.size > ACKNOWLEDGED_LIMIT) {
                                 val oldest = acknowledged.keys.first()
                                 acknowledged.remove(oldest)
@@ -516,6 +527,7 @@ class NotesOutboxController(
                     is NoteDelivery.Conflict -> {
                         val conflicted = storage.markConflict(row, delivery.current)
                         applyRowUpdateLocked(row.environmentId, row.path, conflicted)
+                        rebasedFrom.remove(noteOutboxKey(row.environmentId, row.path))
                     }
                     is NoteDelivery.Retry -> {
                         _errors.value = _errors.value + (environmentId to delivery.message)
@@ -626,10 +638,14 @@ object NotesOutboxRegistry {
     }
 }
 
-/** Flushes queued edits for [environmentId] through [coreClient] when write access and connection permit. */
+/**
+ * Flushes queued edits for [environmentId] through [coreClient] when write access and connection permit.
+ * A caller that joins a running flush gets one more pass per [connectionGeneration].
+ */
 suspend fun flushNotesOutbox(
     coreClient: GoatCoreClient,
     environmentId: String,
+    connectionGeneration: Int = 0,
     canSend: () -> Boolean,
 ) {
     val controller = NotesOutboxRegistry.controllerFor(coreClient)
@@ -653,5 +669,6 @@ suspend fun flushNotesOutbox(
             )
         },
         canSend = canSend,
+        connectionGeneration = connectionGeneration,
     )
 }

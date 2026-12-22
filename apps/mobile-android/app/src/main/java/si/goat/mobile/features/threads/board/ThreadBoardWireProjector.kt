@@ -90,10 +90,11 @@ internal object MobileWireBoardProjector {
         }
         val eventsArr = root.optJSONArray("events") ?: rawOrig?.optJSONArray("events")
         val eventsById = LinkedHashMap<String, BoardEvent>(eventsArr?.length() ?: 0)
+        val rawEvents = rawEventsById(rawOrig)
         if (eventsArr != null) {
             for (i in 0 until eventsArr.length()) {
                 val obj = eventsArr.optJSONObject(i) ?: continue
-                val ev = decodeEvent(obj) ?: continue
+                val ev = decodeEvent(obj)?.let { it.withRawProvenance(rawEvents[it.eventId]) } ?: continue
                 eventsById[ev.eventId] = ev
                 if (obj.optBoolean("isResolved", obj.optBoolean("is_resolved", obj.optBoolean("resolved", false)))) {
                     receipts[ev.eventId] = advanceBoardReceipt(receipts[ev.eventId], BoardReceiptState.RESOLVED)
@@ -120,11 +121,12 @@ internal object MobileWireBoardProjector {
             val snapshotJson = if (rawOrig?.has("read") == true) rawJson else JSONObject().put("read", rawOrig ?: return null).toString()
             val patch = handle.resetSnapshotJson(scope, snapshotJson) ?: return null
             handle.removeScope(scope)
+            val rawEvents = rawEventsById(rawOrig)
             ProjectedBoardRead(
                 boardId = patch.boardId.ifBlank { boardId },
                 epoch = patch.epoch.takeIf(String::isNotBlank) ?: epoch.takeIf(String::isNotBlank),
                 highWater = maxOf(patch.highWaterSeq, patch.events.lastOrNull()?.seq ?: 0L),
-                events = patch.events, receipts = patch.receipts, members = patch.members,
+                events = patch.events.map { it.withRawProvenance(rawEvents[it.eventId]) }, receipts = patch.receipts, members = patch.members,
             )
         }
     }
@@ -157,7 +159,8 @@ internal object MobileWireBoardProjector {
         return when (kind) {
             "event" -> {
                 val evObj = update.optJSONObject("event") ?: rawUpdate?.optJSONObject("event") ?: return null
-                ProjectedBoardUpdate.Event(boardId, frameMachineNodeId, decodeEvent(evObj) ?: return null, evObj.optBoolean("isResolved", evObj.optBoolean("is_resolved", false)))
+                val event = decodeEvent(evObj)?.withRawProvenance(rawUpdate?.optJSONObject("event")) ?: return null
+                ProjectedBoardUpdate.Event(boardId, frameMachineNodeId, event, evObj.optBoolean("isResolved", evObj.optBoolean("is_resolved", false)))
             }
             "member" -> {
                 val memberObj = update.optJSONObject("membership") ?: update.optJSONObject("member")
@@ -236,7 +239,28 @@ internal object MobileWireBoardProjector {
             rootEventId = obj.nonBlank("rootEventId", "root_event_id") ?: eventId,
             replyTo = obj.nonBlank("replyTo", "reply_to"), channel = obj.nonBlank("channel"),
             createdAtMs = parseTimestampMs(obj, "createdAtMs", "created_at_ms", "createdAt", "created_at"),
+            untrustedSource = decodeUntrustedSource(obj),
         )
+    }
+
+    /**
+     * Rust projections name the source directly; a raw host event carries BoardProvenance (crates/goat2-contracts/src/board.rs:171-181).
+     * Anything the host does not call trusted counts as external, even with a blank source.
+     */
+    private fun decodeUntrustedSource(obj: JSONObject): String? {
+        for (key in arrayOf("untrustedSource", "untrusted_source")) if (obj.has(key) && !obj.isNull(key)) return obj.optString(key, "").trim()
+        val provenance = obj.optJSONObject("provenance") ?: return null
+        val kind = provenance.nonBlank("kind")
+        return if (kind == null || kind == "trusted") null else provenance.nonBlank("source").orEmpty()
+    }
+
+    /** The Kotlin event the Rust bindings map drops the provenance, so it is read again from the raw frame. */
+    private fun BoardEvent.withRawProvenance(raw: JSONObject?): BoardEvent =
+        if (untrustedSource != null || raw == null) this else copy(untrustedSource = decodeUntrustedSource(raw))
+
+    private fun rawEventsById(rawOrig: JSONObject?): Map<String, JSONObject> {
+        val arr = rawOrig?.optJSONObject("read")?.optJSONArray("events") ?: rawOrig?.optJSONArray("events") ?: return emptyMap()
+        return buildMap { for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { ev -> ev.nonBlank("eventId", "event_id", "id")?.let { put(it, ev) } } }
     }
 
     fun decodeMemberships(arr: JSONArray?): List<BoardMembership> =

@@ -100,6 +100,7 @@ public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, C
     case selectText
     case share
     case copyPromptLink
+    case editMessage
     case fork
     case read
     case editQueued
@@ -116,6 +117,7 @@ public enum ThreadMessageContextMenuSpec {
         text: String,
         hasFork: Bool,
         canRead: Bool,
+        hasEditMessage: Bool = false,
         hasEditQueued: Bool = false,
         hasPromoteQueued: Bool = false,
         hasMoveQueuedUp: Bool = false,
@@ -133,6 +135,7 @@ public enum ThreadMessageContextMenuSpec {
             if hasText, ThreadPromptLink.link(forMessage: text) != nil {
                 result.append(.copyPromptLink)
             }
+            if hasEditMessage { result.append(.editMessage) }
             if hasEditQueued { result.append(.editQueued) }
             if hasPromoteQueued { result.append(.promoteQueued) }
             if hasMoveQueuedUp { result.append(.moveQueuedUp) }
@@ -167,6 +170,7 @@ public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.threadMessagePromoteQueuedAction) private var promoteQueuedAction
     @Environment(\.threadMessageMoveQueuedUpAction) private var moveQueuedUpAction
     @Environment(\.threadMessageMoveQueuedDownAction) private var moveQueuedDownAction
+    @Environment(\.threadMessageBranchHost) private var branchHost
     @State private var selectedTextForSheet: String?
     @State private var isReadingFromContextMenu = false
     public let message: ThreadMessageItem
@@ -337,11 +341,15 @@ public struct ThreadMessageCardView: View, Equatable {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
 
-            ThreadMessageFooterView(
-                alignment: .trailing,
-                copyText: message.body,
-                timestampLabel: ThreadMessageTimestamp.label(for: message)
-            )
+            HStack(spacing: 0) {
+                ThreadMessageFooterView(
+                    alignment: .trailing,
+                    copyText: message.body,
+                    timestampLabel: ThreadMessageTimestamp.label(for: message)
+                )
+                ThreadMessageEditButton(messageID: message.id, text: message.body)
+            }
+            ThreadMessageBranchSwitcher(messageID: message.id)
             if case .queued(let entry) = message.localTime {
                 QueuedMessageWaitReasonView(entry: entry, onRetry: onRetryQueued.map { retry in { retry(entry.id) } })
             }
@@ -395,11 +403,14 @@ public struct ThreadMessageCardView: View, Equatable {
 
     @ViewBuilder
     private func messageContextMenuItems(role: ThreadMessageRole, actionText: String) -> some View {
+        let editRunID = role == .user && branchHost?.canUseBranchControls == true
+            ? branchHost?.branchEditRunID(forMessageID: message.id) : nil
         let actions = ThreadMessageContextMenuSpec.actions(
             role: role,
             text: actionText,
             hasFork: forkAction != nil,
             canRead: canReadResponse,
+            hasEditMessage: editRunID != nil,
             hasEditQueued: editQueuedAction != nil,
             hasPromoteQueued: promoteQueuedAction != nil,
             hasMoveQueuedUp: moveQueuedUpAction != nil,
@@ -417,6 +428,13 @@ public struct ThreadMessageCardView: View, Equatable {
             case .copyPromptLink:
                 if let link = ThreadPromptLink.link(forMessage: actionText) {
                     Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
+                }
+            case .editMessage:
+                if let editRunID {
+                    Button(ThreadBranchL10n.edit(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "pencil") {
+                        haptics?.selectionTick()
+                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: actionText)
+                    }
                 }
             case .fork:
                 if let forkAction {

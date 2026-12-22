@@ -40,6 +40,8 @@ import si.goat.mobile.features.prs.data.PullRequestFileViewedState
 import si.goat.mobile.features.prs.data.PullRequestFilesViewedResult
 import si.goat.mobile.features.prs.data.PullRequestFilterOptions
 import si.goat.mobile.features.prs.data.PullRequestFilterOptionsInput
+import si.goat.mobile.features.prs.data.PullRequestHostState
+import si.goat.mobile.features.prs.data.PullRequestIdentity
 import si.goat.mobile.features.prs.data.PullRequestLabel
 import si.goat.mobile.features.prs.data.PullRequestLabelCandidate
 import si.goat.mobile.features.prs.data.PullRequestLabelCandidateList
@@ -48,6 +50,7 @@ import si.goat.mobile.features.prs.data.PullRequestListEntry
 import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListProjectError
 import si.goat.mobile.features.prs.data.PullRequestListResult
+import si.goat.mobile.features.prs.data.PullRequestPairingScopes
 import si.goat.mobile.features.prs.data.PullRequestProviderSummary
 import si.goat.mobile.features.prs.data.PullRequestReactionInput
 import si.goat.mobile.features.prs.data.PullRequestRef
@@ -64,6 +67,8 @@ import si.goat.mobile.features.prs.data.RustWave2PrStoreAdapter
 import si.goat.mobile.features.prs.data.ThreadPullRequestLink
 import si.goat.mobile.features.prs.data.ThreadPullRequestLinkSource
 import si.goat.mobile.features.prs.data.ThreadPullRequestSnapshot
+import si.goat.mobile.features.prs.data.ThreadPullRequestWatchStates
+import si.goat.mobile.features.prs.data.cardPullRequestWatches
 import si.goat.mobile.features.prs.list.PullRequestEnvironmentFallbackResolver
 
 /**
@@ -91,6 +96,23 @@ internal class LivePullRequestCoreCalls(
     internal data class PullRequestMilestoneCandidateList(val candidates: List<PullRequestMilestoneCandidate>, val truncated: Boolean)
 
     private val observedSeq = AtomicLong(1L)
+    private val watchStates = ThreadPullRequestWatchStates(runtime.clockMs)
+    private val hostState = PullRequestHostState(runtime)
+
+    private fun pullRequestEnvironments(): List<PullRequestEnvironment> = runtime.workspaceFlow.value.hosts.map { host ->
+        PullRequestEnvironment(
+            id = host.id,
+            name = host.name,
+            connected = host.isOnline || runtime.isConnected(host.id),
+            canWriteSourceControl = hostState.grants(host.id, PullRequestPairingScopes.SOURCE_CONTROL_WRITE),
+            canOperate = hostState.grants(host.id, PullRequestPairingScopes.ORCHESTRATION_OPERATE),
+            canWatch = true,
+            linksThreads = true,
+            reviewGuidesEnabled = false,
+            canManageThreadLinks = false,
+            pairedEnvironmentId = hostState.transportOf(host.id),
+        )
+    }
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -176,20 +198,7 @@ internal class LivePullRequestCoreCalls(
         val online = runtime.isConnected(ref.environmentId)
         val hasCwd = projectCwdOrNull(ref.environmentId, ref.projectId) != null
         if (online && hasCwd) return ref
-        val prEnvs = runtime.workspaceFlow.value.hosts.map { host ->
-            PullRequestEnvironment(
-                id = host.id,
-                name = host.name,
-                connected = (host.isOnline || runtime.isConnected(host.id)) &&
-                    (host.id != ref.environmentId || hasCwd),
-                canWriteSourceControl = true,
-                canOperate = true,
-                canWatch = true,
-                linksThreads = true,
-                reviewGuidesEnabled = false,
-                canManageThreadLinks = false,
-            )
-        }
+        val prEnvs = pullRequestEnvironments().map { if (it.id == ref.environmentId && !hasCwd) it.copy(connected = false) else it }
         return PullRequestEnvironmentFallbackResolver.resolveFallbackRef(
             ref = ref,
             catalog = runtime.newTaskCatalogFlow.value,
@@ -211,25 +220,20 @@ internal class LivePullRequestCoreCalls(
         return rpc(effectiveRef.environmentId, method, params, parse)
     }
 
-    private suspend fun prUnitRpc(ref: PullRequestRef, method: String, input: JSONObject? = null, extra: JSONObject.() -> Unit = {}): CoreValueResult<Unit> =
-        prRpc(ref, method, { input?.let { put("input", it) }; extra() }) { Unit }
+    /** A pull request write. Every one needs source-control:write, so a read-only pairing is refused before it is sent. */
+    private suspend fun prUnitRpc(ref: PullRequestRef, method: String, input: JSONObject): CoreValueResult<Unit> {
+        val environmentId = resolveEffectivePrRef(ref).environmentId
+        hostState.awaitPermissions(listOf(environmentId))
+        if (!hostState.grants(environmentId, PullRequestPairingScopes.SOURCE_CONTROL_WRITE)) {
+            return CoreValueResult.Failure(PullRequestPairingScopes.READ_ONLY_MESSAGE, isUnavailable = false)
+        }
+        return prRpc(ref, method, { put("input", input) }) { Unit }
+    }
 
-    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> =
-        CoreValueResult.Success(
-            runtime.workspaceFlow.value.hosts.map { host ->
-                PullRequestEnvironment(
-                    id = host.id,
-                    name = host.name,
-                    connected = host.isOnline || runtime.isConnected(host.id),
-                    canWriteSourceControl = true,
-                    canOperate = true,
-                    canWatch = true,
-                    linksThreads = true,
-                    reviewGuidesEnabled = false,
-                    canManageThreadLinks = false,
-                )
-            },
-        )
+    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> {
+        hostState.awaitPermissions(runtime.workspaceFlow.value.hosts.map { it.id })
+        return CoreValueResult.Success(pullRequestEnvironments())
+    }
 
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> {
         val allProjects = registeredProjects(environmentId)
@@ -560,7 +564,7 @@ internal class LivePullRequestCoreCalls(
 
     override suspend fun invalidatePullRequests(environmentId: String, ref: PullRequestRef?): CoreValueResult<Unit> {
         if (ref != null) {
-            return prUnitRpc(ref.copy(environmentId = environmentId), "pull_request_get", extra = { put("refresh", true) })
+            return prRpc(ref.copy(environmentId = environmentId), "pull_request_get", { put("refresh", true) }) { Unit }
         }
         val projects = registeredProjects(environmentId)
         if (projects.isEmpty()) return CoreValueResult.Success(Unit)
@@ -685,6 +689,7 @@ internal class LivePullRequestCoreCalls(
     override suspend fun loadThreadPullRequests(environmentId: String, threadId: String): CoreValueResult<List<ThreadPullRequestLink>> {
         val (targetEnvId, rawTid) = decodeThreadId(environmentId, threadId)
         val fallbackProjectId = resolveThreadProjectId(targetEnvId, rawTid)
+        val cardWatches = hostState.threadCard(targetEnvId, rawTid)?.let(::cardPullRequestWatches).orEmpty()
         return rpc(targetEnvId, "thread_pull_request", JSONObject().put("threadId", rawTid)) { root ->
             val payload = root.optJSONObject("threadPullRequest") ?: root
             val arr = payload.optJSONArray("pullRequests")
@@ -710,6 +715,8 @@ internal class LivePullRequestCoreCalls(
                     null
                 }
                 val host = l.optString("host").ifBlank { "github.com" }
+                val answeredWatch = listOf(l, src).firstOrNull { it.has("watching") && !it.isNull("watching") }?.optBoolean("watching")
+                val identity = PullRequestIdentity.of(host, l.optString("repository"), l.optInt("number"))
                 ThreadPullRequestLink(
                     url = l.optString("url"),
                     provider = l.optString("provider").ifBlank { inferProviderFromHost(host) },
@@ -721,7 +728,7 @@ internal class LivePullRequestCoreCalls(
                         "detected", "branch" -> ThreadPullRequestLinkSource.DETECTED
                         else -> ThreadPullRequestLinkSource.MANUAL
                     },
-                    watching = l.optBoolean("watching", false),
+                    watching = watchStates.resolve(HostScopedThreadId.format(targetEnvId, rawTid), identity, answeredWatch, cardWatches),
                     snapshot = snapshot,
                 )
             }
@@ -754,7 +761,12 @@ internal class LivePullRequestCoreCalls(
         val parsedRef = parsePrRefFromUrl(url)
             ?: return CoreValueResult.Failure("Pull request URL is invalid.", isUnavailable = false)
         val params = JSONObject().put("threadId", rawTid).put("url", url.trim()).put("pullRequest", parsedRef).put("watching", watching)
-        return unitRpc(targetEnvId, "watch_thread_pull_request", params)
+        return unitRpc(targetEnvId, "watch_thread_pull_request", params).also { result ->
+            if (result is CoreValueResult.Success) {
+                val identity = PullRequestIdentity.of(parsedRef.getString("host"), parsedRef.getString("repository"), parsedRef.getInt("number"))
+                watchStates.accept(HostScopedThreadId.format(targetEnvId, rawTid), identity, watching)
+            }
+        }
     }
 
     internal fun parsePrRefFromUrl(input: String): JSONObject? {

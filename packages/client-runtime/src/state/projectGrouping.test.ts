@@ -23,9 +23,9 @@ const repositoryIdentity = {
     remoteUrl: "https://github.com/sample-tools/goat.git",
   },
   provider: SourceControlProviderKind.make("github"),
-  owner: "t3tools",
-  name: "t3code",
-  displayName: "T3 Code",
+  owner: "exampleorg",
+  name: "exampleapp",
+  displayName: "Example App",
 };
 
 function makeProject(
@@ -185,18 +185,18 @@ describe("buildProjectGroups", () => {
 
   it("preserves every physical clone as a selectable member in repository modes", () => {
     const projects = [
-      makeProject("t3code", "/work/sample-repo"),
-      makeProject("t3code-2", "/work/sample-repo-2"),
-      makeProject("t3code-3", "/work/sample-repo-3"),
+      makeProject("exampleapp", "/work/sample-repo"),
+      makeProject("exampleapp-2", "/work/sample-repo-2"),
+      makeProject("exampleapp-3", "/work/sample-repo-3"),
     ];
 
     for (const mode of ["repository", "repository_path"] as const) {
       const groups = buildProjectGroups({ projects, settings: settings(mode) });
       expect(groups).toHaveLength(1);
       expect(groups[0]?.members.map((member) => member.project.id)).toEqual([
-        "t3code",
-        "t3code-2",
-        "t3code-3",
+        "exampleapp",
+        "exampleapp-2",
+        "exampleapp-3",
       ]);
       expect(groups[0]?.memberProjectRefs).toHaveLength(3);
     }
@@ -251,27 +251,27 @@ describe("buildProjectGroups", () => {
   });
 
   it("keeps a fork apart from its upstream checkout and labels it by its own remote", () => {
-    const fork = makeProject("fork", "/work/t3code-fork", {
+    const fork = makeProject("fork", "/work/exampleapp-fork", {
       repositoryIdentity: {
         ...repositoryIdentity,
         origin: {
-          canonicalKey: "github.com/alex/t3code-fork",
-          displayName: "alex/t3code-fork",
+          canonicalKey: "github.com/alex/exampleapp-fork",
+          displayName: "alex/exampleapp-fork",
         },
       },
     });
-    const forkWorktree = makeProject("fork-2", "/work/t3code-fork-2", {
+    const forkWorktree = makeProject("fork-2", "/work/exampleapp-fork-2", {
       repositoryIdentity: fork.repositoryIdentity,
     });
-    const projects = [makeProject("t3code", "/work/sample-repo"), fork, forkWorktree];
+    const projects = [makeProject("exampleapp", "/work/sample-repo"), fork, forkWorktree];
 
     const groups = buildProjectGroups({ projects, settings: settings("repository") });
     expect(groups.map((group) => group.key)).toEqual([
       "github.com/sample-tools/goat",
-      "github.com/alex/t3code-fork",
+      "github.com/alex/exampleapp-fork",
     ]);
     expect(groups[1]?.members.map((member) => member.project.id)).toEqual(["fork", "fork-2"]);
-    expect(groups[1]?.label).toBe("alex/t3code-fork");
+    expect(groups[1]?.label).toBe("alex/exampleapp-fork");
   });
 
   // A rename to the repository name used to snap back to the display path.
@@ -292,30 +292,30 @@ describe("buildProjectGroups", () => {
   it("labels a renamed group by its rename after a checkout with a folder title joins it", () => {
     const checkout = (id: string, root: string, overrides: Partial<EnvironmentProject> = {}) =>
       makeProject(id, root, {
-        title: "t3code",
+        title: "exampleapp",
         repositoryIdentity: { ...repositoryIdentity, rootPath: root },
         ...overrides,
       });
-    const renamed = checkout("renamed", "/work/t3code", { title: "T3", hasCustomTitle: true });
-    const joined = checkout("joined", "/remote/t3code", {
+    const renamed = checkout("renamed", "/work/exampleapp", { title: "T3", hasCustomTitle: true });
+    const joined = checkout("joined", "/remote/exampleapp", {
       environmentId: EnvironmentId.make("remote"),
     });
-    const renamedSubfolder = makeProject("web", "/remote/t3code/apps/web", {
+    const renamedSubfolder = makeProject("web", "/remote/exampleapp/apps/web", {
       title: "Web",
       hasCustomTitle: true,
-      repositoryIdentity: { ...repositoryIdentity, rootPath: "/remote/t3code" },
+      repositoryIdentity: { ...repositoryIdentity, rootPath: "/remote/exampleapp" },
     });
 
     const label = (projects: ReadonlyArray<EnvironmentProject>) =>
       buildProjectGroups({ projects, settings: settings("repository") })[0]?.label;
     expect(label([renamed, joined])).toBe("T3");
-    expect(label([joined, renamedSubfolder])).toBe("T3 Code");
+    expect(label([joined, renamedSubfolder])).toBe("Example App");
     // An older server may not send the repository root; like grouping, read that as the root.
     expect(label([{ ...renamed, repositoryIdentity }, joined])).toBe("T3");
 
-    const joinedSubfolder = makeProject("web", "/work/t3code/apps/web", {
+    const joinedSubfolder = makeProject("web", "/work/exampleapp/apps/web", {
       title: "web",
-      repositoryIdentity: { ...repositoryIdentity, rootPath: "/work/t3code" },
+      repositoryIdentity: { ...repositoryIdentity, rootPath: "/work/exampleapp" },
     });
     const folderGroupLabel = buildProjectGroups({
       projects: [renamedSubfolder, joinedSubfolder],
@@ -331,7 +331,7 @@ describe("buildProjectGroups", () => {
     const root = makeProject("NewCo", "/work/NewCo");
     const lowercasedClone = makeProject("NewCo", "/remote/NewCo", {
       environmentId: EnvironmentId.make("remote"),
-      repositoryIdentity: { ...repositoryIdentity, name: "T3CODE", displayName: "t3 code" },
+      repositoryIdentity: { ...repositoryIdentity, name: "EXAMPLEAPP", displayName: "t3 code" },
     });
 
     const groups = buildProjectGroups({
@@ -340,32 +340,32 @@ describe("buildProjectGroups", () => {
       preferredEnvironmentId: environmentId,
     });
     expect(groups).toHaveLength(1);
-    expect(groups[0]?.label).toBe("T3 Code");
+    expect(groups[0]?.label).toBe("Example App");
 
     // A subfolder group in repository_path mode keeps its own title.
-    const localIdentity = { ...repositoryIdentity, rootPath: "/work/t3code" };
+    const localIdentity = { ...repositoryIdentity, rootPath: "/work/exampleapp" };
     const pathGroups = buildProjectGroups({
       projects: [
-        makeProject("design", "/work/t3code/design", {
+        makeProject("design", "/work/exampleapp/design", {
           title: "Design docs",
           hasCustomTitle: true,
           repositoryIdentity: localIdentity,
         }),
-        makeProject("design", "/remote/t3code/design", {
+        makeProject("design", "/remote/exampleapp/design", {
           environmentId: EnvironmentId.make("remote"),
           repositoryIdentity: {
             ...repositoryIdentity,
-            rootPath: "/remote/t3code",
-            name: "T3CODE",
+            rootPath: "/remote/exampleapp",
+            name: "EXAMPLEAPP",
             displayName: "t3 code",
           },
         }),
-        makeProject("t3code", "/work/t3code", { repositoryIdentity: localIdentity }),
+        makeProject("exampleapp", "/work/exampleapp", { repositoryIdentity: localIdentity }),
       ],
       settings: settings("repository_path"),
       preferredEnvironmentId: environmentId,
     });
-    expect(pathGroups.map((group) => group.label)).toEqual(["Design docs", "t3code"]);
+    expect(pathGroups.map((group) => group.label)).toEqual(["Design docs", "exampleapp"]);
   });
 
   it.each([
@@ -399,9 +399,9 @@ describe("buildProjectGroups", () => {
   });
 
   it("applies a physical-project override without dropping its siblings", () => {
-    const first = makeProject("t3code", "/work/sample-repo");
-    const second = makeProject("t3code-2", "/work/sample-repo-2");
-    const third = makeProject("t3code-3", "/work/sample-repo-3");
+    const first = makeProject("exampleapp", "/work/sample-repo");
+    const second = makeProject("exampleapp-2", "/work/sample-repo-2");
+    const third = makeProject("exampleapp-3", "/work/sample-repo-3");
     const groups = buildProjectGroups({
       projects: [first, second, third],
       settings: settings("repository", {
@@ -411,9 +411,9 @@ describe("buildProjectGroups", () => {
 
     expect(groups).toHaveLength(2);
     expect(groups.flatMap((group) => group.members.map((member) => member.project.id))).toEqual([
-      "t3code",
-      "t3code-3",
-      "t3code-2",
+      "exampleapp",
+      "exampleapp-3",
+      "exampleapp-2",
     ]);
   });
 
@@ -439,7 +439,7 @@ describe("buildProjectGroups", () => {
   it("uses the freshest winner's repository identity when stale duplicates disagree", () => {
     const staleIdentity = {
       ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
+      canonicalKey: "github.com/exampleorg/old-repository",
       name: "old-repository",
       displayName: "Old Repository",
     };
@@ -463,7 +463,7 @@ describe("buildProjectGroups", () => {
   it("uses the freshest identity-bearing duplicate when the winner lacks identity", () => {
     const staleIdentity = {
       ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
+      canonicalKey: "github.com/exampleorg/old-repository",
       name: "old-repository",
       displayName: "Old Repository",
     };

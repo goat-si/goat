@@ -31,6 +31,8 @@ struct GoatBotComposerBar: View {
     @Bindable var viewModel: GoatBotFullViewModel
     /// Headless renders draw the placeholder text instead of a live text field.
     let staticLayout: Bool
+    /// Takes a typed "yes" or "no" for the approval card on screen; nil sends every draft as a message.
+    var chatApproval: GoatBotChatApprovalController? = nil
 
     @State private var showsPhotos = false
     @State private var photoSelection: [PhotosPickerItem] = []
@@ -41,7 +43,13 @@ struct GoatBotComposerBar: View {
     @State private var measuredFieldHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    #if os(iOS)
+    @State private var focusRequest: ComposerFocusRequest?
+    @State private var focusRequestID: UInt64 = 0
+    @State private var blurRequests = 0
+    #else
     @FocusState private var isComposerFocused: Bool
+    #endif
 
     /// Matches RN & `NewTaskDraftComposer`: allows videos alongside photos whenever attachments are accepted.
     static func allowsVideoSelection(for viewModel: GoatBotFullViewModel) -> Bool {
@@ -79,6 +87,7 @@ struct GoatBotComposerBar: View {
                 .padding(.horizontal, 12)
                 ComposerDictationStatusRow(voice: voice)
                     .padding(.horizontal, 12)
+                if let chatApproval { GoatBotChatApprovalRow(approval: chatApproval, viewModel: viewModel) }
             }
             composerCapsule
                 // The box keeps its height; the menu above it gives way (P11O-06).
@@ -90,8 +99,30 @@ struct GoatBotComposerBar: View {
         }
         .onChange(of: viewModel.composerFocusRequestRevision) { _, _ in
             guard !staticLayout, viewModel.chatCanSend else { return }
-            isComposerFocused = true
+            setComposerFocused(true)
         }
+    }
+
+    private func setComposerFocused(_ focused: Bool) {
+        #if os(iOS)
+        if focused {
+            focusRequestID &+= 1
+            focusRequest = ComposerFocusRequest(id: focusRequestID, selection: .end)
+        } else {
+            blurRequests += 1
+        }
+        #else
+        isComposerFocused = focused
+        #endif
+    }
+
+    private func submit() {
+        if let chatApproval { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers() }
+    }
+
+    /// Dictation owns the draft while it listens or writes it.
+    private var dictationOwnsDraft: Bool {
+        [.preparing, .recording, .transcribing].contains(voice.state.phase)
     }
 
     private func updateWrapLatch(draftLength: Int, editorHeight: CGFloat) {
@@ -216,6 +247,20 @@ struct GoatBotComposerBar: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
+            #if os(iOS)
+            GoatBotComposerEditor(
+                viewModel: viewModel,
+                placeholder: GoatBotChatCopy.placeholder(title),
+                focusRequest: $focusRequest,
+                blurRequests: blurRequests,
+                takesPaste: !dictationOwnsDraft,
+                onHeightChange: { newHeight in
+                    measuredFieldHeight = newHeight
+                    updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
+                },
+                onSubmit: submit
+            )
+            #else
             TextField(GoatBotChatCopy.placeholder(title), text: $viewModel.composerText, axis: .vertical)
                 .font(.body)
                 .lineLimit(1...6)
@@ -228,6 +273,7 @@ struct GoatBotComposerBar: View {
                     measuredFieldHeight = newHeight
                     updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
                 }
+            #endif
         }
     }
 
@@ -497,7 +543,7 @@ struct GoatBotComposerBar: View {
                         phaseAfter: voice.state.phase,
                         canSend: viewModel.canSubmit
                     ) else { return }
-                    viewModel.sendWithComposerTriggers()
+                    submit()
                 }
             } label: {
                 Image(systemName: "arrow.up")
@@ -514,7 +560,7 @@ struct GoatBotComposerBar: View {
         case .liveVoice(_, let enabled):
             Button {
                 if !staticLayout {
-                    isComposerFocused = false
+                    setComposerFocused(false)
                     viewModel.presentLiveVoice()
                 }
             } label: {
@@ -531,7 +577,7 @@ struct GoatBotComposerBar: View {
             .accessibilityLabel(viewModel.isLiveVoicePresented ? "Open live voice" : "Start live voice")
         case .send(let enabled):
             Button {
-                viewModel.sendWithComposerTriggers()
+                submit()
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))

@@ -210,7 +210,7 @@ describe("Phase 09: Work-Log 6 Custom Micro-Glyphs & Same-Kind Mid-Dot Deduplica
     ["terminal", "command"],
     ["code", "command"],
     ["brain", "thought"],
-    ["t3-code", "orchestration"],
+    ["goat2", "orchestration"],
     ["bot", "orchestration"],
     ["hammer", "orchestration"],
     ["wrench", "orchestration"],

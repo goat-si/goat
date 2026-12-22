@@ -5,10 +5,10 @@ use std::sync::{Arc, Weak};
 
 use super::*;
 
-/// v1 `branchBaseConfigKey` (`gitBranchBaseKeys.ts:2`). The key is shared with v1 on the same
-/// repositories, so both read the same base.
+/// v1 `branchBaseConfigKey` (`gitBranchBaseKeys.ts:2`) under GOAT 2's name. Readers also accept the
+/// `t3-merge-base` key that v1 and earlier GOAT 2 builds wrote.
 pub fn branch_base_config_key(branch: &str) -> String {
-    format!("branch.{branch}.t3-merge-base")
+    format!("branch.{branch}.goat2-merge-base")
 }
 
 /// v1 `uniqueCommitsProblem` (`existingBranchConflict.ts:1-3`).

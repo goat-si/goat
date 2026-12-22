@@ -211,6 +211,8 @@ public struct ThreadWorkActivityRowView: View {
     public var body: some View {
         if activity.isSevereProviderError {
             errorRow
+        } else if ThreadRunningToolRowView.handles(activity) {
+            ThreadRunningToolRowView(row: row, isExpanded: isExpanded, isCopied: isCopied, onToggle: onToggle, onCopied: onCopied)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -237,8 +239,7 @@ public struct ThreadWorkActivityRowView: View {
             if row.isLive && !isExpanded {
                 ThreadShimmerLabel(label, glyph: activity.rowGlyph)
             } else {
-                ThreadWorkLogGlyphView(activity.rowGlyph, color: glyphColor)
-                    .frame(width: ThreadWorkLogMetrics.iconSlot, height: ThreadWorkLogMetrics.iconSlot)
+                WorkLogSurfaceIconView(iconHash: activity.screenCell?.iconHash, glyph: activity.surfaceGlyph, color: glyphColor)
                 labelText
             }
             HStack(spacing: 4) {

@@ -8,7 +8,15 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import si.goat.mobile.features.voice.VoiceTranscriptCommit
 import si.goat.mobile.features.voice.resolveVoiceTranscriptCommit
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.liveview.overlay.Wave11FServices
 import si.goat.mobile.features.liveview.overlay.Wave11FStoreVoiceDraftBinding
+import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.liveview.overlay.storeVoiceDraftBinding
+import si.goat.mobile.features.threads.newtask.fillThreadDraft
+import si.goat.mobile.features.threads.newtask.linkedThreadDraftKey
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.voice.edgePillBottomOffset
 import si.goat.mobile.features.liveview.overlay.wave11fDictationOwnerKey
 import si.goat.mobile.features.liveview.overlay.wave11fNavigationFocused
@@ -45,6 +53,30 @@ class Wave11FDictationBindingTest {
         assertEquals(3L, store.get("t1").draftRevision)
         // A typed edit after the capture still makes the transcript stale.
         assertEquals(VoiceTranscriptCommit.Stale, resolveVoiceTranscriptCommit(before, after.capture(), "world", "en-US"))
+    }
+
+    /** The live client names the machine in the composer's draft key. */
+    private class ScopedKeyClient : GoatCoreClient by PreviewGoatCoreClient() {
+        override fun threadKey(environmentId: String, threadId: String): String =
+            HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+    }
+
+    @Test
+    fun dictationWritesTheDraftTheComposerShows() {
+        val client = ScopedKeyClient()
+        for (id in listOf("t1", HostScopedThreadId.format("env", "t1"))) {
+            val store = ThreadDraftStore()
+            Wave11FThreadSurfaces(Wave11FServices.None, "env", id, coreClient = client).storeVoiceDraftBinding(store).commit("hello", caret = 5)
+            assertEquals("Opened as $id", "hello", store.get(client.threadKey("env", id)).draftText)
+        }
+    }
+
+    @Test
+    fun aLinkedPromptFillsTheDraftTheComposerShows() {
+        val client = ScopedKeyClient()
+        val store = ThreadDraftStore()
+        fillThreadDraft(store, linkedThreadDraftKey(client, GoatThreadRef("env", "t1")), "Review it")
+        assertEquals("Review it", store.get(client.threadKey("env", "t1")).draftText)
     }
 
     @Test

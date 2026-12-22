@@ -100,4 +100,74 @@
     <string name="thread_remote_report_failed">Falhou</string>
     <string name="thread_remote_report_fallback">Relatório</string>
     <string name="thread_remote_report_observed_by_goat">Observado pelo GOAT</string>
+    <string name="threads_section_priority">Prioridade</string>
+    <string name="threads_section_priority_count">Prioridade (%1$d)</string>
+    <string name="threads_section_threads">Conversas</string>
+    <string name="threads_section_working">Trabalhando</string>
+    <string name="threads_section_snoozed">Adiada</string>
+    <string name="threads_section_settled">Resolvida</string>
+    <string name="threads_bots_running">Bots · %1$d em execução</string>
+    <string name="threads_bots_running_a11y">Bots, %1$d em execução</string>
+    <string name="threads_priority_actions">Ações de prioridade</string>
+    <string name="threads_priority_mark_all_read">Marcar tudo como lido</string>
+    <string name="threads_priority_clear_read">Limpar conversas lidas</string>
+    <string name="threads_untitled">Conversa sem título</string>
+    <string name="thread_delivery_open_thread">Abrir thread</string>
+    <string name="thread_board_wake_title">Atualização do quadro</string>
+    <string name="thread_board_wake_open_board">Abrir quadro</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">Abrir pull request #%1$d</string>
+    <string name="thread_pr_watch_open_link_a11y">Abrir link</string>
+    <string name="thread_pr_watch_earlier">Anteriores</string>
+    <string name="thread_pr_watch_status_merged">Mesclado</string>
+    <string name="thread_pr_watch_status_closed">Fechado</string>
+    <string name="thread_pr_watch_status_stopped">O GOAT parou de acompanhar</string>
+    <string name="thread_pr_watch_status_checks_failed">Verificações com falha</string>
+    <string name="thread_pr_watch_status_conflict">Conflito</string>
+    <string name="thread_pr_watch_status_queue_removed">Saiu da fila de mesclagem</string>
+    <string name="thread_pr_watch_status_rebase">Precisa de rebase</string>
+    <string name="thread_pr_watch_status_approval">Aguardando aprovação</string>
+    <string name="thread_pr_watch_status_comment">Novos comentários</string>
+    <string name="thread_pr_watch_status_checks_passed">Verificações aprovadas</string>
+    <string name="thread_pr_watch_status_no_checks">Sem verificações</string>
+    <string name="thread_pr_watch_status_other">Atualização da PR</string>
+    <string name="thread_pr_watch_conflicts_with">Conflitos com %1$s</string>
+    <string name="thread_pr_watch_rebase_onto">Precisa de rebase sobre %1$s</string>
+    <string name="thread_pr_watch_queue_removed_detail">Removida da fila de mesclagem</string>
+    <string name="thread_pr_watch_no_checks_detail">Nenhuma verificação reportada</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="one">%1$d atualização de PR</item>
+        <item quantity="many">%1$d atualizações de PR</item>
+        <item quantity="other">%1$d atualizações de PR</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="one">%1$d verificação aprovada</item>
+        <item quantity="many">Todas as %1$d verificações foram aprovadas</item>
+        <item quantity="other">Todas as %1$d verificações foram aprovadas</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="one">%1$d verificação obrigatória aprovada</item>
+        <item quantity="many">Todas as %1$d verificações obrigatórias foram aprovadas</item>
+        <item quantity="other">Todas as %1$d verificações obrigatórias foram aprovadas</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="one">%1$d verificação falhou</item>
+        <item quantity="many">%1$d verificações falharam</item>
+        <item quantity="other">%1$d verificações falharam</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="one">%1$d novo comentário</item>
+        <item quantity="many">%1$d novos comentários</item>
+        <item quantity="other">%1$d novos comentários</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="one">%1$d execução de fluxo de trabalho aguardando aprovação</item>
+        <item quantity="many">%1$d execuções de fluxo de trabalho aguardando aprovação</item>
+        <item quantity="other">%1$d execuções de fluxo de trabalho aguardando aprovação</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="one">Nenhuma verificação reportada após %1$d minuto</item>
+        <item quantity="many">Nenhuma verificação reportada após %1$d minutos</item>
+        <item quantity="other">Nenhuma verificação reportada após %1$d minutos</item>
+    </plurals>
 </resources>

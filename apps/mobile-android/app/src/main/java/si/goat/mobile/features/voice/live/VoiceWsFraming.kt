@@ -156,8 +156,7 @@ internal class RustLiveVoiceV2WsConnection(
         val turns = snap?.optJSONArray("transcriptTurns")
         if (turns != null && turns.length() > 0) {
             val active = JSONArray(); val finals = JSONArray(); val gens = JSONArray()
-            val max = minOf(turns.length(), LIVE_V2_MAX_CARDS)
-            for (i in 0 until max) {
+            for (i in maxOf(0, turns.length() - LIVE_V2_MAX_CARDS) until turns.length()) {
                 val t = turns.optJSONObject(i) ?: continue
                 val role = LiveV2Role.fromWire(t.optStringOrNull("role"))?.wireValue ?: continue
                 val text = t.optStringOrNull("text") ?: continue

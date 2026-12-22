@@ -11,9 +11,10 @@ import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { modelSelectionsEqual } from "./modelTraits.ts";
-import { useProviderEntries } from "./context.tsx";
+import { useProviderEntries, useProvidersMachine } from "./context.tsx";
 import { iconOf, title } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, INK, Logo, MUTED, text } from "./ui.tsx";
 import { shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
@@ -141,8 +142,13 @@ function effortLabel(selection: Selection, m: ServerProviderModel | undefined): 
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
-export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, lockedReason = null, persistence }: {
+export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence }: {
   persistence?: PersistenceChoice | undefined;
+  /** The machine `entriesOverride` came from: a provider that needs a step is set up there. Without it, the machine of the
+   * page's provider context (RemoteProvidersScope, ScopedProviderEntries), which is none for this machine. */
+  machine?: MachineRef | null;
+  /** Runs before the picker opens Settings > Providers: a dialog over the page closes itself here. */
+  onOpenProviders?: () => void;
   entriesOverride?: ServerProviderEntry[] | null; /** Why the chip cannot change the model (a thread on another machine), shown on the chip. */ lockedReason?: string | null;
   selection: Selection | null;
   /** A model change is waiting for the host: sending waits too, so the chip says why. */
@@ -172,6 +178,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const t = useWebT();
   const selection = selected ?? EMPTY_SELECTION;
   const localEntries = useProviderEntries();
+  const contextMachine = useProvidersMachine();
   const listed = entriesOverride === undefined ? localEntries : entriesOverride;
   const entries = listed ?? [];
   const [open, setOpen] = useState(false);
@@ -432,6 +439,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             entries={entries}
             loaded={listed !== null}
             remote={entriesOverride !== undefined}
+            machine={machine === undefined ? contextMachine : machine}
+            onOpenProviders={onOpenProviders}
             selection={deferredSelection ?? selection}
             activeSelection={selection}
             width={420}

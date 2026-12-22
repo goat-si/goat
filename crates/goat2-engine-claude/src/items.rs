@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 
 mod patch;
 mod prompts;
+mod summary;
 
 pub use patch::FILE_CHANGE_PATCH_MAX_BYTES;
 pub(crate) use patch::scrub_file_change_patch;
@@ -33,6 +34,7 @@ pub use prompts::{
     approval_presentation, proposed_plan, removal_denial, sdk_answers, strip_vt, todo_steps,
     user_input_questions,
 };
+pub use summary::*;
 
 /// Which TurnItem a tool call becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,7 @@ pub fn classify_tool(tool_name: &str) -> (ToolItemType, ProviderRequestKind) {
         "multiedit" => (T::FileChange, FileChange),
         "notebookedit" => (T::FileChange, FileChange),
         "read" => (T::DynamicTool, FileRead),
+        "schedulewakeup" => (T::DynamicTool, Command),
         "sendmessage" => (T::DynamicTool, Command),
         "task" => (T::DynamicTool, Command),
         "taskstop" => (T::DynamicTool, Command),

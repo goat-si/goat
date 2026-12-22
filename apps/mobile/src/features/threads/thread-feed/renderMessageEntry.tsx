@@ -193,7 +193,7 @@ export function renderMessageEntry(
     isUser &&
     (internalTurn?.kind === "remote_reports" ||
       presentation.attribution === "agent" ||
-      presentation.attribution === "t3code")
+      presentation.attribution === "goat2")
       ? parseRemoteReports(presentation.text)
       : null;
   if (remoteReports !== null) {
@@ -238,7 +238,7 @@ export function renderMessageEntry(
     isUser &&
     (internalTurn !== null ||
       presentation.attribution === "agent" ||
-      presentation.attribution === "t3code")
+      presentation.attribution === "goat2")
   ) {
     const kind = internalTurn?.kind ?? "cross_thread";
     const rowId = `internal:${message.id}`;
@@ -251,7 +251,7 @@ export function renderMessageEntry(
       <InternalSystemMessageRow
         kind={kind}
         watchdogCode={internalTurn?.watchdogCode}
-        isGoatSystemAttribution={presentation.attribution === "t3code"}
+        isGoatSystemAttribution={presentation.attribution === "goat2"}
         environmentId={props.environmentId}
         senderThreadId={message.senderThreadId}
         remoteSender={message.context?.remoteSender}

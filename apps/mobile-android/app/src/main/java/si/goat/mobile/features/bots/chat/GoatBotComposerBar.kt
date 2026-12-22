@@ -62,7 +62,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.bots.work.BotImagePasteTarget
+import si.goat.mobile.features.bots.work.BotPastedImages
+import si.goat.mobile.features.bots.work.BotTypedApprovalComposer
+import si.goat.mobile.features.bots.work.BotTypedApprovalHint
+import si.goat.mobile.features.bots.work.rememberBotTypedApproval
 import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -85,6 +91,8 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
 
 /**
  * Resolves the active [ComposerModelOption] for the GOAT Bot composer chip so the real active
@@ -169,6 +177,7 @@ internal fun GoatBotComposerBar(
     voiceTranscriber: VoiceTranscriber? = null,
     onStartLiveVoice: (() -> Unit)? = null,
     isFocused: Boolean = !state.homeSheetOpen,
+    approvalAuthorizer: M4CBiometricAuthorizer? = null,
 ) {
     val slice = buildGoatBotComposerRenderSlice(state = state, botName = botName)
     GoatBotComposerBarContent(
@@ -178,6 +187,7 @@ internal fun GoatBotComposerBar(
         voiceTranscriber = voiceTranscriber,
         onStartLiveVoice = onStartLiveVoice,
         isFocused = isFocused,
+        typedApproval = rememberBotTypedApproval(state, viewModel, approvalAuthorizer),
     )
 }
 
@@ -189,6 +199,7 @@ private fun GoatBotComposerBarContent(
     voiceTranscriber: VoiceTranscriber?,
     onStartLiveVoice: (() -> Unit)?,
     isFocused: Boolean,
+    typedApproval: BotTypedApprovalComposer,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -200,31 +211,55 @@ private fun GoatBotComposerBarContent(
     val latestMaxUploadBytes by rememberUpdatedState(slice.maxUploadBytes)
     val triggers = rememberGoatBotComposerTriggerController(slice, viewModel, coreClient, scope)
 
-    fun ingestPickedUris(uris: List<Uri>, fromVisualMediaPicker: Boolean) {
-        if (uris.isEmpty()) return
+    fun ingestPickedUris(
+        uris: List<Uri>,
+        fromVisualMediaPicker: Boolean,
+        resolve: suspend (Uri) -> GoatBotAttachmentResolution = { uri ->
+            resolveGoatBotAttachmentFromUri(
+                context = context,
+                uri = uri,
+                fromVisualMediaPicker = fromVisualMediaPicker,
+                maxVideoBytes = latestMaxUploadBytes,
+            )
+        },
+        onRead: () -> Unit = {},
+    ) {
+        if (uris.isEmpty()) return onRead()
         scope.launch {
-            val remaining = (COMPOSER_MAX_ATTACHMENTS - latestExistingCount).coerceAtLeast(0)
-            if (remaining <= 0) {
-                viewModel.reportAttachmentError("You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message.")
-                return@launch
+            try {
+                val remaining = (COMPOSER_MAX_ATTACHMENTS - latestExistingCount).coerceAtLeast(0)
+                if (remaining <= 0) {
+                    viewModel.reportAttachmentError("You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message.")
+                    return@launch
+                }
+                val cappedUris = uris.take(remaining)
+                val overflow = uris.size > remaining
+                val resolved = cappedUris.map { uri -> resolve(uri) }
+                val accepted = resolved.mapNotNull { it.attachment }
+                val firstError = resolved.firstNotNullOfOrNull { it.errorMessage }
+                    ?: if (overflow) "You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message." else null
+                if (accepted.isNotEmpty()) viewModel.addAttachments(accepted)
+                if (firstError != null) viewModel.reportAttachmentError(firstError)
+            } finally {
+                onRead()
             }
-            val cappedUris = uris.take(remaining)
-            val overflow = uris.size > remaining
-            val resolved = cappedUris.map { uri ->
-                resolveGoatBotAttachmentFromUri(
-                    context = context,
-                    uri = uri,
-                    fromVisualMediaPicker = fromVisualMediaPicker,
-                    maxVideoBytes = latestMaxUploadBytes,
-                )
-            }
-            val accepted = resolved.mapNotNull { it.attachment }
-            val firstError = resolved.firstNotNullOfOrNull { it.errorMessage }
-                ?: if (overflow) "You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message." else null
-            if (accepted.isNotEmpty()) viewModel.addAttachments(accepted)
-            if (firstError != null) viewModel.reportAttachmentError(firstError)
         }
     }
+
+    // Pasted images join the message as a pick's files do (RN GoatBotComposer.tsx:365).
+    val ingestPastedUris = { uris: List<Uri>, onRead: () -> Unit ->
+        ingestPickedUris(uris, fromVisualMediaPicker = true, onRead = onRead, resolve = { uri ->
+            val pasted = BotPastedImages.copy(context, uri)
+            if (pasted == null) {
+                GoatBotAttachmentResolution(errorMessage = "Could not read the pasted image.")
+            } else {
+                val copied = resolveGoatBotAttachmentFromUri(context, pasted.file, fromVisualMediaPicker = true, maxVideoBytes = latestMaxUploadBytes)
+                copied.copy(attachment = copied.attachment?.copy(mimeType = pasted.mimeType))
+            }
+        })
+    }
+    val latestIngestPasted by rememberUpdatedState(ingestPastedUris)
+    val onDroppedImageUris = remember { { uris: List<Uri> -> latestIngestPasted(uris) {} } }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = DynamicPickVisualMediaContract,
@@ -350,6 +385,9 @@ private fun GoatBotComposerBarContent(
         val hasDraft = slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
+        val onPasteImages = ingestPastedUris.takeIf { canSend && slice.attachmentsSupported && !dictationActive }
+        val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
+        BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
@@ -425,17 +463,20 @@ private fun GoatBotComposerBarContent(
                 }
             },
             field = {
-                GoatComposerFieldText(
-                    value = slice.composerText,
-                    onValueChange = triggers.onTextEdited,
-                    placeholder = slice.placeholder,
-                    enabled = canSend,
-                    externalRevision = externalRevision + triggers.triggerRevision,
-                    resetKey = slice.conversationKey,
-                    onTextLayout = { layout ->
-                        if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
-                    },
-                )
+                BotImagePasteTarget(onImages = onPasteImages) {
+                    GoatComposerFieldText(
+                        value = slice.composerText,
+                        onValueChange = triggers.onTextEdited,
+                        placeholder = slice.placeholder,
+                        enabled = canSend,
+                        externalRevision = externalRevision + triggers.triggerRevision,
+                        resetKey = slice.conversationKey,
+                        onPasteImageUris = onPasteImages?.let { onDroppedImageUris },
+                        onTextLayout = { layout ->
+                            if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
+                        },
+                    )
+                }
             },
             rail = if (!showModelChip && voiceTranscriber == null) {
                 null
@@ -476,15 +517,16 @@ private fun GoatBotComposerBarContent(
             },
             action = {
                 if (!hasDraft && !slice.showsStopAction && !dictationActive && onStartLiveVoice != null) {
-                    GoatBotLiveVoiceTriggerButton(
+                    LiveVoiceTriggerButton(
                         enabled = canSend && !slice.isSending,
+                        isActive = rememberLiveVoiceCallRunning(),
                         onClick = onStartLiveVoice,
                     )
                 } else {
                     GoatComposerSendButton(
-                        canSend = slice.canSubmit && !slice.isSending && !triggers.isSendingWithContext && !dictationActive,
+                        canSend = slice.canSubmit && !slice.isSending && !triggers.isSendingWithContext && !dictationActive && !typedApproval.busy,
                         isRunning = slice.showsStopAction,
-                        onSend = triggers.onDispatchSend,
+                        onSend = { typedApproval.send(slice.composerText, hasExtras, triggers.onDispatchSend) },
                         onStop = viewModel::stopActiveRun,
                         stopPending = slice.isStoppingRun,
                         sendContentDescription = "Send message",

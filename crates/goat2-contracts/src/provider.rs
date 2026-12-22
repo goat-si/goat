@@ -282,7 +282,9 @@ pub struct ProviderCredentialField {
 #[serde(rename_all = "camelCase")]
 pub enum CredentialOwner {
     Provider,
-    T3,
+    /// GOAT holds the credential. Written as `t3` until every peer reads `goat2`.
+    #[serde(rename = "t3", alias = "goat2")]
+    Goat2,
 }
 /// Status of the home host's automatic loopback OAuth callback relay for a remote provider sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

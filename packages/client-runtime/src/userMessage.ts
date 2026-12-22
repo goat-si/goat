@@ -38,7 +38,7 @@ interface PresentedUserMessage {
 
 interface UserMessageSender {
   readonly text: string;
-  readonly attribution: "automation" | "agent" | "t3code" | "guest" | null;
+  readonly attribution: "automation" | "agent" | "goat2" | "guest" | null;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
@@ -101,7 +101,7 @@ function resolveSender(message: PresentedUserMessage): UserMessageSender {
       message.createdBy !== "agent"
         ? null
         : message.creationSource === "server"
-          ? "t3code"
+          ? "goat2"
           : "agent",
     scheduledTaskId: undefined,
   };

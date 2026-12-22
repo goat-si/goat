@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -40,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +65,8 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsAccountDeletion
+import si.goat.mobile.features.settings.TemporaryWebSessionAlert
+import si.goat.mobile.features.settings.TemporaryWebSessionAlerts
 import si.goat.mobile.features.settings.SettingsAccountState
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsRoute
@@ -90,6 +95,12 @@ internal fun SettingsAccountScreen(
         }
     }
 
+    val webLoginAlerts = rememberActiveWebLoginAlerts()
+    val unlistedAlertIds = webLoginAlerts.map { it.sessionId } - snapshot.webSessions.map { it.sessionId }.toSet()
+    LaunchedEffect(unlistedAlertIds) {
+        if (unlistedAlertIds.isNotEmpty()) viewModel.refreshAccountStatus()
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -111,6 +122,15 @@ internal fun SettingsAccountScreen(
                     onRetry = viewModel::refreshAccountStatus,
                 )
             }
+        }
+        items(webLoginAlerts, key = { "web-login-alert:" + it.sessionId }) { alert ->
+            TemporaryWebLoginAlertCard(
+                alert = alert,
+                machineLabel = snapshot.environments.takeIf { it.size > 1 }?.firstOrNull { it.id == alert.environmentId }?.label,
+                revoking = state.revokingWebSessionId == alert.sessionId,
+                enabled = state.revokingWebSessionId == null && !state.revokingAllWebSessions,
+                onRevoke = { viewModel.revokeWebSession(alert.sessionId) },
+            )
         }
         val showPendingRecovery = AccountRecoveryLogic.shouldShowPendingDeletionRecovery(account)
         if (showPendingRecovery) {
@@ -172,6 +192,67 @@ internal fun SettingsAccountScreen(
                     actions = actions,
                 )
             }
+        }
+    }
+}
+
+/** Alerts whose session can still be open. The clock ticks so an expired one leaves the screen by itself. */
+@Composable
+private fun rememberActiveWebLoginAlerts(): List<TemporaryWebSessionAlert> {
+    val pending by TemporaryWebSessionAlerts.pending.collectAsStateWithLifecycle(emptyList())
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(pending) {
+        while (pending.isNotEmpty()) {
+            nowMs = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+    return pending.filter { alert -> alert.expiresAtMs?.let { it > nowMs } ?: true }
+}
+
+/** New temporary web login with one-tap revoke (RN ActiveWebSessionsSection.tsx liveAlert). */
+@Composable
+private fun TemporaryWebLoginAlertCard(
+    alert: TemporaryWebSessionAlert,
+    machineLabel: String?,
+    revoking: Boolean,
+    enabled: Boolean,
+    onRevoke: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val ko = AccountRecoveryLogic.isKo()
+    val shape = RoundedCornerShape(GoatRadius.Card)
+    Surface(
+        color = colors.dangerSurface,
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(GoatLayout.BorderWidth, colors.dangerBorder, shape),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
+                Text(
+                    if (ko) "새 임시 웹 세션이 시작됐어요" else "New temporary web session started",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.danger,
+                )
+            }
+            Text(alert.origin, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = colors.foreground)
+            listOfNotNull(alert.browserLabel, alert.ipRegion, machineLabel).takeIf { it.isNotEmpty() }?.let { details ->
+                Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            }
+            AutomationPillButton(
+                label = when {
+                    revoking -> stringResource(R.string.settings_suite_account_revoking)
+                    ko -> "지금 해제"
+                    else -> "Revoke now"
+                },
+                destructive = true,
+                enabled = enabled,
+                onClick = onRevoke,
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            )
         }
     }
 }

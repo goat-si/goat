@@ -293,7 +293,7 @@ fun threadActionsMenuItems(
                 add(
                     ThreadActionsMenuItem(
                         id = "bot-follow",
-                        title = "Ask a bot to follow…",
+                        title = ThreadBotFollowCopy.followTitle(),
                         onClick = follow,
                     ),
                 )
@@ -302,7 +302,7 @@ fun threadActionsMenuItems(
                 add(
                     ThreadActionsMenuItem(
                         id = "bot-stop-following",
-                        title = "Stop following",
+                        title = ThreadBotFollowCopy.stopTitle(),
                         onClick = stop,
                     ),
                 )
@@ -351,16 +351,6 @@ fun threadActionsMenuItems(
                     id = "resume-queue",
                     title = "Resume queue",
                     onClick = resume,
-                ),
-            )
-        }
-        destinations.revertCheckpoint?.let { revert ->
-            add(
-                ThreadActionsMenuItem(
-                    id = "revert-checkpoint",
-                    title = "Revert last checkpoint",
-                    onClick = revert,
-                    destructive = true,
                 ),
             )
         }

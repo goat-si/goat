@@ -720,7 +720,7 @@ async fn run_on_settle_executes_in_worktree_with_v1_env_and_dedupes() {
     let count_file = root.join("settle-count.txt");
     // Write count_file BEFORE marker so polling marker guarantees count_file already exists (AGENTS.md).
     let cmd = format!(
-        "echo x >> '{}' && printf '%s|%s|%s|%s|%s' \"$PWD\" \"$GOAT_PROJECT_ROOT\" \"$GOAT_WORKTREE_PATH\" \"$T3CODE_WORKTREE_PATH\" \"$NO_COLOR\" > '{}'",
+        "echo x >> '{}' && printf '%s|%s|%s|%s|%s' \"$PWD\" \"$GOAT_PROJECT_ROOT\" \"$GOAT_WORKTREE_PATH\" \"${{T3CODE_WORKTREE_PATH-unset}}\" \"$NO_COLOR\" > '{}'",
         count_file.display(),
         marker.display()
     );
@@ -750,10 +750,7 @@ async fn run_on_settle_executes_in_worktree_with_v1_env_and_dedupes() {
         .expect("runOnSettle script should have written marker file");
     let real_repo = std::fs::canonicalize(&repo).unwrap().display().to_string();
     let real_wt = std::fs::canonicalize(&wt).unwrap().display().to_string();
-    assert_eq!(
-        written,
-        format!("{real_wt}|{real_repo}|{real_wt}|{real_wt}|1")
-    );
+    assert_eq!(written, format!("{real_wt}|{real_repo}|{real_wt}|unset|1"));
 
     // Repeating settle with unchanged settledAt is a no-op and must NOT run the script a second time.
     host.organize(

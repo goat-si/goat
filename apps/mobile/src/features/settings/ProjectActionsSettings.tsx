@@ -194,7 +194,7 @@ function CheckoutActions(props: {
           : file.status === "loading"
             ? gt("Loading repository actions…")
             : file.status === "missing"
-              ? gt("No actions. This checkout has no goat.json or t3.json.")
+              ? gt("No actions. This checkout has no goat.json.")
               : file.status === "invalid"
                 ? gt(
                     "{path} is invalid, so its actions are ignored. Check the JSON syntax and icon values.",

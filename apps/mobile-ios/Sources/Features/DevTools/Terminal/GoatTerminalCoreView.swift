@@ -14,6 +14,10 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   let scrollPanGesture = UIPanGestureRecognizer()
   let selectionGesture = UILongPressGestureRecognizer()
   lazy var selectionMenu = UIEditMenuInteraction(delegate: self)
+  static let linkMenuIdentifier = "goat-terminal-link" as NSString
+  /// Set by Ghostty while a hover runs (TerminalCoreSupport.swift).
+  var hoveredLink: String?
+  var menuLink: URL?
   var lastViewportSize: CGSize = .zero
   var lastContentScale: CGFloat = 0
   var lastReportedGrid: (cols: Int, rows: Int)?
@@ -346,7 +350,29 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
 
   @objc
   func handleViewportTap() {
+    let point = focusTapGesture.location(in: terminalViewport)
+    if let url = link(at: point) {
+      menuLink = url
+      selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: Self.linkMenuIdentifier, sourcePoint: point))
+      return
+    }
     requestKeyboardFocus()
+  }
+
+  /// The web link at a point, found by hovering it as a Command pointer. Shift keeps the hover out of a program that
+  /// reads the mouse. The pointer then leaves the surface, so no link stays underlined. Ghostty takes points and
+  /// applies the content scale itself.
+  func link(at point: CGPoint) -> URL? {
+    guard let surface else { return nil }
+    let mods = ghostty_surface_mouse_captured(surface)
+      ? ghostty_input_mods_e(rawValue: GHOSTTY_MODS_SUPER.rawValue | GHOSTTY_MODS_SHIFT.rawValue)
+      : GHOSTTY_MODS_SUPER
+    hoveredLink = nil
+    ghostty_surface_mouse_pos(surface, Double(point.x), Double(point.y), mods)
+    let found = hoveredLink
+    ghostty_surface_mouse_pos(surface, -1, -1, GHOSTTY_MODS_NONE)
+    hoveredLink = nil
+    return found.flatMap(terminalOpenableURL)
   }
 
   @objc
@@ -375,6 +401,17 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     menuFor configuration: UIEditMenuConfiguration,
     suggestedActions: [UIMenuElement]
   ) -> UIMenu? {
+    if (configuration.identifier as? NSString) == Self.linkMenuIdentifier {
+      guard let url = menuLink else { return nil }
+      return UIMenu(children: [
+        UIAction(title: "Open \(url.host() ?? "link")", image: UIImage(systemName: "arrow.up.right")) { _ in
+          UIApplication.shared.open(url)
+        },
+        UIAction(title: "Copy link", image: UIImage(systemName: "doc.on.doc")) { _ in
+          UIPasteboard.general.string = url.absoluteString
+        },
+      ])
+    }
     guard let surface, ghostty_surface_has_selection(surface) else { return nil }
     return UIMenu(children: [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
       guard let self, let surface = self.surface else { return }

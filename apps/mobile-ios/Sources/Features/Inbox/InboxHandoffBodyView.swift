@@ -46,18 +46,18 @@ struct InboxHandoffOpenedDetailsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(human.location)
-                .font(.system(size: 14))
+                .goatScaledFont(size: 14)
                 .foregroundStyle(palette.foreground.color)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let fingerprint = human.fingerprint {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("If your server provider shows a host key, check that it matches.")
-                        .font(.system(size: 13))
+                        .goatScaledFont(size: 13)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(fingerprint)
-                        .font(.system(size: 13, design: .monospaced))
+                        .goatScaledFont(size: 13, design: .monospaced)
                         .foregroundStyle(palette.foreground.color)
                         .textSelection(.enabled)
                         .padding(10)
@@ -92,7 +92,7 @@ struct InboxHandoffOpenedDetailsView: View {
             if let command = human.command {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.")
-                        .font(.system(size: 13))
+                        .goatScaledFont(size: 13)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                     copyableMonospaceCard(
@@ -105,7 +105,7 @@ struct InboxHandoffOpenedDetailsView: View {
             }
 
             Text("Only you see these details. The agent never does.")
-                .font(.system(size: 12))
+                .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -123,11 +123,11 @@ struct InboxHandoffOpenedDetailsView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Verification code")
-                    .font(.system(size: 12, weight: .medium))
+                    .goatScaledFont(size: 12, weight: .medium)
                     .foregroundStyle(palette.foregroundMuted.color)
                 if isUserCodeRevealed {
                     Text(value)
-                        .font(.system(size: 14, design: .monospaced))
+                        .goatScaledFont(size: 14, design: .monospaced)
                         .foregroundStyle(palette.foreground.color)
                         .privacySensitive()
                         .textSelection(.enabled)
@@ -135,7 +135,7 @@ struct InboxHandoffOpenedDetailsView: View {
                         .accessibilityValue(value)
                 } else {
                     Text("••••••••")
-                        .font(.system(size: 14, design: .monospaced))
+                        .goatScaledFont(size: 14, design: .monospaced)
                         .foregroundStyle(palette.foreground.color)
                         .accessibilityLabel("Verification code")
                         .accessibilityValue("Hidden")
@@ -147,7 +147,7 @@ struct InboxHandoffOpenedDetailsView: View {
                 isUserCodeRevealed.toggle()
             } label: {
                 Text(isUserCodeRevealed ? "Hide" : "Reveal")
-                    .font(.system(size: 12, weight: .semibold))
+                    .goatScaledFont(size: 12, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -162,7 +162,7 @@ struct InboxHandoffOpenedDetailsView: View {
                 copiedField = "code"
             } label: {
                 Text(copiedField == "code" ? "Copied" : "Copy")
-                    .font(.system(size: 12, weight: .semibold))
+                    .goatScaledFont(size: 12, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -190,10 +190,10 @@ struct InboxHandoffOpenedDetailsView: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .goatScaledFont(size: 12, weight: .medium)
                     .foregroundStyle(palette.foregroundMuted.color)
                 Text(value)
-                    .font(.system(size: 14, design: .monospaced))
+                    .goatScaledFont(size: 14, design: .monospaced)
                     .foregroundStyle(palette.foreground.color)
                     .textSelection(.enabled)
             }
@@ -204,7 +204,7 @@ struct InboxHandoffOpenedDetailsView: View {
                 copiedField = fieldKey
             } label: {
                 Text(copiedField == fieldKey ? "Copied" : "Copy")
-                    .font(.system(size: 12, weight: .semibold))
+                    .goatScaledFont(size: 12, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)

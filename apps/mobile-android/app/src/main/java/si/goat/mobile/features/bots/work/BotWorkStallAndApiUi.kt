@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -24,12 +26,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
@@ -45,7 +53,6 @@ private fun rememberBotWorkKorean(): Boolean {
  * Bot Work stall recovery (`work_stall_wait`, `work_stall_stop`) and phone-allowed read-only
  * External Bot API status & audit section (`bot_api` `status` + `list_attempts`).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BotWorkStallAndApiUi(
     state: BotWorkStallAndApiUiState,
@@ -60,14 +67,14 @@ internal fun BotWorkStallAndApiUi(
     val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        state.errorMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        listOfNotNull(state.errorMessage, state.actionError).forEach { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
         state.statusMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
 
         // 1. Stalled Worker Recovery
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
+            color = colors.groupedCard,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -102,55 +109,13 @@ internal fun BotWorkStallAndApiUi(
                 } else {
                     state.stalledItems.forEachIndexed { index, item ->
                         if (index > 0) HorizontalDivider(color = colors.divider)
-                        val busy = item.workerThreadId in state.busyThreadIds
-                        val hasRunId = !item.runId.isNullOrBlank()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = GoatTokens.MinTouchTarget)
-                                .padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = GoatTokens.emphasisWeight(FontWeight.Medium),
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (ko) "마지막 활동: ${item.lastActivityAt}" else "Last activity: ${item.lastActivityAt}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.foregroundMuted,
-                            )
-                            if (!hasRunId) {
-                                Text(
-                                    text = if (ko) "활성 실행 ID를 확인하는 중입니다." else "Waiting for active run ID.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.foregroundMuted,
-                                )
-                            }
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AutomationPillButton(
-                                    label = if (ko) "계속 기다리기" else "Keep waiting",
-                                    modifier = pillMinTouch,
-                                    enabled = !busy && hasRunId,
-                                    onClick = { onWaitStall(item) },
-                                )
-                                AutomationPillButton(
-                                    label = if (ko) "작업 중지" else "Stop run",
-                                    modifier = pillMinTouch,
-                                    destructive = true,
-                                    enabled = !busy && hasRunId,
-                                    onClick = { confirmStopItem = item },
-                                )
-                            }
-                        }
+                        StalledWorkRow(
+                            item = item,
+                            busy = item.workerThreadId in state.busyThreadIds,
+                            ko = ko,
+                            onWait = { onWaitStall(item) },
+                            onStop = { confirmStopItem = item },
+                        )
                     }
                 }
             }
@@ -160,7 +125,7 @@ internal fun BotWorkStallAndApiUi(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
+            color = colors.groupedCard,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -230,34 +195,176 @@ internal fun BotWorkStallAndApiUi(
     }
 
     confirmStopItem?.let { target ->
-        AlertDialog(
-            onDismissRequest = { confirmStopItem = null },
-            containerColor = colors.card,
-            tonalElevation = 0.dp,
-            titleContentColor = colors.foreground,
-            textContentColor = colors.foregroundMuted,
-            title = { Text(if (ko) "멈춘 작업을 중지할까요?" else "Stop stalled run?") },
-            text = {
-                Text(
-                    if (ko) "\"${target.title}\" 실행을 지금 중지합니다."
-                    else "Stop \"${target.title}\" now?",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    onClick = {
-                        confirmStopItem = null
-                        onStopStall(target)
-                    },
-                ) { Text(if (ko) "중지" else "Stop", color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    onClick = { confirmStopItem = null },
-                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+        StopStalledWorkDialog(
+            target = target,
+            ko = ko,
+            onDismiss = { confirmStopItem = null },
+            onConfirm = {
+                confirmStopItem = null
+                onStopStall(target)
             },
         )
     }
+}
+
+/**
+ * Stalled work above the bot composer (apps/web/src/bot-home/BotStallDock.tsx). It shows only stalls whose run the
+ * watchdog named, because Wait and Stop act on that exact run.
+ */
+@Composable
+internal fun BotStallDock(
+    state: BotWorkStallAndApiUiState,
+    onWaitStall: (StalledBotWorkItem) -> Unit,
+    onStopStall: (StalledBotWorkItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val stalls = state.stalledItems.filter { !it.runId.isNullOrBlank() }
+    if (stalls.isEmpty()) return
+    val colors = GoatTheme.colors
+    val ko = rememberBotWorkKorean()
+    var confirmStopItem by remember { mutableStateOf<StalledBotWorkItem?>(null) }
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("bot-stall-dock"),
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            stalls.forEachIndexed { index, item ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                StalledWorkRow(
+                    item = item,
+                    busy = item.workerThreadId in state.busyThreadIds,
+                    ko = ko,
+                    onWait = { onWaitStall(item) },
+                    onStop = { confirmStopItem = item },
+                )
+            }
+            state.actionError?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        }
+    }
+    confirmStopItem?.let { target ->
+        StopStalledWorkDialog(
+            target = target,
+            ko = ko,
+            onDismiss = { confirmStopItem = null },
+            onConfirm = {
+                confirmStopItem = null
+                onStopStall(target)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StalledWorkRow(
+    item: StalledBotWorkItem,
+    busy: Boolean,
+    ko: Boolean,
+    onWait: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val hasRunId = !item.runId.isNullOrBlank()
+    val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
+    val lastActivity = remember(item.lastActivityAt, ko) { stallTimeLabel(item.lastActivityAt, if (ko) Locale.KOREA else Locale.getDefault()) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = GoatTokens.emphasisWeight(FontWeight.Medium),
+            color = colors.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = if (ko) "마지막 활동: $lastActivity" else "Last activity: $lastActivity",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+        )
+        if (!hasRunId) {
+            Text(
+                text = if (ko) "활성 실행 ID를 확인하는 중입니다." else "Waiting for active run ID.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AutomationPillButton(
+                label = if (ko) "계속 기다리기" else "Keep waiting",
+                accessibilityLabel = "${if (ko) "계속 기다리기" else "Keep waiting"}, ${item.title}",
+                modifier = pillMinTouch,
+                enabled = !busy && hasRunId,
+                onClick = onWait,
+            )
+            AutomationPillButton(
+                label = if (ko) "작업 중지" else "Stop run",
+                accessibilityLabel = "${if (ko) "작업 중지" else "Stop run"}, ${item.title}",
+                modifier = pillMinTouch,
+                destructive = true,
+                enabled = !busy && hasRunId,
+                onClick = onStop,
+            )
+        }
+    }
+}
+
+/** The host's RFC 3339 time as a short local date and time; the raw text when it cannot be read. */
+internal fun stallTimeLabel(raw: String, locale: Locale): String {
+    val atMs = LiveGoatCoreClientProjections.parseRfc3339Ms(raw) ?: return raw
+    return DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
+        .withLocale(locale)
+        .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))
+}
+
+@Composable
+private fun StopStalledWorkDialog(
+    target: StalledBotWorkItem,
+    ko: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        tonalElevation = 0.dp,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.foregroundMuted,
+        title = { Text(if (ko) "멈춘 작업을 중지할까요?" else "Stop stalled run?") },
+        text = {
+            Text(
+                if (ko) "\"${target.title}\" 실행을 지금 중지합니다."
+                else "Stop \"${target.title}\" now?",
+            )
+        },
+        confirmButton = {
+            TextButton(
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                onClick = onConfirm,
+            ) { Text(if (ko) "중지" else "Stop", color = colors.danger) }
+        },
+        dismissButton = {
+            TextButton(
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                onClick = onDismiss,
+            ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+        },
+    )
 }

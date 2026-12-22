@@ -314,7 +314,7 @@ class LiveTF5CBotsMcpLibraryTest {
                 styleVariables = mapOf("--color-background-primary" to "#000000"),
                 locale = "en-US",
                 timeZone = "UTC",
-                userAgent = "t3-code/2.0.0",
+                userAgent = "goat2/2.0.0",
             )
         }
 

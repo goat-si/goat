@@ -29,9 +29,9 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// spawn.js `SIGTERM_GRACE_MS`: TERM to KILL.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
-/// The client identity the helper sends (sdk.ts `clientInfo`).
+/// The client identity sent in the Muse handshake.
 fn client_info() -> Value {
-    json!({ "name": "t3_code", "title": "T3 Code", "version": "1" })
+    json!({ "name": "goat2", "title": "GOAT 2", "version": "1" })
 }
 
 /// How `muse serve` runs.

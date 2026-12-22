@@ -201,6 +201,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let turnThreadTargets: [ThreadFeedTurnThreadTarget]
     /// Inline child/launched thread cards projected from `thread_created` or GOAT `thread.launch` / `create_threads` / `task.create` / `thread.send` calls.
     public let turnThreadCards: [ThreadFeedTurnThreadCard]
+    /// The steps of a `todo_list` item, for `ThreadTasksProgressBannerView`.
+    public let taskList: ThreadFeedTaskList?
 
     public init(
         id: String,
@@ -239,7 +241,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         targetMachineNodeID: String? = nil,
         targetMachineName: String? = nil,
         turnThreadTargets: [ThreadFeedTurnThreadTarget] = [],
-        turnThreadCards: [ThreadFeedTurnThreadCard] = []
+        turnThreadCards: [ThreadFeedTurnThreadCard] = [],
+        taskList: ThreadFeedTaskList? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -278,6 +281,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.targetMachineName = targetMachineName
         self.turnThreadTargets = turnThreadTargets
         self.turnThreadCards = turnThreadCards
+        self.taskList = taskList
     }
 
     /// A failed provider error (RN `item.type === "error" && item.status === "failed"`).
@@ -474,6 +478,8 @@ public struct ThreadFeedRetainedItem: Identifiable, Sendable, Equatable, Hashabl
         case sentMessage(text: String)
         /// An MCP app view the host serves as an attachment.
         case mcpApp(attachmentID: String, title: String, reference: GoatMcpAppReference? = nil)
+        /// A generated image or video (RN `MobileMediaGenCard`).
+        case mediaGen(ThreadMediaGenCardModel)
     }
 
     public let id: String
@@ -629,20 +635,22 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
     public let diagnosticNote: String?
     public let engineLabel: String?
     public let engineReason: String?
+    /// SHA-256 of the target's cached icon on the host (`ScreenTargetLabel.iconHash`), drawn by `WorkLogSurfaceIconView`.
+    public let iconHash: String?
 
     public init(
         title: String, usesActionFallbackTitle: Bool = false, targetLabel: String? = nil,
         targetKind: ThreadScreenCellTargetKind? = nil, activityLabel: String? = nil, actionCount: Int? = nil,
         action: String = "run", status: ThreadScreenCellStatus = .completed, durationMs: Int? = nil,
         durationLabel: String? = nil, images: [ThreadScreenCellImage] = [], receipts: [ThreadScreenCellReceipt] = [],
-        diagnosticNote: String? = nil, engineLabel: String? = nil, engineReason: String? = nil
+        diagnosticNote: String? = nil, engineLabel: String? = nil, engineReason: String? = nil, iconHash: String? = nil
     ) {
         self.title = title; self.usesActionFallbackTitle = usesActionFallbackTitle
         self.targetLabel = targetLabel; self.targetKind = targetKind; self.activityLabel = activityLabel
         self.actionCount = actionCount; self.action = action; self.status = status
         self.durationMs = durationMs; self.durationLabel = durationLabel; self.images = images
         self.receipts = receipts; self.diagnosticNote = diagnosticNote
-        self.engineLabel = engineLabel; self.engineReason = engineReason
+        self.engineLabel = engineLabel; self.engineReason = engineReason; self.iconHash = iconHash
     }
 
     public var canExpand: Bool {

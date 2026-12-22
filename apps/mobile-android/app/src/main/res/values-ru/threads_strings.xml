@@ -100,4 +100,81 @@
     <string name="thread_remote_report_failed">Ошибка</string>
     <string name="thread_remote_report_fallback">Отчёт</string>
     <string name="thread_remote_report_observed_by_goat">Подтверждено GOAT</string>
+    <string name="threads_section_priority">Приоритет</string>
+    <string name="threads_section_priority_count">Приоритет (%1$d)</string>
+    <string name="threads_section_threads">Треды</string>
+    <string name="threads_section_working">В работе</string>
+    <string name="threads_section_snoozed">Отложено</string>
+    <string name="threads_section_settled">Завершено</string>
+    <string name="threads_bots_running">Боты · выполняется: %1$d</string>
+    <string name="threads_bots_running_a11y">Боты, выполняется: %1$d</string>
+    <string name="threads_priority_actions">Действия с приоритетными</string>
+    <string name="threads_priority_mark_all_read">Отметить все как прочитанные</string>
+    <string name="threads_priority_clear_read">Убрать прочитанные треды</string>
+    <string name="threads_untitled">Тред без названия</string>
+    <string name="thread_delivery_open_thread">Открыть ветку</string>
+    <string name="thread_board_wake_title">Обновление доски</string>
+    <string name="thread_board_wake_open_board">Открыть доску</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">Открыть пул-реквест #%1$d</string>
+    <string name="thread_pr_watch_open_link_a11y">Открыть ссылку</string>
+    <string name="thread_pr_watch_earlier">Ранее</string>
+    <string name="thread_pr_watch_status_merged">Слит</string>
+    <string name="thread_pr_watch_status_closed">Закрыт</string>
+    <string name="thread_pr_watch_status_stopped">GOAT больше не отслеживает</string>
+    <string name="thread_pr_watch_status_checks_failed">Проверки не пройдены</string>
+    <string name="thread_pr_watch_status_conflict">Конфликт</string>
+    <string name="thread_pr_watch_status_queue_removed">Убран из очереди слияния</string>
+    <string name="thread_pr_watch_status_rebase">Нужен rebase</string>
+    <string name="thread_pr_watch_status_approval">Ожидает одобрения</string>
+    <string name="thread_pr_watch_status_comment">Новые комментарии</string>
+    <string name="thread_pr_watch_status_checks_passed">Проверки пройдены</string>
+    <string name="thread_pr_watch_status_no_checks">Нет проверок</string>
+    <string name="thread_pr_watch_status_other">Обновление PR</string>
+    <string name="thread_pr_watch_conflicts_with">Конфликты с %1$s</string>
+    <string name="thread_pr_watch_rebase_onto">Нужен rebase на %1$s</string>
+    <string name="thread_pr_watch_queue_removed_detail">Убран из очереди слияния</string>
+    <string name="thread_pr_watch_no_checks_detail">Проверки не сообщили результатов</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="one">%1$d обновление PR</item>
+        <item quantity="few">%1$d обновления PR</item>
+        <item quantity="many">%1$d обновлений PR</item>
+        <item quantity="other">%1$d обновления PR</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="one">Все проверки пройдены: %1$d</item>
+        <item quantity="few">Все проверки пройдены: %1$d</item>
+        <item quantity="many">Все проверки пройдены: %1$d</item>
+        <item quantity="other">Все проверки пройдены: %1$d</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="one">Все обязательные проверки пройдены: %1$d</item>
+        <item quantity="few">Все обязательные проверки пройдены: %1$d</item>
+        <item quantity="many">Все обязательные проверки пройдены: %1$d</item>
+        <item quantity="other">Все обязательные проверки пройдены: %1$d</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="one">%1$d проверка не пройдена</item>
+        <item quantity="few">%1$d проверки не пройдены</item>
+        <item quantity="many">%1$d проверок не пройдено</item>
+        <item quantity="other">%1$d проверки не пройдено</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="one">%1$d новый комментарий</item>
+        <item quantity="few">%1$d новых комментария</item>
+        <item quantity="many">%1$d новых комментариев</item>
+        <item quantity="other">%1$d нового комментария</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="one">%1$d запуск workflow ожидает одобрения</item>
+        <item quantity="few">%1$d запуска workflow ожидают одобрения</item>
+        <item quantity="many">%1$d запусков workflow ожидают одобрения</item>
+        <item quantity="other">%1$d запуска workflow ожидают одобрения</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="one">Проверки не сообщили результатов за %1$d минуту</item>
+        <item quantity="few">Проверки не сообщили результатов за %1$d минуты</item>
+        <item quantity="many">Проверки не сообщили результатов за %1$d минут</item>
+        <item quantity="other">Проверки не сообщили результатов за %1$d минуты</item>
+    </plurals>
 </resources>

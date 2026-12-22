@@ -730,7 +730,7 @@ impl DeviceService {
                     let issued_config = self.agent_releaser.target_config(&target);
                     let is_physical_ios =
                         self.is_physical_ios_target(&target, issued_config.as_deref());
-                    let canonical_phys_cfg = physical_ios_agent_config_path(
+                    let known_configs = physical_ios_agent_config_paths(
                         &self.data_dir,
                         &target.thread_id,
                         &target.host_id,
@@ -741,8 +741,10 @@ impl DeviceService {
                             if let Some(path) = issued_config.as_deref() {
                                 let _ = tokio::fs::remove_file(path).await;
                             }
-                            if issued_config.as_deref() != Some(canonical_phys_cfg.as_path()) {
-                                let _ = tokio::fs::remove_file(&canonical_phys_cfg).await;
+                            for path in &known_configs {
+                                if issued_config.as_deref() != Some(path.as_path()) {
+                                    let _ = tokio::fs::remove_file(path).await;
+                                }
                             }
                             return Ok(AgentCloseResult::Closed);
                         }

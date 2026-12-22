@@ -17,6 +17,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.GoatCoreClientWrapper
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.artifacts.ArtifactParityHost
 import si.goat.mobile.features.bots.GoatBotLibraryClient
@@ -52,6 +53,7 @@ internal class HotShellOverlayGoatCoreClient(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onClearHotShell: () -> Unit = {},
 ) : GoatCoreClient by gated,
+    GoatCoreClientWrapper,
     ArtifactParityHost by gated,
     GoatBotRosterClient by gated,
     ThreadsTerminalClient by gated,
@@ -70,6 +72,8 @@ internal class HotShellOverlayGoatCoreClient(
     GoatBotLibraryClient by gated,
     GoatRemoteMachinesSource by gated,
     LiveViewHostRpc by gated {
+
+    override val wrappedCoreClient: GoatCoreClient get() = gated
 
     private val mergeLock = Any()
     private var liveAuthoritativeLatched = false

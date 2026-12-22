@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "SnapShot 전역 단축키",
   "settings.search.snoozeLimited.description": "프로바이더 사용량 한도가 초기화될 때까지 스레드를 미뤄둬요.",
   "settings.search.snoozeOptions.description": "모든 다시 알림 메뉴에 나오는 빠른 미루기 시간을 설정해요.",
+  "settings.search.standbyBackup.description": "봇 복사본을 다른 컴퓨터에 보관합니다",
+  "settings.search.standbyBackup.title": "자동 대기 백업",
   "settings.search.startFromOrigin.description": "추적 중인 원격 브랜치가 있으면 새 git 워크트리를 그 브랜치에서 시작해요.",
   "settings.search.terminalFont.description": "내장 터미널 출력에 쓰는 고정폭 글꼴과 크기예요.",
   "settings.search.terminalFont.title": "터미널 글꼴",

@@ -52,7 +52,7 @@ import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
-import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
+import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 import si.goat.mobile.designsystem.components.GoatComposerAttachButton
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
@@ -385,26 +385,28 @@ private fun ThreadComposerBarContent(
                     }
                 },
                 field = {
-                    ThreadComposerInlineField(
-                        value = slice.draftText,
-                        onValueChange = onDraftChange,
-                        placeholder = slice.placeholder,
-                        enabled = slice.hasSnapshot && !slice.isSending,
-                        externalRevision = effectiveRevision,
-                        resetKey = slice.threadId,
-                        onSelectionChange = onSelectionChange,
-                        onPasteImageUris = onPasteImageUris,
-                        // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
-                        modifier = Modifier
-                            .adaptiveComposerInput()
-                            .composerHardwareEnterKey(
-                                enterBehavior = slice.enterBehavior,
-                                canSend = slice.canSend,
-                                onHardwareSend = { alternate ->
-                                    if (alternate && onAlternateSend != null) onAlternateSend() else onSend()
-                                },
-                            ),
-                    )
+                    ThreadComposerPasteHost(onPasteImageUris) {
+                        ThreadComposerInlineField(
+                            value = slice.draftText,
+                            onValueChange = onDraftChange,
+                            placeholder = slice.placeholder,
+                            enabled = slice.hasSnapshot && !slice.isSending,
+                            externalRevision = effectiveRevision,
+                            resetKey = slice.threadId,
+                            onSelectionChange = onSelectionChange,
+                            onPasteImageUris = onPasteImageUris,
+                            // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
+                            modifier = Modifier
+                                .adaptiveComposerInput()
+                                .composerHardwareEnterKey(
+                                    enterBehavior = slice.enterBehavior,
+                                    canSend = slice.canSend,
+                                    onHardwareSend = { alternate ->
+                                        if (alternate && onAlternateSend != null) onAlternateSend() else onSend()
+                                    },
+                                ),
+                        )
+                    }
                 },
                 rail = if (!showModelTrigger && dictation == null) {
                     null
@@ -440,7 +442,7 @@ private fun ThreadComposerBarContent(
                         hasLiveVoice = onStartLiveVoice != null,
                     )
                     if (showLiveVoice && onStartLiveVoice != null) {
-                        ThreadLiveVoiceTriggerButton(
+                        LiveVoiceTriggerButton(
                             enabled = slice.hasSnapshot && !slice.isSending && !slice.isOffline && slice.sendAllowed && slice.sendBlockedReason == null,
                             isActive = liveVoiceActive,
                             onClick = onStartLiveVoice,

@@ -188,7 +188,7 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
         .await
         .unwrap();
     let flow_id = started.flow_id.clone().unwrap();
-    assert_eq!(started.credential_owner, Some(CredentialOwner::T3));
+    assert_eq!(started.credential_owner, Some(CredentialOwner::Goat2));
     let waiting = wait_for_phase(&mut rx, ProviderAuthPhase::Waiting).await;
     match waiting.interaction {
         Some(Some(ProviderAuthInteraction::Credentials { ref id, ref fields })) => {

@@ -80,6 +80,8 @@ data class SettingsMemoryV2Config(
     val retention: SettingsMemoryV2Retention = SettingsMemoryV2Retention.DAYS_90,
     val dreamEnabled: Boolean = false,
     val dreamRequireL1Approval: Boolean = true,
+    /** The saved `memoryDreamAuthorizedProviders` rules ([MemoryDreamConsent]); null until the host reports its settings. */
+    val dreamAuthorizedProviders: List<String>? = null,
     val syncEnabled: Boolean = false,
     val fileCount: Int = 0,
     val conflictCount: Int = 0,
@@ -89,6 +91,7 @@ data class SettingsMemoryV2Config(
         retention = patch.retention ?: retention,
         dreamEnabled = patch.dreamEnabled ?: dreamEnabled,
         dreamRequireL1Approval = patch.dreamRequireL1Approval ?: dreamRequireL1Approval,
+        dreamAuthorizedProviders = patch.memoryDreamAuthorizedProviders ?: dreamAuthorizedProviders,
     )
 }
 
@@ -101,15 +104,19 @@ data class SettingsMemoryV2ConfigPatch(
     val retention: SettingsMemoryV2Retention? = null,
     val dreamEnabled: Boolean? = null,
     val dreamRequireL1Approval: Boolean? = null,
+    /** The whole next list, which replaces the saved one. An empty list is a real value: every connected provider. */
+    val memoryDreamAuthorizedProviders: List<String>? = null,
 ) {
     fun isEmpty(): Boolean =
-        memoryEnabled == null && retention == null && dreamEnabled == null && dreamRequireL1Approval == null
+        memoryEnabled == null && retention == null && dreamEnabled == null && dreamRequireL1Approval == null &&
+            memoryDreamAuthorizedProviders == null
 
     fun toFlatUpdateSettingsJson(): JSONObject = JSONObject().apply {
         memoryEnabled?.let { put("memoryEnabled", it) }
         retention?.let { put("memoryEpisodicRetention", it.wire) }
         dreamEnabled?.let { put("memoryDreamEnabled", it) }
         dreamRequireL1Approval?.let { put("memoryDreamRequireL1Approval", it) }
+        memoryDreamAuthorizedProviders?.let { put(MemoryDreamConsent.WIRE_KEY, JSONArray(it)) }
     }
 }
 
@@ -135,6 +142,7 @@ internal object SettingsMemoryV2Parsers {
             retention = SettingsMemoryV2Retention.fromWire(rawRetention),
             dreamEnabled = hostSettings?.optBoolean("memoryDreamEnabled", false) ?: false,
             dreamRequireL1Approval = hostSettings?.optBoolean("memoryDreamRequireL1Approval", true) ?: true,
+            dreamAuthorizedProviders = hostSettings?.let { MemoryDreamConsent.parse(it.optJSONArray(MemoryDreamConsent.WIRE_KEY)) },
             syncEnabled = status?.syncEnabled ?: hostSettings?.optBoolean("memorySyncEnabled", false) ?: false,
             fileCount = status?.fileCount ?: 0,
             conflictCount = status?.conflictCount ?: 0,

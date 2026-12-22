@@ -54,13 +54,13 @@ public struct GoatBotHomeWorkItem: Identifiable, Sendable, Equatable {
         thread.status == .working || thread.runState == .running
     }
 
+    /// Waits on the person: an approval, an answer or a request. A run that failed or hit a usage limit asks nothing,
+    /// so it is finished work (RN `groupBotWork` puts `failed` and `cancelled` in `done`).
     public var isWaiting: Bool {
         !isRunning && (
             thread.status == .approval
                 || thread.status == .input
                 || thread.status == .request
-                || thread.status == .failed
-                || thread.status == .limited
         )
     }
 
@@ -80,6 +80,12 @@ public struct GoatBotHomeWorkItem: Identifiable, Sendable, Equatable {
 public struct GoatBotHomeWorkPartition: Sendable, Equatable {
     public static let collapsedFinishedLimit = 2
     public static let maxExpandedWorkTasks = 20
+    /// Running and waiting rows shown before Show more. RN lists them all; a fleet runs dozens at once.
+    public static let collapsedActiveLimit = 6
+    /// Waiting rows a long running list never pushes behind Show more.
+    public static let reservedWaitingRows = 3
+    /// Rows each Show more adds, so a history of thousands never mounts at once.
+    public static let revealStep = 20
 
     public let running: [GoatBotHomeWorkItem]
     public let waiting: [GoatBotHomeWorkItem]
@@ -124,9 +130,30 @@ public struct GoatBotHomeWorkPartition: Sendable, Equatable {
         showAllFinished ? finished : Array(finished.prefix(Self.collapsedFinishedLimit))
     }
 
-    /// RN `isMobileWorkRowCollapsed` (`MobileBotTaskList.tsx:30-39`).
+    /// The rows on screen, in RN's order: running, waiting, finished.
+    public struct VisibleRows: Sendable, Equatable {
+        public let items: [GoatBotHomeWorkItem]
+        /// Rows behind Show more.
+        public let hiddenCount: Int
+    }
+
+    /// Collapsed: at most `collapsedActiveLimit` running and waiting rows plus two finished ones. Expanded: the first
+    /// `revealLimit` rows.
+    public func visibleRows(expanded: Bool, revealLimit: Int = Self.revealStep) -> VisibleRows {
+        let activeLimit = expanded ? max(revealLimit, Self.collapsedActiveLimit) : Self.collapsedActiveLimit
+        let waitingCount = min(waiting.count, max(activeLimit - running.count, Self.reservedWaitingRows))
+        let runningCount = min(running.count, activeLimit - waitingCount)
+        let finishedLimit = expanded
+            ? max(activeLimit - runningCount - waitingCount, Self.collapsedFinishedLimit)
+            : Self.collapsedFinishedLimit
+        let items = Array(running.prefix(runningCount)) + Array(waiting.prefix(waitingCount))
+            + Array(finished.prefix(finishedLimit))
+        return VisibleRows(items: items, hiddenCount: running.count + waiting.count + finished.count - items.count)
+    }
+
+    /// RN `isMobileWorkRowCollapsed` (`MobileBotTaskList.tsx:30-39`), with the running and waiting cap.
     public func isWorkRowCollapsed(_ workID: String, showAllFinished: Bool) -> Bool {
-        guard !showAllFinished else { return false }
-        return finished.dropFirst(Self.collapsedFinishedLimit).contains { $0.id == workID }
+        guard !showAllFinished, !visibleRows(expanded: false).items.contains(where: { $0.id == workID }) else { return false }
+        return (running + waiting + finished).contains { $0.id == workID }
     }
 }

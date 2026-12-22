@@ -110,7 +110,21 @@ impl TestMesh {
     }
 }
 
+/// The person's opt-in to background standby copies. Production starts with it off.
+pub(crate) fn replicate(host: &Host, on: bool) {
+    host.settings_store()
+        .update(|s| s.hub_standby_replication = on)
+        .unwrap();
+}
+
 pub(crate) async fn link(a: &Host, b: &Host) -> Arc<BTreeMap<String, Host>> {
+    replicate(a, true);
+    replicate(b, true);
+    link_default(a, b).await
+}
+
+/// [link] with the settings a new installation has.
+pub(crate) async fn link_default(a: &Host, b: &Host) -> Arc<BTreeMap<String, Host>> {
     let peers = Arc::new(BTreeMap::from([
         ("first".to_string(), a.clone()),
         ("second".to_string(), b.clone()),
@@ -199,6 +213,15 @@ pub(crate) async fn move_home(a: &Host, b: &Host) {
 }
 
 pub(crate) async fn join_learners(
+    hosts: &BTreeMap<String, Host>,
+) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
+    for host in hosts.values() {
+        replicate(host, true);
+    }
+    join_learners_default(hosts).await
+}
+
+pub(crate) async fn join_learners_default(
     hosts: &BTreeMap<String, Host>,
 ) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
     use crate::control_plane::PeerEndpoint;
@@ -418,7 +441,19 @@ pub(crate) async fn full_mesh_voters(
     Vec<tokio::sync::MutexGuard<'_, ()>>,
     Arc<BTreeMap<String, Host>>,
 ) {
-    let (locks, voters) = join_learners(hosts).await;
+    for host in hosts.values() {
+        replicate(host, true);
+    }
+    full_mesh_voters_default(hosts).await
+}
+
+pub(crate) async fn full_mesh_voters_default(
+    hosts: &BTreeMap<String, Host>,
+) -> (
+    Vec<tokio::sync::MutexGuard<'_, ()>>,
+    Arc<BTreeMap<String, Host>>,
+) {
+    let (locks, voters) = join_learners_default(hosts).await;
     let peers = Arc::new(hosts.clone());
     for (name, host) in hosts {
         host.bot_services()

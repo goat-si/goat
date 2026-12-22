@@ -316,6 +316,8 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
+        if (frame.hubStandbyReplication !== undefined) this.settings = { ...this.settings, hubStandbyReplication: frame.hubStandbyReplication };
+        if (frame.hubStandbyMachines !== undefined) this.settings = { ...this.settings, hubStandbyMachines: frame.hubStandbyMachines };
         if (frame.defaultExecutionMachine !== undefined) this.settings = { ...this.settings, defaultExecutionMachine: frame.defaultExecutionMachine };
         if (frame.promptSuggestions !== undefined) this.settings = { ...this.settings, promptSuggestions: frame.promptSuggestions };
         if (frame.lanConnections !== undefined) {

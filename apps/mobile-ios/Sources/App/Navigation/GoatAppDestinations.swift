@@ -200,7 +200,11 @@ public enum GoatAppDestinations {
         }
         registry.register(.gitOverview) { [weak workspace] route in
             if let workspace, case .gitOverview(let ref) = route {
-                GitOverviewSheetView(thread: ref, client: workspace.client)
+                GitOverviewSheetView(
+                    thread: ref,
+                    client: workspace.client,
+                    makeWorktreeInventory: worktreeInventoryFactory(thread: ref, client: workspace.client)
+                )
             }
         }
         registry.register(.gitCommit) { [weak workspace] route in
@@ -249,6 +253,29 @@ public enum GoatAppDestinations {
                     initialStage: .models
                 )
             }
+        }
+    }
+
+    /// The Worktrees sheet's model for a thread, or nil when the client has no worktree calls. The model itself asks
+    /// the client which machine the thread runs on before it lists or removes anything.
+    static func worktreeInventoryFactory(
+        thread: GoatThreadRef, client: any GoatCoreClientProtocol
+    ) -> (@MainActor () -> WorktreeInventoryViewModel?)? {
+        guard let inventory = client as? any GoatWorktreeInventoryClientProtocol else { return nil }
+        let removal = client as? any GoatWorktreeRemovalClientProtocol
+        var restore: (@Sendable (String) async throws -> ThreadWorkspaceRestoreResult)?
+        if let ops = client as? any GoatThreadOpsControlClientProtocol {
+            restore = { threadID in try await ops.restoreThreadWorkspace(threadID: threadID, mode: .restore) }
+        }
+        let restoreHandler = restore
+        return {
+            WorktreeInventoryViewModel(
+                client: inventory,
+                environmentID: thread.environmentId,
+                threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId),
+                removalClient: removal,
+                restoreHandler: restoreHandler
+            )
         }
     }
 
@@ -377,6 +404,7 @@ public enum GoatAppDestinations {
             client: GoatCoreMachinesClient(client: workspace.client),
             routing: DevicePullRequestRoutingStore(loadedMachines: { [weak workspace] in workspace?.snapshot?.machines }),
             showsRouting: PullRequestRoutingSwitch.showsSection(for: workspace.client),
+            editor: LiveConnectionsEnvironmentEditor(client: workspace.client),
             onRemoved: { [weak workspace] in await workspace?.refresh() },
             onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
         )

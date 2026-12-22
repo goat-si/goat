@@ -100,4 +100,74 @@
     <string name="thread_remote_report_failed">Error</string>
     <string name="thread_remote_report_fallback">Informe</string>
     <string name="thread_remote_report_observed_by_goat">Observado por GOAT</string>
+    <string name="threads_section_priority">Prioridad</string>
+    <string name="threads_section_priority_count">Prioridad (%1$d)</string>
+    <string name="threads_section_threads">Hilos</string>
+    <string name="threads_section_working">Trabajando</string>
+    <string name="threads_section_snoozed">Pospuesto</string>
+    <string name="threads_section_settled">Resuelto</string>
+    <string name="threads_bots_running">Bots · %1$d en ejecución</string>
+    <string name="threads_bots_running_a11y">Bots, %1$d en ejecución</string>
+    <string name="threads_priority_actions">Acciones de prioridad</string>
+    <string name="threads_priority_mark_all_read">Marcar todo como leído</string>
+    <string name="threads_priority_clear_read">Quitar hilos leídos</string>
+    <string name="threads_untitled">Hilo sin título</string>
+    <string name="thread_delivery_open_thread">Abrir hilo</string>
+    <string name="thread_board_wake_title">Actualización del tablero</string>
+    <string name="thread_board_wake_open_board">Abrir tablero</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">Abrir la solicitud de incorporación #%1$d</string>
+    <string name="thread_pr_watch_open_link_a11y">Abrir enlace</string>
+    <string name="thread_pr_watch_earlier">Anteriores</string>
+    <string name="thread_pr_watch_status_merged">Fusionado</string>
+    <string name="thread_pr_watch_status_closed">Cerrado</string>
+    <string name="thread_pr_watch_status_stopped">GOAT dejó de seguirla</string>
+    <string name="thread_pr_watch_status_checks_failed">Comprobaciones fallidas</string>
+    <string name="thread_pr_watch_status_conflict">Conflicto</string>
+    <string name="thread_pr_watch_status_queue_removed">Salió de la cola de fusión</string>
+    <string name="thread_pr_watch_status_rebase">Requiere rebase</string>
+    <string name="thread_pr_watch_status_approval">Esperando aprobación</string>
+    <string name="thread_pr_watch_status_comment">Comentarios nuevos</string>
+    <string name="thread_pr_watch_status_checks_passed">Comprobaciones superadas</string>
+    <string name="thread_pr_watch_status_no_checks">Sin comprobaciones</string>
+    <string name="thread_pr_watch_status_other">Actualización de la PR</string>
+    <string name="thread_pr_watch_conflicts_with">Conflictos con %1$s</string>
+    <string name="thread_pr_watch_rebase_onto">Requiere rebase sobre %1$s</string>
+    <string name="thread_pr_watch_queue_removed_detail">Retirada de la cola de fusión</string>
+    <string name="thread_pr_watch_no_checks_detail">Ninguna comprobación ha informado</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="one">%1$d actualización de la PR</item>
+        <item quantity="many">%1$d actualizaciones de la PR</item>
+        <item quantity="other">%1$d actualizaciones de la PR</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="one">%1$d comprobación superada</item>
+        <item quantity="many">Se superaron las %1$d comprobaciones</item>
+        <item quantity="other">Se superaron las %1$d comprobaciones</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="one">%1$d comprobación obligatoria superada</item>
+        <item quantity="many">Se superaron las %1$d comprobaciones obligatorias</item>
+        <item quantity="other">Se superaron las %1$d comprobaciones obligatorias</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="one">%1$d comprobación fallida</item>
+        <item quantity="many">%1$d comprobaciones fallidas</item>
+        <item quantity="other">%1$d comprobaciones fallidas</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="one">%1$d comentario nuevo</item>
+        <item quantity="many">%1$d comentarios nuevos</item>
+        <item quantity="other">%1$d comentarios nuevos</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="one">%1$d ejecución de flujo de trabajo pendiente de aprobación</item>
+        <item quantity="many">%1$d ejecuciones de flujo de trabajo pendientes de aprobación</item>
+        <item quantity="other">%1$d ejecuciones de flujo de trabajo pendientes de aprobación</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="one">Ninguna comprobación ha informado tras %1$d minuto</item>
+        <item quantity="many">Ninguna comprobación ha informado tras %1$d minutos</item>
+        <item quantity="other">Ninguna comprobación ha informado tras %1$d minutos</item>
+    </plurals>
 </resources>

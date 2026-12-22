@@ -1,6 +1,9 @@
 package si.goat.mobile.features.prs.files
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.background
@@ -23,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -42,20 +47,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
 import si.goat.mobile.features.prs.data.PullRequestReviewMode
 import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.detail.PullRequestActionToolbar
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
+import si.goat.mobile.features.prs.detail.PullRequestNewTaskDrafts
 import si.goat.mobile.features.prs.ui.PullRequestCardHeader
 import si.goat.mobile.features.prs.ui.PullRequestCircleButton
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 import si.goat.mobile.features.prs.ui.PullRequestMenuButton
 import si.goat.mobile.features.prs.ui.PullRequestMenuItem
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
+import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -76,6 +91,8 @@ fun PullRequestFileDiffScreen(
     coreClient: GoatCoreClient,
     drafts: PullRequestReviewDraftStore,
     modifier: Modifier = Modifier,
+    /** The unsent thread drafts the agent helpers write into; null hides the thread link and the helpers. */
+    threadDrafts: ThreadDraftStore? = null,
 ) {
     val scope = rememberCoroutineScope()
     val navigator = LocalGoatNavigator.current
@@ -134,6 +151,12 @@ fun PullRequestFileDiffScreen(
         )
     } ?: navigator.canOpen(GoatRouteName.PullRequestInlineComment)
 
+    val agent = threadDrafts?.let { stored ->
+        rememberRetained(retainedKey("PullRequestFileAgent", coreClient, target)) { retainedScope ->
+            PullRequestDetailViewModel(target, coreClient, stored, retainedScope, loadsOverview = false)
+        }
+    }
+
     PullRequestFileDiffContent(
         state = state,
         canDrawReview = canDrawReview,
@@ -151,7 +174,10 @@ fun PullRequestFileDiffScreen(
             state.selectedRow?.line?.content?.let { copyDiffLine(context, it) }
         },
         onReloadChanges = holder::reloadChanges,
-        onPullRefresh = holder::pullToRefresh,
+        onPullRefresh = {
+            holder.pullToRefresh()
+            agent?.refresh()
+        },
         onRetryRemaining = holder::retry,
         onVisibleFileChange = holder::setVisibleFileId,
         onTapLine = { rowId ->
@@ -184,7 +210,84 @@ fun PullRequestFileDiffScreen(
         },
         onOpenFilesSheet = { if (canDrawFiles) navigator.navigate(filesRoute) },
         modifier = modifier,
+        agentToolbar = if (threadDrafts == null || agent == null) null else { toolbarModifier, whileLoading ->
+            PullRequestFileAgentToolbar(
+                agent = agent,
+                filePath = state.visibleFile?.path,
+                coreClient = coreClient,
+                threadDrafts = threadDrafts,
+                pendingReviewCount = state.pendingReviewCount,
+                canDrawReview = canDrawReview,
+                onOpenReview = { if (canDrawReview) navigator.navigate(reviewRoute) },
+                onOpenFiles = { if (canDrawFiles) navigator.navigate(filesRoute) },
+                modifier = toolbarModifier,
+                whileLoading = whileLoading,
+            )
+        },
     )
+}
+
+/**
+ * The thread link and AI helpers over one diff (RN PullRequestRouteScreen.tsx:1325-1331): the pull request screen's own
+ * toolbar, with the file on screen added to the prompt. [whileLoading] stands in until the helpers know the pull request.
+ */
+@Composable
+private fun PullRequestFileAgentToolbar(
+    agent: PullRequestDetailViewModel,
+    filePath: String?,
+    coreClient: GoatCoreClient,
+    threadDrafts: ThreadDraftStore,
+    pendingReviewCount: Int,
+    canDrawReview: Boolean,
+    onOpenReview: () -> Unit,
+    onOpenFiles: () -> Unit,
+    whileLoading: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val navigator = LocalGoatNavigator.current
+    val newTasks = rememberNewTaskFlow(coreClient).store
+    SideEffect {
+        agent.attachDraftStore(threadDrafts)
+        PullRequestNewTaskDrafts.attach(newTasks)
+    }
+    val state by agent.state.collectAsStateWithLifecycle()
+    val newThread = remember(state.target) {
+        GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(environmentId = state.target.environmentId, projectId = state.target.projectId)))
+    }
+    val canStartNewThread = navigator.canDraw(newThread)
+    LaunchedEffect(agent, canStartNewThread) { agent.setCanStartNewThread(canStartNewThread) }
+
+    if (state.detail == null) {
+        whileLoading()
+        return
+    }
+    PullRequestActionToolbar(
+        state = state,
+        pendingReviewCommentCount = pendingReviewCount,
+        canDrawReview = canDrawReview,
+        canDrawThread = navigator.canOpen(GoatRouteName.Thread),
+        onOpenReview = onOpenReview,
+        onSelectAgentEvent = { event ->
+            val route = agent.selectAgentEvent(event, filePath)?.let { GoatRoute.Thread(it) }
+            if (route != null && navigator.canDraw(route)) navigator.push(route)
+        },
+        onOpenFiles = onOpenFiles,
+        modifier = modifier,
+    )
+    state.alert?.let { alert ->
+        val colors = GoatTheme.colors
+        AlertDialog(
+            onDismissRequest = agent::dismissAlert,
+            containerColor = colors.card,
+            title = { Text(alert.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            text = { Text(alert.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            confirmButton = {
+                TextButton(onClick = agent::dismissAlert) {
+                    Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -215,6 +318,7 @@ internal fun PullRequestFileDiffContent(
     onPressCommentRow: (PullRequestDiffRow.Comment) -> Unit,
     onOpenFilesSheet: () -> Unit,
     modifier: Modifier = Modifier,
+    agentToolbar: (@Composable (Modifier, @Composable () -> Unit) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val listState = rememberLazyListState()
@@ -349,7 +453,9 @@ internal fun PullRequestFileDiffContent(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 96.dp),
+                            contentPadding = PaddingValues(
+                                bottom = 96.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                            ),
                         ) {
                             items(visibleRows, key = { it.id }) { row ->
                                 when (row) {
@@ -450,17 +556,22 @@ internal fun PullRequestFileDiffContent(
         }
 
         val showSubmitReview = state.pendingReviewCount > 0 && canDrawReview
-        if (state.detail != null && (showSubmitReview || canDrawFiles)) {
-            DiffFloatingToolbar(
-                pendingReviewCount = if (showSubmitReview) state.pendingReviewCount else 0,
-                showFilesButton = canDrawFiles,
-                onSubmitReview = onSubmitReview,
-                onOpenFilesSheet = onOpenFilesSheet,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
-            )
+        val diffToolbar: @Composable () -> Unit = {
+            if (showSubmitReview || canDrawFiles) {
+                DiffFloatingToolbar(
+                    pendingReviewCount = if (showSubmitReview) state.pendingReviewCount else 0,
+                    showFilesButton = canDrawFiles,
+                    onSubmitReview = onSubmitReview,
+                    onOpenFilesSheet = onOpenFilesSheet,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
+                )
+            }
+        }
+        if (state.detail != null) {
+            if (agentToolbar != null) agentToolbar(Modifier.align(Alignment.BottomCenter), diffToolbar) else diffToolbar()
         }
     }
 }

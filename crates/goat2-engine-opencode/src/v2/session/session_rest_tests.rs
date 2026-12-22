@@ -54,6 +54,7 @@ async fn resume_takes_back_goat_steers_left_in_the_durable_inbox() {
         st.inbox.insert(
             "session-v2".into(),
             vec![
+                json!({"id": "msg_goat2_steer_left"}),
                 json!({"id": "msg_t3_steer_left"}),
                 json!({"id": "msg_external_user"}),
             ],
@@ -72,13 +73,17 @@ async fn resume_takes_back_goat_steers_left_in_the_durable_inbox() {
         .iter()
         .map(|i| i["inboxID"].clone())
         .collect();
-    assert_eq!(cancels, [json!("msg_t3_steer_left")]);
+    // The second id is one an earlier GOAT 2 build wrote.
+    assert_eq!(
+        cancels,
+        [json!("msg_goat2_steer_left"), json!("msg_t3_steer_left")]
+    );
     session.shutdown().await;
     let failing = Fake::new().await;
     failing.with(|st| {
         st.inbox.insert(
             "session-v2".into(),
-            vec![json!({"id": "msg_t3_steer_left"})],
+            vec![json!({"id": "msg_goat2_steer_left"})],
         );
         st.cancel_failure = true;
     });

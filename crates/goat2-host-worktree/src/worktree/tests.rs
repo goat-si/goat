@@ -967,14 +967,14 @@ async fn fetches_the_base_from_origin_and_fails_without_network() {
     assert_eq!(
         sh(
             &clone,
-            &["config", "--get", "branch.from-origin.t3-merge-base"]
+            &["config", "--get", "branch.from-origin.goat2-merge-base"]
         ),
         "main"
     );
     assert_eq!(
         sh(
             &clone,
-            &["config", "--get", "branch.from-origin.t3-merge-base-ref"]
+            &["config", "--get", "branch.from-origin.goat2-merge-base-ref"]
         ),
         "refs/remotes/origin/main"
     );
@@ -1078,7 +1078,7 @@ async fn setup_script_runs_in_the_worktree_with_v1_env() {
     std::fs::create_dir(&wt).unwrap();
     let scripts: Vec<ProjectScriptSpec> = serde_json::from_value(serde_json::json!([
         {"id": "dev", "name": "Dev", "command": "echo dev", "runOnWorktreeCreate": false},
-        {"id": "setup", "name": "Setup", "command": "printf '%s|%s\\n' \"$GOAT_WORKTREE_PATH\" \"$T3CODE_PROJECT_ROOT\" > out.txt; echo done; echo oops >&2; exit 3", "runOnWorktreeCreate": true, "async": false}
+        {"id": "setup", "name": "Setup", "command": "printf '%s|%s\\n' \"$GOAT_WORKTREE_PATH\" \"$GOAT_PROJECT_ROOT${T3CODE_PROJECT_ROOT-}\" > out.txt; echo done; echo oops >&2; exit 3", "runOnWorktreeCreate": true, "async": false}
     ]))
     .unwrap();
     let script = setup_project_script(&scripts).unwrap();

@@ -38,6 +38,22 @@ sealed class GoatRoute(val name: GoatRouteName) {
     data class PullRequestInlineComment(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestInlineComment)
     data class PullRequestReview(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestReview)
     data class PullRequestEdit(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestEdit)
+    /** Forge Issues of a project; without one the screen picks the machine's or the last used project. */
+    data class Issues(val environmentId: String? = null, val projectId: String? = null) : GoatRoute(GoatRouteName.Issues)
+    data class IssueDetail(
+        val environmentId: String,
+        val projectId: String,
+        val host: String,
+        val repository: String,
+        val number: Int,
+    ) : GoatRoute(GoatRouteName.IssueDetail)
+    /** [host] and [repository] come from a listed issue; the project names them otherwise. */
+    data class IssueCreate(
+        val environmentId: String,
+        val projectId: String,
+        val host: String? = null,
+        val repository: String? = null,
+    ) : GoatRoute(GoatRouteName.IssueCreate)
     /** A member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`); both null for GOAT. */
     data class GoatBot(val botId: String? = null, val rosterEnvironmentId: String? = null) : GoatRoute(GoatRouteName.GoatBot)
     data class Thread(val target: GoatThreadTarget) : GoatRoute(GoatRouteName.Thread)

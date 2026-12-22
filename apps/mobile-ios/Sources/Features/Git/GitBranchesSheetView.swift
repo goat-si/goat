@@ -8,7 +8,6 @@ public struct GitBranchesSheetView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitBranchesViewModel
-    @State private var pendingDeleteBranch: ThreadGitBranchEntry?
     private let loadOnAppear: Bool
 
     public init(thread: GoatThreadRef, client: any GoatCoreClientProtocol) {
@@ -65,26 +64,6 @@ public struct GitBranchesSheetView: View {
                 onClose: closeSheet
             )
         )
-        .alert(
-            pendingDeleteBranch.map { GitL10n.deleteBranchConfirmTitle(branch: $0.name, locale: effectiveLocale) } ?? "",
-            isPresented: Binding(
-                get: { pendingDeleteBranch != nil },
-                set: { if !$0 { pendingDeleteBranch = nil } }
-            )
-        ) {
-            Button(GitL10n.cancel(locale: effectiveLocale), role: .cancel) {
-                pendingDeleteBranch = nil
-            }
-            Button(GitL10n.delete(locale: effectiveLocale), role: .destructive) {
-                guard let target = pendingDeleteBranch else { return }
-                pendingDeleteBranch = nil
-                Task { _ = await viewModel.deleteBranch(target) }
-            }
-        } message: {
-            if let target = pendingDeleteBranch {
-                Text(GitL10n.deleteBranchConfirmMessage(branch: target.name, locale: effectiveLocale))
-            }
-        }
         .task {
             if loadOnAppear {
                 await viewModel.load()
@@ -202,60 +181,41 @@ public struct GitBranchesSheetView: View {
         }
     }
 
+    /// Deleting a branch is a desktop-only action (crates/goat2-host-ws/src/ws/phone_policy.rs:791), so no row offers it.
     private func branchRow(_ branch: ThreadGitBranchEntry) -> some View {
         let disabled = viewModel.isBranchDisabled(branch)
-        let showDelete = viewModel.showsDeleteAction(for: branch)
-        let canDelete = viewModel.canDeleteBranch(branch)
         let borderColor = branch.current
             ? palette.foreground.color.opacity(0.4)
             : palette.border.color
         let borderWidth: CGFloat = branch.current ? 1.5 : GoatTokens.Layout.borderWidth
 
-        return HStack(spacing: 8) {
-            Button {
-                Task {
-                    let succeeded = await viewModel.checkoutBranch(branch)
-                    if succeeded {
-                        closeSheet()
-                    }
+        return Button {
+            Task {
+                let succeeded = await viewModel.checkoutBranch(branch)
+                if succeeded {
+                    closeSheet()
                 }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(branch.name)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(viewModel.subtitle(for: branch, locale: effectiveLocale))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
-                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(GoatPlainChromeButtonStyle())
-            .disabled(disabled)
-            .accessibilityAddTraits(branch.current ? .isSelected : [])
-
-            if showDelete {
-                Button(role: .destructive) {
-                    pendingDeleteBranch = branch
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .disabled(!canDelete)
-                .opacity(canDelete ? 1.0 : 0.45)
-                .accessibilityLabel(GitL10n.deleteBranchNamed(branch.name, locale: effectiveLocale))
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(branch.name)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(viewModel.subtitle(for: branch, locale: effectiveLocale))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
             }
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .disabled(disabled)
+        .accessibilityAddTraits(branch.current ? .isSelected : [])
         .padding(.leading, 16)
-        .padding(.trailing, showDelete ? 6 : 16)
-        .padding(.vertical, showDelete ? 6 : 12)
+        .padding(.trailing, 16)
+        .padding(.vertical, 12)
         .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
@@ -263,15 +223,6 @@ public struct GitBranchesSheetView: View {
                 .strokeBorder(borderColor, lineWidth: borderWidth)
         )
         .opacity(disabled ? 0.45 : 1.0)
-        .contextMenu {
-            if canDelete {
-                Button(role: .destructive) {
-                    pendingDeleteBranch = branch
-                } label: {
-                    Label(GitL10n.deleteBranch(locale: effectiveLocale), systemImage: "trash")
-                }
-            }
-        }
     }
 
     private func sectionEyebrow(_ title: String) -> some View {

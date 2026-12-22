@@ -21,6 +21,7 @@ import { useWebT } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../settings/SettingsListDetail.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ProviderOrderList } from "./ProviderOrderList.tsx";
+import { focusOpenedProvider } from "./providerFocus.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
@@ -107,6 +108,7 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
     : null;
   const view = ui.settingsSearch?.view === "add" ? "add" : "detail";
   const wanted = ui.settingsSearch?.instanceId;
+  const scopeMachine = ui.settingsSearch?.scopeMachine ?? null;
   const selected = added.find((e) => e.instanceId === wanted) ?? added[0] ?? null;
   const withScopeSearch = (s: UiState, next: Record<string, string>): Record<string, string> =>
     s.settingsSearch?.scopeMachine ? { scopeMachine: s.settingsSearch.scopeMachine, ...next } : next;
@@ -171,7 +173,7 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   return (
     <SettingsListDetail open={detailOpen}>
       {list}
-      <div data-providers-main="" data-settings-ld-detail="" style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "auto" }}>
+      <div data-providers-main="" data-settings-ld-detail="" ref={(main) => focusOpenedProvider(main, view === "add" ? null : selected?.instanceId ?? null, scopeMachine)} style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "auto" }}>
         {added.length > 0 ? <SettingsBackToList list={tr("providers.sidebar.title")} onBack={showList} padInline={32} maxWidth={view === "add" ? 760 : 720} /> : null}
         {main}
       </div>

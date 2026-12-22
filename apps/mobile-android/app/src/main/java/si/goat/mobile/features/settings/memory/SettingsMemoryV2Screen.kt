@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -343,6 +344,12 @@ internal fun SettingsMemoryV2Screen(
                         }
                     }
                 } else {
+                    // The host refuses `memory_revert_run` from a phone (phone_policy.rs MemoryRevertRun).
+                    if (state.memoryV2HistoryRuns.any { it.revertible && it.revertedBy == null }) {
+                        item(key = "history-revert-desktop-only") {
+                            Text("To revert a run, use GOAT Desktop.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                        }
+                    }
                     items(state.memoryV2HistoryRuns, key = { it.runId }) { run ->
                         Surface(
                             shape = RoundedCornerShape(GoatRadius.InsetSection),
@@ -364,14 +371,6 @@ internal fun SettingsMemoryV2Screen(
                                         color = colors.foregroundMuted,
                                     )
                                 }
-                                if (run.revertible && run.revertedBy == null) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.revertMemoryHistoryRun(activeEnvId, run.runId) },
-                                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                    ) {
-                                        Text("Revert", color = colors.foreground)
-                                    }
-                                }
                             }
                         }
                     }
@@ -384,6 +383,8 @@ internal fun SettingsMemoryV2Screen(
                     MemoryV2ConfigureSection(
                         snapshot = snapshot,
                         config = resolvedConfig,
+                        environmentId = activeEnvId,
+                        saving = state.isMutating,
                         onPatchConfig = { patch -> viewModel.updateMemoryV2Config(activeEnvId, patch) },
                         onToggleBotIsolation = { botId, excluded ->
                             viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX + botId, excluded))
@@ -644,6 +645,8 @@ private fun MemoryV2InlineEditor(
 private fun MemoryV2ConfigureSection(
     snapshot: SettingsSuiteSnapshot,
     config: SettingsMemoryV2Config,
+    environmentId: String,
+    saving: Boolean,
     onPatchConfig: (SettingsMemoryV2ConfigPatch) -> Unit,
     onToggleBotIsolation: (String, Boolean) -> Unit,
 ) {
@@ -677,6 +680,13 @@ private fun MemoryV2ConfigureSection(
                 )
             }
         }
+
+        MemoryDreamProviderAccessSection(
+            entries = config.dreamAuthorizedProviders,
+            ready = snapshot.providers.filter { it.environmentId == environmentId },
+            enabled = !saving,
+            onChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(memoryDreamAuthorizedProviders = it)) },
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Episodic retention", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
@@ -727,11 +737,13 @@ private fun MemoryV2ConfigureSection(
     }
 }
 
+/** One switch for the whole row, so TalkBack reads the name with its state and a tap anywhere works. */
 @Composable
-private fun ConfigureToggleRow(
+internal fun ConfigureToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -739,6 +751,7 @@ private fun ConfigureToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -747,6 +760,6 @@ private fun ConfigureToggleRow(
             Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

@@ -286,7 +286,7 @@ describe("ProjectActionsSettings", () => {
 
     missingOnOlderServer("local:/repo/t3.json");
     render([member("local")], [environment("local", {})]);
-    expect(container.textContent).toContain("This checkout has no goat.json or t3.json.");
+    expect(container.textContent).toContain("This checkout has no goat.json.");
     expect(buttons("Turn off actions for this project")).toHaveLength(0);
   });
 
@@ -303,7 +303,7 @@ describe("ProjectActionsSettings", () => {
       [environment("local", {}), environment("remote", {})],
     );
     expect(container.textContent).toContain("Repository setup from goat.json");
-    expect(container.textContent).toContain("This checkout has no goat.json or t3.json.");
+    expect(container.textContent).toContain("This checkout has no goat.json.");
     expect(buttons("Turn off actions for this project")).toHaveLength(1);
   });
 

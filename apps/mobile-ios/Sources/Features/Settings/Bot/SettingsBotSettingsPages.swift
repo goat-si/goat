@@ -47,6 +47,10 @@ struct SettingsBotHomePage: View {
                        snapshot.targets.contains(where: { $0.id == id }), let models = model.models {
                         SettingsBotModelsHost(makeModel: { models(id) }).id(id)
                     }
+                    if snapshot.resolutionKnown, let id = snapshot.homeID,
+                       snapshot.targets.contains(where: { $0.id == id && $0.connected }), let api = model.api {
+                        SettingsBotApiHost(makeModel: { api(id) }).id(id)
+                    }
                 } else {
                     let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
                     if alternatives.isEmpty {

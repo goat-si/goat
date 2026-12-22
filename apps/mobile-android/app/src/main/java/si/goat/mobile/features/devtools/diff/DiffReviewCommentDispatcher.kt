@@ -2,184 +2,104 @@ package si.goat.mobile.features.devtools.diff
 
 import java.net.URI
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.devtools.DiffLineKind
-import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.devtools.PrReviewCommentItem
 import si.goat.mobile.features.prs.data.PullRequestRef
-import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
-import si.goat.mobile.features.prs.data.PullRequestReviewCommentDraft
-import si.goat.mobile.features.prs.data.PullRequestReviewPosition
-import si.goat.mobile.features.prs.data.PullRequestReviewVerdict
 import si.goat.mobile.features.prs.data.PullRequestState
-import si.goat.mobile.features.prs.data.PullRequestSubmitReviewInput
-import si.goat.mobile.features.prs.data.PullRequestTarget
-
-sealed interface DiffInlinePrCommentOutcome {
-    data class Posted(val ref: PullRequestRef) : DiffInlinePrCommentOutcome
-    data object NoLinkedPr : DiffInlinePrCommentOutcome
-    data class Skipped(val reason: String) : DiffInlinePrCommentOutcome
-    data class Failed(val message: String) : DiffInlinePrCommentOutcome
-}
-
-data class DiffInlinePrCommentEvent(
-    val threadKey: String,
-    val outcome: DiffInlinePrCommentOutcome,
-)
-
-internal sealed interface LinkedPrLookupResult {
-    data class Found(val ref: PullRequestRef) : LinkedPrLookupResult
-    data object None : LinkedPrLookupResult
-    data class Error(val message: String) : LinkedPrLookupResult
-}
+import si.goat.mobile.features.prs.review.ReviewCommentFormat
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_ATTACHMENTS
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.appendDraftFiles
 
 /**
- * Wires inline diff-line review comment submission from [DiffViewerScreen] / [DevToolsDestinations]
- * into canonical linked-PR review submission (`pull_request_submit_review`) and refresh signals.
+ * Puts a review comment into the thread's unsent message (RN `appendReviewCommentToDraft`, thread-draft-review.ts:17-46).
+ * Nothing here talks to a host: the person reads the draft and sends it from the composer.
  */
 object DiffReviewCommentDispatcher {
-    private val _outcomes = MutableSharedFlow<DiffInlinePrCommentEvent>(extraBufferCapacity = 32)
-    val outcomes: SharedFlow<DiffInlinePrCommentEvent> = _outcomes.asSharedFlow()
+    private const val DRAFT_ID_PREFIX = "draft-"
+    private const val BLOCK_END = "</review_comment>"
+    private val LINE_RANGE_LABEL = Regex("""[+-]?\d+(?: to [+-]?(\d+))?""")
 
-    fun toPullRequestReviewPosition(target: DiffLineCommentTarget): PullRequestReviewPosition? {
-        val line = target.line
-        return when (line.kind) {
-            DiffLineKind.ADDITION -> line.newLine?.takeIf { it > 0 }?.let { PullRequestReviewPosition.Added(it) }
-            DiffLineKind.DELETION -> line.oldLine?.takeIf { it > 0 }?.let { PullRequestReviewPosition.Deleted(it) }
-            DiffLineKind.CONTEXT -> {
-                val oldLine = line.oldLine?.takeIf { it > 0 }
-                val newLine = line.newLine?.takeIf { it > 0 }
-                if (oldLine != null && newLine != null) {
-                    PullRequestReviewPosition.Context(oldLine, newLine, PullRequestDiffSide.RIGHT)
-                } else {
-                    newLine?.let { PullRequestReviewPosition.Added(it) }
-                        ?: oldLine?.let { PullRequestReviewPosition.Deleted(it) }
-                }
+    /** What happened to a comment: [rejectedImages] did not fit into the message. */
+    data class Appended(val rejectedImages: Int) {
+        val notice: String
+            get() = when (rejectedImages) {
+                0 -> "Added to the message draft."
+                1 -> "1 comment attachment was not added. $LIMIT"
+                else -> "$rejectedImages comment attachments were not added. $LIMIT"
             }
-            DiffLineKind.NO_NEWLINE -> null
+
+        private companion object {
+            const val LIMIT = "Messages can contain at most $COMPOSER_MAX_ATTACHMENTS attachments."
         }
     }
 
-    internal suspend fun lookupLinkedPrRef(
-        coreClient: GoatCoreClient,
-        environmentId: String,
-        threadId: String,
-    ): LinkedPrLookupResult {
-        val envId = environmentId.trim()
-        val rawTid = HostScopedThreadId.parse(threadId, envId).threadId.trim()
-        if (envId.isEmpty() || rawTid.isEmpty()) return LinkedPrLookupResult.None
-        val result = try {
-            coreClient.loadThreadPullRequests(envId, rawTid)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ex: Exception) {
-            return LinkedPrLookupResult.Error(ex.message ?: "Failed to load linked pull requests.")
+    fun appendToDraft(
+        draftStore: ThreadDraftStore,
+        threadKey: String,
+        formattedComment: String,
+        images: List<ReviewCommentImageAttachment>,
+    ): Appended {
+        var rejected = 0
+        draftStore.mutate(threadKey) { draft ->
+            val room = (COMPOSER_MAX_ATTACHMENTS - draft.attachments.size).coerceAtLeast(0)
+            rejected = (images.size - room).coerceAtLeast(0)
+            val text = if (draft.draftText.isBlank()) formattedComment else "${draft.draftText.trimEnd()}\n\n$formattedComment"
+            draft.copy(draftText = text).appendDraftFiles(images.take(room).map { it.toComposerAttachment() })
         }
-        val linked = when (result) {
-            is CoreValueResult.Success -> result.value
-            is CoreValueResult.Failure -> {
-                return if (result.isUnavailable) LinkedPrLookupResult.None else LinkedPrLookupResult.Error(result.message)
-            }
-        }
-        val valid = linked.filter { '/' in it.repository && it.number > 0 }
-        val chosen = valid.firstOrNull { it.snapshot?.state == PullRequestState.OPEN }
-            ?: valid.firstOrNull()
-            ?: return LinkedPrLookupResult.None
-        val host = runCatching { URI(chosen.url).host }.getOrNull()?.takeIf { it.isNotBlank() }
-        return LinkedPrLookupResult.Found(
-            PullRequestRef(
-                environmentId = envId,
-                projectId = chosen.projectId.orEmpty(),
-                repository = chosen.repository,
-                number = chosen.number,
-                host = host,
-            ),
-        )
+        return Appended(rejected)
     }
 
+    /** The comments on [path] that wait in [draftText], so the diff shows exactly what the message will carry. */
+    fun commentsInDraft(draftText: String, path: String): List<PrReviewCommentItem> =
+        draftText.split(BLOCK_END).dropLast(1).mapIndexedNotNull { index, block ->
+            val comment = ReviewCommentFormat.parse(block + BLOCK_END)?.takeIf { it.filePath == path } ?: return@mapIndexedNotNull null
+            val range = LINE_RANGE_LABEL.matchEntire(comment.rangeLabel)
+            val line = range?.let { it.groupValues[1].ifEmpty { it.value.trimStart('+', '-') } }?.toIntOrNull()
+            PrReviewCommentItem("$DRAFT_ID_PREFIX$index", "You", comment.comment, path, line, false)
+        }
+
+    /** Whether [comment] still waits in the unsent message. */
+    fun isInDraft(comment: PrReviewCommentItem): Boolean = comment.commentId.startsWith(DRAFT_ID_PREFIX)
+
+    private fun ReviewCommentImageAttachment.toComposerAttachment() = ComposerAttachment(
+        id = id,
+        name = filename,
+        kind = AttachmentKind.IMAGE,
+        sizeLabel = sizeLabel,
+        uriString = uriString,
+        mimeType = mimeType,
+        sizeBytes = bytes.size.toLong(),
+    )
+
+    /** The pull request linked to the thread, whose viewed files and existing comments the diff viewer shows. */
     suspend fun resolveLinkedPrRef(
         coreClient: GoatCoreClient,
         environmentId: String,
         threadId: String,
-    ): PullRequestRef? = (lookupLinkedPrRef(coreClient, environmentId, threadId) as? LinkedPrLookupResult.Found)?.ref
-
-    suspend fun submitInlinePrReviewComment(
-        coreClient: GoatCoreClient,
-        environmentId: String,
-        threadId: String,
-        target: DiffLineCommentTarget,
-        commentBody: String,
-        emitOutcomeKey: String? = null,
-        cachedPrRef: PullRequestRef? = null,
-    ): DiffInlinePrCommentOutcome {
-        val trimmed = commentBody.trim()
-        if (trimmed.isEmpty()) {
-            return DiffInlinePrCommentOutcome.Skipped("Comment is empty.")
-        }
-        val position = toPullRequestReviewPosition(target)
-            ?: return DiffInlinePrCommentOutcome.Skipped("Selected diff line has no anchorable line number.")
-        val prRef = cachedPrRef ?: when (val lookup = lookupLinkedPrRef(coreClient, environmentId, threadId)) {
-            is LinkedPrLookupResult.Found -> lookup.ref
-            is LinkedPrLookupResult.None -> return DiffInlinePrCommentOutcome.NoLinkedPr
-            is LinkedPrLookupResult.Error -> {
-                val failed = DiffInlinePrCommentOutcome.Failed(lookup.message)
-                emitOutcomeKey?.takeIf { it.isNotBlank() }?.let { key ->
-                    _outcomes.tryEmit(DiffInlinePrCommentEvent(threadKey = key, outcome = failed))
-                }
-                return failed
-            }
-        }
-        val expectedHeadSha = try {
-            (coreClient.loadPullRequestDetail(prRef) as? CoreValueResult.Success)?.value?.headSha
+    ): PullRequestRef? {
+        val envId = environmentId.trim()
+        val rawTid = HostScopedThreadId.parse(threadId, envId).threadId.trim()
+        if (envId.isEmpty() || rawTid.isEmpty()) return null
+        val linked = try {
+            (coreClient.loadThreadPullRequests(envId, rawTid) as? CoreValueResult.Success)?.value.orEmpty()
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            null
-        }?.takeIf { it.isNotBlank() }
-
-        val result = try {
-            coreClient.submitPullRequestReview(
-                PullRequestSubmitReviewInput(
-                    ref = prRef,
-                    verdict = PullRequestReviewVerdict.COMMENT,
-                    body = "",
-                    comments = listOf(
-                        PullRequestReviewCommentDraft(
-                            path = target.filePath,
-                            position = position,
-                            body = trimmed,
-                        ),
-                    ),
-                    expectedHeadSha = expectedHeadSha,
-                ),
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ex: Exception) {
-            CoreValueResult.Failure(ex.message ?: "Failed to submit inline PR review comment.")
+            return null
         }
-
-        val outcome = when (result) {
-            is CoreValueResult.Success -> {
-                PullRequestRefreshSignals.changed(
-                    PullRequestTarget(
-                        environmentId = prRef.environmentId,
-                        projectId = prRef.projectId,
-                        repository = prRef.repository,
-                        number = prRef.number,
-                    ),
-                )
-                DiffInlinePrCommentOutcome.Posted(prRef)
-            }
-            is CoreValueResult.Failure -> DiffInlinePrCommentOutcome.Failed(result.message)
-        }
-        emitOutcomeKey?.takeIf { it.isNotBlank() }?.let { key ->
-            _outcomes.tryEmit(DiffInlinePrCommentEvent(threadKey = key, outcome = outcome))
-        }
-        return outcome
+        val valid = linked.filter { '/' in it.repository && it.number > 0 }
+        val chosen = valid.firstOrNull { it.snapshot?.state == PullRequestState.OPEN } ?: valid.firstOrNull() ?: return null
+        return PullRequestRef(
+            environmentId = envId,
+            projectId = chosen.projectId.orEmpty(),
+            repository = chosen.repository,
+            number = chosen.number,
+            host = runCatching { URI(chosen.url).host }.getOrNull()?.takeIf { it.isNotBlank() },
+        )
     }
 }

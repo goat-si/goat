@@ -164,7 +164,7 @@ type WorkContentIcon =
   | "browser"
   | "computer"
   | "device"
-  | "t3-code"
+  | "goat2"
   | "pull-request";
 
 function WorkLogIcon(props: {
@@ -178,7 +178,7 @@ function WorkLogIcon(props: {
   const colorClassName = props.highlighted ? "accent-foreground" : props.colorClassName;
   const microGlyphOpacity =
     props.colorClassName?.includes("/40") ? 0.4 : undefined;
-  if (props.icon === "t3-code") {
+  if (props.icon === "goat2") {
     return (
       <WorkLogMicroGlyph kind="fanout" color={props.color} opacity={microGlyphOpacity} />
     );
@@ -1580,7 +1580,7 @@ export function ThreadWorkGroupToggle(props: {
   readonly iconSubtleColor: import("react-native").ColorValue;
   readonly summary: string;
   readonly summaryKind: ToolGroupSummaryKind;
-  readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "thought";
+  readonly summaryToolIcon?: "browser" | "device" | "goat2" | "pull-request" | "thought";
   readonly themeAppearance: "light" | "dark";
   readonly toolSurface?: import("@goat2/contracts").ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;

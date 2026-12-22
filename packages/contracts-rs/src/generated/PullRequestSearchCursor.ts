@@ -2,6 +2,6 @@
 import type { PullRequestSearchSeen } from "./PullRequestSearchSeen.ts";
 
 /**
- * Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).
+ * Continuation of a cross-repository search (`ProviderAcrossListCursor` plus a scope hash).
  */
 export type PullRequestSearchCursor = { updatedBefore: string, seenAt: Array<PullRequestSearchSeen>, scopeHash: string, };

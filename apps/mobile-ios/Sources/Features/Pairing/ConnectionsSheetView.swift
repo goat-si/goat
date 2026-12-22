@@ -20,8 +20,9 @@ enum ConnectionsSheetLayout {
 }
 
 /// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
-/// environments sit in one card (`LocalEnvironmentList.tsx`), and a row opens to Reconnect and Remove
-/// (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on `ConnectionsSheetModel`.
+/// environments sit in one card (`LocalEnvironmentList.tsx`), and a row opens to its diagnosis, Label, Address, Save,
+/// Reconnect and Remove (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on
+/// `ConnectionsSheetModel`.
 public struct ConnectionsSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var model: ConnectionsSheetModel
@@ -68,7 +69,8 @@ public struct ConnectionsSheetView: View {
                                 expanded: model.expandedID == record.id,
                                 onToggle: { model.toggle(record.id) },
                                 onReconnect: { Task { await model.reconnect(record.id) } },
-                                onRemove: { model.requestRemove(record.id) }
+                                onRemove: { model.requestRemove(record.id) },
+                                model: model
                             )
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
@@ -91,6 +93,8 @@ public struct ConnectionsSheetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .task(id: model.detailsKey) { await model.loadDetails() }
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(ConnectionsSheetModel.title)
         #if os(iOS)
@@ -333,8 +337,11 @@ struct ConnectionsSheetRow: View {
     let onToggle: () -> Void
     let onReconnect: () -> Void
     let onRemove: () -> Void
+    /// The sheet's model, for the open row's fields and diagnosis.
+    var model: ConnectionsSheetModel?
 
     var body: some View {
+        let diagnosis = expanded ? model?.diagnosis : nil
         VStack(alignment: .leading, spacing: 12) {
             Button(action: onToggle) {
                 HStack(spacing: 12) {
@@ -353,9 +360,9 @@ struct ConnectionsSheetRow: View {
                         if !record.hostAddress.trimmingCharacters(in: .whitespaces).isEmpty {
                             Text(record.hostAddress).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                         }
-                        Text(record.statusText)
+                        Text(diagnosis?.headline ?? record.statusText)
                             .font(.caption)
-                            .foregroundStyle((record.status == .authExpired ? palette.danger : palette.foregroundMuted).color)
+                            .foregroundStyle((record.status == .authExpired || diagnosis != nil ? palette.danger : palette.foregroundMuted).color)
                             .lineLimit(expanded ? nil : 1)
                     }
                     Spacer(minLength: 8)
@@ -371,8 +378,18 @@ struct ConnectionsSheetRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(expanded ? "Collapse" : "Expand") details for \(record.label)")
             if expanded {
+                if let diagnosis {
+                    ConnectionsDiagnosisCard(host: record.label, diagnosis: diagnosis)
+                }
+                if let model {
+                    ConnectionsEditFields(model: model)
+                }
                 HStack(spacing: 8) {
-                    Spacer()
+                    if let model, model.canEditExpanded {
+                        saveButton(model)
+                    } else {
+                        Spacer()
+                    }
                     Button(action: onReconnect) {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline.weight(.medium))
@@ -405,5 +422,137 @@ struct ConnectionsSheetRow: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: expanded)
+    }
+
+    private func saveButton(_ model: ConnectionsSheetModel) -> some View {
+        Button { Task { await model.saveEdits() } } label: {
+            HStack(spacing: 6) {
+                if model.isSavingEdits {
+                    ProgressView().controlSize(.small).tint(palette.primaryForeground.color)
+                }
+                Text("Save").font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(palette.primaryForeground.color)
+            .frame(maxWidth: .infinity, minHeight: ConnectionsSheetLayout.actionSize)
+            .background(palette.foreground.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.canSaveEdits)
+        .opacity(model.canSaveEdits || model.isSavingEdits ? 1 : 0.4)
+        .accessibilityLabel("Save environment")
+    }
+}
+
+/// Label and address of the open row (RN `ConnectionFormField`). An account's machine shows who manages it instead.
+struct ConnectionsEditFields: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: ConnectionsSheetModel
+
+    var body: some View {
+        if model.canEditExpanded {
+            VStack(alignment: .leading, spacing: 12) {
+                field("Label") {
+                    TextField("My MacBook", text: $model.labelDraft)
+                        .accessibilityLabel("Label")
+                }
+                field("Address") {
+                    TextField("192.168.1.4:47021", text: $model.addressDraft)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .accessibilityLabel("Address")
+                }
+                if let error = model.editError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(palette.danger.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(model.isSavingEdits)
+        } else if let note = model.managedNote {
+            Text(note)
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func field(_ title: String, @ViewBuilder input: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .accessibilityHidden(true)
+            input()
+                .font(.body)
+                .foregroundStyle(palette.foreground.color)
+                .padding(.horizontal, 12)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(
+                    RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+        }
+    }
+}
+
+/// What failed, what to try and the facts for a report (RN `ConnectionDiagnosisDetails.tsx`).
+struct ConnectionsDiagnosisCard: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.openURL) private var openURL
+    let host: String
+    let diagnosis: ConnectionDiagnosis
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(diagnosis.hops) { hop in
+                    HStack(spacing: 8) {
+                        Image(systemName: hop.result == .ok ? "checkmark" : hop.result == .failed ? "xmark" : "minus")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                        Text(hop.result == .failed ? "\(hop.label) · Failed" : hop.result == .unchecked ? "\(hop.label) · Not checked" : hop.label)
+                            .font(.subheadline)
+                    }
+                    .foregroundStyle((hop.result == .failed ? palette.danger : palette.foregroundMuted).color)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("What to try")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                ForEach(Array(diagnosis.steps.enumerated()), id: \.offset) { index, step in
+                    Text("\(index + 1). \(step)")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text(diagnosis.facts.map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
+                .font(.caption.monospaced())
+                .foregroundStyle(palette.foregroundMuted.color)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                PairingPillButton(title: copied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc") {
+                    copied = SystemReportCopier().copy(diagnosis.reportText(host: host))
+                }
+                if diagnosis.suggestsLocalNetworkSettings {
+                    PairingPillButton(title: "Open Settings", systemImage: "gearshape") {
+                        #if os(iOS)
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        #endif
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: diagnosis) { _, _ in copied = false }
     }
 }

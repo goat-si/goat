@@ -308,13 +308,14 @@ impl DeviceService {
         if issued_config.is_some_and(|p| p.starts_with(&phys_dir)) {
             return true;
         }
-        if physical_ios_agent_config_path(
+        if physical_ios_agent_config_paths(
             &self.data_dir,
             &target.thread_id,
             &target.host_id,
             &target.device_id,
         )
-        .is_file()
+        .iter()
+        .any(|path| path.is_file())
         {
             return true;
         }

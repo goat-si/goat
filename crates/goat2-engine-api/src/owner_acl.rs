@@ -17,7 +17,8 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+    HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -86,6 +87,34 @@ pub enum Verdict {
     Inherited,
     /// Anything else.
     Other,
+}
+
+/// The payload of the error [Pinned::open] and [Pinned::open_readonly] answer when the path holds
+/// a symlink, a junction or the other kind. Every other error of theirs is Windows' own.
+#[derive(Debug)]
+pub struct WrongObject(String);
+
+impl std::fmt::Display for WrongObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WrongObject {}
+
+impl WrongObject {
+    /// True when `err` carries this payload.
+    pub fn is(err: &std::io::Error) -> bool {
+        err.get_ref().is_some_and(|inner| inner.is::<WrongObject>())
+    }
+}
+
+/// True when another program holds the file open or locked right now (Win32 errors 32 and 33):
+/// it says nothing about who may read the file, and a later try may succeed.
+pub fn is_transient_lock(err: &std::io::Error) -> bool {
+    [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
+        .iter()
+        .any(|code| err.raw_os_error() == Some(*code as i32))
 }
 
 /// An open handle on a file or folder (not a symlink or junction), shared for reading and
@@ -222,10 +251,10 @@ impl Pinned {
             return Err(std::io::Error::last_os_error());
         }
         if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(std::io::Error::other(format!(
+            return Err(std::io::Error::other(WrongObject(format!(
                 "{} is a symlink or junction",
                 path.display()
-            )));
+            ))));
         }
         let actual = if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
             Kind::Dir
@@ -233,11 +262,11 @@ impl Pinned {
             Kind::File
         };
         if actual != kind {
-            return Err(std::io::Error::other(format!(
+            return Err(std::io::Error::other(WrongObject(format!(
                 "{} is not a {}",
                 path.display(),
                 if kind == Kind::Dir { "folder" } else { "file" }
-            )));
+            ))));
         }
         pinned.volume = info.dwVolumeSerialNumber;
         pinned.index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
@@ -266,12 +295,11 @@ impl Pinned {
         Ok(self.volume == info.dwVolumeSerialNumber && self.index == index)
     }
 
-    /// The pinned object's descriptor, read on the handle.
-    pub fn verdict(&self) -> std::io::Result<Verdict> {
-        let user = TokenUser::current()?;
+    /// The pinned object's owner and DACL, read on the handle.
+    fn descriptor(&self) -> std::io::Result<LocalSd> {
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: handle is open with READ_CONTROL; the out pointer is valid; sd is freed by
-        // LocalSd. The owner and DACL pointers are not requested here (read from sd below).
+        // LocalSd. The owner and DACL pointers are not requested here (read from sd later).
         let err = unsafe {
             GetSecurityInfo(
                 self.handle,
@@ -287,8 +315,54 @@ impl Pinned {
         if err != ERROR_SUCCESS {
             return Err(std::io::Error::from_raw_os_error(err as i32));
         }
-        let sd = LocalSd(sd);
+        Ok(LocalSd(sd))
+    }
+
+    /// The [Verdict] on the pinned object's descriptor.
+    pub fn verdict(&self) -> std::io::Result<Verdict> {
+        let user = TokenUser::current()?;
+        let sd = self.descriptor()?;
         classify(sd.0, user.sid(), self.kind)
+    }
+
+    /// True for a file that is this user's alone even where [Pinned::verdict] says
+    /// [Verdict::Other] because its descriptor is shaped differently: owner = this user, and a
+    /// DACL of one or more entries that all allow this user (inherited or not, protected or not)
+    /// and together give full control. Any other account, a deny entry, an entry of a type this
+    /// does not read, and a missing or empty DACL answer false; so does a folder.
+    pub fn is_strictly_owner_only_file(&self) -> std::io::Result<bool> {
+        let user = TokenUser::current()?;
+        let sd = self.descriptor()?;
+        Ok(self.kind == Kind::File && owner_only_departure(sd.0, user.sid())?.is_none())
+    }
+
+    /// [Pinned::is_strictly_owner_only_file] for a file this process has just made: its owner may
+    /// also be Administrators, which Windows makes the owner of what an elevated process creates.
+    /// Never the test for a file found on disk.
+    pub fn is_new_owner_only_file(&self) -> std::io::Result<bool> {
+        let user = TokenUser::current()?;
+        let sd = self.descriptor()?;
+        let departure = match owner_only_departure(sd.0, user.sid())? {
+            Some(OWNER_MISMATCH) => {
+                let parts = parts(sd.0)?;
+                let admins = sddl_sid("BA")?;
+                // SAFETY: the owner is set (else the departure is no_owner) and points into sd.
+                if unsafe { EqualSid(parts.owner, admins.sid()) } == 0 {
+                    return Ok(false);
+                }
+                dacl_departure(&parts, user.sid())?
+            }
+            other => other,
+        };
+        Ok(self.kind == Kind::File && departure.is_none())
+    }
+
+    /// The pinned object's owner and entries as one line for a log, with the first reason it is
+    /// not this user's alone (`reason=none` when nothing departs). At most eight entries.
+    pub fn describe_acl(&self) -> std::io::Result<String> {
+        let user = TokenUser::current()?;
+        let sd = self.descriptor()?;
+        describe(sd.0, user.sid(), self.kind)
     }
 
     /// The first account other than this user, SYSTEM and Administrators that may change the pinned object (write
@@ -299,24 +373,7 @@ impl Pinned {
     /// credited, so the answer errs towards Some.
     pub fn foreign_writer(&self) -> std::io::Result<Option<String>> {
         let user = TokenUser::current()?;
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: as in [Pinned::verdict].
-        let err = unsafe {
-            GetSecurityInfo(
-                self.handle,
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sd,
-            )
-        };
-        if err != ERROR_SUCCESS {
-            return Err(std::io::Error::from_raw_os_error(err as i32));
-        }
-        let sd = LocalSd(sd);
+        let sd = self.descriptor()?;
         foreign_writer_of(sd.0, user.sid())
     }
 
@@ -623,6 +680,183 @@ fn classify(sd: PSECURITY_DESCRIPTOR, user: PSID, kind: Kind) -> std::io::Result
     })
 }
 
+/// What the owner-only rule and [describe] read of a descriptor; the pointers point into it.
+struct Parts {
+    owner: PSID,
+    control: u16,
+    /// Null when the descriptor has no DACL.
+    dacl: *mut ACL,
+    count: u32,
+}
+
+fn parts(sd: PSECURITY_DESCRIPTOR) -> std::io::Result<Parts> {
+    let (mut owner, mut defaulted): (PSID, _) = (std::ptr::null_mut(), 0);
+    let (mut control, mut revision, mut present) = (0u16, 0u32, 0);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: sd is a valid descriptor for the duration; the out pointers are valid.
+    let ok = unsafe {
+        GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) != 0
+            && GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0
+            && GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0
+    };
+    if !ok {
+        return Err(std::io::Error::last_os_error());
+    }
+    if present == 0 {
+        dacl = std::ptr::null_mut();
+    }
+    let count = if dacl.is_null() {
+        0
+    } else {
+        // SAFETY: dacl is a valid ACL inside sd.
+        u32::from(unsafe { (*dacl).AceCount })
+    };
+    Ok(Parts {
+        owner,
+        control,
+        dacl,
+        count,
+    })
+}
+
+/// One DACL entry.
+struct Entry {
+    kind: u8,
+    flags: u8,
+    mask: u32,
+    /// None for an entry type whose SID is not at SidStart (an object entry, say).
+    sid: Option<PSID>,
+}
+
+/// The entry types laid out as ACCESS_ALLOWED_ACE (winnt.h): allow, deny, audit, and the allow
+/// and deny callback types.
+const SID_AT_START: [u8; 5] = [0, 1, 2, 9, 10];
+
+/// Entry `index` of `parts`' DACL (`index` < `parts.count`).
+fn entry(parts: &Parts, index: u32) -> std::io::Result<Entry> {
+    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: a counted entry means the DACL is set; GetAce points ace into it.
+    if unsafe { GetAce(parts.dacl, index, &mut ace) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: every ACE starts with an ACE_HEADER.
+    let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+    let (kind, flags) = (header.AceType, header.AceFlags);
+    let mut entry = Entry {
+        kind,
+        flags,
+        mask: 0,
+        sid: None,
+    };
+    if usize::from(header.AceSize) >= std::mem::size_of::<ACCESS_ALLOWED_ACE>() {
+        let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: the entry is long enough, and every type keeps its mask after the header.
+        entry.mask = unsafe { (*ace).Mask };
+        if SID_AT_START.contains(&kind) {
+            // SAFETY: these types have ACCESS_ALLOWED_ACE's layout.
+            entry.sid = Some(unsafe { &raw mut (*ace).SidStart }.cast());
+        }
+    }
+    Ok(entry)
+}
+
+const OWNER_MISMATCH: &str = "owner_mismatch";
+
+/// Why the descriptor is not this user's alone ([Pinned::is_strictly_owner_only_file]); None when
+/// it is. Pure, so every departure is testable.
+fn owner_only_departure(
+    sd: PSECURITY_DESCRIPTOR,
+    user: PSID,
+) -> std::io::Result<Option<&'static str>> {
+    let parts = parts(sd)?;
+    if parts.owner.is_null() {
+        return Ok(Some("no_owner"));
+    }
+    // SAFETY: owner points into sd; user is a valid SID.
+    if unsafe { EqualSid(parts.owner, user) } == 0 {
+        return Ok(Some(OWNER_MISMATCH));
+    }
+    dacl_departure(&parts, user)
+}
+
+/// The DACL half of [owner_only_departure].
+fn dacl_departure(parts: &Parts, user: PSID) -> std::io::Result<Option<&'static str>> {
+    /// GENERIC_ALL (winnt.h): full control, before Windows maps it to the file rights.
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    if parts.dacl.is_null() {
+        return Ok(Some("no_dacl"));
+    }
+    if parts.count == 0 {
+        return Ok(Some("empty_dacl"));
+    }
+    let mut granted = 0;
+    for index in 0..parts.count {
+        let entry = entry(parts, index)?;
+        if DENY_TYPES.contains(&entry.kind) {
+            return Ok(Some("deny_entry"));
+        }
+        let (ACCESS_ALLOWED, Some(sid)) = (entry.kind, entry.sid) else {
+            return Ok(Some("unknown_entry"));
+        };
+        // SAFETY: sid points into the descriptor; user is a valid SID.
+        if unsafe { EqualSid(sid, user) } == 0 {
+            return Ok(Some("foreign_account"));
+        }
+        if entry.flags & !(INHERITED | OI_CI) != 0 {
+            return Ok(Some("entry_flags"));
+        }
+        if entry.mask == 0 || entry.mask & !(FILE_ALL_ACCESS | GENERIC_ALL) != 0 {
+            return Ok(Some("entry_mask"));
+        }
+        granted |= entry.mask;
+    }
+    let full = granted & GENERIC_ALL != 0 || granted == FILE_ALL_ACCESS;
+    Ok((!full).then_some("partial_access"))
+}
+
+/// [Pinned::describe_acl] for one descriptor.
+fn describe(sd: PSECURITY_DESCRIPTOR, user: PSID, kind: Kind) -> std::io::Result<String> {
+    const SHOWN: u32 = 8;
+    let parts = parts(sd)?;
+    let reason = match owner_only_departure(sd, user)? {
+        Some(reason) => reason,
+        None if classify(sd, user, kind)? == Verdict::Other => "not_exact",
+        None => "none",
+    };
+    let owner = if parts.owner.is_null() {
+        "none".to_owned()
+    } else {
+        sid_text(parts.owner)?
+    };
+    let mut out = format!(
+        "reason={reason} owner={owner} expected_user={} control={:#06x} protected={} dacl={} ace_count={}",
+        sid_text(user)?,
+        parts.control,
+        parts.control & SE_DACL_PROTECTED != 0,
+        if parts.dacl.is_null() {
+            "missing"
+        } else {
+            "present"
+        },
+        parts.count,
+    );
+    for index in 0..parts.count.min(SHOWN) {
+        let entry = entry(&parts, index)?;
+        let sid = match entry.sid {
+            Some(sid) => sid_text(sid)?,
+            None => "unread".to_owned(),
+        };
+        out.push_str(&format!(
+            " ace{index}=(type={} flags={:#04x} mask={:#010x} sid={sid})",
+            entry.kind, entry.flags, entry.mask
+        ));
+    }
+    if parts.count > SHOWN {
+        out.push_str(&format!(" more_aces={}", parts.count - SHOWN));
+    }
+    Ok(out)
+}
+
 /// A descriptor allocated by Windows with LocalAlloc.
 struct LocalSd(PSECURITY_DESCRIPTOR);
 
@@ -722,22 +956,7 @@ impl TokenUser {
 
     /// The SID as text (S-1-5-21-...), for SDDL.
     fn sid_string(&self) -> std::io::Result<String> {
-        let mut text: *mut u16 = std::ptr::null_mut();
-        // SAFETY: the SID is valid; text receives a LocalAlloc'd NUL-terminated string.
-        if unsafe { ConvertSidToStringSidW(self.sid(), &mut text) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: text is NUL-terminated; it is read up to the NUL, then freed once.
-        let out = unsafe {
-            let mut len = 0;
-            while *text.add(len) != 0 {
-                len += 1;
-            }
-            let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-            LocalFree(text.cast());
-            s
-        };
-        Ok(out)
+        sid_text(self.sid())
     }
 }
 

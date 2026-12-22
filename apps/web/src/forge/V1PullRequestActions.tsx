@@ -71,7 +71,7 @@ export function PrAutoMergeStatus({ detail, state, port }: { detail: PullRequest
   const method = state.permissions.autoMergeMethod;
   return <span className="text-xs text-muted-foreground">{method ? t("pullRequestPanel.autoWithMethod", { method: t(MERGE_LABEL[method]).toLocaleLowerCase() }) : t("pullRequestPanel.autoMerge")}</span>;
 }
-/** Re-run the failed jobs of failed checks on the head shown (T3 Code and Orca parity); two clicks, like approving workflows. */
+/** Re-run the failed jobs of failed checks on the head shown; two clicks, like approving workflows. */
 export function PrRerunFailedChecks({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
   const t = useWebT();
   const [armed, setArmed] = useState(false);

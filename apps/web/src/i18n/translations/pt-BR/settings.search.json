@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "Atalho global do SnapShot",
   "settings.search.snoozeLimited.description": "Adia as conversas até os limites de uso do provedor serem redefinidos.",
   "settings.search.snoozeOptions.description": "Configure as durações e os horários rápidos de adiamento exibidos em todos os menus de adiamento.",
+  "settings.search.standbyBackup.description": "Manter uma cópia dos seus bots em outra máquina",
+  "settings.search.standbyBackup.title": "Backup de reserva automático",
   "settings.search.startFromOrigin.description": "Baseia os novos worktrees do Git na branch remota acompanhada, quando disponível.",
   "settings.search.terminalFont.description": "Família monoespaçada e tamanho da fonte para a saída do terminal integrado.",
   "settings.search.terminalFont.title": "Fonte do terminal",

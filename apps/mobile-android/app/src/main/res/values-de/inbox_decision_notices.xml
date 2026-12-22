@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">Aus deiner Benachrichtigung</string>
+    <string name="decisions_target_missing">Diese Anfrage steht nicht mehr aus oder ihr Computer ist nicht erreichbar.</string>
+    <string name="decisions_target_open_task">Aufgabe öffnen</string>
+    <string name="decisions_notice_update_machine">GOAT 2 auf %1$s aktualisieren</string>
+    <string name="decisions_notice_machine_settings">Geräteeinstellungen</string>
+    <string name="decisions_notice_check_again">Erneut prüfen</string>
+    <string name="decisions_notice_unreadable">%1$s konnte die Anfragen dieses Threads nicht lesen.</string>
+    <string name="decisions_notice_show_request">Anfrage anzeigen</string>
+    <string name="decisions_notice_retry">Erneut versuchen</string>
+    <string name="inbox_search_placeholder">Anfragen suchen</string>
+    <string name="inbox_search_clear">Suche löschen</string>
+    <string name="inbox_search_no_match_detail">Lösche die Suche oder die Filter, um alle offenen Anfragen zu sehen.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="one">%1$d weiterer Thread konnte nicht gelesen werden.</item>
+        <item quantity="other">%1$d weitere Threads konnten nicht gelesen werden.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="one">%1$d ältere Genehmigung ist hier nicht aufgeführt. Sie befindet sich in ihrem Thread, den die Threadliste als wartend anzeigt.</item>
+        <item quantity="other">%1$d ältere Genehmigungen sind hier nicht aufgeführt. Jede befindet sich in ihrem Thread, den die Threadliste als wartend anzeigt.</item>
+    </plurals>
+</resources>

@@ -52,9 +52,11 @@ private fun formatBytes(bytes: Long): String {
 }
 
 /**
- * Host Storage Cleanup, Worktree Removal, Clone Cancellation, Dev Import, and Project Folder
- * actions (`U-P0-8` & `U-P1-6`).
+ * Host storage state plus the actions a phone may take: worktree removal, Dev import and project folder
+ * (`U-P0-8` & `U-P1-6`). The host refuses `run_storage_cleanup` and `cancel_project_clone` from phones
+ * (phone_policy.rs), so [onRunCleanup] and [onCancelClone] have no control here and stay only for existing callers.
  */
+@Suppress("UNUSED_PARAMETER")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HostStorageCleanupUi(
@@ -74,7 +76,6 @@ internal fun HostStorageCleanupUi(
     val colors = GoatTheme.colors
     val ko = rememberStorageKorean()
     var confirmRemoveWorktree by remember { mutableStateOf<WorktreeRemovalCandidate?>(null) }
-    var confirmCancelClone by remember { mutableStateOf<ActiveProjectCloneItem?>(null) }
     val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -116,24 +117,11 @@ internal fun HostStorageCleanupUi(
                         color = colors.foregroundMuted,
                     )
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AutomationPillButton(
-                        label = if (ko) "지금 정리" else "Run cleanup",
-                        modifier = pillMinTouch,
-                        primary = true,
-                        enabled = !state.busy,
-                        onClick = { onRunCleanup(false) },
-                    )
-                    AutomationPillButton(
-                        label = if (ko) "백그라운드 정리" else "Run in background",
-                        modifier = pillMinTouch,
-                        enabled = !state.busy,
-                        onClick = { onRunCleanup(true) },
-                    )
-                }
+                Text(
+                    text = if (ko) "스토리지 정리는 GOAT Desktop에서 실행할 수 있어요." else "To run storage cleanup, use GOAT Desktop.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
             }
         }
 
@@ -201,13 +189,6 @@ internal fun HostStorageCleanupUi(
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                            AutomationPillButton(
-                                label = if (ko) "복제 취소" else "Cancel clone",
-                                modifier = pillMinTouch,
-                                destructive = true,
-                                enabled = !state.busy,
-                                onClick = { confirmCancelClone = clone },
                             )
                         }
                     }
@@ -332,38 +313,6 @@ internal fun HostStorageCleanupUi(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     onClick = { confirmRemoveWorktree = null },
                 ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
-            },
-        )
-    }
-
-    confirmCancelClone?.let { target ->
-        AlertDialog(
-            onDismissRequest = { confirmCancelClone = null },
-            containerColor = colors.card,
-            tonalElevation = 0.dp,
-            titleContentColor = colors.foreground,
-            textContentColor = colors.foregroundMuted,
-            title = { Text(if (ko) "프로젝트 복제를 취소할까요?" else "Cancel project clone?") },
-            text = {
-                Text(
-                    if (ko) "\"${target.label}\" 복제 작업을 중단합니다."
-                    else "Cancel the active clone for \"${target.label}\"?",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    onClick = {
-                        confirmCancelClone = null
-                        onCancelClone(target.cloneId)
-                    },
-                ) { Text(if (ko) "복제 취소" else "Cancel clone", color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    onClick = { confirmCancelClone = null },
-                ) { Text(if (ko) "계속" else "Keep cloning", color = colors.foreground) }
             },
         )
     }

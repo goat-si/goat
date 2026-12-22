@@ -135,12 +135,13 @@ internal object LiveGoatBotSendAndProactive {
         return when (val res = runtime.performCanonicalRpc(transport, method, params, cid)) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
-                attachments.forEach { uploadedAttachments.remove(it.id) }
+                // The host keeps the files under the ids it gave them, so the sent row can open them at once.
+                val userAttachments = attachments.map {
+                    val hostId = uploadedAttachments.remove(it.id)?.string("id") ?: it.id
+                    GoatBotUserAttachment(hostId, it.name, it.mimeType, it.sizeLabel, it.isImage, it.sizeBytes)
+                }
                 val responseObj = runCatching { JSONObject(res.value) }.getOrNull()
                 val serverInputId = responseObj?.string("inputId") ?: responseObj?.string("messageId")
-                val userAttachments = attachments.map {
-                    GoatBotUserAttachment(it.id, it.name, it.mimeType, it.sizeLabel, it.isImage)
-                }
                 if (trimmed.isNotEmpty() || userAttachments.isNotEmpty()) {
                     synchronized(optimisticMessages) {
                         optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, trimmed, runtime.clockMs(), userAttachments))

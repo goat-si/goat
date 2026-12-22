@@ -166,7 +166,12 @@ async fn a_bare_compact_turn_uses_the_native_compaction_request() {
     assert_eq!(fake.count("session.prompt"), 0);
     let compact = fake.calls_of("session.compact")[0].clone();
     assert_eq!(compact["sessionID"], me());
-    assert!(compact["id"].as_str().unwrap().starts_with("msg_t3_turn_"));
+    assert!(
+        compact["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("msg_goat2_turn_")
+    );
     fake.emit("session.compaction.started", json!({"sessionID": me()}));
     fake.emit(
         "session.compaction.ended",

@@ -1315,9 +1315,9 @@ describe("buildThreadFeed", () => {
     ).toEqual(["message", "run-fold", "message"]);
   });
 
-  it("pretty prints T3 MCP dynamic tool activities and attaches the product logo", () => {
+  it("pretty prints GOAT MCP dynamic tool activities and attaches the product logo", () => {
     const toolItem: OrchestrationV2TurnItem = {
-      ...base("item-t3-tool", "2026-06-20T00:00:04.000Z", 3),
+      ...base("item-goat-tool", "2026-06-20T00:00:04.000Z", 3),
       type: "dynamic_tool",
       toolName: "mcp__t3-code__goat_thread_read",
       input: { threadId: "thread-child" },
@@ -1328,7 +1328,7 @@ describe("buildThreadFeed", () => {
     const activity = feed[0]?.type === "activity-group" ? feed[0].activities[0] : null;
 
     expect(activity?.summary).toBe("Read a GOAT thread");
-    expect(activity?.logo).toBe("t3-code");
+    expect(activity?.logo).toBe("goat2");
     expect(activity?.getCopyText().split("\n")[0]).toBe("Read a GOAT thread");
   });
 
@@ -1408,7 +1408,7 @@ describe("buildThreadFeed", () => {
     expect(workEntryRowLabel(activities[0]!.workEntry)).toBe("Listed projects");
     expect(workEntryRowLabel(activities[1]!.workEntry)).toBe("Cloned a repository");
     expect(workEntryRowLabel(activities[2]!.workEntry)).toBe("Failed to clone a repository");
-    expect(activities.every((activity) => activity.logo === "t3-code")).toBe(true);
+    expect(activities.every((activity) => activity.logo === "goat2")).toBe(true);
     const presented = deriveThreadFeedPresentation(
       feed,
       { runId, status: "running", startedAt: null, completedAt: null },

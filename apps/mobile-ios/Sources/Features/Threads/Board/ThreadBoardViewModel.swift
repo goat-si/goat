@@ -57,6 +57,9 @@ public final class ThreadBoardViewModel {
     public private(set) var highlightedSeq: Int?
     public private(set) var jumpNonce: UInt64 = 0
     public private(set) var lastMarkedReadSeq: Int = 0
+    /// Manage live work, when the board's service can reach the member threads.
+    public let liveWork: ThreadBoardLiveWorkModel?
+    private var hasPlanAccess = false
 
     public var isOutcomesExpanded: Bool = false {
         didSet {
@@ -116,9 +119,10 @@ public final class ThreadBoardViewModel {
         self.threadID = threadID
         self.service = service
         self.idGenerator = idGenerator
+        self.liveWork = (service as? any ThreadBoardLiveWorkControlling).map { ThreadBoardLiveWorkModel(service: $0) }
     }
 
-    isolated deinit {
+    deinit {
         activeLoadTask?.cancel()
         liveUpdatesTask?.cancel()
     }
@@ -338,6 +342,8 @@ public final class ThreadBoardViewModel {
         visiblePostLimit = Self.defaultVisiblePostLimit
         composerRecipientLimit = Self.defaultComposerRecipientLimit
         pendingAttemptsByRecipient.removeAll()
+        hasPlanAccess = false
+        liveWork?.reset()
 
         await load()
     }
@@ -365,6 +371,7 @@ public final class ThreadBoardViewModel {
             upsertPost(post)
         case .snapshotReplaced(let replacement):
             guard replacement.threadID == threadID else { return }
+            let replacement = keepingOutcomeProgress(replacement)
             if snapshot == replacement {
                 return
             }
@@ -372,6 +379,53 @@ public final class ThreadBoardViewModel {
         case .readReceipt(let seq):
             lastMarkedReadSeq = max(lastMarkedReadSeq, seq)
         }
+    }
+
+    // MARK: - Plan
+
+    /// A plan update from the host lists outcomes without progress. Keep what the board already showed for each.
+    /// Progress without a post comes from a working member, so it ends once no member works.
+    private func keepingOutcomeProgress(_ next: ThreadBoardSnapshot) -> ThreadBoardSnapshot {
+        guard let current = snapshot, current.boardID == next.boardID else { return next }
+        let known = Dictionary(current.outcomes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let someoneWorks = next.members.contains { $0.isActive && $0.status == .working }
+        return next.with(outcomes: next.outcomes.map { item in
+            guard item.status == .waiting, item.latestSeq == nil, let old = known[item.id],
+                  old.latestSeq != nil || someoneWorks else { return item }
+            return ThreadBoardOutcome(id: item.id, text: item.text, status: old.status, channel: item.channel, latestSeq: old.latestSeq)
+        })
+    }
+
+    public var canEditPlan: Bool {
+        guard hasPlanAccess, let snapshot else { return false }
+        return !snapshot.isReadOnly
+    }
+
+    /// RN shows plan editing only to a phone that may operate threads (MobileBoardOverview.tsx:36,101).
+    public func refreshPlanAccess() async {
+        guard let plans = service as? any ThreadBoardPlanEditing, let boardID = snapshot?.boardID else { return }
+        let allowed = await plans.canEditPlan(boardID: boardID)
+        guard snapshot?.boardID == boardID else { return }
+        hasPlanAccess = allowed
+    }
+
+    public func makePlanEditor() -> ThreadBoardPlanEditorModel? {
+        guard canEditPlan, let boardID = snapshot?.boardID, let plans = service as? any ThreadBoardPlanEditing else { return nil }
+        let scope = scopeGeneration
+        return ThreadBoardPlanEditorModel(boardID: boardID, service: plans) { [weak self] saved in
+            guard let self, self.scopeGeneration == scope else { return }
+            self.applySavedPlan(saved)
+        }
+    }
+
+    /// Shows a saved plan at once. Progress belongs to the board's events, so each outcome keeps its own.
+    func applySavedPlan(_ plan: ThreadBoardPlanDocument) {
+        guard let current = snapshot, current.boardID == plan.boardID else { return }
+        let outcomes = plan.outcomes.compactMap { item -> ThreadBoardOutcome? in
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : ThreadBoardOutcome(id: item.id, text: text, channel: item.channel)
+        }
+        commitFullSnapshot(keepingOutcomeProgress(current.with(goal: .some(plan.goal), outcomes: outcomes)))
     }
 
     // MARK: - Mutations (Post & Resolve)

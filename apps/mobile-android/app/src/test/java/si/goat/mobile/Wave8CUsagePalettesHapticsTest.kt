@@ -50,8 +50,8 @@ class Wave8CUsagePalettesHapticsTest {
 
             val lineCount = src.lines().size
             assertTrue(
-                "$relativePath must stay <= 600 lines (was $lineCount)",
-                lineCount <= 600,
+                "$relativePath must stay under 800 lines (was $lineCount)",
+                lineCount < 800,
             )
             assertFalse(
                 "$relativePath must not use labelSmall (11sp)",

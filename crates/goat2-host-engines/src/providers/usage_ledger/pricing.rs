@@ -100,11 +100,27 @@ const fn claude_pricing(
     input_per_million: f64,
     output_per_million: f64,
 ) -> ModelPricing {
+    claude_pricing_with_cache_read(
+        canonical_model,
+        input_per_million,
+        input_per_million * 0.1,
+        output_per_million,
+    )
+}
+
+/// Claude pricing with its own cache-read rate: 5.6 reads its cache at 5% of the input rate, older
+/// models at 10%. Cache writes stay at 1.25x (5 minutes) and 2x (1 hour) the input rate.
+const fn claude_pricing_with_cache_read(
+    canonical_model: &'static str,
+    input_per_million: f64,
+    cache_read_per_million: f64,
+    output_per_million: f64,
+) -> ModelPricing {
     ModelPricing {
         canonical_model,
         provider: UsageProvider::Claude,
         input_per_million,
-        cache_read_per_million: input_per_million * 0.1,
+        cache_read_per_million,
         cache_write_per_million: input_per_million * 1.25,
         cache_write_1h_per_million: Some(input_per_million * 2.0),
         output_per_million,
@@ -157,8 +173,8 @@ static MODEL_PRICING: &[ModelPricing] = &[
     standard_pricing("o4-mini", UsageProvider::Codex, 1.10, 0.275, 4.40),
     standard_pricing("codex-mini-latest", UsageProvider::Codex, 1.50, 0.375, 6.00),
     // Anthropic / Claude
-    claude_pricing("claude-opus-5-6", 5.00, 25.00),
-    claude_pricing("claude-sonnet-5-6", 3.00, 15.00),
+    claude_pricing_with_cache_read("claude-opus-5-6", 4.00, 0.20, 20.00),
+    claude_pricing_with_cache_read("claude-sonnet-5-6", 2.00, 0.10, 10.00),
     claude_pricing("claude-opus-5-5", 5.00, 25.00),
     claude_pricing("claude-sonnet-5-5", 3.00, 15.00),
     claude_pricing("claude-haiku-5-5", 1.00, 5.00),
@@ -670,7 +686,15 @@ mod tests {
                     assert_approx(entry.cache_write_per_million, 0.30);
                     assert_approx(entry.cache_write_1h_per_million.unwrap(), 0.50);
                 } else {
-                    assert_approx(entry.cache_read_per_million, entry.input_per_million * 0.1);
+                    // 5.6 reads its cache at 5% of the input rate, older models at 10%.
+                    let cache_read = match entry.canonical_model {
+                        "claude-opus-5-6" | "claude-sonnet-5-6" => 0.05,
+                        _ => 0.1,
+                    };
+                    assert_approx(
+                        entry.cache_read_per_million,
+                        entry.input_per_million * cache_read,
+                    );
                     assert_approx(
                         entry.cache_write_per_million,
                         entry.input_per_million * 1.25,
@@ -950,3 +974,7 @@ mod tests {
         assert!(total.is_finite() && total > 0.0);
     }
 }
+
+#[cfg(test)]
+#[path = "pricing_claude_5_6_tests.rs"]
+mod claude_5_6_tests;

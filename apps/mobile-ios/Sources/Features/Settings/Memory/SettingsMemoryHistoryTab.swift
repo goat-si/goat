@@ -35,6 +35,18 @@ struct SettingsMemoryHistoryTab: View {
                     }
                 }
             }
+            // The computer refuses `memory_revert_run` from a phone (phone_policy.rs, MemoryRevertRun).
+            if model.historyDayGroups.contains(where: { $0.runs.contains { $0.revertible && !model.isRunReverted($0) } }) {
+                Section {
+                } footer: {
+                    Text(SettingsL10n.pair(
+                        en: "To revert a change, open Memory in GOAT on your computer.",
+                        ko: "변경을 되돌리려면 컴퓨터의 GOAT에서 메모리를 여세요."
+                    ))
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
         }
     }
 
@@ -64,20 +76,6 @@ struct SettingsMemoryHistoryTab: View {
             HStack(spacing: 8) {
                 filterChip(title: isExpanded ? "Hide diff" : "View diff", selected: isExpanded) {
                     model.toggleExpandedRun(run.runID)
-                }
-                if model.actions.onRevertRun != nil, run.revertible, !isReverted {
-                    if model.confirmRevertRunID == run.runID {
-                        filterChip(title: "Confirm revert", selected: true) {
-                            Task { await model.confirmRevert(run) }
-                        }
-                        filterChip(title: "Cancel", selected: false) {
-                            model.confirmRevertRunID = nil
-                        }
-                    } else {
-                        filterChip(title: "Revert", selected: false) {
-                            model.confirmRevertRunID = run.runID
-                        }
-                    }
                 }
             }
 

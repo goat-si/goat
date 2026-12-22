@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -203,7 +204,6 @@ internal fun ThreadHeaderSlot(
     onOpenThread: ((String) -> Unit)?,
     destinations: ThreadChromeDestinations?,
     onOpenComputerUseHistory: () -> Unit,
-    onRequestRevertCheckpoint: (Int) -> Unit,
 ) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val metadataFlow = remember(coreClient) {
@@ -239,10 +239,10 @@ internal fun ThreadHeaderSlot(
     }
     val headerSlice by headerFlow.collectAsStateWithLifecycle(initialValue = initialHeader)
     val headerFeedFlow = remember(feedController) {
-        feedController.uiState.map { it.presentation to it.latestCheckpointTurn }.distinctUntilChanged()
+        feedController.uiState.map { it.presentation }.distinctUntilChanged()
     }
-    val (presentation, latestCheckpointTurn) = headerFeedFlow.collectAsStateWithLifecycle(
-        initialValue = feedController.uiState.value.presentation to feedController.uiState.value.latestCheckpointTurn,
+    val presentation = headerFeedFlow.collectAsStateWithLifecycle(
+        initialValue = feedController.uiState.value.presentation,
     ).value
     val headerState = remember(headerSlice) {
         ThreadUiState(
@@ -263,6 +263,14 @@ internal fun ThreadHeaderSlot(
     val hasQueuedMessages by hasQueuedFlow.collectAsStateWithLifecycle(
         initialValue = viewModel.uiState.value.outbox.any { ThreadControlCoordinator.isServerQueuedInputId(it.id) },
     )
+    val followScope = rememberCoroutineScope()
+    val followController = remember(coreClient, ref, viewModel) {
+        ThreadBotFollowController(coreClient, ref, followScope, viewModel::showFeedback)
+    }
+    val followBots = remember(workspace.bots, ref) { threadFollowBots(workspace, ref) }
+    val canFollow = followBots.isNotEmpty() && resolveThreadChromeMetadata(ref, threadMetadata)?.canOperate != false
+    fun followAction(action: ThreadFollowAction): (() -> Unit)? =
+        if (canFollow) ({ followController.request(action) }) else null
     Box(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
         ThreadRouteHeader(
             ref = ref,
@@ -281,8 +289,9 @@ internal fun ThreadHeaderSlot(
             threadMetadata = threadMetadata,
             onOpenThread = onOpenThread,
             onFeedback = viewModel::showFeedback,
-            latestCheckpointTurn = latestCheckpointTurn,
-            onRequestRevertCheckpoint = onRequestRevertCheckpoint,
+            onFollowThread = followAction(ThreadFollowAction.FOLLOW),
+            onStopFollowing = followAction(ThreadFollowAction.STOP),
         )
     }
+    ThreadBotFollowChooser(followController, followBots)
 }

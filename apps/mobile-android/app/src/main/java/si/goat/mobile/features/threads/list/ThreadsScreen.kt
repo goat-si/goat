@@ -42,16 +42,14 @@ import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.core.transport.FleetPreferences
 import si.goat.mobile.core.transport.FleetStatus
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.inbox.SplitDecisionInboxEntry
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.core.storage.ThreadsFilterStore
-import si.goat.mobile.features.threads.ThreadsTerminalSummary
-import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.GoatThreadDraft
-import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
@@ -73,6 +71,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 internal enum class ThreadsListItemContentType {
     FEEDBACK,
     PENDING_DRAFTS,
+    DECISIONS,
     LIVE_ATTENTION,
     THREAD_GROUPS,
     BOTS_FOLD_HEADER,
@@ -234,6 +233,7 @@ fun ThreadsScreen(
     val haptics = LocalGoatHaptics.current
     val hostView = LocalView.current
     val context = LocalContext.current
+    remember(context) { ThreadProjectGroupingSetting.attach(context) }
     val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
     val copyToClipboard: (String) -> Unit = remember(context, haptics) {
         { text ->
@@ -245,9 +245,17 @@ fun ThreadsScreen(
     val canStartThreadOnBranch = remember(navigator) {
         navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft())))
     }
+    val hostAccess by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
+    val hostSnoozePresets by HostSnoozePresetsStore.presets.collectAsStateWithLifecycle()
     val snoozeMinuteBucket = activeViewModel.currentClockEpochMs() / 60_000L
-    val snoozePresets = remember(is24Hour, snoozeMinuteBucket) {
-        resolveDefaultSnoozePresets(nowEpochMs = activeViewModel.currentClockEpochMs(), is24Hour = is24Hour)
+    val snoozePresetsFor: (String) -> List<ResolvedSnoozePreset> = remember(is24Hour, snoozeMinuteBucket, hostAccess, hostSnoozePresets) {
+        val now = activeViewModel.currentClockEpochMs()
+        val resolved = HashMap<String, List<ResolvedSnoozePreset>>()
+        return@remember { environmentId ->
+            resolved.getOrPut(environmentId) {
+                resolveSnoozePresets(hostSnoozePresets.snoozePresetsFor(environmentId, hostAccess), now, is24Hour = is24Hour)
+            }
+        }
     }
 
     val onSetHub: ((String) -> Unit)? = remember(coreClient, activeViewModel) {
@@ -305,6 +313,8 @@ fun ThreadsScreen(
     val onMenuExpandedByKey: (String, Boolean) -> Unit = remember(activeViewModel) {
         { rowKey, open -> activeViewModel.setOpenMenuRow(if (open) rowKey else null) }
     }
+    var choosingParentFor by remember { mutableStateOf<ThreadListV2Entry.ThreadRow?>(null) }
+    val manualUnread = rememberManualUnreadThreads(state.metadataByThreadId)
     val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit = remember(
         activeViewModel,
         copyToClipboard,
@@ -312,15 +322,18 @@ fun ThreadsScreen(
         onOpenThreadByRef,
     ) {
         { rowEntry, action ->
-            activeViewModel.performRowAction(
-                action = action,
-                entry = rowEntry,
-                onCopyText = copyToClipboard,
-                onNewThreadOnBranch = onNewThreadOnBranch,
-                onOpenThread = { newId ->
-                    onOpenThreadByRef(rowEntry.thread.environmentId, newId)
-                },
-            )
+            if (action == ThreadRowAction.ChooseParent) {
+                activeViewModel.setOpenMenuRow(null)
+                choosingParentFor = rowEntry
+            } else {
+                activeViewModel.performRowAction(
+                    action = action,
+                    entry = rowEntry,
+                    onCopyText = copyToClipboard,
+                    onNewThreadOnBranch = onNewThreadOnBranch,
+                    onOpenThread = { newId -> onOpenThreadByRef(rowEntry.thread.environmentId, newId) },
+                )
+            }
         }
     }
     val onSelectPendingDraft: (PendingThreadDraft) -> Unit = remember(navigator) {
@@ -423,7 +436,8 @@ fun ThreadsScreen(
             val groupsMount = if (!state.terminalsSelected && !state.isSearchOpen) {
                 rememberThreadsListGroupsMountState(coreClient, state.selectedMachineId ?: preferredHubId, state.allThreads, state.metadataByThreadId)
             } else null
-            val savedDrafts = si.goat.mobile.features.threads.newtask.rememberNewTaskPendingDrafts(coreClient)
+            val savedDrafts = rememberFilteredNewTaskDrafts(coreClient, state)
+            if (!state.terminalsSelected && state.listItems.isEmpty()) SplitDecisionInboxEntry(coreClient)
             if (!state.terminalsSelected && savedDrafts.isNotEmpty() && state.listItems.isEmpty() && !state.isProjectingInitial) {
                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
             }
@@ -505,6 +519,20 @@ fun ThreadsScreen(
                         entries = displayedListItems,
                         clockEpochMs = activeViewModel::currentClockEpochMs,
                     )
+                    val rowScope = ThreadsScreenRowScope(
+                        state = state,
+                        hostAccess = hostAccess,
+                        manualUnread = manualUnread,
+                        snoozePresetsFor = snoozePresetsFor,
+                        canStartThreadOnBranch = canStartThreadOnBranch,
+                        hostRpc = coreClient as? LiveViewHostRpc,
+                        onOpenThreadByRef = onOpenThreadByRef,
+                        onOpenPullRequest = onOpenPullRequest,
+                        onDismissWokeById = onDismissWokeById,
+                        onRevealSwipeByKey = onRevealSwipeByKey,
+                        onMenuExpandedByKey = onMenuExpandedByKey,
+                        onRowActionForEntry = onRowActionForEntry,
+                    )
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -526,6 +554,9 @@ fun ThreadsScreen(
                             }
                         }
 
+                        item(key = "threads-decisions", contentType = ThreadsListItemContentType.DECISIONS) {
+                            SplitDecisionInboxEntry(coreClient)
+                        }
                         if (savedDrafts.isNotEmpty()) {
                             item(key = "threads-pending-drafts", contentType = ThreadsListItemContentType.PENDING_DRAFTS) {
                                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
@@ -551,7 +582,10 @@ fun ThreadsScreen(
 
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
                                     entry = entry,
-                                    onMarkAllRead = activeViewModel::markAllPriorityRead,
+                                    onMarkAllRead = {
+                                        ManualUnreadThreads.clear(entry.rowThreadIds)
+                                        activeViewModel.markAllPriorityRead()
+                                    },
                                     onClearRead = activeViewModel::clearReadPriority,
                                 )
 
@@ -579,71 +613,11 @@ fun ThreadsScreen(
                                     )
                                 }
 
-                                is ThreadListV2Entry.ThreadRow -> {
-                                    val metadata = state.metadataByThreadId[entry.thread.id]
-                                    val actionContext = remember(
-                                        entry,
-                                        metadata,
-                                        state.availableActionCalls,
-                                        snoozePresets,
-                                        state.workingShelfEnabled,
-                                        canStartThreadOnBranch,
-                                    ) {
-                                        ThreadRowActionContext(
-                                            entry = entry,
-                                            metadata = metadata,
-                                            availableCalls = state.availableActionCalls,
-                                            snoozePresets = snoozePresets,
-                                            workingShelfEnabled = state.workingShelfEnabled,
-                                            canMoveUp = entry.canMoveUp,
-                                            canMoveDown = entry.canMoveDown,
-                                            canStartThreadOnBranch = canStartThreadOnBranch,
-                                        )
-                                    }
-                                    val swipeModel = remember(actionContext) {
-                                        ThreadRowActionResolver.resolveSwipe(actionContext)
-                                    }
-                                    val canOpenMenu = remember(actionContext, swipeModel) {
-                                        canOpenThreadRowMenu(actionContext, swipeModel)
-                                    }
-                                    val resolveMenuEntries = remember(actionContext) {
-                                        { ThreadRowActionResolver.resolveMenu(actionContext) }
-                                    }
-                                    val onOpenThisThread = remember(
-                                        entry.thread.environmentId,
-                                        entry.thread.id,
-                                        onOpenThreadByRef,
-                                    ) {
-                                        { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) }
-                                    }
-                                    val onDismissThisWoke = remember(entry.thread.id, onDismissWokeById) {
-                                        onDismissWokeById?.let { ack -> { ack(entry.thread.id) } }
-                                    }
-                                    val onSwipeChange = remember(entry.key, onRevealSwipeByKey) {
-                                        { revealed: Boolean -> onRevealSwipeByKey(entry.key, revealed) }
-                                    }
-                                    val onMenuChange = remember(entry.key, onMenuExpandedByKey) {
-                                        { open: Boolean -> onMenuExpandedByKey(entry.key, open) }
-                                    }
-                                    val onThisRowAction = remember(entry, onRowActionForEntry) {
-                                        { action: ThreadRowAction -> onRowActionForEntry(entry, action) }
-                                    }
-                                    ThreadListV2Row(
-                                        entry = entry,
-                                        onOpenThread = onOpenThisThread,
-                                        onOpenPullRequest = onOpenPullRequest,
-                                        onDismissWoke = onDismissThisWoke,
-                                        swipeModel = swipeModel,
-                                        canOpenMenu = canOpenMenu,
-                                        resolveMenuEntries = resolveMenuEntries,
-                                        swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
-                                        onSwipeRevealedChange = onSwipeChange,
-                                        menuExpanded = state.rowActions.openMenuRowKey == entry.key,
-                                        onMenuExpandedChange = onMenuChange,
-                                        onRowAction = onThisRowAction,
-                                        liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
-                                    )
-                                }
+                                is ThreadListV2Entry.ThreadRow -> ThreadsScreenRow(
+                                    listEntry = entry,
+                                    scope = rowScope,
+                                    liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
+                                )
 
                                 is ThreadListV2Entry.LaunchGroupRow -> ThreadListV2LaunchGroupRow(
                                     entry = entry,
@@ -693,6 +667,18 @@ fun ThreadsScreen(
             )
         }
 
+        ThreadParentPicker(
+            source = choosingParentFor,
+            threads = state.allThreads,
+            metadataByThreadId = state.metadataByThreadId,
+            bots = { coreClient.workspace.value.bots },
+            onDismiss = { choosingParentFor = null },
+            onPick = { source, parentId ->
+                choosingParentFor = null
+                activeViewModel.performRowAction(ThreadRowAction.SetParent(parentId), source)
+            },
+        )
+
         state.rowActions.renameDialog?.let { dialog ->
             RenameThreadDialog(
                 initialTitle = dialog.originalTitle,
@@ -729,22 +715,6 @@ fun ThreadsScreen(
     }
 }
 
-private fun openThreadViaNavigatorOrCallback(
-    navigator: GoatNavigator,
-    environmentId: String,
-    threadId: String,
-    fallback: (String) -> Unit,
-) {
-    val route = GoatRoute.Thread(
-        GoatThreadTarget.Existing(GoatThreadRef(environmentId = environmentId, threadId = threadId)),
-    )
-    if (navigator.canDraw(route)) {
-        navigator.selectDetail(route)
-    } else {
-        fallback(threadId)
-    }
-}
-
 @Composable
 private fun rememberLocalThreadsViewModel(coreClient: GoatCoreClient): ThreadsViewModel {
     val vmScope = remember(coreClient) {
@@ -754,41 +724,4 @@ private fun rememberLocalThreadsViewModel(coreClient: GoatCoreClient): ThreadsVi
         onDispose { vmScope.cancel() }
     }
     return rememberThreadsViewModel(coreClient = coreClient, scope = vmScope)
-}
-
-private fun resolveNewTerminalAction(
-    navigator: GoatNavigator,
-    explicitOnNewTerminal: (() -> Unit)?,
-    defaultEnvironmentId: String,
-): (() -> Unit)? {
-    if (explicitOnNewTerminal != null) return explicitOnNewTerminal
-    val route = GoatRoute.ThreadTerminal(
-        ref = GoatThreadRef(environmentId = defaultEnvironmentId, threadId = ""),
-        terminal = GoatTerminalTarget.New,
-    )
-    return if (navigator.canDraw(route)) {
-        { navigator.navigate(route) }
-    } else {
-        null
-    }
-}
-
-private fun resolveOpenTerminalAction(
-    navigator: GoatNavigator,
-): ((ThreadsTerminalSummary) -> Unit)? {
-    if (!navigator.canOpen(GoatRouteName.ThreadTerminal)) return null
-    return { summary ->
-        val route = GoatRoute.ThreadTerminal(
-            ref = GoatThreadRef(environmentId = summary.environmentId, threadId = summary.threadId),
-            terminal = GoatTerminalTarget.Existing(terminalId = summary.sessionId),
-        )
-        if (navigator.canDraw(route)) {
-            navigator.navigate(route)
-        }
-    }
-}
-
-private fun GoatNavigator.openEnvironmentsSettings(): Boolean {
-    val page = GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments) ?: return false
-    return if (canOpen(GoatRouteName.Settings)) openSettings(page) else navigate(page)
 }

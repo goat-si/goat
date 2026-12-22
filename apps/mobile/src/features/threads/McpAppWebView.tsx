@@ -155,7 +155,7 @@ function outerDocument(src: string, allow: string, secret: string) {
 <body><iframe id="app" sandbox="allow-scripts allow-forms" allow="${attribute(allow)}"></iframe>
 <script>(function(){var frame=document.getElementById("app"),secret=${JSON.stringify(secret)},loads=0,live=true;
 var send=function(m){var u=navigator.userActivation;window.ReactNativeWebView.postMessage(JSON.stringify({secret:secret,active:!!(u&&u.isActive)&&document.activeElement===frame,message:m}));};
-frame.addEventListener("load",function(){loads+=1;if(loads>1&&live){live=false;send({t3:"navigated"});}});
+frame.addEventListener("load",function(){loads+=1;if(loads>1&&live){live=false;send({goat2:"navigated"});}});
 window.addEventListener("message",function(e){if(live&&e.source===frame.contentWindow)send(e.data);});
 window.${LEGACY_MCP_APP_RECEIVE_GLOBAL}=window.${GOAT_MCP_APP_RECEIVE_GLOBAL}=function(m){live&&frame.contentWindow&&frame.contentWindow.postMessage(m,"*");};
 frame.src=${JSON.stringify(src).replace(/</g, "\\u003c")};})();</script></body></html>`;
@@ -466,7 +466,7 @@ export function ThreadMcpApp(props: {
           platform: "mobile",
           locale: Intl.DateTimeFormat().resolvedOptions().locale,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          userAgent: `t3-code/${Constants.expoConfig?.version ?? "0.0.0"}`,
+          userAgent: `goat2/${Constants.expoConfig?.version ?? "0.0.0"}`,
           deviceCapabilities: { touch: true, hover: false },
           safeAreaInsets: isFullscreen
             ? { top: 0, right: current.insets.right, bottom: 0, left: current.insets.left }
@@ -764,7 +764,7 @@ export function ThreadMcpApp(props: {
             }
             if (!Predicate.isObject(envelope) || envelope.secret !== secret) return;
             const message = envelope.message;
-            if (Predicate.isObject(message) && message.t3 === "navigated") {
+            if (Predicate.isObject(message) && message.goat2 === "navigated") {
               host?.dispose();
               setNavigatedAway(true);
               return;

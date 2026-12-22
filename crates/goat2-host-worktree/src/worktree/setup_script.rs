@@ -284,8 +284,7 @@ pub fn with_repository_action_spawn<T>(
     }
 }
 
-/// v1 `projectScriptRuntimeEnv` (`projectScripts.ts:96-108`) with its legacy `T3CODE_*` names
-/// (`legacyT3Names.ts:50-55,110-117`): what v1 sets in every project script and drawer terminal.
+/// The `GOAT_*` names set in every project script and drawer terminal (v1 `projectScripts.ts:96-108`).
 pub fn project_script_runtime_env(
     project_root: &Path,
     worktree: Option<&Path>,
@@ -300,11 +299,6 @@ pub fn project_script_runtime_env(
             w.to_string_lossy().into_owned(),
         ));
     }
-    let legacy: Vec<(String, String)> = env
-        .iter()
-        .map(|(k, v)| (k.replacen("GOAT_", "T3CODE_", 1), v.clone()))
-        .collect();
-    env.extend(legacy);
     env
 }
 

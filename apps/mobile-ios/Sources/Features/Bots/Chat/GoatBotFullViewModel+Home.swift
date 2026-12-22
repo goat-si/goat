@@ -449,8 +449,9 @@ extension GoatBotFullViewModel {
     }
 
     /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
-    /// threads from `workspace.snapshot`.
-    public func syncWorkspaceContext(from snapshot: WorkspaceSnapshot?) {
+    /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed: its work list covers
+    /// every thread of the bot's machine and nothing else reads it.
+    public func syncWorkspaceContext(from snapshot: WorkspaceSnapshot?, includesHomeWork: Bool = true) {
         guard let snapshot else {
             if !homeWorkThreads.isEmpty { homeWorkThreads = [] }
             if !homeWorkItems.isEmpty { homeWorkItems = [] }
@@ -480,6 +481,12 @@ extension GoatBotFullViewModel {
         )
 
         let nonArchived = snapshot.threads.filter { !$0.isArchived }
+        guard includesHomeWork else {
+            setRunningActiveWork(launchedByChats(nonArchived.filter {
+                $0.status == .working || $0.runState == .running
+            }, rawChatIDs: rawChatIDs))
+            return
+        }
         let sorted = nonArchived.sorted { lhs, rhs in
             let lhsActive = lhs.status == .working || lhs.runState == .running
             let rhsActive = rhs.status == .working || rhs.runState == .running
@@ -488,34 +495,8 @@ extension GoatBotFullViewModel {
         }
 
         // Child threads launched by this bot's active chat(s).
-        let botLaunchedChildren = sorted.filter { thread in
-            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
-            if rawChatIDs.contains(rawID) { return false }
-            if let parent = thread.parentThreadID.map(HostScopedThreadID.rawThreadID(from:)),
-               rawChatIDs.contains(parent) {
-                return true
-            }
-            if let originThreadID = thread.launchOrigin?.threadID {
-                let originID = HostScopedThreadID.rawThreadID(from: originThreadID)
-                if rawChatIDs.contains(originID) {
-                    return true
-                }
-            }
-            return false
-        }
-
-        var runningActiveWork: [GoatBotActiveWorkItem] = []
-        for thread in botLaunchedChildren where thread.status == .working || thread.runState == .running {
-            runningActiveWork.append(GoatBotActiveWorkItem(
-                id: thread.id,
-                title: thread.title,
-                threadID: thread.id,
-                machineID: thread.machineID
-            ))
-        }
-        if workspaceActiveWork != runningActiveWork {
-            workspaceActiveWork = runningActiveWork
-        }
+        let botLaunchedChildren = launchedByChats(sorted, rawChatIDs: rawChatIDs)
+        setRunningActiveWork(botLaunchedChildren.filter { $0.status == .working || $0.runState == .running })
 
         // Bot Home Work list: prioritize threads launched by this bot, then recent threads on the bot's machine.
         var workList: [ThreadSummary] = botLaunchedChildren
@@ -553,6 +534,30 @@ extension GoatBotFullViewModel {
             )
         }
         setHomeWorkItems(items)
+    }
+
+    private func launchedByChats(_ threads: [ThreadSummary], rawChatIDs: Set<String>) -> [ThreadSummary] {
+        threads.filter { thread in
+            if rawChatIDs.contains(HostScopedThreadID.rawThreadID(from: thread.id)) { return false }
+            return [thread.parentThreadID, thread.launchOrigin?.threadID].contains { launcher in
+                launcher.map { rawChatIDs.contains(HostScopedThreadID.rawThreadID(from: $0)) } ?? false
+            }
+        }
+    }
+
+    /// Newest first, whichever list the threads came from.
+    private func setRunningActiveWork(_ threads: [ThreadSummary]) {
+        let newestFirst = threads.enumerated().sorted { lhs, rhs in
+            let left = lhs.element.updatedAt ?? .distantPast
+            let right = rhs.element.updatedAt ?? .distantPast
+            return left != right ? left > right : lhs.offset < rhs.offset
+        }
+        let running = newestFirst.map { _, thread in
+            GoatBotActiveWorkItem(id: thread.id, title: thread.title, threadID: thread.id, machineID: thread.machineID)
+        }
+        if workspaceActiveWork != running {
+            workspaceActiveWork = running
+        }
     }
 
     // MARK: - Approvals

@@ -51,7 +51,7 @@ import { LiveVoiceWorkspaceShell } from "../voice/LiveVoiceWorkspaceShell.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
 import { appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
-import { setProvidersOpener } from "../providers/navigation.ts";
+import { providersSearch, setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
@@ -148,16 +148,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
   usePublishHostProjects(projects, projectsUnavailable);
   const hostSearcher = resolveHostThreadSearcher(client);
-  // The model picker's "Open Providers" and "+" (providers/navigation.ts).
+  // The model picker's sign-in button and "+" (providers/navigation.ts), on the machine they name.
   useEffect(() => {
     setProvidersOpener((target) =>
       setUi((s) => ({
         mode: "settings",
         settingsPath: SETTINGS_PROVIDERS_PATH,
-        settingsSearch: withPreservedScope(
-          s.settingsSearch,
-          target.view ? { view: target.view } : target.instanceId ? { instanceId: target.instanceId } : {},
-        ),
+        settingsSearch: providersSearch(s.settingsSearch, target),
       })),
     );
     return () => setProvidersOpener(null);

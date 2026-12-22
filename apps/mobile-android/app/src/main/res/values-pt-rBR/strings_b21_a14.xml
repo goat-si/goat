@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b21_a14_close_tab">Fechar aba</string>
+    <string name="b21_a14_close_tab_failed">Não foi possível fechar a aba do navegador</string>
+    <string name="b21_a14_external_content">Conteúdo externo</string>
+</resources>

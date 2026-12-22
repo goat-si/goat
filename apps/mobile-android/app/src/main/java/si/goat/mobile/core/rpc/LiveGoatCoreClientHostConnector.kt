@@ -399,6 +399,7 @@ internal class LiveGoatCoreClientHostConnector(
         onSetEnvironmentEnabled = ::setHostEnabled,
         onUpdateEnvironment = ::updateHost,
         fleetDependentsProvider = ::dependentPeerLabelsForHub,
+        supervisorStateFor = runtime.reconnect::supervisorState,
         clockMs = clockMs,
     )
 

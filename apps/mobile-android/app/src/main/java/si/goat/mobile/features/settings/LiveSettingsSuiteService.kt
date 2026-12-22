@@ -12,6 +12,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.push.postSettingsTest
 import si.goat.mobile.core.push.prepareAlertPermission
+import si.goat.mobile.core.rpc.HostHttpErrorBody
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -56,6 +57,7 @@ internal object LiveSettingsSuiteRuntimeBindings {
             liveViewHttp = client as? LiveViewHostRpc
             cloudCalls = client as? Wave12GCloudCoreCalls
             LiveSettingsBeta17Registry.onClientAttached(client)
+            AttachedLiveSettings.onClientAttached(client)
         }
     }
 
@@ -105,7 +107,8 @@ internal class LiveSettingsSuiteService(
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
     internal val beta17 = LiveSettingsBeta17State()
-    init { registerLiveBeta17Service() }
+    init { registerLiveBeta17Service(); AttachedLiveSettings.register(this) }
+    internal val channels = si.goat.mobile.features.settings.bot.BotChannelOperationsClient(::openBrowserUrl, { runtime.clockMs() }, ::performScopedRpc)
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
     internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
@@ -166,6 +169,7 @@ internal class LiveSettingsSuiteService(
                 retention = patch.retention ?: prev?.retention,
                 dreamEnabled = patch.dreamEnabled ?: prev?.dreamEnabled,
                 dreamRequireL1Approval = patch.dreamRequireL1Approval ?: prev?.dreamRequireL1Approval,
+                memoryDreamAuthorizedProviders = patch.memoryDreamAuthorizedProviders ?: prev?.memoryDreamAuthorizedProviders,
             )
         }
     }
@@ -235,10 +239,8 @@ internal class LiveSettingsSuiteService(
         else http.performDeviceHttpPost(transportEnv ?: envId, path, body?.toString() ?: "{}")
         return when (res) {
             is CoreValueResult.Success -> 200 to res.value
-            is CoreValueResult.Failure -> {
-                val code = HTTP_STATUS_REGEX.find(res.message)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: if (res.isUnavailable) 503 else 500
-                code to JSONObject().put("error", res.message).toString()
-            }
+            is CoreValueResult.Failure -> HostHttpErrorBody.decode(res)
+                ?: ((HTTP_STATUS_REGEX.find(res.message)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: if (res.isUnavailable) 503 else 500) to JSONObject().put("error", res.message).toString())
         }
     }
 
@@ -290,6 +292,8 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
+        restoreComputerThemeChoiceImpl()
+        TemporaryWebSessionAlerts.bind(runtime.frames.temporaryWebSessionAlertsByEnv)
         val envId = targetEnvironmentId()
         val tasks = mutableListOf<SettingsScheduledTask>()
         if (envId != null && runtime.isConnected(envId)) {
@@ -355,6 +359,8 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId()
+        val connectId = (mutation as? SettingsMutation.Act)?.id?.takeIf { it.startsWith(SettingsControlIds.CHANNEL_CONNECT_PREFIX) }
+        if (connectId != null) return connectChannelImpl(envId, connectId.removePrefix(SettingsControlIds.CHANNEL_CONNECT_PREFIX))
         when (mutation) {
             is SettingsMutation.RunConfirmed -> return applyConfirmed(envId, mutation.confirmation)
             is SettingsMutation.SetConnectorAccess -> return applyConnectorAccessImpl(envId, mutation.connectorId, mutation.access, mutation.botId)
@@ -427,16 +433,7 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.Step -> { localPrefsStore.putStep(mutation.id, mutation.value); null }
             is SettingsMutation.SubmitText -> { localPrefsStore.putText(mutation.id, mutation.text); null }
             is SettingsMutation.Act -> handleActMutation(envId, mutation.id)
-            is SettingsMutation.UpdateBotProfile -> {
-                val botId = resolvedMainBotId(envId)
-                val boundedInstructions = mutation.instructions?.take(MAX_BOT_INSTRUCTIONS_CHARS)
-                val params = JSONObject().put("botId", botId).put("name", mutation.name).put("purpose", mutation.purpose).apply {
-                    boundedInstructions?.let { put("instructions", it) }
-                }
-                PlannedHostRpc("update_bot", params) {
-                    if (boundedInstructions != null) cachedBotInstructionsByKey[botCacheKey(envId, botId)] = boundedInstructions
-                }
-            }
+            is SettingsMutation.UpdateBotProfile -> buildUpdateBotProfileCallImpl(envId, mutation)
             is SettingsMutation.SelectBotModel -> {
                 val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
                 PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", slug)))
@@ -462,7 +459,7 @@ internal class LiveSettingsSuiteService(
     }
 
     private fun handleToggleMutation(envId: String?, id: String, value: Boolean): PlannedHostRpc? = when {
-        id == SettingsControlIds.APPEARANCE_SYNC_COMPUTER -> { preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", value).toString()); null }
+        id == SettingsControlIds.APPEARANCE_SYNC_COMPUTER -> { saveComputerThemeChoiceImpl(value); null }
         id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE || id == SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN -> {
             preferencesStore.applyPatchJson(JSONObject().put("notificationPrivacy", if (value) RustNotificationPrivacyMode.SAFE_GENERIC.wire else RustNotificationPrivacyMode.FULL_PREVIEW.wire).toString()); null
         }
@@ -593,35 +590,37 @@ internal class LiveSettingsSuiteService(
         val root = runCatching { JSONObject(raw) }.getOrNull()
         val hostLabel = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == envId }?.name.orEmpty()
         val runningCount = runtime.workspaceFlow.value.threads.count { it.isRunning }
-        if (status == 409 || status == 504) {
-            cachedAccountState = (cachedAccountState ?: buildSnapshotImpl().account).copy(deletionInFlight = true)
+        val prior = cachedAccountState ?: buildSnapshotImpl().account
+        val steps = LiveSettingsSuiteParsers.parseDeletionSteps(root?.optJSONArray("steps"))
+        if (status == 504 || (status == 409 && root?.optString("error") != "no_account_to_delete")) {
+            cachedAccountState = prior.copy(deletionInFlight = true, deletionSteps = steps.ifEmpty { prior.deletionSteps })
             return M4CResult.Success(buildSnapshotImpl())
         }
-        if (status !in 200..299 && root?.optBoolean("deletionPending", false) != true) {
-            if (status in setOf(500, 502, 503) && root?.has("deletionPending") != true) {
+        val pending = root?.optBoolean("deletionPending", false) == true
+        val statusObj = root?.optJSONObject("status")
+        if (status !in 200..299 && (!pending || statusObj == null)) {
+            if (status in setOf(500, 502, 503) && statusObj == null) {
                 performHostHttp(envId, "GET", "/api/account/status")?.takeIf { it.first in 200..299 }?.let { probe ->
                     runCatching { JSONObject(probe.second) }.getOrNull()?.let { probeRoot ->
                         val probed = LiveSettingsSuiteParsers.parseAccountStatus(probeRoot, hostLabel, runningCount)
                         if (probed.deletionPending || (!probed.signedIn && !probed.meshBound)) {
-                            cachedAccountState = probed.copy(signedIn = false, deleted = !probed.deletionPending, deletionPending = probed.deletionPending, deletionInFlight = false)
+                            cachedAccountState = probed.copy(signedIn = false, deleted = !probed.deletionPending, deletionPending = probed.deletionPending, deletionInFlight = false, deletionSteps = steps.ifEmpty { prior.deletionSteps })
                             accountStatusError = null
                             return M4CResult.Success(buildSnapshotImpl())
                         }
                     }
                 }
             }
-            return M4CResult.Failure(
-                if (status == 503) M4CServiceError.Offline(LiveSettingsSuiteParsers.extractHttpError(raw, "Could not reach your paired computer."))
+            if (!pending) return M4CResult.Failure(
+                if (status == 503 && root?.has("deletionPending") != true) M4CServiceError.Offline(LiveSettingsSuiteParsers.extractHttpError(raw, "Could not reach your paired computer."))
                 else M4CServiceError.ValidationFailed(LiveSettingsSuiteParsers.extractHttpError(raw, "Could not finish deleting your account. Please try again.")),
             )
         }
         val deleted = root?.optBoolean("deleted", false) == true || root?.optBoolean("completed", false) == true
-        val pending = root?.optBoolean("deletionPending", false) == true
-        val statusObj = root?.optJSONObject("status")
-        cachedAccountState = (statusObj?.let { LiveSettingsSuiteParsers.parseAccountStatus(it, hostLabel, runningCount) } ?: cachedAccountState ?: buildSnapshotImpl().account).copy(
+        cachedAccountState = (statusObj?.let { LiveSettingsSuiteParsers.parseAccountStatus(it, hostLabel, runningCount) } ?: prior).copy(
             signedIn = if (deleted || pending) false else statusObj?.optBoolean("authenticated", false) ?: false,
             deleted = deleted, deletionPending = pending, deletionInFlight = false,
-            deletionSteps = LiveSettingsSuiteParsers.parseDeletionSteps(root?.optJSONArray("steps")),
+            deletionSteps = steps,
             partialWarnings = LiveSettingsSuiteParsers.parseDeletionSteps(root?.optJSONArray("partialWarnings")),
             statusLoaded = true, statusError = null,
         )
@@ -630,16 +629,17 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun revokeWebSession(sessionId: String) =
-        revokeWebSessionsBody(JSONObject().put("sessionId", sessionId), "Could not revoke web session.") { list -> list.filterNot { it.sessionId == sessionId } }
+        revokeWebSessionsBody(TemporaryWebSessionAlerts.environmentOf(sessionId) ?: targetEnvironmentId(), JSONObject().put("sessionId", sessionId), "Could not revoke web session.") { it == sessionId }
 
     override suspend fun revokeAllWebSessions() =
-        revokeWebSessionsBody(JSONObject().put("all", true), "Could not revoke web sessions.") { emptyList() }
+        revokeWebSessionsBody(targetEnvironmentId(), JSONObject().put("all", true), "Could not revoke web sessions.") { true }
 
-    private suspend fun revokeWebSessionsBody(body: JSONObject, errorFallback: String, updateList: (List<SettingsWebSession>) -> List<SettingsWebSession>) =
-        postAccountHttp(targetEnvironmentId(), "/api/account/web-sessions/revoke", body, { errorFallback }) { raw ->
+    private suspend fun revokeWebSessionsBody(envId: String?, body: JSONObject, errorFallback: String, revoked: (String) -> Boolean) =
+        postAccountHttp(envId, "/api/account/web-sessions/revoke", body, { errorFallback }) { raw ->
             val isPendingRevoke = runCatching { JSONObject(raw) }.getOrNull()?.optString("status") == "pending_revoke"
             pendingWebSessionRevokeNotice = isPendingRevoke
-            cachedWebSessions = updateList(cachedWebSessions)
+            cachedWebSessions = cachedWebSessions.filterNot { revoked(it.sessionId) }
+            if (!isPendingRevoke) TemporaryWebSessionAlerts.retire(envId, revoked)
             if (isPendingRevoke) M4CResult.Success(buildSnapshotImpl()) else loadSnapshot()
         }
 

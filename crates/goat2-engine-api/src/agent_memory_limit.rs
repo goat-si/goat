@@ -4,9 +4,14 @@
 //! host into OOM. On Linux, when the user's systemd manager owns a cgroup v2 tree with the memory
 //! controller, an agent child that opts in ([MemoryLimit::Own]) is moved, right after it is spawned,
 //! into a transient scope of its own (`goat2-agent-<host pid>-<pid>-<n>.scope`) with `MemoryMax` and
-//! `MemoryHigh`. The kernel then OOM-kills inside that scope instead of anywhere on the host. Processes
-//! that belong to an agent session but are started by the host ([MemoryLimit::Join], e.g. ACP
-//! client terminals) join the session's scope, so they share its budget.
+//! `MemoryHigh`. The kernel then OOM-kills inside that scope instead of anywhere on the host, and
+//! `OOMPolicy=continue` keeps the scope's other processes running. A command that an agent session
+//! runs through the host ([MemoryLimit::ToolOf], ACP client terminals) gets a scope of its own
+//! (`goat2-tool-<host pid>-<pid>-<n>.scope`) with its own budget, so a runaway command is killed
+//! without its agent or the session's other commands. That scope is bound to the agent's and stops
+//! with it. The command also gets `oom_score_adj` 500, so the kernel picks it before the agent when
+//! the whole machine runs out of memory. A process can also share the session's scope and budget
+//! ([MemoryLimit::Join]).
 //!
 //! The child is spawned exactly as before; [place] returns at once and a background thread adopts
 //! it (systemd `StartTransientUnit` with `PIDs`, sent with `busctl --user`), then attaches every process
@@ -27,10 +32,14 @@
 //! Settings (host environment, read at each check): `GOAT2_AGENT_MEMORY_MAX` (unset: `80%` of physical
 //! RAM; `off` disables; else `<n>[K|M|G|T]` or `1%`..`100%`) and `GOAT2_AGENT_MEMORY_HIGH` (unset: `70%`
 //! when the maximum is the default, none when the maximum is set; `off`: none). A byte size below
-//! 64M is refused (no agent starts in it). A value that is not a usable size leaves agents without a
-//! limit and the state [LimitState::Unavailable] with the reason, never "off". The limits apply to
-//! each agent on its own; they are a safety net against one runaway, not a budget for all agents
-//! together, and not a security boundary (the scope is delegated to the user's own manager).
+//! 64M is refused (no agent starts in it). Each command's scope gets `GOAT2_TOOL_MEMORY_MAX` (unset: the
+//! smaller of the agent maximum and `60%`; `off`: commands share their agent's scope) and
+//! `GOAT2_TOOL_MEMORY_HIGH` (unset or `off`: none); `GOAT2_AGENT_MEMORY_MAX=off` turns both off. A value that is not a usable size leaves agents and
+//! commands without a limit and the state [LimitState::Unavailable] with the reason, never "off". The
+//! limits apply to each agent and each command on its own; they are a safety net against one runaway,
+//! not a budget for all of them together, and not a security boundary (the scope is delegated to the
+//! user's own manager). A systemd without `OOMPolicy` on scopes or `ManagedOOMPreference` gets the
+//! scopes without them, memory limits included.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,16 +54,19 @@ pub enum MemoryLimit {
     Own,
     /// A process of an agent session started by the host: joins that session's scope.
     Join(AgentScope),
+    /// A command of an agent session started by the host: its own scope with the tool limits, which
+    /// stops with that session's scope.
+    ToolOf(AgentScope),
 }
 
-/// The transient scope an agent was moved into.
+/// The transient scope an agent, or a command of its session, was moved into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentScope {
     unit: String,
 }
 
 impl AgentScope {
-    /// The systemd unit name (`goat2-agent-...scope`).
+    /// The systemd unit name (`goat2-agent-...scope`, `goat2-tool-...scope`).
     pub fn unit(&self) -> &str {
         &self.unit
     }
@@ -92,17 +104,26 @@ pub struct LimitStatus {
     /// The `MemoryMax` each agent scope gets, as configured (`80%`, `16G`).
     pub memory_max: Option<String>,
     pub memory_high: Option<String>,
+    /// What an out-of-memory kill does to the rest of a scope: `continue` (nothing) or `kill` (the
+    /// kernel ends them all). None when scopes are not made or this systemd has no such setting.
+    pub oom_policy: Option<String>,
+    /// The `MemoryMax` of each command's own scope, as configured. None: commands share their
+    /// agent's scope, or there are no limits.
+    pub tool_memory_max: Option<String>,
     /// The host's own service unit the scopes are bound to (they stop after it stops).
     pub bound_to: Option<String>,
     /// Why the state is not [LimitState::Available].
     pub reason: Option<String>,
     /// Children moved into (or joined to) a scope.
     pub confined: u64,
-    /// Of those, children some of whose early processes stayed outside their scope.
+    /// Of those, commands that got a scope of their own.
+    pub tool_scopes_confined: u64,
+    /// Of those moved, children some of whose early processes stayed outside their scope.
     pub partial: u64,
     /// Children that asked for a limit and run without one.
     pub fell_back: u64,
-    /// Why the last child ran without a limit, or had processes left outside.
+    /// Why the last child ran without a limit, had processes left outside, or shares its agent's
+    /// scope although commands get their own.
     pub last_fallback: Option<String>,
 }
 
@@ -255,9 +276,12 @@ mod imp {
             state: LimitState::Unsupported,
             memory_max: None,
             memory_high: None,
+            oom_policy: None,
+            tool_memory_max: None,
             bound_to: None,
             reason: Some("per-agent memory limits use Linux cgroup v2".to_owned()),
             confined: 0,
+            tool_scopes_confined: 0,
             partial: 0,
             fell_back: 0,
             last_fallback: None,

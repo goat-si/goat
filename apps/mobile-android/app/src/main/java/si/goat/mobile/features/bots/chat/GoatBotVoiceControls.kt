@@ -1,55 +1,20 @@
 package si.goat.mobile.features.bots.chat
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.designsystem.theme.GoatLayout
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.voice.LocalGlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoiceDraftBinding
 import si.goat.mobile.features.voice.VoiceDraftSnapshot
 import si.goat.mobile.features.voice.VoiceInputBar
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
-import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
-import si.goat.mobile.features.voice.live.HostLiveVoiceHttpTransport
-import si.goat.mobile.features.voice.live.HostVoiceWsTransport
-import si.goat.mobile.features.voice.live.InMemoryLiveVoiceSecretStore
-import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
-import si.goat.mobile.features.voice.live.LiveVoiceSessionController
-import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
-import si.goat.mobile.features.voice.live.LiveVoiceV2Overlay
-import si.goat.mobile.features.voice.live.LiveVoiceV2StateHolder
-import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
+import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
 import si.goat.mobile.features.voice.live.buildLiveV2TargetRef
-import si.goat.mobile.features.voice.live.resolveLiveVoiceV2Offer
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallEntry
 
 /**
  * Remembered [VoiceDraftBinding] connecting the GOAT Bot composer's draft text to
@@ -135,165 +100,20 @@ internal fun isGoatBotDictationActive(environmentId: String?, threadId: String?)
 }
 
 /**
- * Empty-draft LiveVoiceV2 primary trigger button matching RN `LivePrimaryAction` in
- * `GoatBotComposer.tsx:419-435` with Recessed Precision tactile monochrome geometry.
+ * Bot chat's entry to the app's live call, bound to `(environmentId, threadId, botId)` (`S1-04`, `P0-C9`). Null without
+ * a machine or a conversation.
  */
 @Composable
-internal fun GoatBotLiveVoiceTriggerButton(
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val fill = if (enabled) colors.primary else colors.foregroundMuted
-    Box(
-        modifier = modifier
-            .sizeIn(
-                minWidth = GoatLayout.MinTouchTarget,
-                minHeight = GoatLayout.MinTouchTarget,
-            )
-            .clip(CircleShape)
-            .alpha(if (enabled) 1f else 0.5f)
-            .semantics { contentDescription = "Start live voice" }
-            .clickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = "Start live voice",
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(GoatLayout.ComposerActionCircle)
-                .clip(CircleShape)
-                .background(fill),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = colors.onPrimary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-/** Optional LiveVoiceV2 session controller attached by the host screen or tests (`S1-04`). */
-interface GoatBotLiveVoiceController : LiveVoiceSessionController
-
-/**
- * Production [GoatBotLiveVoiceController] backed by [LiveVoiceV2StateHolder], [LiveVoiceV2WireClient],
- * [HostVoiceWsTransport], [AndroidLiveVoiceAudioEngine], and [LiveVoiceV2ByokStore] bound to
- * `(environmentId, threadId, botId)` (`S1-04`, `P0-C9`).
- */
-internal class HostBackedGoatBotLiveVoiceController(
-    private val targetRef: String,
-    private val wireClient: LiveVoiceV2WireClient,
-    private val byokStore: LiveVoiceV2ByokStore,
-    private val scope: CoroutineScope,
-    internal val stateHolder: LiveVoiceV2StateHolder,
-) : GoatBotLiveVoiceController {
-    override val snapshot = stateHolder.state
-
-    override fun start() {
-        stateHolder.start(
-            targetRef = targetRef,
-            offer = resolveLiveVoiceV2Offer(byokStore.state.value.selectedProvider),
-        )
-    }
-
-    override fun stop() = stateHolder.stop()
-
-    override fun toggleMute() = stateHolder.toggleMute()
-
-    override fun bargeIn() = stateHolder.bargeIn()
-
-    override fun retry() = stateHolder.retry()
-
-    override fun selectByokProvider(provider: LiveVoiceByokProvider) = byokStore.selectProvider(provider)
-
-    override fun saveByokKey(provider: LiveVoiceByokProvider, key: String) {
-        scope.launch { byokStore.syncKeyToHostVault(wireClient, provider, key) }
-    }
-
-    override fun removeByokKey(provider: LiveVoiceByokProvider) {
-        scope.launch { byokStore.removeKeyFromHostVault(wireClient, provider) }
-    }
-
-    override fun dispose() = stateHolder.dispose()
-}
-
-/**
- * Creates a remembered production [GoatBotLiveVoiceController] for `(environmentId, threadId, botId)`,
- * wired to real [HostVoiceWsTransport] binary/text WebSockets and [AndroidLiveVoiceAudioEngine],
- * automatically observing lifecycle (`ON_STOP` audio teardown) and disposing on leave (`S1-04`, `P0-C9`).
- */
-@Composable
-internal fun rememberGoatBotLiveVoiceController(
+internal fun rememberGoatBotLiveVoiceEntry(
     coreClient: GoatCoreClient,
     environmentId: String?,
     threadId: String?,
     botId: String?,
-): GoatBotLiveVoiceController? {
+    title: String,
+): LiveVoiceCallEntry? {
     val env = environmentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val tid = threadId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val appContext = LocalContext.current.applicationContext
-    val scope: CoroutineScope = rememberCoroutineScope()
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val targetRef = remember(botId, tid) {
-        val cleanBot = botId?.trim()?.takeIf { it.isNotEmpty() }
-        buildLiveV2TargetRef(tid, cleanBot) ?: if (cleanBot != null) "bot:$cleanBot:$tid" else "thread:$tid"
-    }
-    val controller = remember(coreClient, env, targetRef, appContext, scope) {
-        val byokStore = runCatching { LiveVoiceV2ByokStore.open(appContext) }
-            .getOrElse { LiveVoiceV2ByokStore(InMemoryLiveVoiceSecretStore()) }
-        val wireClient = LiveVoiceV2WireClient(
-            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env, coreClient),
-            webSocket = HostVoiceWsTransport(coreClient = coreClient, environmentId = env),
-        )
-        val holder = LiveVoiceV2StateHolder(
-            wireClient = wireClient,
-            byokStore = byokStore,
-            audioBridge = AndroidLiveVoiceAudioEngine(appContext),
-            scope = scope,
-        )
-        HostBackedGoatBotLiveVoiceController(targetRef, wireClient, byokStore, scope, holder)
-    }
-    DisposableEffect(controller, lifecycleOwner) {
-        lifecycleOwner.lifecycle.addObserver(controller.stateHolder)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(controller.stateHolder)
-            controller.dispose()
-        }
-    }
-    return controller
-}
-
-@Composable
-internal fun GoatBotLiveVoiceOverlayCard(
-    controller: GoatBotLiveVoiceController,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val snap by controller.snapshot.collectAsStateWithLifecycle()
-    val closeAndDismiss: () -> Unit = {
-        controller.stop()
-        onDismiss()
-    }
-    Box(modifier = modifier.padding(horizontal = GoatLayout.ComposerScreenInset, vertical = 6.dp)) {
-        LiveVoiceV2Overlay(
-            snapshot = snap,
-            onStart = controller::start,
-            onStop = closeAndDismiss,
-            onToggleMute = controller::toggleMute,
-            onBargeIn = controller::bargeIn,
-            onRetry = controller::retry,
-            onSelectByokProvider = controller::selectByokProvider,
-            onSaveByokKey = controller::saveByokKey,
-            onRemoveByokKey = controller::removeByokKey,
-            onDismiss = closeAndDismiss,
-        )
-    }
+    val cleanBot = botId?.trim()?.takeIf { it.isNotEmpty() }
+    val targetRef = buildLiveV2TargetRef(tid, cleanBot) ?: if (cleanBot != null) "bot:$cleanBot:$tid" else "thread:$tid"
+    return rememberLiveVoiceCallEntry(coreClient, env, targetRef, title)
 }

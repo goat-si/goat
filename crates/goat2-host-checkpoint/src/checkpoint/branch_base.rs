@@ -3,8 +3,8 @@
 //! `resolveTrackedRemoteBaseRef` (:1188-1203), `resolveBaseBranchForNoUpstream` (:1205-1315, with
 //! `allowRemoteOfCurrent`), `findPrimaryRemoteName` (:1056-1063), `resolveDefaultBranchName` /
 //! primaryDefaultBranch.ts:6-26 and `resolveReviewMergeBase` (:2729-2771); config keys from
-//! gitBranchBaseKeys.ts (`branch.<b>.t3-merge-base`, legacy `branch.<b>.gh-merge-base`) and
-//! `branch.<b>.t3-merge-base-ref`. One git call per question, run as the checkpoint git runner does.
+//! gitBranchBaseKeys.ts (`branch.<b>.goat2-merge-base`, legacy `t3-merge-base` and `gh-merge-base`) and
+//! their `-ref` companions. One git call per question, run as the checkpoint git runner does.
 use std::path::Path;
 
 use super::git::Git;
@@ -141,9 +141,22 @@ async fn remote_default_branch(cwd: &Path, remote: &str) -> Option<String> {
     (!name.is_empty() && name != "HEAD").then(|| name.to_owned())
 }
 
+/// The recorded base of a branch and its full ref. Both come from one generation of keys, so a ref
+/// left by an earlier build never overrides a newer base.
+async fn recorded_base(cwd: &Path, branch: &str) -> (Option<String>, Option<String>) {
+    for key in ["goat2-merge-base", "t3-merge-base"] {
+        let base = config(cwd, &format!("branch.{branch}.{key}")).await;
+        let full = config(cwd, &format!("branch.{branch}.{key}-ref")).await;
+        if base.is_some() || full.is_some() {
+            return (base, full);
+        }
+    }
+    (None, None)
+}
+
 /// v1 `resolveBaseBranchForNoUpstream` with `allowRemoteOfCurrent: true` (the review path).
 async fn base_for_branch(cwd: &Path, ref_name: &str) -> Option<Base> {
-    let configured_ref = config(cwd, &format!("branch.{ref_name}.t3-merge-base-ref")).await;
+    let (recorded, configured_ref) = recorded_base(cwd, ref_name).await;
     if let Some(configured) = configured_ref
         .as_deref()
         .filter(|r| r.starts_with("refs/heads/") || r.starts_with("refs/remotes/"))
@@ -157,7 +170,7 @@ async fn base_for_branch(cwd: &Path, ref_name: &str) -> Option<Base> {
         };
         return Some(Base { base_ref, ..base });
     }
-    let configured_branch = match config(cwd, &format!("branch.{ref_name}.t3-merge-base")).await {
+    let configured_branch = match recorded {
         Some(v) => v,
         None => config(cwd, &format!("branch.{ref_name}.gh-merge-base"))
             .await

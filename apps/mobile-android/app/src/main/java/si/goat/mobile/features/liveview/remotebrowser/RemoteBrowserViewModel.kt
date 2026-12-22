@@ -44,6 +44,8 @@ data class RemoteBrowserUiState(
     val stopAckAtMs: Long? = null,
     val pendingReleaseCount: Int = 0,
     val takeInFlight: Boolean = false,
+    /** The tab a close is under way for; one close runs at a time (web hostBrowserTabClose.ts:7). */
+    val closingTabId: String? = null,
     val errorMessage: Wave11FText? = null,
 ) {
     /** RN BrowserPreviewRouteScreen.tsx:323-337: stopped and OFF take precedence over stream reasons. */
@@ -74,6 +76,16 @@ data class RemoteBrowserUiState(
     /** RN BrowserPreviewRouteScreen.tsx:760: Release control disables while release, open, or stop is in flight. */
     val canReleaseControl: Boolean
         get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
+
+    /**
+     * The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab).
+     * A view opened without a tab id follows the thread's newest tab (headless_browser/fallback.rs:320-337), so it cannot
+     * name the one on screen and offers no close.
+     */
+    val canCloseTab: Boolean
+        get() = control.surface == RemoteBrowserSurface.BROWSER && !selectedTabId.isNullOrBlank() && closingTabId == null &&
+            phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
+            unavailableReason != "windowGone" && unavailableReason != "disconnected"
 
     val canInteract: Boolean
         get() = hasControlLease && phoneMayOperate && hostAdvertisesControl &&
@@ -112,6 +124,8 @@ class RemoteBrowserViewModel(
     initialControl: RemoteBrowserControlState,
     private val releaseScope: CoroutineScope = RemoteBrowserControlQueue.scope,
     private val controlQueue: RemoteBrowserControlQueue = RemoteBrowserControlQueue.shared,
+    /** A watching surface (the thread's browser card): it never claims or releases the phone's control lease. */
+    private val viewOnly: Boolean = false,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
     private val liveViewStore: RustLiveViewStoreAdapter = RustLiveViewStoreAdapter.create()
@@ -156,6 +170,7 @@ class RemoteBrowserViewModel(
     /** Ownership token taken when the open request that produced [pendingOpenedControl] began. */
     private var pendingOpenedToken: Long = 0L
     private val pendingReleaseTabs = mutableMapOf<String, Int>()
+    private val closedTabIds = mutableSetOf<String>()
     @Volatile private var disconnected = false
 
     init {
@@ -198,7 +213,7 @@ class RemoteBrowserViewModel(
             is RemoteBrowserFrame.Image -> {
                 disconnected = false
                 val state = _uiState.value
-                if (state.liveAccess == RemoteBrowserLiveAccess.OFF) return
+                if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.selectedTabId in closedTabIds) return
                 if (state.desktopStopped && !isFrameAfterStop(frame, state.stopAckAtMs)) return
                 withLiveStoreSession {
                     liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
@@ -214,6 +229,10 @@ class RemoteBrowserViewModel(
 
     fun onControlState(state: RemoteBrowserControlState) {
         disconnected = false
+        if (viewOnly) {
+            _uiState.update { it.copy(control = state.copy(canOperate = false)) }
+            return
+        }
         val target = targetOf(state)
         val tabId = state.tabId ?: _uiState.value.selectedTabId
         if (state.controller == RemoteBrowserController.YOU && state.canOperate) {
@@ -268,25 +287,53 @@ class RemoteBrowserViewModel(
         _uiState.update { it.copy(selectedTabId = tabId, frame = null, streamUnavailableReason = null) }
     }
 
+    /**
+     * Closes the real tab on its host (web hostBrowserTabClose.ts:98-129). The host ends a takeover of the tab itself
+     * (live_control/close.rs:148) and says so in its control state, so the phone sends no release of its own.
+     */
     fun closeTab(tabId: String) {
         val snap = _uiState.value
-        if (tabId.isBlank() || snap.tabs.none { it.tabId == tabId }) return
-        val threadId = snap.control.threadId
-        if (snap.hasControlLease && (snap.control.tabId == tabId || snap.selectedTabId == tabId)) {
-            invalidateControlEpoch(releasePendingOpened = true)
-            startRelease(snap.control)
-        }
+        // Live hosts push no tab list, so the open tab may be the only one this view knows.
+        if (!snap.canCloseTab || (tabId != snap.selectedTabId && snap.tabs.none { it.tabId == tabId })) return
+        _uiState.update { it.copy(closingTabId = tabId, errorMessage = null) }
         viewModelScope.launch {
+            var failure: Throwable? = null
             try {
-                client.closeTab(threadId, tabId)
-                val remaining = _uiState.value.tabs.filterNot { it.tabId == tabId }
-                onTabs(remaining, ownersReady = _uiState.value.ownersReady)
+                client.closeTab(snap.control.threadId, tabId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val message = error.message?.trim().orEmpty()
-                if (message.isNotEmpty()) _uiState.update { it.copy(errorMessage = Wave11FText.Raw(message)) }
+                failure = error
             }
+            val now = _uiState.value
+            val reportedClosed = if (tabId == now.selectedTabId) {
+                now.unavailableReason == "windowGone"
+            } else {
+                now.tabs.none { it.tabId == tabId }
+            }
+            _uiState.update {
+                it.copy(
+                    closingTabId = null,
+                    errorMessage = failure?.takeUnless { reportedClosed }?.let { e -> userMessage(e, R.string.b21_a14_close_tab_failed) }
+                        ?: it.errorMessage,
+                )
+            }
+            if (failure == null) onTabClosed(tabId)
+        }
+    }
+
+    private fun onTabClosed(tabId: String) {
+        closedTabIds += tabId
+        val snap = _uiState.value
+        if (snap.hasControlLease && (snap.control.tabId ?: snap.selectedTabId) == tabId) {
+            invalidateControlEpoch(releasePendingOpened = true)
+            activeLeaseToken = null
+            controlQueue.clearUnresolved(targetOf(snap.control), tabId)
+            _uiState.update { it.copy(control = it.control.copy(controller = RemoteBrowserController.NONE, canOperate = false)) }
+        }
+        if (snap.tabs.any { it.tabId == tabId }) onTabs(snap.tabs.filterNot { it.tabId == tabId }, snap.ownersReady)
+        if (_uiState.value.selectedTabId == tabId) {
+            _uiState.update { it.copy(frame = null, streamUnavailableReason = "windowGone") }
         }
     }
 
@@ -400,7 +447,7 @@ class RemoteBrowserViewModel(
         pendingReleaseTabs.clear()
         releaseGeneration++
         invalidateControlEpoch(releasePendingOpened = false)
-        controlQueue.clearAll(targetOf(_uiState.value.control))
+        if (!viewOnly) controlQueue.clearAll(targetOf(_uiState.value.control))
         _uiState.update {
             it.copy(
                 control = it.control.copy(controller = RemoteBrowserController.NONE, canOperate = false),

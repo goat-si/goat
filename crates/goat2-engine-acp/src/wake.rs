@@ -21,7 +21,7 @@ fn display_text(content: &Value) -> Option<&str> {
             .pointer("/resource/text")
             .and_then(Value::as_str)
             .or(Some("resource")),
-        "resource_link" | "image" | "audio" | "_t3_unknown" => Some("resource"),
+        "resource_link" | "image" | "audio" | "_goat2_unknown" => Some("resource"),
         _ => None,
     }
 }

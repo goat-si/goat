@@ -453,22 +453,32 @@ object GoatTokens {
         ),
     )
 
-    fun typographyForLocale(locale: Locale = Locale.getDefault()): Typography {
-        if (!isKoreanLocale(locale)) return TypographySet
+    fun typographyForLocale(
+        locale: Locale = Locale.getDefault(),
+        appearance: GoatTextAppearance = GoatTextAppearance(),
+    ): Typography {
+        if (!isKoreanLocale(locale) && appearance.textScale == 1f) return TypographySet
+        fun resolve(style: TextStyle) = appearance.text(applyKoreanTypography(style, locale))
         return Typography(
-            headlineSmall = applyKoreanTypography(TypographySet.headlineSmall, locale),
-            titleLarge = applyKoreanTypography(TypographySet.titleLarge, locale),
-            titleMedium = applyKoreanTypography(TypographySet.titleMedium, locale),
-            bodyLarge = applyKoreanTypography(TypographySet.bodyLarge, locale),
-            bodyMedium = applyKoreanTypography(TypographySet.bodyMedium, locale),
-            bodySmall = applyKoreanTypography(TypographySet.bodySmall, locale),
-            labelLarge = applyKoreanTypography(TypographySet.labelLarge, locale),
-            labelMedium = applyKoreanTypography(TypographySet.labelMedium, locale),
-            labelSmall = applyKoreanTypography(TypographySet.labelSmall, locale),
+            headlineSmall = resolve(TypographySet.headlineSmall),
+            titleLarge = resolve(TypographySet.titleLarge),
+            titleMedium = resolve(TypographySet.titleMedium),
+            bodyLarge = resolve(TypographySet.bodyLarge),
+            bodyMedium = resolve(TypographySet.bodyMedium),
+            bodySmall = resolve(TypographySet.bodySmall),
+            labelLarge = resolve(TypographySet.labelLarge),
+            labelMedium = resolve(TypographySet.labelMedium),
+            labelSmall = resolve(TypographySet.labelSmall),
         )
     }
 
-    val TabularNumericStyle = TextStyle(
+    /** Tabular numerals at the reader's text size. */
+    val TabularNumericStyle: TextStyle get() = GoatTextAppearanceStore.current.tabularNumericStyle
+
+    /** Code at the reader's code size. */
+    val MonoStyle: TextStyle get() = GoatTextAppearanceStore.current.monoStyle
+
+    internal val DefaultTabularNumericStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
@@ -476,7 +486,7 @@ object GoatTokens {
         fontFeatureSettings = TabularFontFeature,
     )
 
-    val MonoStyle = TextStyle(
+    internal val DefaultMonoStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,

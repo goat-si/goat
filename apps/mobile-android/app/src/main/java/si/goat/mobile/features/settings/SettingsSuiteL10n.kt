@@ -235,6 +235,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Copied" to R.string.settings_suite_copied,
     "Clear caches" to R.string.settings_suite_clear_caches,
     "Version" to R.string.settings_suite_version,
+    "Check beta builds" to R.string.settings_about_beta_builds,
     "Connection" to R.string.settings_suite_connection,
     "Reconnect" to R.string.settings_suite_reconnect,
     "Hub role" to R.string.settings_suite_hub_role,

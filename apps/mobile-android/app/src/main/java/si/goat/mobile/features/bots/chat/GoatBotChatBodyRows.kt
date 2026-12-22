@@ -1,6 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.runtime.Composable
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadHtmlRenderRetainedCard
 
 @Composable
 internal fun GoatBotEntryBody(
@@ -91,6 +93,16 @@ internal fun GoatBotEntryBody(
             title = entry.displayTitle,
             version = entry.version,
             onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
+        )
+        is GoatBotEntry.HtmlRender -> ThreadHtmlRenderRetainedCard(
+            row = ThreadFeedRow.HtmlRender(
+                key = entry.id,
+                itemId = entry.itemId,
+                runId = entry.runId,
+                reference = entry.reference,
+                fallbackTitle = entry.fallbackTitle,
+                allowProbedNoRender = entry.allowProbedNoRender,
+            ),
         )
         is GoatBotEntry.Event -> if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)

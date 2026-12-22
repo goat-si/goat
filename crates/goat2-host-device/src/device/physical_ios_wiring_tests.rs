@@ -2224,6 +2224,11 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
         .expect("--config flag present");
     let cfg_path = std::path::PathBuf::from(&target_info.target_args[cfg_idx + 1]);
     assert!(cfg_path.exists(), "issued physical iOS config must exist");
+    // A build before the rename left the same session's token under its old name.
+    let [current, earlier] =
+        super::physical_ios_agent_config_paths(f._dir.path(), "thr-phys-close", "local", UDID);
+    assert_eq!(current, cfg_path);
+    std::fs::write(&earlier, "{}").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2258,6 +2263,20 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
         !cfg_path.exists(),
         "issued physical iOS config file must be deleted on close"
     );
+    assert!(
+        !earlier.exists(),
+        "a config an earlier build left must be deleted on close"
+    );
+
+    // After a restart nothing is issued and the phone may be unlisted: the old file alone still
+    // marks the session as a physical one.
+    let unlisted = super::AgentSessionTarget::new("thr-old", "local", "UNLISTED-UDID");
+    assert!(!f.service.is_physical_ios_target(&unlisted, None));
+    let [_, old] =
+        super::physical_ios_agent_config_paths(f._dir.path(), "thr-old", "local", "UNLISTED-UDID");
+    std::fs::write(&old, "{}").unwrap();
+    assert!(f.service.is_physical_ios_target(&unlisted, None));
+    std::fs::remove_file(&old).unwrap();
 
     // 2. configure(agent_access_enabled: false) deletes issued physical iOS configs.
     let target_info2 = f

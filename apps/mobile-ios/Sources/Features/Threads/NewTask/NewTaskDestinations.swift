@@ -29,6 +29,19 @@ final class NewTaskDraftModelCache {
         if isNew, let prompt = draft.extras["prompt"], !prompt.isEmpty {
             flow.store.update(draftId) { $0.text = prompt }
         }
+        if isNew, let number = draft.extras["pullRequestNumber"].flatMap({ Int($0) }), number > 0,
+           let repository = draft.extras["pullRequestRepository"], !repository.isEmpty,
+           let environmentId = draft.environmentId, let projectId = draft.projectId {
+            flow.attachPullRequest(
+                NewTaskPullRequestLink(environmentId: environmentId, projectId: projectId, repository: repository, number: number),
+                draftId: draftId
+            )
+        } else {
+            flow.resumePullRequestLookup(draftId: draftId)
+        }
+        if let shareId = draft.extras["incomingShareId"] {
+            flow.receiveIncomingShare(shareId, draftId: draftId)
+        }
         if let existing = models[draftId] {
             existing.syncFromStore()
             return existing
@@ -51,6 +64,7 @@ final class NewTaskDraftModelCache {
 
     /// Drops a discarded draft's view model and cleans up any uploaded server draft attachments (`delete_attachment_upload`).
     func evict(_ draftId: String) {
+        flow.forgetIncomingShare(draftId: draftId)
         if let model = models.removeValue(forKey: draftId) {
             model.cleanupUploadedAttachmentsOnDiscard()
         }
@@ -140,7 +154,10 @@ public enum NewTaskDestinations {
         let navigator = workspace.navigator
         let client = workspace.client
         SentAttachmentDestination.register(into: registry, workspace: workspace)
-        let flow = NewTaskFlowStore(client: client, store: store)
+        let flow = NewTaskFlowStore(
+            client: client, store: store,
+            pullRequestLinksURL: store === NewTaskDraftStore.live ? NewTaskFlowStore.livePullRequestLinksURL : nil
+        )
         let models = NewTaskDraftModelCache(flow: flow)
         let open: @MainActor (GoatRoute) -> Void = { [weak navigator] route in
             guard let navigator else { return }
@@ -155,6 +172,11 @@ public enum NewTaskDestinations {
         models.initialDestination = { [weak workspace, weak flow] in
             guard let workspace, let flow else { return .newTaskProject(defaultMachine: true) }
             return destination(workspace: workspace, flow: flow, preferences: preferences, listPreferences: listPreferences())
+        }
+        flow.defaultProject = { [weak models] in
+            guard case .thread(.draft(let initial))? = models?.initialDestination?(),
+                  let environmentId = initial.environmentId, let projectId = initial.projectId else { return nil }
+            return NewTaskProjectRef(environmentId: environmentId, projectId: projectId)
         }
         flow.openRoute = open
         flow.canOpenAddProject = { [weak navigator] in navigator?.canOpen(.addProject) ?? false }
@@ -315,6 +337,7 @@ public enum NewTaskDestinations {
             return route.name == .newTaskBranch && !(flow?.checkoutsInFlight.isEmpty ?? true)
         }
         reloadOnWorkspaceChange(workspace, flow: flow)
+        flow.replayIncomingShares()
         Task { await flow.reconcilePendingSubmissions() }
         Task { await flow.loadContext() }
         return flow

@@ -23,52 +23,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
- * Full-duplex Live Voice v2 session lifecycle state machine.
- */
-enum class LiveVoiceV2SessionState {
-    IDLE,
-    CONNECTING,
-    LISTENING,
-    THINKING,
-    SPEAKING,
-    RECONNECTING,
-    ERROR,
-}
-
-data class LiveVoiceV2CaptionItem(
-    val turnId: String,
-    val segmentId: String,
-    val utteranceId: String,
-    val role: LiveV2Role,
-    val text: String,
-    val isFinal: Boolean,
-    val interrupted: Boolean,
-    val rev: Long,
-    val firstSeq: Long,
-)
-
-data class LiveVoiceV2UiSnapshot(
-    val sessionState: LiveVoiceV2SessionState = LiveVoiceV2SessionState.IDLE,
-    val sessionId: String? = null,
-    val targetRef: String? = null,
-    val isMuted: Boolean = false,
-    val inputLevel: Float = 0f,
-    val captions: List<LiveVoiceV2CaptionItem> = emptyList(),
-    val activeOutputGeneration: String? = null,
-    val reconnectAttempt: Int = 0,
-    val capabilities: LiveV2Capabilities? = null,
-    val byok: LiveVoiceByokUiState = LiveVoiceByokUiState(),
-    val error: LiveVoiceV2Error? = null,
-) {
-    val canBargeIn: Boolean
-        get() = sessionState == LiveVoiceV2SessionState.SPEAKING
-
-    val isActive: Boolean
-        get() = sessionState != LiveVoiceV2SessionState.IDLE &&
-            sessionState != LiveVoiceV2SessionState.ERROR
-}
-
-/**
  * Platform audio capture/playback seam for full-duplex Live Voice v2.
  * All capture & playback resources MUST be released on [releaseAll].
  */
@@ -108,10 +62,10 @@ class LiveVoiceV2StateHolder(
     private val baseReconnectDelayMs: Long = 500L,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val voiceSession: RustWave2LiveVoiceAdapter = RustWave2LiveVoiceAdapter.create(),
-) : DefaultLifecycleObserver {
+) : DefaultLifecycleObserver, LiveVoiceCallActions {
 
     private val stateLock = Any()
-    private val _state = MutableStateFlow(LiveVoiceV2UiSnapshot(byok = byokStore.state.value))
+    private val _state = MutableStateFlow(LiveVoiceV2UiSnapshot(byok = byokStore.state.value, actions = this))
     val state: StateFlow<LiveVoiceV2UiSnapshot> = _state.asStateFlow()
 
     private val byokObserverJob: Job = scope.launch {
@@ -142,6 +96,7 @@ class LiveVoiceV2StateHolder(
 
     private var lastUpdatedAtMs: Long = 0L
     private val captionOrder = linkedMapOf<Pair<String, String>, LiveVoiceV2CaptionItem>()
+    private val workCards = LiveVoiceWorkCardReducer()
 
     fun start(
         targetRef: String,
@@ -189,6 +144,35 @@ class LiveVoiceV2StateHolder(
             )
         }
     }
+
+    override fun toggleSpeaker() {
+        synchronized(stateLock) {
+            val silent = !_state.value.isSpeakerMuted
+            _state.update { it.copy(isSpeakerMuted = silent) }
+            if (silent) audioBridge.cutPlayback()
+        }
+    }
+
+    /** Answers one open approval. A request is answered once, unless the socket refused to send the answer. */
+    override fun decide(requestId: String, approve: Boolean) {
+        val (socket, binding) = synchronized(stateLock) {
+            val socket = activeSocket ?: return
+            val binding = activeBinding ?: return
+            if (!workCards.decide(requestId, approve)) return
+            publishWorkLocked()
+            socket to binding
+        }
+        scope.launch {
+            val sent = wireClient.sendControl(socket, binding, LiveV2ClientControl.Decide(requestId, approve))
+            if (sent.isFailure) {
+                synchronized(stateLock) {
+                    if (activeSocket === socket && workCards.reopen(requestId)) publishWorkLocked()
+                }
+            }
+        }
+    }
+
+    private fun publishWorkLocked() = _state.update { it.copy(workCards = workCards.cards) }
 
     fun bargeIn() {
         val sendArgs = synchronized(stateLock) {
@@ -398,23 +382,7 @@ class LiveVoiceV2StateHolder(
             }
 
             runCatching {
-                val mediaJson = when (val m = started.media) {
-                    is LiveV2Media.CodexWebrtc -> JSONObject().put("kind", "codex_webrtc").put("answer", m.answer)
-                    is LiveV2Media.OpenaiWebrtc -> JSONObject().put("kind", "openai_webrtc").put("answer", m.answer)
-                    is LiveV2Media.GeminiPcm -> JSONObject().put("kind", "gemini_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
-                    is LiveV2Media.XaiPcm -> JSONObject().put("kind", "xai_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
-                    is LiveV2Media.LocalStt -> JSONObject().put("kind", "local_stt").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
-                }
-                val acceptedJson = JSONObject()
-                    .put("canType", started.acceptedFeatures.canType)
-                    .put("canSaveSummary", started.acceptedFeatures.canSaveSummary)
-                    .put("playbackFeedback", started.acceptedFeatures.playbackFeedback)
-                    .put("workScopes", org.json.JSONArray(started.acceptedFeatures.workScopes.map { it.wireValue }))
-                    .put("observations", org.json.JSONArray(started.acceptedFeatures.observations.map { it.wireValue }))
-                val startedJson = JSONObject()
-                    .put("sessionId", started.sessionId).put("epoch", started.epoch)
-                    .put("scopeRevision", started.scopeRevision).put("acceptedFeatures", acceptedJson)
-                    .put("media", mediaJson).put("expiresAt", started.expiresAt)
+                val startedJson = liveV2StartedSessionJson(started)
                 val eventType = if (reconnectAttempt == 0) "session_started" else "reconnect_succeeded"
                 voiceSession.dispatchEventJson(JSONObject().put("type", eventType).put("started", startedJson).toString())
                 if (reconnectAttempt == 0) voiceSession.dispatchEventJson(JSONObject().put("type", "media_connected").toString())
@@ -435,7 +403,7 @@ class LiveVoiceV2StateHolder(
                     is LiveVoiceWsFrame.BinaryAudio -> {
                         val shouldPlay = synchronized(stateLock) {
                             val activeGen = _state.value.activeOutputGeneration
-                            !isPlaybackCut && activeGen != null && activeGen != cutGeneration
+                            !isPlaybackCut && !_state.value.isSpeakerMuted && activeGen != null && activeGen != cutGeneration
                         }
                         if (shouldPlay) {
                             audioBridge.playAudioChunk(frame.pcm16Bytes)
@@ -555,8 +523,8 @@ class LiveVoiceV2StateHolder(
                 when (val payload = frame.payload) {
                     is LiveV2ServerPayload.Caption -> applyCaptionLocked(payload.caption, frame.seq)
                     is LiveV2ServerPayload.Phase -> applyPhaseLocked(payload.phase)
+                    is LiveV2ServerPayload.Work -> if (workCards.apply(payload.work, frame.seq)) publishWorkLocked()
                     is LiveV2ServerPayload.Error,
-                    is LiveV2ServerPayload.Work,
                     is LiveV2ServerPayload.Snapshot,
                     is LiveV2ServerPayload.Closed -> Unit
                 }
@@ -630,6 +598,7 @@ class LiveVoiceV2StateHolder(
                 c.op == LiveV2CaptionOp.INTERRUPT, c.rev, segment.firstSeq,
             )
         }
+        workCards.restore(snapshot.jobs, snapshot.throughSeq)
         lastSeq = snapshot.throughSeq; needsResync = false; resyncRequestedAtSeq = -1L
         val candidateGen = snapshot.generations.lastOrNull()?.takeIf { !it.cut }?.outputGeneration
         val playingGen = if (isPlaybackCut && candidateGen == cutGeneration) null else {
@@ -639,6 +608,7 @@ class LiveVoiceV2StateHolder(
         _state.update {
             it.copy(
                 captions = captionOrder.values.toList(),
+                workCards = workCards.cards,
                 activeOutputGeneration = playingGen,
                 sessionState = if (playingGen != null) LiveVoiceV2SessionState.SPEAKING else LiveVoiceV2SessionState.LISTENING,
             )
@@ -668,6 +638,8 @@ class LiveVoiceV2StateHolder(
             val sock = activeSocket
             activeSocket = null
             activeBinding = null
+            workCards.endSession()
+            publishWorkLocked()
             sock
         }
         if (oldSocket != null) {
@@ -704,6 +676,7 @@ class LiveVoiceV2StateHolder(
             activeBinding = null
             cutGeneration = null
             isPlaybackCut = false
+            val unanswered = workCards.endSession()
 
             audioBridge.releaseAll()
 
@@ -715,17 +688,20 @@ class LiveVoiceV2StateHolder(
                     activeOutputGeneration = null,
                     reconnectAttempt = 0,
                     error = error,
+                    workCards = workCards.cards,
                 )
             }
-            socket to binding
+            Triple(socket, binding, unanswered)
         }
 
-        val (socket, binding) = cleanup
+        val (socket, binding, unanswered) = cleanup
         if (socket != null) {
             val closeAction: suspend () -> Unit = {
                 withContext(NonCancellable) {
                     withTimeoutOrNull(SOCKET_TEARDOWN_TIMEOUT_MS) {
                         if (notifyHostStop && binding != null) {
+                            // A request the person never answered is declined before the session stops.
+                            unanswered.forEach { wireClient.sendControl(socket, binding, LiveV2ClientControl.Decide(it, approve = false)) }
                             wireClient.sendControl(socket, binding, LiveV2ClientControl.Stop)
                         }
                         socket.close(1000, "client_stop")
@@ -755,7 +731,8 @@ class LiveVoiceV2StateHolder(
         isPlaybackCut = false
         if (clearCaptions) {
             captionOrder.clear()
-            _state.update { it.copy(captions = emptyList()) }
+            workCards.clear()
+            _state.update { it.copy(captions = emptyList(), workCards = emptyList(), isSpeakerMuted = false) }
         }
     }
 

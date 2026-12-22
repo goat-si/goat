@@ -28,6 +28,7 @@ data class InboxPresentationState(
     val kind: InboxQueueKind? = null,
     val focusedId: String? = null,
     val skipped: List<String> = emptyList(),
+    val searchQuery: String = "",
 )
 data class InboxActionState(
     val pending: Map<String, InboxPendingApproval> = emptyMap(),
@@ -36,6 +37,8 @@ data class InboxActionState(
     val decisionDrafts: Map<InboxDraftKey, String> = emptyMap(),
     val openedHandoffs: Map<String, InboxHandoffHuman> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
+    /** Requests refused because their machine runs an older GOAT 2. */
+    val outdated: Set<String> = emptySet(),
 )
 
 /** Process-level biometric authorizer passed from [si.goat.mobile.app.MainActivity] into Inbox & Decisions (`S4-02`). */
@@ -50,6 +53,7 @@ class InboxQueueViewModel(
     private val clock: InboxUndoClock = InboxUndoClock { delay(3_500) },
     private val biometricAuthorizer: InboxBiometricAuthorizer? = null,
 ) {
+    private val sideChats = InboxSideChats.of(client)
     private val state = MutableStateFlow(InboxActionState())
     val actions = state.asStateFlow()
     private val presentationState = MutableStateFlow(InboxPresentationState())
@@ -96,6 +100,7 @@ class InboxQueueViewModel(
                         decisionDrafts = it.decisionDrafts.filterKeys { key -> key in live },
                         openedHandoffs = mergedHandoffs,
                         errors = it.errors.filterKeys { id -> id in liveIds },
+                        outdated = it.outdated.filterTo(HashSet()) { id -> id in liveIds },
                     )
                 }
                 if (removedHandoff) handoffClipboard?.clearNow()
@@ -225,9 +230,30 @@ class InboxQueueViewModel(
         return result
     }
 
-    fun submit(item: InboxQueueItem) {
+    /** Whether Submit opens the thread's side chat, because a typed answer is "/side ..." (RN useDecisionInbox.ts onSubmit). */
+    fun opensSideChat(item: InboxQueueItem): Boolean = sideChatCommand(item) != null
+
+    private fun sideChatCommand(item: InboxQueueItem): InboxSideChatCommand? =
+        sideChats?.commandIn(item) { question -> draft(item, question).custom.takeIf { question.allowCustomAnswer } }
+
+    /** Sends the answers. A "/side ..." answer opens the side chat through [onOpenThread] and leaves the question pending. */
+    fun submit(item: InboxQueueItem, onOpenThread: ((threadId: String) -> Unit)? = null) {
         val live = current(item) ?: return
         if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live)) return
+        val command = if (onOpenThread == null) null else sideChatCommand(live)
+        if (sideChats != null && command != null && onOpenThread != null) {
+            perform(live.id) {
+                when (val opened = sideChats.open(live, command.prompt)) {
+                    is InboxSideChatResult.Refused -> CoreActionResult.Rejected(opened.message, reason = opened.reason)
+                    is InboxSideChatResult.Opened -> {
+                        putDraft(live, command.question.id, draft(live, command.question).copy(custom = ""))
+                        onOpenThread(opened.threadId)
+                        CoreActionResult.Accepted
+                    }
+                }
+            }
+            return
+        }
         val answers = answers(live) ?: return
         perform(live.id) {
             val latest = current(live)
@@ -289,6 +315,7 @@ class InboxQueueViewModel(
                         }
                         is CoreValueResult.Failure -> CoreActionResult.Rejected(
                             opened.message.ifBlank { "Could not open this handoff. Check its status and your permissions." },
+                            reason = opened.errorCode,
                         )
                     }
                 } else {
@@ -299,7 +326,7 @@ class InboxQueueViewModel(
                             handoffClipboard?.clearNow()
                             CoreActionResult.Accepted
                         }
-                        is CoreActionResult.Rejected -> CoreActionResult.Rejected(res.message.ifBlank { "Could not answer the request. Try again." })
+                        is CoreActionResult.Rejected -> res.copy(message = res.message.ifBlank { "Could not answer the request. Try again." })
                         is CoreActionResult.Unavailable -> CoreActionResult.Unavailable(res.reason.ifBlank { "Could not answer the request. Try again." })
                         is CoreActionResult.QueuedOffline -> CoreActionResult.QueuedOffline(res.outboxId, res.message.ifBlank { "Could not answer the request. Try again." })
                     }
@@ -337,8 +364,10 @@ class InboxQueueViewModel(
                 val latest = current(live)
                 if (latest == null || !latest.acceptsSecret(answer))
                     CoreActionResult.Rejected("Could not answer the request. Try again.")
-                else when (client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
+                else when (val res = client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
                     CoreActionResult.Accepted -> { onAccepted(); CoreActionResult.Accepted }
+                    is CoreActionResult.Rejected -> res.takeIf { isMachineOutdated(it.reason, it.message) }
+                        ?: CoreActionResult.Rejected("Could not answer the request. Try again.")
                     else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
                 }
             } catch (e: CancellationException) { throw e
@@ -348,16 +377,18 @@ class InboxQueueViewModel(
 
     private fun perform(id: String, operation: suspend () -> CoreActionResult) {
         if (id in state.value.busy) return
-        state.update { it.copy(busy = it.busy + id, errors = it.errors - id) }
+        state.update { it.copy(busy = it.busy + id, errors = it.errors - id, outdated = it.outdated - id) }
         val job = scope.launch {
             try {
-                val error = when (val result = operation()) {
+                val result = operation()
+                val error = when (result) {
                     CoreActionResult.Accepted -> null
                     is CoreActionResult.Rejected -> result.message
                     is CoreActionResult.Unavailable -> result.reason
                     is CoreActionResult.QueuedOffline -> result.message
                 }
                 setError(id, error)
+                if (result is CoreActionResult.Rejected && isMachineOutdated(result.reason, result.message)) state.update { it.copy(outdated = it.outdated + id) }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 setError(id, e.message?.trim()?.takeIf(String::isNotEmpty) ?: "Could not send answer.")
@@ -366,6 +397,9 @@ class InboxQueueViewModel(
         sends += job
         job.invokeOnCompletion { sends -= job }
     }
+
+    /** Forgets a refusal so the request can be answered again. */
+    fun clearError(id: String) = state.update { it.copy(errors = it.errors - id, outdated = it.outdated - id) }
 
     private fun setError(id: String, error: String?) {
         val queue = client.inboxQueue.value

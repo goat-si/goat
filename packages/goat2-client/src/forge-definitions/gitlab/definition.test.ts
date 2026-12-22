@@ -11,11 +11,11 @@ const parse = (url: string) => definition.parseChangeRequestUrl(new URL(url));
 
 describe("GitLab change request URLs", () => {
   it("reads a merge request on any host, nested groups and all", () => {
-    expect(parse("https://gitlab.com/t3tools/platform/t3code/-/merge_requests/42")).toEqual({
+    expect(parse("https://gitlab.com/exampleorg/platform/exampleapp/-/merge_requests/42")).toEqual({
       host: "gitlab.com",
-      repository: "t3tools/platform/t3code",
+      repository: "exampleorg/platform/exampleapp",
       number: 42,
-      repositoryUrl: "https://gitlab.com/t3tools/platform/t3code",
+      repositoryUrl: "https://gitlab.com/exampleorg/platform/exampleapp",
     });
     expect(parse("https://code.acme.test/team/project/-/merge_requests/9")).toMatchObject({
       host: "code.acme.test",
@@ -32,7 +32,7 @@ describe("GitLab change request URLs", () => {
 
   it("leaves issues and single-segment paths alone", () => {
     expect(parse("https://gitlab.com/sample-tools/goat/-/issues/12")).toBeNull();
-    expect(parse("https://gitlab.com/t3code/-/merge_requests/12")).toBeNull();
+    expect(parse("https://gitlab.com/exampleapp/-/merge_requests/12")).toBeNull();
   });
 
   it("recognizes only merge request URLs it can parse", () => {
@@ -41,7 +41,7 @@ describe("GitLab change request URLs", () => {
       "https://gitlab.com/g/p#/-/merge_requests/5",
       "https://gitlab.com?x=/g/p/-/merge_requests/5",
       "https://gitlab.com#/g/p/-/merge_requests/5",
-      "https://gitlab.com/t3code/-/merge_requests/12",
+      "https://gitlab.com/exampleapp/-/merge_requests/12",
       "https://gitlab.com/g//-/merge_requests/5",
     ]) {
       expect(definition.isChangeRequestReference(url), url).toBe(false);

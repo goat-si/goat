@@ -54,10 +54,10 @@ internal fun mcpAppStyleVariables(themeVariables: Map<String, String>): Map<Stri
     return result
 }
 
-/** RN `userAgent` (`McpAppWebView.tsx:469`): `t3-code/<appVersion>`. */
+/** RN `userAgent` (`McpAppWebView.tsx:469`): `goat2/<appVersion>`. */
 internal fun mcpAppUserAgent(versionName: String = BuildConfig.VERSION_NAME): String {
     val normalized = versionName.trim().ifEmpty { "0.0.0" }
-    return "t3-code/$normalized"
+    return "goat2/$normalized"
 }
 
 /**

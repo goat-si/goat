@@ -11,6 +11,7 @@ import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.core.rpc.PoolOwnerRecord
+import si.goat.mobile.features.bots.pool.BotHostStatusStore
 
 internal data class LiveBotChatTabRecord(
     val tabId: String,
@@ -34,6 +35,10 @@ internal data class LiveBotProfile(
     val chatTabs: List<LiveBotChatTabRecord> = emptyList(),
     val parsedModel: ParsedBotModelSelection? = null,
     val pendingDeferredSwitch: ParsedBotModelSelection? = null,
+    val instructions: String? = null,
+    val runtimeMode: String? = null,
+    val finalConfirm: Boolean? = null,
+    val defaultWorkMachineId: String? = null,
 )
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
@@ -83,6 +88,11 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         chatTabs = chatTabs,
         parsedModel = parseBotModelSelectionJson(modelStr),
         pendingDeferredSwitch = parseBotModelSelectionJson(deferredObj?.toString()),
+        // The computer leaves empty instructions and a false finalConfirm out, so their absence is an answer.
+        instructions = row.string("instructions").orEmpty(),
+        runtimeMode = row.string("runtimeMode"),
+        finalConfirm = row.optBoolean("finalConfirm", false),
+        defaultWorkMachineId = row.string("defaultWorkMachineId"),
     )
 }
 
@@ -105,6 +115,10 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     val machines = MutableStateFlow<Map<String, BotMachine>>(emptyMap())
     private val _syncVersion = MutableStateFlow(0L)
     val syncVersion: StateFlow<Long> = _syncVersion.asStateFlow()
+
+    init {
+        BotHostStatusStore.attach()
+    }
     private val summariesByMachine = LinkedHashMap<String, List<BotSummary>>()
     private val poolOwnerByEnv = LinkedHashMap<String, PoolOwnerRecord>()
     private val localNodeIdsByEnv = LinkedHashMap<String, Set<String>>()
@@ -159,6 +173,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
 
     @Synchronized
     fun clearHostPoolState(envId: String) {
+        BotHostStatusStore.clear(envId)
         val removed = poolOwnerByEnv.remove(envId) != null || localNodeIdsByEnv.remove(envId) != null
         if (removed) _syncVersion.value += 1L
     }

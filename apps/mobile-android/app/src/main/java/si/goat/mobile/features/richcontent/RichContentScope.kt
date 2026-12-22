@@ -2,8 +2,10 @@ package si.goat.mobile.features.richcontent
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.richcontent.markdown.CodexArtifactTemplate
 import si.goat.mobile.features.richcontent.markdown.ThreadLinkPlacement
 
@@ -53,5 +55,8 @@ val LocalRichContentScope = staticCompositionLocalOf<RichContentScope?> { null }
 
 @Composable
 fun ProvideRichContent(scope: RichContentScope, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalRichContentScope provides scope, content = content)
+    // Settings > Appearance > Render math turns math off everywhere; a caller may still turn it off for its own feed.
+    val math = scope.mathRenderingEnabled && LocalGoatTextAppearance.current.renderMath
+    val resolved = remember(scope, math) { scope.copy(mathRenderingEnabled = math) }
+    CompositionLocalProvider(LocalRichContentScope provides resolved, content = content)
 }

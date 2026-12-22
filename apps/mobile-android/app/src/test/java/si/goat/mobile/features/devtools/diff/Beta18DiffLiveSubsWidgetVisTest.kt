@@ -211,174 +211,57 @@ class Beta18DiffLiveSubsWidgetVisTest {
     // =========================================================================
 
     @Test
-    fun p0_4_diffViewerSubmitsInlinePrReviewCommentToLinkedPrAndEmitsRefreshSignal() =
-        runTest(UnconfinedTestDispatcher()) {
-            val sentMessages = mutableListOf<Pair<String, String>>()
-            val submittedReviews = mutableListOf<PullRequestSubmitReviewInput>()
-            val base = PreviewGoatCoreClient()
-            val linked = ThreadPullRequestLink(
-                url = "https://github.com/goat-si/goat/pull/701",
-                provider = "github",
-                repository = "goat-si/goat",
-                number = 701,
-                projectId = "proj-1",
-                source = ThreadPullRequestLinkSource.MANUAL,
-                watching = false,
-                snapshot = ThreadPullRequestSnapshot(title = "PR 701", state = PullRequestState.OPEN, isDraft = false),
-            )
-            val spyClient = object : GoatCoreClient by base {
-                override fun threadKey(environmentId: String, threadId: String): String = "$environmentId::$threadId"
-                override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
-                    sentMessages += threadId to text
-                    return CoreActionResult.Accepted
-                }
-                override suspend fun loadThreadPullRequests(environmentId: String, threadId: String): CoreValueResult<List<ThreadPullRequestLink>> =
-                    CoreValueResult.Success(listOf(linked))
-                override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> =
-                    CoreValueResult.Success(samplePrDetail(ref, "PR 701", "deadbeef"))
-                override suspend fun submitPullRequestReview(input: PullRequestSubmitReviewInput): CoreValueResult<Unit> {
-                    submittedReviews += input
-                    return CoreValueResult.Success(Unit)
-                }
+    fun p0_4_diffViewerNeverPostsAReviewCommentToTheLinkedPullRequest() = runTest(UnconfinedTestDispatcher()) {
+        val sentMessages = mutableListOf<String>()
+        val submittedReviews = mutableListOf<PullRequestSubmitReviewInput>()
+        val linked = ThreadPullRequestLink(
+            url = "https://github.com/goat-si/goat/pull/701",
+            provider = "github",
+            repository = "goat-si/goat",
+            number = 701,
+            projectId = "proj-1",
+            source = ThreadPullRequestLinkSource.MANUAL,
+            watching = false,
+            snapshot = ThreadPullRequestSnapshot(title = "PR 701", state = PullRequestState.OPEN, isDraft = false),
+        )
+        val spyClient = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override fun threadKey(environmentId: String, threadId: String): String = "$environmentId::$threadId"
+            override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
+                sentMessages += text
+                return CoreActionResult.Accepted
             }
-
-            val prTarget = PullRequestTarget("env-1", "proj-1", "goat-si/goat", 701)
-            val refreshReceived = async { PullRequestRefreshSignals.changes(prTarget).first() }
-
-            val vm = DiffViewerViewModel(
-                threadId = "env-1::thr-pr",
-                coreClient = spyClient,
-                scope = backgroundScope,
-                environmentId = "env-1",
-            )
-            vm.load()
-            val selectedPath = vm.uiState.value.selectedFilePath!!
-            val lineTarget = DiffLineCommentTarget(
-                filePath = selectedPath,
-                line = DiffLineItem("l-1", DiffLineKind.ADDITION, oldLine = null, newLine = 42, content = "val x = 1"),
-            )
-
-            vm.submitReviewComment(lineTarget, "Please guard null")
-
-            assertEquals(1, sentMessages.size)
-            assertEquals("Expected inline PR review comment to be submitted to linked PR #701", 1, submittedReviews.size)
-            val submitted = submittedReviews.single()
-            assertEquals(PullRequestReviewVerdict.COMMENT, submitted.verdict)
-            assertEquals(701, submitted.ref.number)
-            assertEquals("goat-si/goat", submitted.ref.repository)
-            assertEquals("deadbeef", submitted.expectedHeadSha)
-            assertEquals(1, submitted.comments.size)
-            assertEquals(selectedPath, submitted.comments.single().path)
-            assertEquals(PullRequestReviewPosition.Added(42), submitted.comments.single().position)
-            assertEquals("Please guard null", submitted.comments.single().body)
-            assertEquals("Posted review comment & PR #701 inline comment.", vm.uiState.value.actionBannerMessage)
-            refreshReceived.await()
+            override suspend fun loadThreadPullRequests(environmentId: String, threadId: String): CoreValueResult<List<ThreadPullRequestLink>> =
+                CoreValueResult.Success(listOf(linked))
+            override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> =
+                CoreValueResult.Success(samplePrDetail(ref, "PR 701", "deadbeef"))
+            override suspend fun submitPullRequestReview(input: PullRequestSubmitReviewInput): CoreValueResult<Unit> {
+                submittedReviews += input
+                return CoreValueResult.Success(Unit)
+            }
         }
+        val drafts = ThreadDraftStore(persistence = null)
+        val vm = DiffViewerViewModel(
+            threadId = "env-1::thr-pr",
+            coreClient = spyClient,
+            scope = backgroundScope,
+            environmentId = "env-1",
+            draftStore = drafts,
+        )
+        vm.load()
+        val path = vm.uiState.value.selectedFilePath!!
+        val lines = listOf(
+            DiffLineItem("l-1", DiffLineKind.ADDITION, oldLine = null, newLine = 42, content = "val x = 1"),
+            DiffLineItem("l-2", DiffLineKind.DELETION, oldLine = 9, newLine = null, content = "old()"),
+        )
+        lines.forEach { assertTrue(vm.addReviewCommentToDraft(DiffLineCommentTarget(path, it), "Check ${it.content}")) }
 
-    @Test
-    fun p0_4_diffReviewCommentPositionMappingAndDelegatedOutcomeWithoutDoublePost() =
-        runTest(UnconfinedTestDispatcher()) {
-            assertEquals(
-                PullRequestReviewPosition.Added(12),
-                DiffReviewCommentDispatcher.toPullRequestReviewPosition(
-                    DiffLineCommentTarget("a.kt", DiffLineItem("1", DiffLineKind.ADDITION, null, 12, "x")),
-                ),
-            )
-            assertEquals(
-                PullRequestReviewPosition.Deleted(7),
-                DiffReviewCommentDispatcher.toPullRequestReviewPosition(
-                    DiffLineCommentTarget("a.kt", DiffLineItem("2", DiffLineKind.DELETION, 7, null, "x")),
-                ),
-            )
-            assertEquals(
-                PullRequestReviewPosition.Context(3, 4, PullRequestDiffSide.RIGHT),
-                DiffReviewCommentDispatcher.toPullRequestReviewPosition(
-                    DiffLineCommentTarget("a.kt", DiffLineItem("3", DiffLineKind.CONTEXT, 3, 4, "x")),
-                ),
-            )
-            assertNull(
-                DiffReviewCommentDispatcher.toPullRequestReviewPosition(
-                    DiffLineCommentTarget("a.kt", DiffLineItem("4", DiffLineKind.NO_NEWLINE, null, null, "")),
-                ),
-            )
-
-            // Verify delegated onSubmitReviewComment path (DevToolsDestinations -> DiffViewerScreen):
-            // 1) Rejected sendMessage must NEVER invoke delegated PR post.
-            // 2) Accepted sendMessage invokes delegated PR post AFTER banner update so PR errors are never overwritten.
-            val submittedReviews = mutableListOf<PullRequestSubmitReviewInput>()
-            var rejectThreadSend = true
-            var failNextPr = true
-            val base = PreviewGoatCoreClient()
-            val linked = ThreadPullRequestLink(
-                url = "https://github.com/goat-si/goat/pull/702",
-                provider = "github",
-                repository = "goat-si/goat",
-                number = 702,
-                projectId = "proj-1",
-                source = ThreadPullRequestLinkSource.MANUAL,
-                watching = false,
-                snapshot = ThreadPullRequestSnapshot(title = "PR 702", state = PullRequestState.OPEN, isDraft = false),
-            )
-            val spyClient = object : GoatCoreClient by base {
-                override fun threadKey(environmentId: String, threadId: String): String = "$environmentId::$threadId"
-                override suspend fun sendMessage(threadId: String, text: String): CoreActionResult =
-                    if (rejectThreadSend) CoreActionResult.Rejected("Thread is read-only") else CoreActionResult.Accepted
-                override suspend fun loadThreadPullRequests(environmentId: String, threadId: String): CoreValueResult<List<ThreadPullRequestLink>> =
-                    CoreValueResult.Success(listOf(linked))
-                override suspend fun submitPullRequestReview(input: PullRequestSubmitReviewInput): CoreValueResult<Unit> {
-                    submittedReviews += input
-                    return if (failNextPr) {
-                        failNextPr = false
-                        CoreValueResult.Failure("Review comments disabled")
-                    } else {
-                        CoreValueResult.Success(Unit)
-                    }
-                }
-            }
-
-            val vm = DiffViewerViewModel(
-                threadId = "env-1::thr-delegated",
-                coreClient = spyClient,
-                scope = backgroundScope,
-                environmentId = "env-1",
-            )
-            backgroundScope.launch { vm.collectInlinePrOutcomes() }
-            vm.load()
-            val path = vm.uiState.value.selectedFilePath!!
-            val target = DiffLineCommentTarget(path, DiffLineItem("l-2", DiffLineKind.DELETION, 9, null, "old()"))
-
-            val delegatedHandler: (DiffLineCommentTarget, String) -> Unit = { t, body ->
-                backgroundScope.launch {
-                    DiffReviewCommentDispatcher.submitInlinePrReviewComment(
-                        coreClient = spyClient,
-                        environmentId = "env-1",
-                        threadId = "thr-delegated",
-                        target = t,
-                        commentBody = body,
-                        emitOutcomeKey = "env-1::thr-delegated",
-                    )
-                }
-            }
-
-            // 1) Rejected sendMessage must gate delegatedHandler so PR is never posted.
-            vm.submitReviewComment(target, "Should not post to PR", postToLinkedPr = false, onAcceptedInlineComment = delegatedHandler)
-            assertEquals("Rejected thread send must not invoke PR review submit", 0, submittedReviews.size)
-            assertEquals("Thread is read-only", vm.uiState.value.actionBannerMessage)
-
-            // 2) Accepted sendMessage invokes delegatedHandler after state update; PR error is preserved.
-            rejectThreadSend = false
-            vm.submitReviewComment(target, "Check removal", postToLinkedPr = false, onAcceptedInlineComment = delegatedHandler)
-            assertEquals(1, submittedReviews.size)
-            assertTrue(
-                "Failure banner must surface PR error instead of being overwritten",
-                vm.uiState.value.actionBannerMessage?.contains("Review comments disabled") == true,
-            )
-
-            // 3) Retry succeeds and updates banner deterministically.
-            vm.submitReviewComment(target, "Check removal again", postToLinkedPr = false, onAcceptedInlineComment = delegatedHandler)
-            assertEquals(2, submittedReviews.size)
-            assertEquals("Posted review comment & PR #702 inline comment.", vm.uiState.value.actionBannerMessage)
-        }
+        assertEquals("the pull request is known to the app", 701, DiffReviewCommentDispatcher.resolveLinkedPrRef(spyClient, "env-1", "thr-pr")?.number)
+        assertEquals("no message is sent", emptyList<String>(), sentMessages)
+        assertEquals("no review is posted", emptyList<PullRequestSubmitReviewInput>(), submittedReviews)
+        val draft = drafts.get("env-1::thr-pr").draftText
+        assertTrue(draft, "rangeLabel=\"+42\"" in draft && "rangeLabel=\"-9\"" in draft)
+        assertEquals("Added to the message draft.", vm.uiState.value.actionBannerMessage)
+    }
 
     // =========================================================================
     // AND P0-5: Live subscription stores (Git, PullRequest, Settings) + lifecycle start/stop

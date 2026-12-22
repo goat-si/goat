@@ -256,14 +256,12 @@ extension LiveGoatCoreClient {
         let target = Self.decodeRemoteThreadTarget(environmentID: environmentID, rawThreadID: rawThreadID)
         let logicalEnvID = runtime.canonicalEnvironmentID(target.logicalEnvID)
         let bareThreadID = target.bareThreadID
-        let all = frames.liveThreads(environmentID: logicalEnvID)
         let hostName = lock.withLock { pairedMachines[logicalEnvID]?.displayName ?? pairedMachines[target.logicalEnvID]?.displayName }
             ?? frames.hostLabel(for: logicalEnvID) ?? frames.hostLabel(for: target.logicalEnvID) ?? logicalEnvID
         let parentScoped = HostScopedThreadID.format(environmentID: logicalEnvID, threadID: bareThreadID)
         let rawNodeScoped = HostScopedThreadID.format(environmentID: target.logicalEnvID, threadID: bareThreadID)
         let transportScoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        let parent = all.first(where: { $0.id == parentScoped || $0.id == rawNodeScoped || $0.id == transportScoped })
-            ?? frames.liveThreads().first(where: { $0.id == parentScoped || $0.id == rawNodeScoped || $0.id == transportScoped })
+        let parent = frames.liveThread(anyOf: [parentScoped, rawNodeScoped, transportScoped], preferring: logicalEnvID)
         let activeRunID = runtime.activeRunID(environmentID: logicalEnvID, rawThreadID: bareThreadID)
         var runs = runtime.runs(environmentID: logicalEnvID, rawThreadID: bareThreadID)
         if runs.isEmpty, activeRunID != nil || parent?.runState == .running {
@@ -400,8 +398,7 @@ extension LiveGoatCoreClient {
         let bareThreadID = target.bareThreadID
         let scoped = HostScopedThreadID.format(environmentID: logicalEnvID, threadID: bareThreadID)
         let transportScoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        let parent = frames.liveThreads(environmentID: logicalEnvID).first(where: { $0.id == scoped || $0.id == transportScoped })
-            ?? frames.liveThreads().first(where: { $0.id == scoped || $0.id == transportScoped })
+        let parent = frames.liveThread(anyOf: [scoped, transportScoped], preferring: logicalEnvID)
         let parentBusy = runtime.activeRunID(environmentID: logicalEnvID, rawThreadID: bareThreadID) != nil
             || parent?.runState == .running
         let canOperate = frames.botSettings.snapshot(for: environmentID).canOperate(connected: true)

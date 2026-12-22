@@ -46,6 +46,8 @@ internal class PhoneAlertPoster(
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     },
     private val pushRegistered: () -> Boolean = { false },
+    /** Whether a computer sends its own phone alerts (PHONE_ALERTS_CAPABILITY), already held to its alert settings. */
+    private val sendsPhoneAlerts: (String) -> Boolean = { false },
     private val threadName: (String, String) -> String? = { _, _ -> null },
 ) {
     private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator(coalesceWindowMs = 0L)
@@ -97,6 +99,8 @@ internal class PhoneAlertPoster(
 
     private fun String.validId() = length in 1..256 && none { it.isWhitespace() || it.isISOControl() }
     private fun JSONObject.id(key: String) = (opt(key) as? String)?.takeIf { it.validId() }
+    private fun JSONObject.sequence(key: String) =
+        (opt(key) as? Number)?.takeIf { it is Int || it is Long }?.toLong()?.takeIf { it in 0..MAX_SAFE_INTEGER }
 
     fun onFrame(environmentId: String, raw: String, privacy: NotificationPrivacyMode) {
         if (!raw.contains("phone_alert") && !raw.contains("notification_dismissed")) return
@@ -106,6 +110,8 @@ internal class PhoneAlertPoster(
         val viaPush = frame.opt("viaPush") as? Boolean ?: return
         if (viaPush && pushRegistered()) return
         val thread = frame.id("threadId")
+        // A thread id that is there but unusable is a broken frame, not an alert without a thread (RN phoneAlerts.ts:86).
+        if (thread == null && frame.has("threadId") && !frame.isNull("threadId")) return
         val kind = frame.optString("kind").trim().lowercase()
         val hasNonThreadTarget = frame.id("botId") != null ||
             frame.id("requestId") != null ||
@@ -119,11 +125,31 @@ internal class PhoneAlertPoster(
     }
 
     /**
-     * Attention event supplied by a subscribed bot feed (`ChannelAttentionEvent`, `P0-16`).
-     * GOAT 2 sends `"threadId"` (legacy v1 sent `"taskId"`). Never forward the embedded request.
+     * An attention frame of a subscribed bot feed: up to a page of events, oldest first (attentionFeed.ts:101-122).
+     * A subscription without a cursor replays the host's history, so the newest sequence seen per machine is kept
+     * across restarts, and it moves on even for events that post nothing (attention.ts:101-107).
+     *
+     * The feed carries every event whatever the computer's bot alert mode, quiet hours or presence say. So it only
+     * alerts for computers that do not send phone alerts, as in RN (goatBotLocalAlerts.ts:117-162).
      */
+    @Synchronized
     fun onAttention(environmentId: String, raw: String, privacy: NotificationPrivacyMode) {
-        val event = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val frame = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        // GOAT 1 hosts send a bare event.
+        val events = frame.optJSONArray("events") ?: return onAttentionEvent(environmentId, frame, privacy)
+        val cursors = context.getSharedPreferences(ATTENTION_CURSORS, Context.MODE_PRIVATE)
+        val seenUpTo = cursors.getLong(environmentId, -1L)
+        val fresh = (0 until events.length()).mapNotNull(events::optJSONObject)
+            .filter { event -> event.sequence("sequence")?.let { it > seenUpTo } ?: !event.has("sequence") }
+        val newest = (fresh.mapNotNull { it.sequence("sequence") } + listOfNotNull(frame.optJSONObject("gap")?.sequence("to"))).maxOrNull()
+        // Saved first, so a restart in between cannot announce the same events again.
+        if (newest != null && newest > seenUpTo) cursors.edit().putLong(environmentId, newest).apply()
+        if (sendsPhoneAlerts(environmentId)) return
+        fresh.forEach { onAttentionEvent(environmentId, it, privacy) }
+    }
+
+    /** GOAT 2 sends `"threadId"` (legacy v1 sent `"taskId"`). Never forward the embedded request. */
+    private fun onAttentionEvent(environmentId: String, event: JSONObject, privacy: NotificationPrivacyMode) {
         val kind = when (event.opt("kind")) {
             "finished" -> "turn_completed"
             "failed" -> "turn_failed"
@@ -153,6 +179,8 @@ internal class PhoneAlertPoster(
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (!manager.areNotificationsEnabled()) return
+        // The FCM service posts through its own poster, so an alert it already shows is only known to the tray.
+        if (manager.activeNotifications.any { it.tag == key }) return markSeen(key)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val generic = context.getString(resource)
@@ -271,14 +299,22 @@ internal class PhoneAlertPoster(
         }
         try {
             manager.notify(key, 0, notification.build())
-            seen.add(key)
-            if (seen.size > 256) seen.remove(seen.first())
+            markSeen(key)
         } catch (_: SecurityException) {
             // Permission can be revoked between check and notify.
         }
     }
 
+    private fun markSeen(key: String) {
+        seen.add(key)
+        if (seen.size > 256) seen.remove(seen.first())
+    }
+
     companion object {
+        /** crates/goat2-contracts/src/notifications.rs:202 */
+        const val PHONE_ALERTS_CAPABILITY: String = "phone_alerts/1"
+        private const val ATTENTION_CURSORS = "goat_attention_cursors"
+        private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
         private val NON_THREAD_ALERT_KINDS = setOf("bot_reply", "needs_you", "decision", "handoff", "pr", "pull_request", "pull-request", "artifact")
         const val GROUP_BOTS: String = "goat_bots"
         const val CHANNEL_NEEDS_YOU: String = "needs_you"

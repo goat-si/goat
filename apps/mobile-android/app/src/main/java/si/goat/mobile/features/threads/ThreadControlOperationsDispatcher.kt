@@ -9,8 +9,14 @@ import java.util.WeakHashMap
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientActionsQueueBackfill
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.rpc.RoutedRpcParamsOutcome
+import si.goat.mobile.core.rpc.ThreadQueueSnapshot
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
@@ -236,7 +242,13 @@ internal abstract class ThreadControlOperationsBase : ThreadControlOperationsCli
 internal object ThreadControlOperationsRegistry {
     private val lock = Any()
     private val byInboxFlow = WeakHashMap<StateFlow<InboxQueueSnapshot>, WeakReference<LiveInboxAndThreadsActions>>()
-    fun register(inboxFlow: StateFlow<InboxQueueSnapshot>, actions: LiveInboxAndThreadsActions) { synchronized(lock) { byInboxFlow[inboxFlow] = WeakReference(actions) } }
+    private var newest: WeakReference<LiveInboxAndThreadsActions>? = null
+    fun register(inboxFlow: StateFlow<InboxQueueSnapshot>, actions: LiveInboxAndThreadsActions) {
+        synchronized(lock) {
+            WeakReference(actions).let { byInboxFlow[inboxFlow] = it; newest = it }
+        }
+    }
+    fun newest(): LiveInboxAndThreadsActions? = synchronized(lock) { newest?.get() }
     fun lookup(inboxFlow: StateFlow<InboxQueueSnapshot>): LiveInboxAndThreadsActions? = synchronized(lock) { byInboxFlow[inboxFlow]?.get() }
 }
 
@@ -248,6 +260,27 @@ fun resolveThreadControlOperationsClient(coreClient: GoatCoreClient): ThreadCont
     coreClient is LiveViewHostRpc -> LiveViewRpcThreadControlAdapter(coreClient, coreClient)
     else -> null
 }
+
+/** Holding, reading and reparenting calls that only the live client can make. */
+internal interface ThreadQueueOperationsClient {
+    suspend fun setThreadParent(threadId: String, parentThreadId: String?): CoreActionResult
+    suspend fun listQueued(threadId: String): CoreValueResult<ThreadQueueSnapshot>
+    suspend fun holdQueue(threadId: String, held: Boolean = true, expectedQueueRevision: Long? = null): CoreValueResult<ThreadQueueSnapshot>
+}
+
+/**
+ * The live runtime behind [coreClient]. The app's two wrappers do not expose it, so they get the newest one the live
+ * client registered. Null before the cutover has built a live client, so callers must ask again on each use.
+ */
+internal fun resolveLiveThreadRuntime(coreClient: GoatCoreClient): LiveGoatCoreClientRuntime? = when (coreClient) {
+    is LiveGoatCoreClient -> coreClient.runtime
+    is HotShellOverlayGoatCoreClient, is CutoverGatedGoatCoreClient -> ThreadControlOperationsRegistry.newest()?.runtime
+    else -> null
+}
+
+internal fun resolveThreadQueueOperationsClient(coreClient: GoatCoreClient): ThreadQueueOperationsClient? =
+    coreClient as? ThreadQueueOperationsClient
+        ?: resolveLiveThreadRuntime(coreClient)?.let(::LiveGoatCoreClientActionsQueueBackfill)
 
 /** Resolves the live [ExtendedThreadOperationsClient] for any [GoatCoreClient] without reflection. */
 fun resolveExtendedThreadOperationsClient(coreClient: GoatCoreClient): ExtendedThreadOperationsClient? = when {

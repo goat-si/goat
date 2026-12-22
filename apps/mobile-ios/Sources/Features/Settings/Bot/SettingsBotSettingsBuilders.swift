@@ -38,7 +38,8 @@ extension SettingsPageDestinations {
                     run: { try await client.runSettingsBotProactive(environmentID: $0) },
                     token: { try await client.setSettingsBotProactiveDiscordToken(environmentID: $0, token: $1) },
                     unmute: { try await client.unmuteSettingsBotProactiveSource(environmentID: $0, kind: $1, sourceID: $2) }
-                ) }
+                ) },
+                api: botApiModel(client)
             )) { SettingsBotHomePage(model: $0, preferences: context.preferences) }) },
             .settingsChannels: { _, _ in AnyView(SettingsStatefulPage(SettingsBotChannelsModel(
                 load: { try await client.loadBotSettingsChannels() }, callbackScheme: context.identity.urlScheme,
@@ -52,6 +53,24 @@ extension SettingsPageDestinations {
                 acceptsScheme: { GoatDeepLink.acceptsScheme($0) }
             )) { SettingsBotConnectorsPage(model: $0) }) },
         ]
+    }
+}
+
+extension SettingsPageDestinations {
+    /// Nil for a client without the bot API reads (previews): the page then shows no API section.
+    @MainActor
+    static func botApiModel(_ client: any GoatCoreClientProtocol) -> (@MainActor (String) -> SettingsBotApiModel)? {
+        guard let api = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else { return nil }
+        return { environmentID in
+            SettingsBotApiModel(
+                bots: {
+                    let listed = try await client.loadBotProfileSettings(environmentID: environmentID).bots.filter { !$0.archived }
+                    return (listed.filter(\.isMain) + listed.filter { !$0.isMain }).map { SettingsBotApiBot(id: $0.id, name: $0.name) }
+                },
+                status: { try await api.queryBotApiStatus(environmentID: environmentID, botID: $0) },
+                attempts: { try await api.listBotApiAttempts(environmentID: environmentID, botID: $0) }
+            )
+        }
     }
 }
 

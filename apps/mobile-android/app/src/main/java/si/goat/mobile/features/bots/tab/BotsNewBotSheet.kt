@@ -115,7 +115,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             botFaceShapes.keys.toList().chunked(4).forEach { shapes ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     shapes.forEach { shape ->
-                        val label = stringResource(shapeLabel(shape))
+                        val label = stringResource(botShapeLabel(shape))
                         GoatFaceChoice(label, imageUrl == null && avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
                             BotAvatar(botAvatarArt(shape, color?.let { Color(android.graphics.Color.parseColor(it)) } ?: colors.foreground, colors.screen), 40.dp, false)
                         }
@@ -145,7 +145,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
 }
 
 /** RN features/goat-bot/MobileBotProfileSheet.tsx:104-110. */
-private fun shapeLabel(shape: String): Int = when (shape) {
+internal fun botShapeLabel(shape: String): Int = when (shape) {
     "round" -> R.string.bot_roster_shape_round
     "squircle" -> R.string.bot_roster_shape_squircle
     "bean" -> R.string.bot_roster_shape_bean

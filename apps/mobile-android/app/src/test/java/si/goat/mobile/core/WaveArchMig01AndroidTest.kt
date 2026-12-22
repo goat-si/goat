@@ -51,7 +51,6 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
-import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientParsers
 import si.goat.mobile.features.usage.UsageWindowRequest
 
@@ -401,7 +400,6 @@ class WaveArchMig01AndroidTest {
     @Test
     fun uniffiReflectionReadObjectInstanceAndParsersCacheWithoutExtraScans() {
         // Wave A6 eliminated UniFFIReflectionSupport entirely in favor of compile-time Direct*UniFfi adapters.
-        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
         assertEquals((-32004L to "-32004"), UniFFINativeClientParsers.normalizeRpcErrorCode("-32004"))
         assertEquals((null to "RATE_LIMITED"), UniFFINativeClientParsers.normalizeRpcErrorCode("RATE_LIMITED"))
         assertTrue(UniFFINativeClientParsers.buildQuiesceReport(0, 0, true).safeToSuspend)

@@ -6,10 +6,13 @@ import java.security.MessageDigest
  * Proactive Bot domain models mirroring RN `apps/mobile/src/features/goat-bot/proactiveClient.ts`
  * and Rust `ClientFrame::ProactiveAction` (`S3-08`).
  */
+
+/** crates/goat2-contracts/src/proactive.rs ProactiveSourceKind. */
 enum class GoatBotProactiveSourceKind(val wire: String) {
-    REPO("repo"),
-    CHANNEL("channel"),
-    PROJECT("project"),
+    THREADS("threads"),
+    GITHUB("github"),
+    SLACK("slack"),
+    DISCORD("discord"),
 }
 
 data class GoatBotProactiveBriefingItem(
@@ -17,8 +20,15 @@ data class GoatBotProactiveBriefingItem(
     val title: String,
     val summary: String,
     val source: String = "",
-    val causeKey: String? = null,
+    /** Names the item for snooze. */
+    val causeKey: String = id,
     val draftId: String? = null,
+    val sourceKind: GoatBotProactiveSourceKind? = null,
+    /** Names the repository, channel or project for mute. */
+    val muteSourceId: String? = null,
+    val threadId: String? = null,
+    val externalUrl: String? = null,
+    val whySurfaced: String = "",
 )
 
 data class GoatBotProactiveBriefing(
@@ -29,7 +39,14 @@ data class GoatBotProactiveBriefing(
     val read: Boolean = false,
     val dismissed: Boolean = false,
     val items: List<GoatBotProactiveBriefingItem> = emptyList(),
-)
+    val botId: String? = null,
+    val kind: String = "morning_briefing",
+    val triggerKind: String = "",
+    val sourcesScanned: List<String> = emptyList(),
+    val incompleteSources: List<String> = emptyList(),
+) {
+    val unread: Boolean get() = !read && !dismissed
+}
 
 data class GoatBotProactiveDraft(
     val id: String,
