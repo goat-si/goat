@@ -75,7 +75,13 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.DiffScope
+import si.goat.mobile.features.git.GitHunkActionRow
+import si.goat.mobile.features.git.GitHunkFeedback
+import si.goat.mobile.features.git.GitHunkRequest
+import si.goat.mobile.features.git.GitHunkUiState
 import si.goat.mobile.features.git.GitThreadStatusSnapshot
+import si.goat.mobile.features.git.hunkActionsFor
+import si.goat.mobile.features.git.rememberGitHunkActions
 
 private const val DIFF_GUTTER_AND_PADDING_DP = 108f
 
@@ -140,6 +146,9 @@ fun DiffViewerScreen(
         ?: workspace.threads.firstOrNull { it.id == threadId }?.environmentId?.takeIf { it.isNotBlank() }
         ?: workspace.hosts.firstOrNull { it.isActive }?.id
         ?: workspace.hosts.firstOrNull()?.id
+
+    val hunkActions = rememberGitHunkActions(coreClient, resolvedEnvironmentId, threadId, onApplied = viewModel::refresh)
+    val hunkActionState = hunkActions?.uiState?.collectAsStateWithLifecycle()?.value ?: GitHunkUiState()
 
     var gitStatus by remember(resolvedEnvironmentId, threadId) { mutableStateOf<GitThreadStatusSnapshot?>(null) }
     var searchVisible by remember { mutableStateOf(false) }
@@ -280,6 +289,10 @@ fun DiffViewerScreen(
                 onDismiss = viewModel::dismissActionBanner,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
+        }
+
+        if (hunkActions != null) {
+            GitHunkFeedback(hunkActions, hunkActionState, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
 
         when (val snapState = state.snapshotState) {
@@ -550,16 +563,24 @@ fun DiffViewerScreen(
                                                 },
                                             ) { item ->
                                                 when (item) {
-                                                    is DiffVirtualItem.HunkHeader -> DiffHunkHeaderRow(
-                                                        hunk = item.hunk,
-                                                        collapsed = item.collapsed,
-                                                        hasBody = item.hasBody,
-                                                        onToggleCollapse = { viewModel.toggleHunkExpanded(item.hunk.id) },
-                                                        onCopyHunk = {
-                                                            val copied = viewModel.copyHunk(item.hunk)
-                                                            clipboard.setText(AnnotatedString(copied))
-                                                        },
-                                                    )
+                                                    is DiffVirtualItem.HunkHeader -> Column {
+                                                        DiffHunkHeaderRow(
+                                                            hunk = item.hunk,
+                                                            collapsed = item.collapsed,
+                                                            hasBody = item.hasBody,
+                                                            onToggleCollapse = { viewModel.toggleHunkExpanded(item.hunk.id) },
+                                                            onCopyHunk = {
+                                                                val copied = viewModel.copyHunk(item.hunk)
+                                                                clipboard.setText(AnnotatedString(copied))
+                                                            },
+                                                        )
+                                                        val actions = hunkActionsFor(loadedSnap.scope, detail)
+                                                        if (hunkActions != null && item.hasBody && actions.isNotEmpty()) {
+                                                            GitHunkActionRow(actions, isBusy = hunkActionState.isBusy || state.isRefreshing) { action ->
+                                                                hunkActions.request(GitHunkRequest(action, loadedSnap.scope, detail.summary.path, item.hunk))
+                                                            }
+                                                        }
+                                                    }
                                                     is DiffVirtualItem.CodeLine -> DiffCodeLineRow(
                                                         line = item.line,
                                                         renderedText = item.renderedText,

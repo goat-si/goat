@@ -44,6 +44,8 @@ class IssuesViewModel(
     private val defaultRepository: String = "",
     private val threadId: String? = null,
     private val scope: CoroutineScope? = null,
+    /** Host and repository when neither the project nor a listed issue names them. */
+    private val repositoryLookup: (suspend () -> Pair<String, String>?)? = null,
 ) : ViewModel() {
 
     private val activeScope: CoroutineScope get() = scope ?: viewModelScope
@@ -52,6 +54,7 @@ class IssuesViewModel(
 
     private var listGeneration = 0L
     private var detailGeneration = 0L
+    private var seenWrites = IssuesRefreshSignals.writes.value
     private val capabilitiesByRef = LinkedHashMap<IssueRef, IssueWriteResult.Capabilities>()
 
     fun updateQuery(query: String) {
@@ -120,6 +123,13 @@ class IssuesViewModel(
                 }
             }
         }
+    }
+
+    /** Reads the list again when [writes] says an issue changed since it was last read. */
+    fun reloadAfterWrite(writes: Long) {
+        if (writes == seenWrites) return
+        seenWrites = writes
+        loadIssues()
     }
 
     fun loadMoreIssues() {
@@ -256,6 +266,7 @@ class IssuesViewModel(
                 }
                 is CoreValueResult.Success -> {
                     _uiState.update { it.copy(isSubmittingWrite = false) }
+                    IssuesRefreshSignals.bump()
                     onSuccess()
                     openIssue(detail.ref)
                 }
@@ -289,26 +300,38 @@ class IssuesViewModel(
                 }
                 is CoreValueResult.Success -> {
                     _uiState.update { it.copy(isSubmittingWrite = false) }
+                    IssuesRefreshSignals.bump()
                     openIssue(detail.ref)
-                    loadIssues()
                 }
             }
         }
     }
 
-    fun createIssue(title: String, body: String, onCreated: (IssueWriteResult.Created) -> Unit = {}) {
+    fun createIssue(
+        title: String,
+        body: String,
+        onCreated: (IssueWriteResult.Created, repository: Pair<String, String>) -> Unit = { _, _ -> },
+    ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty() || _uiState.value.isSubmittingWrite) return
-        val firstItem = _uiState.value.items.firstOrNull()
-        val repo = defaultRepository.ifBlank { firstItem?.repository.orEmpty() }
-        if (repo.isBlank()) {
+        val listed = _uiState.value.items.firstOrNull()
+        val known = when {
+            defaultRepository.isNotBlank() -> (listed?.host?.ifBlank { null } ?: defaultHost) to defaultRepository
+            listed != null -> listed.host.ifBlank { defaultHost } to listed.repository
+            else -> null
+        }
+        if (known == null && repositoryLookup == null) {
             _uiState.update { it.copy(bannerMessage = IssuesStrings.repositoryUnavailable()) }
             return
         }
-        val host = firstItem?.host?.ifBlank { defaultHost } ?: defaultHost
-        val placeholderRef = IssueRef(host = host, repository = repo, number = 1)
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
+            val repository = known ?: repositoryLookup?.invoke()
+            if (repository == null || repository.second.isBlank()) {
+                _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.repositoryUnavailable()) }
+                return@launch
+            }
+            val placeholderRef = IssueRef(host = repository.first, repository = repository.second, number = 1)
             val accountId = when (val capsRes = ensureCapabilities(placeholderRef)) {
                 is CoreValueResult.Failure -> {
                     _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
@@ -328,8 +351,8 @@ class IssuesViewModel(
                 }
                 is CoreValueResult.Success -> {
                     _uiState.update { it.copy(isSubmittingWrite = false) }
-                    (res.value as? IssueWriteResult.Created)?.let(onCreated)
-                    loadIssues()
+                    IssuesRefreshSignals.bump()
+                    (res.value as? IssueWriteResult.Created)?.let { onCreated(it, repository) }
                 }
             }
         }

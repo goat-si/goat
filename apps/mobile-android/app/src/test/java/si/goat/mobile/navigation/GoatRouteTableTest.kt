@@ -57,7 +57,7 @@ class GoatRouteTableTest {
 
     @Test
     fun namesAreTheRnRootRoutesWithoutRnMachinery() {
-        assertEquals(100, GoatRouteName.entries.size)
+        assertEquals(103, GoatRouteName.entries.size)
         assertNull(GoatRouteName.fromRnName("Home"))
         assertNull(GoatRouteName.fromRnName("NotFound"))
         assertNull(GoatRouteName.fromRnName("ComponentCatalog"))

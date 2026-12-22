@@ -185,8 +185,17 @@ fun PullRequestDetailRouteScreen(
 
     val filesSection = rememberPullRequestFilesSection(activeTarget, coreClient, state.refreshGeneration)
 
+    val forgeControls = rememberRetained(retainedKey("PullRequestForgeStateHolder", coreClient, target)) { retainedScope ->
+        ForgeControls(pullRequestForgeCallsFor(coreClient)?.let { PullRequestForgeStateHolder(it, retainedScope, viewModel::refresh) })
+    }.holder
+    // Forge calls name the pull request's own host, which a route opened from a link may not carry.
+    LaunchedEffect(forgeControls, activeTarget, detailHost) {
+        forgeControls?.attach(activeTarget.ref.let { it.copy(host = it.host ?: detailHost) })
+    }
+
     PullRequestDetailScreen(
         state = state,
+        forgeControls = forgeControls,
         filesSection = filesSection,
         pendingReviewCommentCount = pendingReviewCount,
         canDrawReview = canDrawReview,
@@ -310,6 +319,7 @@ internal fun PullRequestDetailScreen(
     guideTabContent: @Composable (PullRequestDetail, Modifier, @Composable () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     filesSection: PullRequestFilesStateHolder? = null,
+    forgeControls: PullRequestForgeStateHolder? = null,
 ) {
     val colors = GoatTheme.colors
     val overviewListState = rememberLazyListState()
@@ -327,6 +337,8 @@ internal fun PullRequestDetailScreen(
         val inlineIds = inlineActions.map { it.id }.toSet()
         headerActions.filter { it.id !in inlineIds }
     }
+    val forgePages = remember(state, forgeControls) { if (forgeControls == null) emptyList() else pullRequestForgePages(state) }
+    val locale = forgeLocale()
     var descriptionExpanded by remember(state.target) { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize().background(colors.screen)) {
@@ -355,8 +367,15 @@ internal fun PullRequestDetailScreen(
                                 destructive = action.destructive,
                                 checked = action.checked,
                             )
-                        },
+                        } + if (forgePages.isEmpty()) emptyList() else listOf(
+                            PullRequestMenuItem(
+                                id = FORGE_MENU_ID,
+                                title = PullRequestForgeStrings.manage(locale),
+                                subtitle = PullRequestForgeStrings.manageDetail(locale),
+                            ),
+                        ),
                         onSelect = { item ->
+                            if (item.id == FORGE_MENU_ID) forgeControls?.openHome()
                             overflowActions.firstOrNull { it.id.name == item.id }?.let { onHeaderAction(it.id) }
                         },
                     )
@@ -465,6 +484,11 @@ internal fun PullRequestDetailScreen(
         }
     }
 
+    val managed = state.detail
+    if (forgeControls != null && managed != null) {
+        PullRequestForgeSheet(holder = forgeControls, pr = managed, pages = forgePages, onOpenUrl = onOpenUrl)
+    }
+
     state.pendingConfirmation?.let { confirm ->
         AlertDialog(
             onDismissRequest = onDismissConfirmDialog,
@@ -508,3 +532,8 @@ private fun headerActionIcon(id: PullRequestHeaderActionId): ImageVector = when 
     PullRequestHeaderActionId.ADD_COMMENT -> Icons.Rounded.AddComment
     else -> Icons.AutoMirrored.Rounded.OpenInNew
 }
+
+/** Retained with the route; null inside when this client reaches no real host. */
+private class ForgeControls(val holder: PullRequestForgeStateHolder?)
+
+private const val FORGE_MENU_ID = "FORGE_CONTROLS"
