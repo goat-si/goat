@@ -620,6 +620,12 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertEqual(reorders.map { $0["threadId"] as? String }, ["p3", "p2"])
         let first = try XCTUnwrap(reorders.first?["orderKey"] as? String), second = try XCTUnwrap(reorders.last?["orderKey"] as? String)
         XCTAssertTrue(first < second && second < "bm", "the second drag lands after the key the first one wrote")
+        let cached = "env-asleep::p9" // drawn from the last launch, so the phone has no key for it
+        let ids = threads.map(\.id).sorted()
+        let written = try await client.arrangePinnedThread(threadID: ids[2], orderedThreadIDs: [ids[0], cached, ids[2], ids[1]], knownKeys: [:])
+        XCTAssertEqual(Array(written.keys), [ids[2]], "a computer that has sent nothing does not block the others")
+        let gone = try? await client.arrangePinnedThread(threadID: ids[2], orderedThreadIDs: ["\(Self.envID)::gone", ids[2]], knownKeys: [:])
+        XCTAssertNil(gone, "a thread its live computer no longer pins does")
         model.hostOrderChanged()
         XCTAssertEqual(shown(), ["p1", "p2", "p3"], "then the host's order wins")
         XCTAssertTrue(model.writtenKeys.isEmpty)

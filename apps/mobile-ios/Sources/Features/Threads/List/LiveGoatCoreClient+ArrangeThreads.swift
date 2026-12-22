@@ -43,12 +43,19 @@ extension LiveGoatCoreClient: ThreadArrangementClient {
         threadID: String, orderedThreadIDs: [String], knownKeys: [String: String]
     ) async throws -> [String: String] {
         var keysByID: [String: String?] = [:]
-        for machineID in Set(frames.liveThreads().filter(\.isPinned).map(\.machineID)) {
+        let live = frames.liveThreads()
+        for machineID in Set(live.filter(\.isPinned).map(\.machineID)) {
             for entry in frames.pinnedEntriesInOrder(forMachineID: machineID) {
                 keysByID.updateValue(knownKeys[entry.scopedID] ?? entry.pinOrderKey, forKey: entry.scopedID)
             }
         }
-        guard let assignments = PinnedArrangementPlan.assignments(moved: threadID, ordered: orderedThreadIDs, keysByID: keysByID) else {
+        // A computer that has sent nothing since launch is drawn from the last launch, without keys. Its rows are planned
+        // around, so they do not block the other computers' threads.
+        let liveMachines = Set(live.map(\.machineID))
+        let ordered = orderedThreadIDs.filter { id in
+            id == threadID || keysByID[id] != nil || HostScopedThreadID.environmentID(from: id).map(liveMachines.contains) != false
+        }
+        guard let assignments = PinnedArrangementPlan.assignments(moved: threadID, ordered: ordered, keysByID: keysByID) else {
             throw GoatCoreError.rpcFailure(message: ThreadOrganizeCopy.text(
                 "The pinned threads changed. Try again.", "고정된 스레드가 바뀌었습니다. 다시 시도하세요."
             ))
