@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -85,6 +86,7 @@ fun VoiceInputBar(
             onSend = if (hasOnSend) ({ currentOnSend?.invoke() }) else null,
             label = label,
             registry = registry,
+            clock = VoiceRecordingClock.Default,
         )
     }
     val globalSnapshot by registry.snapshot.collectAsStateWithLifecycle()
@@ -161,6 +163,11 @@ fun VoiceInputBar(
     DisposableEffect(viewModel, ownerKey, isFocused) {
         viewModel.setOwnerFocused(focused = isFocused, ownerKey = ownerKey)
         onDispose { viewModel.setOwnerFocused(focused = false, ownerKey = ownerKey) }
+    }
+
+    val recording = state.phase == VoicePhase.RECORDING
+    LaunchedEffect(viewModel, recording) {
+        if (recording) countRecordingSeconds(viewModel::onElapsed)
     }
 
     VoiceInputBarContent(
