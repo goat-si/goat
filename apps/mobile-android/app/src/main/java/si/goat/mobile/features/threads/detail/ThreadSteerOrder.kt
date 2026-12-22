@@ -20,10 +20,11 @@ internal data class ThreadItemStart(val startedAtMs: Long? = null, val shownAfte
  * phone saw first decides for an item without a start time.
  */
 internal object ThreadSteerOrder {
-    /** The first steer line of every steered input. [facts] are in log order. */
+    /** The first steer line of every steered input since the agent last declined it. [facts] are in log order. */
     fun places(facts: Collection<ThreadLogFact>): Map<String, ThreadSteerPlace> {
         val places = HashMap<String, ThreadSteerPlace>()
         for (fact in facts) {
+            if (fact.type == "input.delivered" && fact.outcome == "declined") fact.inputIds.forEach(places::remove)
             val ids = when (fact.type) {
                 "checkpoint" -> fact.steerInputIds
                 "input.accepted", "input.changed" -> if (fact.mode == "steer") fact.inputIds else emptyList()

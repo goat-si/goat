@@ -305,6 +305,23 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
     }
 
     @Test
+    fun steerOrder_aDeclinedSteerSentAgainSitsWhereItWasSentAgain() {
+        val page = LiveGoatCoreClientFeedParser.parseThreadPage("""{"threadId":"$rawThread","hasMore":false,"lines":[
+            {"seq":1,"type":"input.accepted","inputId":"first","text":"First","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:00Z"},
+            {"seq":2,"type":"run.started","runId":"r0","inputIds":["first"],"at":"2026-12-20T09:00:00Z"},
+            {"seq":3,"type":"input.accepted","inputId":"b","text":"B","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:10Z"},
+            {"seq":4,"type":"input.accepted","inputId":"s","text":"S","mode":"steer","from":{"kind":"user"},"at":"2026-12-20T09:00:20Z"},
+            {"seq":5,"type":"input.delivered","inputId":"s","runId":"r0","as":"steer","outcome":"declined","at":"2026-12-20T09:00:21Z"},
+            {"seq":6,"type":"item.completed","runId":"r0","item":{"id":"answer","type":"assistant_message","status":"completed","text":"Done","startedAt":"2026-12-20T09:00:30Z"}},
+            {"seq":7,"type":"run.finished","runId":"r0","at":"2026-12-20T09:01:00Z"},
+            {"seq":8,"type":"run.started","runId":"r1","inputIds":["b"],"at":"2026-12-20T09:01:01Z"},
+            {"seq":9,"type":"item.completed","runId":"r1","item":{"id":"work","type":"command_execution","status":"completed","command":"ls","startedAt":"2026-12-20T09:01:05Z"}},
+            {"seq":10,"type":"input.steering","inputId":"s","runId":"r1","at":"2026-12-20T09:01:10Z"}]}""")
+        val shown = ThreadLogFactsStore.arrangeSteers(rawThread, page.items, "r1").asReversed().map { it.id }
+        assertEquals(listOf("first", "b", "answer", "work", "s"), shown)
+    }
+
+    @Test
     fun steerOrder_aFollowUpQueuedAfterASteerStaysBelowIt() {
         fun shown(vararg later: String): List<String> {
             ThreadLogFactsStore.clearAllForTests()

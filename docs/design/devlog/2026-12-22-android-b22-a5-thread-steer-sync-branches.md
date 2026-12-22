@@ -56,8 +56,12 @@ older turn look like the latest one. The steer now moves down instead. The refer
 Round 5 (one P2) found that the steer then also moved below a message queued after it. Such a message now stays below the steer.
 
 Round 6 (one P2) found the same for a steer promoted from the queue with "Steer now". Messages that had not reached the agent by then
-now keep the order they were sent in. The reviewer ran a port of this rule over 35,000 random histories and found no other fault
-while every item had a start time. Without one the log decides, as in the reference.
+now keep the order they were sent in.
+
+Round 7 passed. It noted (P3) that a steer the agent declined kept its first place when it was sent again. It now takes the place
+where it was sent again. The reviewer ran a port of the order rule over 35,000 random histories, and 20,000 more with declined and
+cancelled messages, and found no other fault. The histories follow the reviewer's model of the host, every item had a start time,
+and the port is not the Kotlin code. Without a start time the log decides, as in the reference.
 
 ## Live QA questions from the iOS lane
 
@@ -80,7 +84,7 @@ while every item had a start time. Without one the log decides, as in the refere
 
 ## Verification
 
-- `Beta22ThreadSteerSyncBranchesTest` (22) and `Beta22ThreadSteerSyncBranchesHistoryTest` (14) pass. With 14 behaviours put back to
+- `Beta22ThreadSteerSyncBranchesTest` (22) and `Beta22ThreadSteerSyncBranchesHistoryTest` (15) pass. With 14 behaviours put back to
   their old form 14 tests fail, and with the review fixes, the steer order or the link fix taken out the tests for them fail.
 - `check-native-mobile-ratchets.ts` 0/0/0 and `check-discipline.ts` 0 findings.
 - Existing tests changed because the contract changed: the 500-message cap (`ThreadPerfE120HzTest`), "Resume at reset"
