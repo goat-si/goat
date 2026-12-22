@@ -114,6 +114,7 @@ internal class LiveSettingsSuiteService(
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
     internal val beta17 = LiveSettingsBeta17State()
     init { registerLiveBeta17Service(); AttachedLiveSettings.register(this); HostLanConnectionsStore.attach(); ChannelSupportStore.attach(); SettingsHostPermissionStore.attach(); SettingsMemoryStatusStore.attach() }
+    internal val lastDirectFailureByEnv = ConcurrentHashMap<String, String>()
     internal val lastUpdateReportByEnv = ConcurrentHashMap<String, EnvironmentUpdateReport>()
     internal val channels = si.goat.mobile.features.settings.bot.BotChannelOperationsClient(::openBrowserUrl, { runtime.clockMs() }, PreferencesPendingChannelOAuthStore(contextProvider), ChannelSupportStore::current, ::performScopedRpc)
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()

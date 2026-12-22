@@ -59,7 +59,6 @@
     <string name="b22_update_on_machine">Aktualisiere %1$s auf dieser Maschine selbst: Öffne dort GOAT 2 und wähle „Aktualisieren“, oder lass die automatischen Updates eingeschaltet.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Ändere das auf dem Computer. Auf dem Telefon ist es nur lesbar.</string>
-    <string name="b22_set_on_computer">Auf dem Computer festgelegt</string>
     <!-- Pairing, failure messages and the diagnosis card -->
     <string name="b22_pairing_expired">Dieser Kopplungscode ist abgelaufen. Zeigen Sie einen neuen QR-Code in GOAT Desktop an und versuchen Sie es erneut.</string>
     <string name="b22_pairing_relay_not_allowed">Dieser Build kann das Relay in diesem QR-Code nicht verwenden. Stellen Sie sicher, dass GOAT Desktop und diese App denselben Kanal nutzen und aktuell sind.</string>
@@ -183,4 +182,6 @@
     <string name="b22_storage_shared">Medien und geteilte Dateien</string>
     <string name="b22_storage_shared_detail">Dadurch werden Kopien von Bildern, Videos und geteilten Dateien entfernt. Entwürfe und alles auf deinen Computern bleiben erhalten.</string>
     <string name="b22_storage_clear_failed">Zwischengespeicherte Daten konnten nicht gelöscht werden.</string>
+    <!-- Settings, Machine -->
+    <string name="b22_providers_all_off">Alle Anbieter auf diesem Gerät sind deaktiviert.</string>
 </resources>

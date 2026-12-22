@@ -59,7 +59,6 @@
     <string name="b22_update_on_machine">Обновите %1$s на самой этой машине: откройте там GOAT 2 и выберите «Обновить» или оставьте автообновления включёнными.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Измените это на компьютере. На телефоне это можно только посмотреть.</string>
-    <string name="b22_set_on_computer">Задаётся на компьютере</string>
     <!-- Pairing, failure messages and the diagnosis card -->
     <string name="b22_pairing_expired">Срок действия кода сопряжения истёк. Покажите новый QR-код в GOAT Desktop и попробуйте снова.</string>
     <string name="b22_pairing_relay_not_allowed">Эта сборка не поддерживает ретранслятор из QR-кода. Убедитесь, что GOAT Desktop и приложение используют один канал и обновлены.</string>
@@ -183,4 +182,6 @@
     <string name="b22_storage_shared">Медиа и общие файлы</string>
     <string name="b22_storage_shared_detail">Будут удалены копии изображений, видео и общих файлов. Черновики и всё на ваших компьютерах останется.</string>
     <string name="b22_storage_clear_failed">Не удалось очистить кэшированные данные.</string>
+    <!-- Settings, Machine -->
+    <string name="b22_providers_all_off">Все провайдеры на этом компьютере отключены.</string>
 </resources>

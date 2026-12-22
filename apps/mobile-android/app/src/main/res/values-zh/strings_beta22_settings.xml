@@ -59,7 +59,6 @@
     <string name="b22_update_on_machine">请在 %1$s 上更新它：在那里打开 GOAT 2 并选择“更新”，或保持其自动更新开启。</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">请在电脑上更改。手机上只能查看。</string>
-    <string name="b22_set_on_computer">在电脑上设置</string>
     <!-- Pairing, failure messages and the diagnosis card -->
     <string name="b22_pairing_expired">此配对码已过期。请在 GOAT Desktop 上显示新的二维码并重试。</string>
     <string name="b22_pairing_relay_not_allowed">当前版本无法使用该二维码中的中继。请确认 GOAT Desktop 与此应用处于同一通道并已更新至最新版本。</string>
@@ -183,4 +182,6 @@
     <string name="b22_storage_shared">媒体和共享文件</string>
     <string name="b22_storage_shared_detail">这会移除图片、视频和共享文件的副本。草稿和电脑上的所有内容都会保留。</string>
     <string name="b22_storage_clear_failed">无法清除缓存数据。</string>
+    <!-- Settings, Machine -->
+    <string name="b22_providers_all_off">此机器上的所有提供商均已关闭。</string>
 </resources>

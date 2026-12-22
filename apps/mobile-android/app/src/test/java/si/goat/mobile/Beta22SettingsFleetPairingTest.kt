@@ -22,6 +22,8 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -29,6 +31,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.*
 import si.goat.mobile.features.settings.memory.*
@@ -183,29 +186,27 @@ class Beta22SettingsFleetPairingTest {
             override fun sizes() = saved.toMap()
             override fun remove(scopes: List<String>) { scopes.forEach(saved::remove) }
         }
-        val purged = mutableListOf<String>()
         val media = object : SettingsAppCaches.Media {
             override fun sizeBytes() = 50L
-            override fun clearAll() { purged += "all" }
-            override fun clearEnvironment(environmentId: String) { purged += environmentId }
+            override fun clearAll() = error("Clearing one computer must keep the shared media, which has its own row")
         }
         val caches = SettingsAppCaches({ null }, { baselines }, media)
         assertEquals(SettingsCacheSizes(mapOf("env-a" to 120L, "env-b" to 7L), 50L), caches.measure(listOf("env-a", "env-b")))
         caches.clearEnvironment("env-a")
         assertEquals(setOf("env-b:t1", "env-ab:t1"), saved.keys)
-        assertEquals(listOf("env-a"), purged)
         assertEquals(0L, caches.measure(listOf("env-a")).byEnvironment["env-a"])
     }
 
     @Test
-    fun aReviewCommentKeepsItsFreshPastedImages() {
+    fun aDraftKeepsItsReviewImagesHoweverOldTheyAre() {
         val context = RuntimeEnvironment.getApplication()
         val folder = java.io.File(context.cacheDir, "review-pasted").apply { mkdirs() }
-        val fresh = java.io.File(folder, "fresh.png").apply { writeText("a") }
-        val old = java.io.File(folder, "old.png").apply { writeText("b"); setLastModified(System.currentTimeMillis() - 3 * 24 * 60 * 60 * 1000L) }
-        SettingsAppCaches({ context }, { null }).clearShared()
-        assertTrue(fresh.isFile)
-        assertFalse(old.exists())
+        val old = java.io.File(folder, "old.png").apply { writeText("b"); setLastModified(System.currentTimeMillis() - 30 * 24 * 60 * 60 * 1000L) }
+        val caches = SettingsAppCaches({ context }, { null })
+        val before = caches.measure(emptyList()).shared
+        caches.clearShared()
+        assertTrue("A saved draft points at this file", old.isFile)
+        assertTrue("A kept file is not counted as clearable", before == 0L || caches.measure(emptyList()).shared == 0L)
     }
 
     @Test
@@ -320,9 +321,14 @@ class Beta22SettingsFleetPairingTest {
         service.loadMemoryFiles(ENV)
         val subId = bridge.sentSubscriptions.indexOfLast { it.topic == "subscribe_memory" }
         assertTrue("Settings follows the memory status itself", subId >= 0)
+        service.loadMemoryFiles(ENV)
+        assertEquals("One subscription per connection", 1, bridge.sentSubscriptions.count { it.topic == "subscribe_memory" })
         val facts = (service.loadMemoryFiles(ENV) as M4CResult.Success).value.memoryFactsByEnvironment.getValue(ENV)
         assertEquals(4, facts.promptSlots!!.single().truncatedChars)
         assertEquals("Vault", facts.sources!!.single().label)
+        bridge.emit("""{"type":"memory_status","subId":"${facts.statusSubId}","status":{"dreamPendingSessions":5}}""")
+        runCurrent()
+        assertEquals("A later status reaches the open page", 5, SettingsMemoryStatusStore.statusBySubId.value[facts.statusSubId]?.dreamPendingSessions)
         val status = SettingsMemoryFactsParsers.status(
             JSONObject("""{"dreamPendingSessions":2,"syncEnabled":true,"tombstoneCount":1,"sync":{"peers":[{"deviceId":"d","state":"caught_up"}]}}"""),
         )
@@ -385,6 +391,66 @@ class Beta22SettingsFleetPairingTest {
         assertEquals(DirectDiagnosisReason.DIRECT, diagnoseDirect(relay.copy(path = DirectPath.DIRECT))?.reason)
         assertEquals(DirectDiagnosisReason.PHONE_OFFLINE, diagnoseDirect(relay.copy(deviceOnline = false))?.reason)
         assertEquals(ZeroDirectCause.LAN_MODE_OFF, zeroDirectCause(DirectPath.RELAY, EnvironmentDirectMode.OFF, null))
+    }
+
+    /** The left side is what the reconnect supervisor really stores (LiveGoatCoreClientRuntimeSocketLifecycle.kt). */
+    @Test
+    fun aDisconnectedMachineSaysWhy() {
+        fun reason(recorded: String?, tailnet: Boolean = false, removed: Boolean = false, state: SupervisorHostState? = null) = diagnoseDirect(
+            DirectDiagnosisInput(
+                deviceOnline = true, connected = false, path = null,
+                candidates = listOf(if (tailnet) "100.100.1.2:443" else "192.168.0.2:443"), phoneTailnet = true, hostMode = null,
+                failure = directFailureOf(state ?: SupervisorHostState.Backoff(1, 0L, recorded.orEmpty()), removed, recorded),
+            ),
+        )?.reason
+        assertEquals(DirectDiagnosisReason.GOAT_NOT_RUNNING, reason("unregistered"))
+        assertEquals(DirectDiagnosisReason.NOT_LISTED, reason("unlisted"))
+        assertEquals(DirectDiagnosisReason.NOT_LISTED, reason(null, removed = true))
+        assertEquals(DirectDiagnosisReason.MACHINE_OFFLINE, reason("closed 4404"))
+        assertNull("A busy relay says nothing about the machine", reason("closed 4429"))
+        for (recorded in listOf("transport_closed", "pending_dial_timeout", "timeout")) {
+            assertEquals(recorded, DirectDiagnosisReason.MACHINE_UNREACHABLE, reason(recorded))
+            assertEquals(recorded, DirectDiagnosisReason.MACHINE_SILENT, reason(recorded, tailnet = true))
+        }
+        // While a redial runs, the reason of the last attempt stays instead of turning back into "Checking".
+        assertEquals(DirectDiagnosisReason.MACHINE_UNREACHABLE, reason("transport_closed", state = SupervisorHostState.Connecting(2, "s", 0L)))
+    }
+
+    @Test
+    fun aMachineWithoutGoatRunningIsNotAUsedInvite() {
+        for (message in listOf("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: the machine is not registered right now (4401)", PAIRING_GOAT_NOT_RUNNING_COPY)) {
+            val outcome = explainPairingFailure(message, emptyList(), hasRelays = true, offline = false)
+            assertEquals(PAIRING_GOAT_NOT_RUNNING_COPY, outcome.message)
+            assertEquals(PairingDiagnosticStepId.HUB, outcome.diagnosis?.failedStep)
+        }
+        val used = explainPairingFailure(
+            "Pairing link was refused or already used on the host. Generate a fresh pairing QR and try again.", emptyList(), true, false,
+        )
+        assertEquals("The screen can only translate its own sentence", PAIRING_REFUSED_COPY, used.message)
+        assertEquals(PairingDiagnosticStepId.TOKEN, used.diagnosis?.failedStep)
+    }
+
+    @Test
+    fun fleetFollowsAMachineThatDisconnectsAfterTheLoad() {
+        val loaded = hydrate(connected = true)
+        assertEquals(1, loaded.fleetOverview.runningTotal)
+        fun workspace(online: Boolean) = WorkspaceSnapshot(
+            CoreConnectionState.Disconnected, null, "M", 0, emptyList(),
+            listOf(
+                ThreadSummary("$ENV::thr-1", "Fix login", "goat", "Mac Studio", "now", isRunning = true, environmentId = ENV),
+            ),
+            emptyList(), emptyList(),
+            hosts = listOf(HostConnectionSummary(id = ENV, name = "Mac Studio", isOnline = online, isActive = true, routeKind = ConnectionRouteKind.entries.first(), endpointSummary = "")),
+        )
+        fun follow(online: Boolean) = UsageFleetHydrator.hydrateUsageSnapshot(
+            base = UsageFleetHydrator.withLiveWorkspace(loaded, workspace(online)),
+            fleetResult = UsageFleetHydrator.withLiveWorkspace(loaded.fleetOverview, workspace(online)),
+            workspace = workspace(online),
+            catalog = NewTaskCatalog(attached = false),
+        ).fleetOverview
+        assertEquals(0, follow(online = false).runningTotal)
+        assertEquals(1, follow(online = false).disconnectedCount)
+        assertEquals(1, follow(online = true).runningTotal)
     }
 
     @Test

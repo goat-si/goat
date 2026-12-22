@@ -59,7 +59,6 @@
     <string name="b22_update_on_machine">Update %1$s on that machine: open GOAT 2 there and choose Update, or keep its automatic updates on.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Change this on the computer. A phone can only read it.</string>
-    <string name="b22_set_on_computer">Set on the computer</string>
     <!-- Pairing, failure messages and the diagnosis card -->
     <string name="b22_pairing_expired">This pairing code expired. Show a new QR code on GOAT Desktop and try again.</string>
     <string name="b22_pairing_relay_not_allowed">This build cannot use the relay in that QR code. Make sure GOAT Desktop and this app are on the same channel and up to date.</string>
@@ -183,4 +182,6 @@
     <string name="b22_storage_shared">Media and shared files</string>
     <string name="b22_storage_shared_detail">This removes copies of images, videos, and shared files. Drafts and everything on your computers stay intact.</string>
     <string name="b22_storage_clear_failed">Could not clear cached data.</string>
+    <!-- Settings, Machine -->
+    <string name="b22_providers_all_off">Every provider on this machine is turned off.</string>
 </resources>

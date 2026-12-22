@@ -121,16 +121,18 @@ fun zeroDirectCause(path: DirectPath?, hostMode: EnvironmentDirectMode?, lan: La
 
 private val NETWORK_FAILURE = Regex(
     "no direct path answered|deadline exceeded|i/o timeout|timed out|connection refused|no route to host|" +
-        "network is unreachable|connection reset|dial tcp|relay: no relays|stalled_connecting",
+        "network is unreachable|connection reset|dial tcp|relay: no relays|stalled_connecting|pending_dial_timeout|" +
+        "^timeout$|transport_closed|closed 4408",
     RegexOption.IGNORE_CASE,
 )
 
-/** Reads the error the reconnect supervisor kept. [refused] is a machine that ended this phone's pairing (close code 4401). */
+/** Reads the error the reconnect supervisor kept. [refused] is a machine that turned this phone away without a reason (4401). */
 internal fun directFailureOf(message: String?, refused: Boolean = false): DirectFailure? {
     val text = message?.trim().orEmpty()
     return when {
-        "ERR_PEN_UNLISTED" in text -> DirectFailure.NOT_LISTED
-        "ERR_PEN_UNREGISTERED" in text -> DirectFailure.UNREGISTERED
+        // The reconnect supervisor keeps the relay's bare refusal word, and pairing keeps the coded text.
+        "ERR_PEN_UNLISTED" in text || text == "unlisted" -> DirectFailure.NOT_LISTED
+        "ERR_PEN_UNREGISTERED" in text || text == "unregistered" -> DirectFailure.UNREGISTERED
         refused || "ERR_PEN_REFUSED" in text || "4401" in text -> DirectFailure.NOT_ADMITTED
         "ERR_PEN_OVER_CAP" in text || "4430" in text -> DirectFailure.OVER_CAP
         "4404" in text -> DirectFailure.NODE_OFFLINE
@@ -141,14 +143,18 @@ internal fun directFailureOf(message: String?, refused: Boolean = false): Direct
     }
 }
 
-internal fun directFailureOf(state: SupervisorHostState, refused: Boolean): DirectFailure? = directFailureOf(
-    message = when (state) {
-        is SupervisorHostState.Backoff -> state.lastError
-        is SupervisorHostState.CircuitOpen -> state.reason
-        else -> null
-    },
-    refused = refused,
-)
+/**
+ * [removed] is a pairing the app marked as ended, which it does only when the machine no longer lists this phone.
+ * [remembered] is the reason of the attempt before, because a redial in progress has none of its own.
+ */
+internal fun directFailureOf(state: SupervisorHostState, removed: Boolean, remembered: String? = null): DirectFailure? =
+    if (removed) DirectFailure.NOT_LISTED else directFailureOf(state.failureText() ?: remembered)
+
+internal fun SupervisorHostState.failureText(): String? = when (this) {
+    is SupervisorHostState.Backoff -> lastError
+    is SupervisorHostState.CircuitOpen -> reason
+    else -> null
+}?.takeIf { it.isNotBlank() }
 
 /** The notes beside the computer's direct mode (packages/goat2-client/src/directMode.ts `directModeNotes`). */
 sealed interface DirectModeNote {

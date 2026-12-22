@@ -96,8 +96,8 @@ internal class PreferencesPendingChannelOAuthStore(private val context: () -> Co
                     .put("state", pending.state).put("expiresAtMs", pending.expiresAtMs).toString(),
             )
         }
-        // The browser opens next and Android may end this process, so the write may not wait.
-        editor.commit()
+        // Android finishes this write before it stops the screen for the browser, so nothing is lost if the process ends.
+        editor.apply()
     }
 
     private companion object {

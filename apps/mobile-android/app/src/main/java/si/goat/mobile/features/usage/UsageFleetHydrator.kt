@@ -36,11 +36,26 @@ internal object UsageFleetHydrator {
         return UsageFleetOverview(machines = machines)
     }
 
-    /** The overview without the threads it was loaded with, for a machine whose threads the workspace follows. */
-    fun withoutLoadedThreads(fleet: UsageFleetOverview?, workspace: WorkspaceSnapshot): UsageFleetOverview? {
-        val followed = workspace.hosts.mapTo(HashSet()) { it.id }
+    /**
+     * What a load answered, with the parts the workspace follows live put on top: which machines are connected, and no
+     * threads of theirs, which the workspace lists itself.
+     */
+    fun withLiveWorkspace(fleet: UsageFleetOverview?, workspace: WorkspaceSnapshot): UsageFleetOverview? {
+        val online = workspace.hosts.associate { it.id to it.isOnline }
         return fleet?.copy(
-            machines = fleet.machines.map { if (it.id in followed || it.environmentId in followed) it.copy(threads = emptyList()) else it },
+            machines = fleet.machines.map { machine ->
+                val connected = online[machine.id] ?: machine.environmentId?.let(online::get) ?: return@map machine
+                machine.copy(answering = connected, threads = emptyList())
+            },
+        )
+    }
+
+    fun withLiveWorkspace(base: UsageSnapshotData, workspace: WorkspaceSnapshot): UsageSnapshotData {
+        val online = workspace.hosts.associate { it.id to it.isOnline }
+        return base.copy(
+            environments = base.environments.map { it.copy(connected = online[it.environmentId] ?: it.connected) },
+            peers = base.peers.map { it.copy(online = online[it.nodeId] ?: it.online) },
+            fleetOverview = withLiveWorkspace(base.fleetOverview, workspace) ?: base.fleetOverview,
         )
     }
 

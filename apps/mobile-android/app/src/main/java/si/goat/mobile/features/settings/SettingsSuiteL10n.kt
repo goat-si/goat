@@ -5,7 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.features.settings.pages.HOST_ONLY_NOTE
-import si.goat.mobile.features.settings.pages.SET_ON_COMPUTER
 
 /** The one status line with a name in it. The view model writes it and the banner translates it. */
 internal const val MEMORY_FORGOTTEN_PREFIX = "Permanently forgot "
@@ -250,7 +249,6 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Permanent Forget" to R.string.b22_memory_forget_confirm,
     "Removes the file, scrubs its history versions, clears it from search, and prevents it from returning." to
         R.string.b22_memory_forget_body,
-    SET_ON_COMPUTER to R.string.b22_set_on_computer,
     "Copied" to R.string.settings_suite_copied,
     "Clear caches" to R.string.settings_suite_clear_caches,
     "Version" to R.string.settings_suite_version,

@@ -38,6 +38,7 @@ internal fun pairingFailedStep(message: String): PairingDiagnosticStepId? = when
     DirectFailure.UNREGISTERED, DirectFailure.OVER_CAP, DirectFailure.BUSY -> PairingDiagnosticStepId.HUB
     DirectFailure.NODE_OFFLINE, DirectFailure.UNREACHABLE -> PairingDiagnosticStepId.NETWORK
     DirectFailure.OTHER, null -> when {
+        message == PAIRING_GOAT_NOT_RUNNING_COPY -> PairingDiagnosticStepId.HUB
         REFUSED.containsMatchIn(message) -> PairingDiagnosticStepId.TOKEN
         UNREACHABLE.containsMatchIn(message) -> PairingDiagnosticStepId.NETWORK
         "incomplete pairing response" in message -> PairingDiagnosticStepId.HUB
@@ -69,6 +70,8 @@ internal fun diagnosePairingFailure(message: String, addresses: List<String>, ha
 /** A failed run with words a person can act on. The bridge's own text shows only when this phone does not know its code. */
 internal fun explainPairingFailure(message: String, addresses: List<String>, hasRelays: Boolean, offline: Boolean): PenPairingOutcome.Failed {
     val diagnosis = diagnosePairingFailure(message, addresses, hasRelays, offline)
+    // The pairing controller writes this one in English itself (PairingHostPersistence.sanitizePairingError).
+    if (message.startsWith("Pairing link was refused or already used")) return PenPairingOutcome.Failed(PAIRING_REFUSED_COPY, diagnosis)
     if (!BRIDGE_CODE.containsMatchIn(message)) return PenPairingOutcome.Failed(message, diagnosis)
     val copy = when (directFailureOf(message)) {
         DirectFailure.UNREGISTERED -> PAIRING_GOAT_NOT_RUNNING_COPY

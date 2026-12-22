@@ -59,7 +59,6 @@
     <string name="b22_update_on_machine">Actualiza %1$s en ese equipo: abre GOAT 2 allí y elige Actualizar, o deja activadas sus actualizaciones automáticas.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Cámbialo en el equipo. Desde el teléfono solo se puede consultar.</string>
-    <string name="b22_set_on_computer">Se configura en el equipo</string>
     <!-- Pairing, failure messages and the diagnosis card -->
     <string name="b22_pairing_expired">Este código de emparejamiento caducó. Muestra un nuevo código QR en GOAT Desktop e inténtalo de nuevo.</string>
     <string name="b22_pairing_relay_not_allowed">Esta compilación no puede usar el relay de ese código QR. Asegúrate de que GOAT Desktop y esta app estén en el mismo canal y actualizados.</string>
@@ -183,4 +182,6 @@
     <string name="b22_storage_shared">Multimedia y archivos compartidos</string>
     <string name="b22_storage_shared_detail">Se eliminan copias de imágenes, vídeos y archivos compartidos. Los borradores y todo lo que hay en tus equipos se conservan.</string>
     <string name="b22_storage_clear_failed">No se pudieron borrar los datos en caché.</string>
+    <!-- Settings, Machine -->
+    <string name="b22_providers_all_off">Todos los proveedores de este equipo están desactivados.</string>
 </resources>

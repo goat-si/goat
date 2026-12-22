@@ -14,7 +14,6 @@ import si.goat.mobile.features.settings.SettingsToolCallVisibility
  * - apps/mobile/src/features/settings/SettingsFollowUpRouteScreen.tsx:15-78
  */
 internal const val HOST_ONLY_NOTE = "Change this on the computer. A phone can only read it."
-internal const val SET_ON_COMPUTER = "Set on the computer"
 
 /** The host refuses these from a phone (crates/goat2-host-ws/src/ws/phone_policy.rs:656-710). */
 private fun SettingsControl.Toggle.readOnly() = copy(enabled = false)
@@ -39,10 +38,8 @@ internal fun threads(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Setti
     val projectSelected = ui.scope.selectedProjectKey != null
     val autoSettleControls = buildList {
         add(toggle(SettingsControlIds.THREAD_AUTO_SETTLE_MERGED, "Auto-settle merged threads", prefs.autoSettleMerged).readOnly())
-        if (!prefs.autoSettleInactiveReported) {
-            add(info(SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE, "Auto-settle inactive threads", SET_ON_COMPUTER))
-            return@buildList
-        }
+        // GOAT 2 has no such setting to show or change. Only a computer that reports one gets the row.
+        if (!prefs.autoSettleInactiveReported) return@buildList
         add(toggle(SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE, "Auto-settle inactive threads", prefs.autoSettleInactive).readOnly())
         // RN SettingsThreadsRouteScreen.tsx:227-239: hide Inactive days when auto-settle inactive is off.
         if (prefs.autoSettleInactive) {

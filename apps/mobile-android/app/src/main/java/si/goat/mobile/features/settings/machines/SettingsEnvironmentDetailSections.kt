@@ -362,9 +362,10 @@ internal fun EnvironmentProvidersSection(
             onClick = viewModel::refreshProviders,
         )
         if (detail.connected && detail.providers.none { it.enabled }) {
+            val allOff = detail.providers.isNotEmpty()
             HorizontalDivider(color = colors.divider)
             Text(
-                stringResource(R.string.b22_providers_not_reported),
+                stringResource(if (allOff) R.string.b22_providers_all_off else R.string.b22_providers_not_reported),
                 Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,

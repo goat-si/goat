@@ -19,26 +19,21 @@ internal data class SettingsCacheSizes(val byEnvironment: Map<String, Long> = em
 
 /**
  * What "Clear caches" may delete. The list names each cache, because the cache folder also holds work in progress:
- * goat-bot-paste keeps the images pasted into a draft that is not sent yet.
+ * goat-bot-paste and review-pasted keep images that a saved draft points at, however old they are.
  */
 internal class SettingsAppCaches(
     private val context: () -> Context?,
     private val baselines: () -> ThreadBaselineCache?,
     private val media: Media = UnifiedMedia,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     interface Media {
         fun sizeBytes(): Long
         fun clearAll()
-        fun clearEnvironment(environmentId: String)
     }
 
     object UnifiedMedia : Media {
         override fun sizeBytes(): Long = UnifiedMediaCache.diskCacheStats()?.let { it.imageBytes + it.videoBytes } ?: 0L
         override fun clearAll() = UnifiedMediaCache.clearAll()
-        override fun clearEnvironment(environmentId: String) {
-            UnifiedMediaCache.purgeEnvironment(environmentId)
-        }
     }
 
     fun measure(environmentIds: List<String>): SettingsCacheSizes {
@@ -52,7 +47,6 @@ internal class SettingsAppCaches(
     /** Throws when the saved threads could not be removed, so the page never claims a clear that did not happen. */
     fun clearEnvironment(environmentId: String) {
         baselines()?.let { cache -> cache.remove(cache.sizes().keys.filter { it.isOf(environmentId) }) }
-        media.clearEnvironment(environmentId)
     }
 
     fun clearShared() {
@@ -62,10 +56,7 @@ internal class SettingsAppCaches(
 
     private fun clearableFiles(): List<File> {
         val root = context()?.cacheDir ?: return emptyList()
-        val copies = SHARE_FOLDERS.flatMap { File(root, it).walkTopDown().filter(File::isFile).toList() }
-        // A comment that is still being written refers to its pasted images, so only old ones go.
-        val oldPastes = File(root, REVIEW_PASTE_FOLDER).walkTopDown().filter { it.isFile && nowMs() - it.lastModified() > REVIEW_PASTE_KEEP_MS }
-        return copies + oldPastes
+        return SHARE_FOLDERS.flatMap { File(root, it).walkTopDown().filter(File::isFile).toList() }
     }
 
     private fun String.isOf(environmentId: String): Boolean {
@@ -80,8 +71,6 @@ internal class SettingsAppCaches(
 
         /** Copies made for the share sheet. The original stays on the computer. */
         private val SHARE_FOLDERS = listOf("rich-content-shares", "bot-library")
-        private const val REVIEW_PASTE_FOLDER = "review-pasted"
-        private const val REVIEW_PASTE_KEEP_MS = 24 * 60 * 60 * 1000L
     }
 }
 

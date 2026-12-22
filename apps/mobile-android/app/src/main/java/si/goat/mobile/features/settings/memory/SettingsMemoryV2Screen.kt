@@ -106,6 +106,7 @@ internal fun SettingsMemoryV2Screen(
     }
 
     var searchQuery by remember(activeEnvId) { mutableStateOf("") }
+    val memoryStatuses by SettingsMemoryStatusStore.statusBySubId.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = modifier
@@ -380,7 +381,7 @@ internal fun SettingsMemoryV2Screen(
 
             SettingsMemoryV2Tab.CONFIGURE -> {
                 val resolvedConfig = state.effectiveMemoryV2Config(activeEnvId)
-                snapshot.memoryFactsByEnvironment[activeEnvId]?.status?.let { status ->
+                snapshot.memoryFactsByEnvironment[activeEnvId]?.statusSubId?.let(memoryStatuses::get)?.let { status ->
                     item(key = "dream-and-sync") { MemoryDreamAndSync(status) }
                 }
                 item(key = "configure-panel") {

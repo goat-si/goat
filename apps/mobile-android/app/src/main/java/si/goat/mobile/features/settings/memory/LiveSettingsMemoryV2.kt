@@ -73,9 +73,12 @@ private suspend fun LiveSettingsSuiteService.loadMemoryFacts(environmentId: Stri
         (runtime.performCanonicalRpc(environmentId, method, JSONObject(), freshCid()) as? CoreValueResult.Success)?.value
     val prompt = async { ask("memory_effective_prompt")?.let(SettingsMemoryFactsParsers::promptSlots) }
     val sources = async { ask("memory_external_sources")?.let(SettingsMemoryFactsParsers::sources) }
-    runtime.subscribeOnHostWithId("ws:settings-memory:$environmentId", environmentId, "subscribe_memory", null)
-        ?.let { SettingsMemoryStatusStore.subscribed(environmentId, it) }
-    SettingsMemoryFacts(promptSlots = prompt.await(), sources = sources.await())
+    val statusSubId = runtime.resolveAttachedSocket(environmentId)?.let { socket ->
+        memoryCache.ensureSubscribed(environmentId, socket.socketId) {
+            runtime.subscribeOnHostWithId("ws:settings-memory:$environmentId", environmentId, "subscribe_memory", null)
+        }
+    }
+    SettingsMemoryFacts(promptSlots = prompt.await(), sources = sources.await(), statusSubId = statusSubId)
 }
 
 internal suspend fun LiveSettingsSuiteService.readMemoryFileV2Impl(

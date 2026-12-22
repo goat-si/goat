@@ -417,8 +417,8 @@ class UsageViewModel(
         coreClient.workspace.collect { workspace ->
             val (base, fleet) = fleetSource ?: return@collect
             val live = UsageFleetHydrator.hydrateUsageSnapshot(
-                base = base,
-                fleetResult = UsageFleetHydrator.withoutLoadedThreads(fleet, workspace),
+                base = UsageFleetHydrator.withLiveWorkspace(base, workspace),
+                fleetResult = UsageFleetHydrator.withLiveWorkspace(fleet, workspace),
                 workspace = workspace,
                 catalog = coreClient.newTaskCatalog.value,
             )

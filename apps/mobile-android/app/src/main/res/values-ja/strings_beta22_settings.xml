@@ -59,7 +59,6 @@
     <string name="b22_update_on_machine">%1$s はそのマシンで更新してください。そこで GOAT 2 を開いて「更新」を選ぶか、自動更新をオンのままにしてください。</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">コンピューターで変更してください。スマートフォンでは表示のみです。</string>
-    <string name="b22_set_on_computer">コンピューターで設定</string>
     <!-- Pairing, failure messages and the diagnosis card -->
     <string name="b22_pairing_expired">このペアリングコードは期限切れです。GOAT Desktop で新しい QR コードを表示してやり直してください。</string>
     <string name="b22_pairing_relay_not_allowed">このビルドはその QR コードのリレーを使用できません。GOAT Desktop とこのアプリが同じチャンネルで最新バージョンであることを確認してください。</string>
@@ -183,4 +182,6 @@
     <string name="b22_storage_shared">メディアと共有ファイル</string>
     <string name="b22_storage_shared_detail">画像、動画、共有ファイルのコピーを削除します。下書きとコンピューター上のデータはそのまま残ります。</string>
     <string name="b22_storage_clear_failed">キャッシュデータを消去できませんでした。</string>
+    <!-- Settings, Machine -->
+    <string name="b22_providers_all_off">このマシンのプロバイダーはすべてオフになっています。</string>
 </resources>

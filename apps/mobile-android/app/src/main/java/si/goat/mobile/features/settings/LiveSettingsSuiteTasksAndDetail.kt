@@ -23,6 +23,7 @@ import si.goat.mobile.features.settings.machines.WorktreeCleanupSettings
 import si.goat.mobile.features.settings.machines.diagnoseDirect
 import si.goat.mobile.features.settings.machines.directFailureOf
 import si.goat.mobile.features.settings.machines.directModeFromWire
+import si.goat.mobile.features.settings.machines.failureText
 import si.goat.mobile.features.settings.machines.zeroDirectCause
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBranchOption
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskEditorCatalog
@@ -146,6 +147,8 @@ private fun LiveSettingsSuiteService.directConnectionState(
         runtime.activeTransportPathByEnv[environmentId] == null -> null
         else -> DirectPath.RELAY
     }
+    val attempt = runtime.reconnect.supervisorState(environmentId)
+    if (connected) lastDirectFailureByEnv.remove(environmentId) else attempt.failureText()?.let { lastDirectFailureByEnv[environmentId] = it }
     val diagnosis = diagnoseDirect(
         DirectDiagnosisInput(
             deviceOnline = PhoneNetworkProbe.isOnline(contextProvider()),
@@ -154,7 +157,7 @@ private fun LiveSettingsSuiteService.directConnectionState(
             candidates = savedAddresses.map { it.address },
             phoneTailnet = PhoneNetworkProbe.hasTailnetAddress(),
             hostMode = mode,
-            failure = if (connected) null else directFailureOf(runtime.reconnect.supervisorState(environmentId), refused),
+            failure = if (connected) null else directFailureOf(attempt, refused, lastDirectFailureByEnv[environmentId]),
         ),
     )
     val cause = zeroDirectCause(path, mode, lan = null)

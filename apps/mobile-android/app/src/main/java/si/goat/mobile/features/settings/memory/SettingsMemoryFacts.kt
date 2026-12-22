@@ -1,6 +1,10 @@
 package si.goat.mobile.features.settings.memory
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
@@ -43,7 +47,8 @@ data class SettingsMemoryStatus(
 data class SettingsMemoryFacts(
     val promptSlots: List<SettingsMemoryPromptSlot>? = null,
     val sources: List<SettingsMemorySource>? = null,
-    val status: SettingsMemoryStatus? = null,
+    /** Names this computer's entry in [SettingsMemoryStatusStore], which changes while the page is open. */
+    val statusSubId: String? = null,
 )
 
 /** Search hits plus the computer's own word on whether it searched everything. */
@@ -128,16 +133,18 @@ internal object SettingsMemoryFactsParsers {
 }
 
 /**
- * The latest `memory_status` of the subscription Settings opened on each computer. Library subscribes to other computers
- * through the same connection, so only frames with Settings' own subscription id count.
+ * The latest `memory_status` by subscription. Library subscribes to other computers through the same connection, so
+ * Settings reads only the entry of the subscription it opened itself ([SettingsMemoryCache.ensureSubscribed]).
  */
 internal object SettingsMemoryStatusStore {
-    private val subIdByEnv = ConcurrentHashMap<String, String>()
-    private val statusBySubId = ConcurrentHashMap<String, SettingsMemoryStatus>()
+    private val _statusBySubId = MutableStateFlow<Map<String, SettingsMemoryStatus>>(emptyMap())
+    val statusBySubId: StateFlow<Map<String, SettingsMemoryStatus>> = _statusBySubId.asStateFlow()
     private val listener: (String, JSONObject) -> Unit = { _, frame ->
         val subId = frame.optString("subId")
         if (frame.optString("type") == "memory_status" && subId.isNotEmpty()) {
-            frame.optJSONObject("status")?.let { statusBySubId[subId] = SettingsMemoryFactsParsers.status(it) }
+            frame.optJSONObject("status")?.let { status ->
+                _statusBySubId.update { it + (subId to SettingsMemoryFactsParsers.status(status)) }
+            }
         }
     }
 
@@ -145,16 +152,13 @@ internal object SettingsMemoryStatusStore {
         HostLiveFeatureFrameBus.register(listener)
     }
 
-    fun subscribed(environmentId: String, subId: String) {
-        subIdByEnv.put(environmentId, subId)?.takeIf { it != subId }?.let(statusBySubId::remove)
-    }
-
-    fun current(environmentId: String): SettingsMemoryStatus? = subIdByEnv[environmentId]?.let(statusBySubId::get)
+    fun forget(subId: String) = _statusBySubId.update { it - subId }
 }
 
 /** Memory facts and accepted settings changes that one settings service holds between loads. */
 internal class SettingsMemoryCache {
     private val factsByEnv = ConcurrentHashMap<String, SettingsMemoryFacts>()
+    private val subscriptionByEnv = ConcurrentHashMap<String, Pair<String, String>>()
     private val confirmedPatchByEnv = ConcurrentHashMap<String, SettingsMemoryV2ConfigPatch>()
     private val lastHostRawByEnv = ConcurrentHashMap<String, String>()
 
@@ -162,8 +166,17 @@ internal class SettingsMemoryCache {
         factsByEnv[environmentId] = facts
     }
 
-    fun facts(): Map<String, SettingsMemoryFacts> =
-        factsByEnv.mapValues { (environmentId, facts) -> facts.copy(status = SettingsMemoryStatusStore.current(environmentId)) }
+    fun facts(): Map<String, SettingsMemoryFacts> = HashMap(factsByEnv)
+
+    /** Subscribes once per connection, because a computer forgets its subscribers when the connection ends. */
+    fun ensureSubscribed(environmentId: String, socketId: String, subscribe: () -> String?): String? {
+        val current = subscriptionByEnv[environmentId]
+        if (current?.first == socketId) return current.second
+        val subId = subscribe() ?: return null
+        subscriptionByEnv[environmentId] = socketId to subId
+        if (current != null && current.second != subId) SettingsMemoryStatusStore.forget(current.second)
+        return subId
+    }
 
     /** An accepted change counts until the computer sends settings that differ from the ones it had then. */
     fun confirmedPatchFor(environmentId: String, hostSettings: JSONObject?): SettingsMemoryV2ConfigPatch? {
