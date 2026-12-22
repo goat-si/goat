@@ -22,7 +22,7 @@ L10 changes the React Native app and has its own pull request, so it is not here
 
 - L4 devlog committed (`9872f00296`), L7 patch applied (`a9d0823a12`), L9 patch applied (`5df4262485`).
 - Feed images use `GoatAnimatedImageView`, Storage measures and clears video posters, and an outer fold without a `<summary>` keeps the titles of its inner folds (`ae23da54c2`).
-- The composer does not mount `ThreadContextUsageMeterView`. `/status` and the pre-compact fork remain.
+- The composer does not mount `ThreadContextUsageMeterView`. `/status` works as before. The code of the pre-compact fork remains, but its only button was in that view, so nothing in the app opens it now.
 - L4's catalog test found text from other lanes without translations. They were added in `db6038ad23`.
 
 ## Two bugs reported from a phone running Build 22
@@ -36,27 +36,29 @@ The first review and the follow-up work found related faults, fixed in `43a34fda
 - After a send, typing `@Browser` by hand attached the reference picked for the previous message.
 - The mention menu opened again right after a pick.
 
-With the fixes temporarily disabled, the new tests failed for display, mention state, the offline queue, queued edits and the menu. They pass with the fixes restored.
+The second review found that editing a new task queued offline had the same fault as editing a queued message. The thread then started with the raw link. An edited new task is now prepared the same way as one written from the start, and references removed from its text are no longer attached. Editing it while connected no longer sends the host an `edit_queued` request for a thread it does not have. Unsent tasks are listed by their readable text, and text sent as the feedback of a declined approval is prepared like a message.
+
+With the fixes temporarily disabled, the new tests failed for display, mention state, the offline queue, queued edits, edited new tasks, unsent task titles, approval feedback and the menu. They pass with the fixes restored.
 
 ## Tests that failed now and then
 
 - The Build 16 outbox retry test raced the automatic send. It now queues while offline (`b09e5ce1d7`).
 - `M3IntiOSLiveNewTaskTests` checked the first subscriptions before the drain queue had sent them, and failed 1 of 40 runs. It now waits for the drain queue (`fc47bc1849`) and passed 150 of 150.
 
-## Checks on `fc47bc1849`
+## Checks
 
-| Check | Result |
-|---|---|
-| Strict build of app and tests, warnings as errors | 0 errors, 0 warnings |
-| Full `swift test`, XCTest | 4,880 run, 84 skipped, 0 failures |
-| Full `swift test`, Swift Testing | 867 in 209 suites, 0 failures |
-| `GOAT2Native` simulator build, warnings as errors | 0 errors, 0 warnings |
-| `ios-swift-file-lines-over-800` | 0 / 0 |
-| `scripts/check-discipline.ts` | 0 findings |
+The strict build, full tests, `GOAT2Native` simulator build, file size ratchet and discipline check run on the final commit. Their results are in the handoff report.
 
 - A simulator build that links an existing Rust core passed on `43a34fda55` with 0 errors and 0 warnings. That core predates Wave 22-R.
 - On a simulator, an earlier working copy opened to the live UI. Picking Browser showed `@Browser` and its chip in the composer.
-- The first independent review, of `db6038ad23`, returned FAIL with three P1 findings, all fixed above. The verdict on the final commit is in the handoff report.
+- The first independent review, of `db6038ad23`, returned FAIL with three P1 findings. The second, of `ab2fd62fe7`, returned FAIL with one P1 and found no fault in the merges or patches. All four are fixed above. The verdict on the final commit is in the handoff report.
+
+## Left for later
+
+- Deleting a picked mention with the keyboard and typing `@Browser` again in the same draft attaches it again.
+- Sent app and thread references use a readable link form that queue rows, Copy and Find show as written.
+- New tasks and existing threads give the agent differently worded instructions for the same capability.
+- The test for the mention menu covers its text logic, not the menu view.
 
 ## For the release build
 
