@@ -40,8 +40,7 @@ internal class ThreadGroupFolds(private val preferences: SharedPreferences? = nu
 /**
  * The thread groups and bot attention of every connected machine (iOS `ThreadsGroupsAndAttentionStore`).
  *
- * The view model keeps it, so what each machine sent, its read position and what the person dismissed outlive a
- * search, the Terminals filter, a machine switch and a visit to another tab. Used on the main thread.
+ * The view model keeps it, so what each machine sent and its read position outlive a search, the Terminals filter, a machine switch and a visit to another tab. Used on the main thread.
  */
 internal class ThreadGroupsHub(private val rpc: LiveViewHostRpc, private val scope: CoroutineScope) {
     private val controllers = LinkedHashMap<String, ThreadGroupsAndAttentionController>()

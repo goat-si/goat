@@ -6,6 +6,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -163,6 +165,8 @@ class ThreadsViewModel(
     private val projectOptionsCache = ThreadsProjectOptionsCache()
     private val priorityHoldTracker = ThreadsPriorityHoldTracker()
     private val liveWorkingGuard = ThreadsLiveWorkingGuard()
+    private val botsFoldHold = ThreadsBotsFoldHold()
+    private var botsFoldRelease: Job? = null
 
     private val heavyProjectionFlow = pacer.pace(
         inputs = combine(workspaceSliceFlow, partitionFiltersFlow, partitionLocal, partitionSeamFlow, ::ThreadsProjectionInputs),
@@ -180,8 +184,10 @@ class ThreadsViewModel(
             holdTracker = priorityHoldTracker,
             wireLaunchPageSources = listClient?.currentLaunchPageSources().orEmpty(),
             liveWorkingGuard = liveWorkingGuard,
+            botsFoldHold = botsFoldHold,
         ).also { projected ->
             lastPartition = projected.partition
+            settleBotsFold(projected.partition.entries)
             maybeTriggerSavedLaunchReads(projected.partition.entries)
         }
     }.flowOn(computeDispatcher)
@@ -372,6 +378,20 @@ class ThreadsViewModel(
             }
         }
         filterStore.toggleLaunchGroup(parentKey, expanded)
+    }
+
+    /** Projects again when a kept bot thread is due to leave. A fold that left opens closed (`BotCodingFold.tsx:46-47`). */
+    private fun settleBotsFold(entries: List<ThreadListV2Entry>) {
+        botsFoldRelease?.cancel()
+        botsFoldRelease = botsFoldHold.nextReleaseMs?.let { waitMs ->
+            scope.launch {
+                delay(waitMs)
+                partitionLocal.update { it.copy(botsFoldReleases = it.botsFoldReleases + 1) }
+            }
+        }
+        if (partitionLocal.value.botsFoldExpanded && entries.none { it is ThreadListV2Entry.BotsFoldHeader }) {
+            partitionLocal.update { it.copy(botsFoldExpanded = false) }
+        }
     }
 
     fun toggleBotsFold() = partitionLocal.update { it.copy(botsFoldExpanded = !it.botsFoldExpanded) }

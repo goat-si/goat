@@ -81,56 +81,10 @@ data class ThreadGroupsFramePayload(
     val hasMore: Boolean = false,
 )
 
-/** Open enum matching Rust `ChannelAttentionKind` (`crates/goat2-contracts/src/attention.rs:23-31`). */
-enum class ChannelAttentionKind(val wireValue: String) {
-    QUESTION("question"),
-    APPROVAL("approval"),
-    SIGN_IN("sign_in"),
-    FAILED("failed"),
-    FINISHED("finished"),
-    UNKNOWN("unknown");
-
-    companion object {
-        fun fromWire(raw: String?): ChannelAttentionKind = when (raw?.trim()?.lowercase()) {
-            "question" -> QUESTION
-            "approval" -> APPROVAL
-            "sign_in" -> SIGN_IN
-            "failed" -> FAILED
-            "finished" -> FINISHED
-            else -> UNKNOWN
-        }
-    }
-}
-
-data class ChannelAttentionRequestRecord(
-    val requestId: String,
-    val threadId: String,
-    val kind: String,
-)
-
-data class ChannelAttentionEventRecord(
-    val botId: String,
-    val threadId: String,
-    val requestId: String?,
-    val request: ChannelAttentionRequestRecord?,
-    val eventId: String,
-    val sequence: Long,
-    val kind: ChannelAttentionKind,
-    val generation: Long,
-    val occurredAt: String,
-    val botName: String,
-)
-
-/** Matches Rust `AttentionGap { from: u64, to: u64 }` (`crates/goat2-contracts/src/subscribe/cursors.rs:387-397`). */
-data class AttentionGapNotice(
-    val from: Long,
-    val to: Long,
-)
-
-data class AttentionFramePayload(
+/** How far an `attention` frame got: the newest event it holds or, for events the host dropped, the end of the gap. */
+data class AttentionFrameCursor(
     val subId: String,
-    val events: List<ChannelAttentionEventRecord>,
-    val gap: AttentionGapNotice? = null,
+    val newestSequence: Long?,
 )
 
 /**
@@ -323,54 +277,21 @@ object ThreadGroupsWireCodec {
         )
     }
 
-    fun parseAttentionFrame(root: JSONObject): AttentionFramePayload? {
+    /** Matches Rust `AttentionGap` (`crates/goat2-contracts/src/subscribe/cursors.rs:387-397`); a broken gap fails the frame. */
+    fun parseAttentionCursor(root: JSONObject): AttentionFrameCursor? {
         if (root.optString("type", "") != "attention") return null
-        val subId = root.optStringOrNull("subId").orEmpty()
-        val arr = root.optJSONArray("events") ?: JSONArray()
-        val events = buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val e = arr.optJSONObject(i) ?: continue
-                val eventId = validId(e.optStringOrNull("eventId")) ?: continue
-                val botId = e.optStringOrNull("botId")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                val threadId = e.optStringOrNull("threadId")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                val reqObj = e.optJSONObject("request")
-                val req = if (reqObj != null) {
-                    val rid = reqObj.optStringOrNull("requestId")
-                    val rtid = reqObj.optStringOrNull("threadId")
-                    if (rid != null && rtid != null) {
-                        ChannelAttentionRequestRecord(rid, rtid, reqObj.optStringOrNull("kind").orEmpty())
-                    } else null
-                } else null
-                add(
-                    ChannelAttentionEventRecord(
-                        botId = botId,
-                        threadId = threadId,
-                        requestId = e.optStringOrNull("requestId"),
-                        request = req,
-                        eventId = eventId,
-                        sequence = e.optLong("sequence", 0L),
-                        kind = ChannelAttentionKind.fromWire(e.optStringOrNull("kind")),
-                        generation = e.optLong("generation", 0L),
-                        occurredAt = e.optStringOrNull("occurredAt").orEmpty(),
-                        botName = e.optStringOrNull("botName").orEmpty().ifEmpty { botId },
-                    ),
-                )
-            }
+        val events = root.optJSONArray("events") ?: JSONArray()
+        val sequences = (0 until events.length()).mapNotNullTo(ArrayList()) { index ->
+            events.optJSONObject(index)?.optLong("sequence", -1L)?.takeIf { it in 0L..MAX_SAFE_WIRE_INT }
         }
-        val gap = if (root.has("gap") && !root.isNull("gap")) {
-            val gapObj = root.optJSONObject("gap") ?: return null
-            if (!gapObj.has("from") || !gapObj.has("to") || gapObj.isNull("from") || gapObj.isNull("to")) {
-                return null
-            }
-            val from = gapObj.optLong("from", -1L)
-            val to = gapObj.optLong("to", -1L)
-            if (from in 0L..MAX_SAFE_WIRE_INT && to in from..MAX_SAFE_WIRE_INT) {
-                AttentionGapNotice(from = from, to = to)
-            } else {
-                return null
-            }
-        } else null
-        return AttentionFramePayload(subId = subId, events = events, gap = gap)
+        if (root.has("gap") && !root.isNull("gap")) {
+            val gap = root.optJSONObject("gap") ?: return null
+            val from = gap.optLong("from", -1L)
+            val to = gap.optLong("to", -1L)
+            if (from < 0L || to !in from..MAX_SAFE_WIRE_INT) return null
+            sequences += to
+        }
+        return AttentionFrameCursor(root.optStringOrNull("subId").orEmpty(), sequences.maxOrNull())
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? =

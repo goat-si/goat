@@ -50,8 +50,13 @@ data class ThreadListV2Input(
     val pageOneLimit: Int? = null,
     val bots: List<si.goat.mobile.core.models.BotSummary> = emptyList(),
     val botsFoldExpanded: Boolean = false,
+    /** Bot threads whose run ended a moment ago and that the bots fold still counts ([ThreadsBotsFoldHold]). */
+    val heldBotThreadIds: Set<String> = emptySet(),
     val launchPages: LaunchPagesIndex = LaunchPagesIndex(),
 )
+
+/** At most this many dots on a child-thread fold (`threadListV2LaunchFold.ts:311`). */
+private const val MAX_LAUNCH_DOTS = 8
 
 /**
  * Builds the RN-parity thread list composition, shelves, launch groups, Priority read plans,
@@ -77,6 +82,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             selectedProjectKey = input.selectedProjectKey,
             hostLabelsById = input.hostLabelsById,
             grouping = input.projectGrouping,
+            heldThreadIds = input.heldBotThreadIds,
         )
     }
     val excludedIds = if (runningBotCoding.isEmpty()) {
@@ -456,22 +462,23 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 ThreadListV2LaunchChildState.FINISHED -> Unit
             }
         }
-        val extraAttention = (thread.childrenNeedsYou - loadedAttentionCount).coerceAtLeast(0)
-        val extraWorking = (thread.childrenRunning - loadedWorkingCount).coerceAtLeast(0)
-        val states = (if (extraAttention > 0 || extraWorking > 0) {
-            buildList(loadedStates.size + minOf(extraAttention + extraWorking, 8)) {
-                addAll(loadedStates)
-                repeat(minOf(extraAttention, 4)) { add(ThreadListV2LaunchChildState.ATTENTION) }
-                repeat(minOf(extraWorking, 4)) { add(ThreadListV2LaunchChildState.WORKING) }
-            }
-        } else {
-            loadedStates
-        }).take(8)
         val attentionCount = minOf(totalCount, maxOf(loadedAttentionCount, thread.childrenNeedsYou))
         val runningCount = minOf(
             (totalCount - attentionCount).coerceAtLeast(0),
             maxOf(loadedWorkingCount, thread.childrenRunning),
         )
+        // The host's counts stand in for the children this phone has not loaded (`threadListV2LaunchFold.ts:440-452`).
+        val maxDots = minOf(MAX_LAUNCH_DOTS, totalCount)
+        val unloaded = (totalCount - loadedStates.size).coerceAtLeast(0)
+        val extraAttention = (attentionCount - loadedAttentionCount).coerceIn(0, unloaded)
+        val extraWorking = (runningCount - loadedWorkingCount).coerceIn(0, unloaded - extraAttention)
+        val states = ArrayList<ThreadListV2LaunchChildState>(maxDots).apply {
+            fun fill(state: ThreadListV2LaunchChildState, count: Int) = repeat(minOf(count, maxDots - size)) { add(state) }
+            addAll(loadedStates.take(maxDots))
+            fill(ThreadListV2LaunchChildState.ATTENTION, extraAttention)
+            fill(ThreadListV2LaunchChildState.WORKING, extraWorking)
+            fill(ThreadListV2LaunchChildState.FINISHED, unloaded - extraAttention - extraWorking)
+        }
         val kindCounts = LaunchGroupKindCounts(
             totalCount = totalCount,
             subthreadCount = totalCount,
@@ -519,7 +526,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         if (input.botsFoldExpanded) {
             val allThreadsById = input.threads.associateBy { it.id }
             for (botThread in runningBotCoding) {
-                val botName = ThreadsBotVisibility.resolveDispatchingBotName(
+                val bot = ThreadsBotVisibility.resolveDispatchingBot(
                     thread = botThread,
                     allThreadsById = allThreadsById,
                     metaMap = metaMap,
@@ -534,8 +541,9 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                     }
                 entries += ThreadListV2Entry.BotsFoldRow(
                     thread = botThread,
-                    botName = botName,
+                    botName = ThreadsBotVisibility.botLabel(bot, input.bots),
                     machineLabel = machineLabel,
+                    bot = bot,
                 )
             }
         }
