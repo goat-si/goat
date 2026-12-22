@@ -63,7 +63,26 @@ public final class ComposerDraftStore: @unchecked Sendable {
         if backgroundIO { ioQueue.async { [weak self] in self?.hydrateFromDisk(async: true) } } else { hydrateFromDisk(async: false) }
     }
 
-    public static func key(environmentID: String?, threadID: String) -> String { "\(environmentID ?? "default")::\(threadID)" }
+    /// One key per thread, whether it is named by its plain ID or with its machine (`<machine>::<id>`).
+    public static func key(environmentID: String?, threadID: String) -> String {
+        guard let environmentID, !environmentID.isEmpty else { return "default::\(threadID)" }
+        return "\(environmentID)::\(HostScopedThreadID.format(environmentID: environmentID, threadID: threadID))"
+    }
+
+    /// Moves drafts that earlier builds saved under the plain ID. Their files stay where they are. When both keys hold a
+    /// draft, the newer one stays.
+    private static func canonicalized(_ stored: [String: ComposerDraftRecord]) -> [String: ComposerDraftRecord] {
+        var drafts: [String: ComposerDraftRecord] = [:]
+        for (name, record) in stored {
+            var name = name
+            if let parts = HostScopedThreadID.parse(name), parts.environmentID != "default" {
+                name = key(environmentID: parts.environmentID, threadID: parts.threadID)
+            }
+            if let other = drafts[name], other.updatedAt >= record.updatedAt { continue }
+            drafts[name] = record
+        }
+        return drafts
+    }
 
     public struct ContainerRoots: Sendable, Equatable {
         public let documentsURI: String?
@@ -150,7 +169,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return [:] }
         let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
         let roots = Self.ContainerRoots.current()
-        return try d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts.mapValues { rec in
+        return try Self.canonicalized(d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts).mapValues { rec in
             ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
                 let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
                 return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)

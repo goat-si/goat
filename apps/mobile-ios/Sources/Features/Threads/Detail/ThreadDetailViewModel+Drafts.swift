@@ -51,11 +51,14 @@ extension ThreadDetailViewModel {
             } else if notification.name == ComposerDraftStore.draftDidChangeNotification,
                       (notification.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String) == expectedKey {
                 let isHydrated = (notification.userInfo?[ComposerDraftStore.draftHydratedUserInfoKey] as? Bool) == true
+                // Read here, before anything typed meanwhile saves over it.
+                let written = draftStore.draft(for: expectedKey)?.text ?? ""
                 Task { @MainActor [weak self] in
                     if isHydrated {
                         self?.applyHydratedDraftIfUntouched()
                     } else {
                         self?.syncExternalDraftAttachments()
+                        self?.mergeReviewComments(from: written)
                     }
                 }
             }
@@ -65,6 +68,31 @@ extension ThreadDetailViewModel {
     private func applyHydratedDraftIfUntouched() {
         guard draftText.isEmpty && stagedAttachments.isEmpty else { return }
         restoreDraft()
+    }
+
+    /// A review comment is written to the stored draft while this thread is open. The open draft takes it over, or the next
+    /// key pressed would save over it.
+    private func mergeReviewComments(from written: String) {
+        guard written.contains("<review_comment"), written != draftText else { return }
+        // Nothing was typed or sent since: the stored draft is the open one plus the comment.
+        if editingQueuedEntry == nil, draftStore?.draft(for: draftKey)?.text == written {
+            draftText = written
+            return
+        }
+        // The composer holds a queued message that is being edited. The comment belongs to the draft that comes back after it.
+        let current = editingQueuedEntry == nil ? draftText : stashedDraftBeforeQueuedEdit ?? ""
+        let missing = Self.reviewComments(in: written).filter { !current.contains($0) && !draftText.contains($0) }
+        if !missing.isEmpty {
+            let merged = ([current].filter { !$0.isEmpty } + missing).joined(separator: "\n\n")
+            if editingQueuedEntry == nil { draftText = merged } else { stashedDraftBeforeQueuedEdit = merged }
+        }
+        persistDraft()
+    }
+
+    private static func reviewComments(in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: #"<review_comment\b[^>]*>[\s\S]*?</review_comment>"#) else { return [] }
+        let source = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).map { source.substring(with: $0.range) }
     }
 
     private func syncExternalDraftAttachments() {

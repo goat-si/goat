@@ -27,9 +27,9 @@ extension ThreadDetailViewModel {
                 guard let forking = actions as? any ThreadForkWorktreeClient else {
                     throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
                 }
-                forked = try await forking.forkThread(threadID: threadID, runID: runID, title: title, worktree: worktree)
+                forked = try await forking.forkThread(threadID: actionThreadID, runID: runID, title: title, worktree: worktree)
             } else {
-                forked = try await actions.forkThread(threadID: threadID, runID: runID, title: title)
+                forked = try await actions.forkThread(threadID: actionThreadID, runID: runID, title: title)
             }
             openedForkedThread = forked
             return forked
@@ -61,7 +61,7 @@ extension ThreadDetailViewModel {
         defer { isClearingSession = false }
         let requested = beginSnapshotRequest()
         do {
-            let detail = try await actions.clearThreadSession(threadID: threadID)
+            let detail = try await actions.clearThreadSession(threadID: actionThreadID)
             silentRefreshGeneration &+= 1
             applyLoadedDetail(detail, requestedAt: requested)
             return true
@@ -237,8 +237,11 @@ extension ThreadDetailViewModel {
         defer { unpinDraftAttachments(attachmentsSnapshot) }
         isSending = true
         sendErrorMessage = nil
+        // While /compact goes first nothing else holds this message, so the saved draft keeps it until then.
+        isRestoringDraft = compactsFirst
         draftText = ""
         stagedAttachments = []
+        isRestoringDraft = false
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
@@ -260,8 +263,9 @@ extension ThreadDetailViewModel {
 
         do {
             if compactsFirst {
+                defer { persistDraft() }
                 let compact = try await client.dispatchMessage(
-                    threadID: threadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
+                    threadID: actionThreadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
                 )
                 // The message waits in the queue behind a compaction that waits there.
                 if case .queued(let kept) = compact.message.localTime {
@@ -269,7 +273,7 @@ extension ThreadDetailViewModel {
                 }
             }
             let result = try await client.dispatchMessage(
-                threadID: threadID,
+                threadID: actionThreadID,
                 text: trimmed,
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
@@ -294,7 +298,7 @@ extension ThreadDetailViewModel {
             removeMessage(id: optimisticID)
             do {
                 let queued = try await client.queueOutboxMessage(
-                    threadID: threadID,
+                    threadID: actionThreadID,
                     text: trimmed,
                     attachments: attachmentsSnapshot
                 )
@@ -356,7 +360,7 @@ extension ThreadDetailViewModel {
 
         do {
             let entry = try await client.queueOutboxMessage(
-                threadID: threadID,
+                threadID: actionThreadID,
                 text: trimmed,
                 attachments: attachments
             )
@@ -437,7 +441,7 @@ extension ThreadDetailViewModel {
         defer { isStoppingRun = false }
         let requested = beginSnapshotRequest()
         do {
-            let detail = try await client.stopThreadRun(threadID: threadID)
+            let detail = try await client.stopThreadRun(threadID: actionThreadID)
             if gen != explicitLoadGeneration {
                 if !isStreamingActive && !runState.canStop {
                     ThreadRunStopCoordinator.shared.clear(for: self)
@@ -573,7 +577,7 @@ extension ThreadDetailViewModel {
         let gen = explicitLoadGeneration
         let requested = beginSnapshotRequest()
         do {
-            let response = try await forceClient.forceStopThread(threadID: threadID, runID: targetRunID)
+            let response = try await forceClient.forceStopThread(threadID: actionThreadID, runID: targetRunID)
             ThreadRunStopCoordinator.shared.clear(for: self)
             if let detail = try? await client.loadThreadDetail(threadID: threadID, machineID: machineID),
                gen == explicitLoadGeneration {
@@ -644,7 +648,7 @@ extension ThreadDetailViewModel {
                         configuration: next
                     )
                 } else {
-                    saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: next)
+                    saved = try await client.updateComposerConfiguration(threadID: actionThreadID, configuration: next)
                 }
                 self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
                 self.confirmedComposerConfig = saved

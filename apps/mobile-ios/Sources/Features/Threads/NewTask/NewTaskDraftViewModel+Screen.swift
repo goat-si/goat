@@ -58,7 +58,7 @@ extension NewTaskDraftViewModel {
                 mode: .worktree,
                 branch: current.branch,
                 worktreePath: nil,
-                startFromOrigin: current.startFromOrigin
+                startFromOrigin: startsNewWorktreesFromRemote
             )
         case .worktree:
             workspace = NewTaskWorkspaceSelection(
@@ -68,6 +68,12 @@ extension NewTaskDraftViewModel {
                 startFromOrigin: false
             )
         }
+    }
+
+    /// The machine's own setting for new worktrees, as far as the phone read it (RN `newWorktreesStartFromOrigin`). A
+    /// machine starts them from the remote unless its owner turned that off.
+    private var startsNewWorktreesFromRemote: Bool {
+        record?.environmentId.flatMap { ServerControlsConfirmedCache.shared.get($0)?.newWorktreesStartFromOrigin } ?? true
     }
 
     /// Resolves the initial current/default branch when entering a connected Git project draft without a branch yet.

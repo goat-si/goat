@@ -29,7 +29,7 @@ extension ThreadDetailViewModel {
         do {
             if let parityClient = client as? any ThreadDetailParityActionsClient {
                 try await parityClient.answerThreadSecretRequest(
-                    threadID: threadID,
+                    threadID: actionThreadID,
                     requestID: decisionID,
                     submission: submission,
                     expectedKind: expectedKind
@@ -75,13 +75,13 @@ extension ThreadDetailViewModel {
                 if let opener = client as? any ThreadHandoffHumanClient {
                     let location = messages.compactMap(\.humanHandoff).first { $0.decisionID == decisionID }?.location
                     let human = try await opener.openThreadHumanHandoff(
-                        threadID: threadID, requestID: decisionID,
+                        threadID: actionThreadID, requestID: decisionID,
                         fallbackLocation: location ?? InboxHandoffHuman.defaultLocation
                     )
                     setHandoffHuman(human, decisionID: decisionID)
                 } else if let parityClient = client as? any ThreadDetailParityActionsClient {
                     try await parityClient.respondThreadHumanHandoff(
-                        threadID: threadID, requestID: decisionID, response: .review
+                        threadID: actionThreadID, requestID: decisionID, response: .review
                     )
                 } else {
                     try await client.respondHandoff(decisionID: decisionID, response: .review)
@@ -90,7 +90,7 @@ extension ThreadDetailViewModel {
                 patchHumanHandoffState(decisionID: decisionID, state: .opened)
             case .complete:
                 if let parityClient = client as? any ThreadDetailParityActionsClient {
-                    try await parityClient.completeHumanHandoff(threadID: threadID, requestID: decisionID)
+                    try await parityClient.completeHumanHandoff(threadID: actionThreadID, requestID: decisionID)
                 } else {
                     try await client.resolveDecision(decisionID: decisionID, action: .approve)
                 }
@@ -100,7 +100,7 @@ extension ThreadDetailViewModel {
             case .decline:
                 if let parityClient = client as? any ThreadDetailParityActionsClient {
                     try await parityClient.respondThreadHumanHandoff(
-                        threadID: threadID, requestID: decisionID, response: .decline
+                        threadID: actionThreadID, requestID: decisionID, response: .decline
                     )
                 } else {
                     try await client.respondHandoff(decisionID: decisionID, response: .decline)
@@ -111,7 +111,7 @@ extension ThreadDetailViewModel {
             case .cancel:
                 if let parityClient = client as? any ThreadDetailParityActionsClient {
                     try await parityClient.respondThreadHumanHandoff(
-                        threadID: threadID, requestID: decisionID, response: .cancel
+                        threadID: actionThreadID, requestID: decisionID, response: .cancel
                     )
                 } else {
                     try await client.respondHandoff(decisionID: decisionID, response: .cancel)
@@ -145,7 +145,7 @@ extension ThreadDetailViewModel {
         inFlightDecisionIDs.insert(cardID)
         defer { inFlightDecisionIDs.remove(cardID) }
         do {
-            _ = try await ops.retryThread(threadID: threadID, skipSetup: nil, expectedRunID: runID)
+            _ = try await ops.retryThread(threadID: actionThreadID, skipSetup: nil, expectedRunID: runID)
             dismissedUsageLimitIDs.insert(cardID)
             patchUsageLimitResolution(cardID: cardID, label: "Retried")
             await refreshSilently()
@@ -169,7 +169,7 @@ extension ThreadDetailViewModel {
         do {
             if let requestID = card.requestID,
                let parityClient = client as? any ThreadDetailParityActionsClient {
-                try await parityClient.dismissUsageLimitRecovery(threadID: threadID, requestID: requestID)
+                try await parityClient.dismissUsageLimitRecovery(threadID: actionThreadID, requestID: requestID)
             }
             dismissedUsageLimitIDs.insert(card.id)
             patchUsageLimitResolution(cardID: card.id, label: "Dismissed")
