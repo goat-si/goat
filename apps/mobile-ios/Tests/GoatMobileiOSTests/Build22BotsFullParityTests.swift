@@ -130,12 +130,12 @@ final class Build22BotsFullParityTests: XCTestCase {
         viewModel.requestedBotID = "\(Self.hub)::\(bot)"
         await viewModel.start()
         await GoatBotFullTestHarness.settle(viewModel)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         return viewModel
     }
 
-    func sync(_ viewModel: GoatBotFullViewModel, _ hub: Hub) {
-        viewModel.applyParity(hub.client.goatBotParityState(botID: viewModel.bot?.id ?? "", chatID: viewModel.chatID ?? ""))
+    func sync(_ viewModel: GoatBotFullViewModel, _ hub: Hub) async {
+        viewModel.applyParity(await hub.client.goatBotParityState(botID: viewModel.bot?.id ?? "", chatID: viewModel.chatID ?? ""))
     }
 
     nonisolated static var member: [String: Any] {[
@@ -192,7 +192,7 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertEqual(defaults.stringArray(forKey: GoatBotParityStore.dismissedFailoversKey), ["mini:7"])
 
         await emit([Self.status(["machine": Self.hub, "primary": "mini", "failover": ["id": "mini:8", "sleepingMachine": "mini"]])], hub)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         XCTAssertEqual(viewModel.visibleFailover?.id, "mini:8", "the next failover shows again")
         XCTAssertEqual(viewModel.parity.live.pool?.availability, .waiting)
 
@@ -218,10 +218,10 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertEqual(viewModel.parity.poolPhase, .done(target: nil, previous: "mini", seen: "mini"))
 
         await emit([Self.status(["machine": Self.hub, "primary": Self.hub, "answering": Self.hub])], hub)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         XCTAssertEqual(viewModel.parity.poolPhase, .done(target: nil, previous: "mini", seen: nil))
         await emit([Self.status(["machine": Self.hub, "primarySet": "studio", "primary": "studio"])], hub)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         XCTAssertEqual(viewModel.parity.poolPhase, .idle, "a change made elsewhere replaces the old result")
 
         hub.refuse("pool_primary_set", "That machine is a worker.")
@@ -245,7 +245,8 @@ final class Build22BotsFullParityTests: XCTestCase {
     func testTheMemberEditorSendsOnlyWhatChanged() async throws {
         let hub = try await hub([Self.status(nil, machines: true)])
         hub.answer("update_bot") { params in
-            ["bot": ["botId": "helper", "role": "member", "name": params["name"] ?? "Helper", "sessionThreadId": "thr-helper"]]
+            ["bot": ["botId": "helper", "role": "member", "name": params["name"] ?? "Helper", "sessionThreadId": "thr-helper",
+                     "runtimeMode": params["runtimeMode"] ?? "auto"]]
         }
         let main = await chat(hub)
         XCTAssertFalse(main.canEditMember, "the main bot is edited in Bot settings")
@@ -276,6 +277,7 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertEqual(sent["defaultWorkMachineId"] as? String, "mini")
         for untouched in ["purpose", "instructions", "face"] { XCTAssertNil(sent[untouched], untouched) }
         XCTAssertEqual(viewModel.bot?.name, "Scribe", "the open chat takes the new name")
+        XCTAssertEqual(viewModel.activeModelState?.configuration.runtimeMode, .approvalRequired, "the composer must not send the old mode back")
     }
 
     func testMemberFaceMachineAndFailures() async throws {
@@ -468,7 +470,7 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertTrue(hub.calls("mark_read").allSatisfy { $0["threadId"] as? String != "thr-child" })
 
         await emit([["type": "inbox", "items": []]], hub)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         XCTAssertTrue(viewModel.parity.live.childApprovals.isEmpty)
         XCTAssertTrue(viewModel.parity.childInFlight.isEmpty)
     }
@@ -508,7 +510,7 @@ final class Build22BotsFullParityTests: XCTestCase {
             Self.card("thr-child", title: "Worker", status: "needs_approval", extra: ["parent": ["threadId": Self.chat]]),
             ["type": "inbox", "items": [Self.approvalItem("thr-child")]],
         ], hub)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         let lines = viewModel.homeStatusLines(locale: english)
         XCTAssertEqual(lines.map(\.text), ["Model unavailable: gpt-retired", "1 waiting for your approval"])
         XCTAssertEqual(lines.last?.action, .openChat)
@@ -546,7 +548,7 @@ final class Build22BotsFullParityTests: XCTestCase {
         viewModel.applyParity(GoatBotParityState())
         viewModel.parity.queueGrace = .zero
         let stuck = expectation(description: "stuck")
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         withObservationTracking { _ = viewModel.parity } onChange: { stuck.fulfill() }
         await fulfillment(of: [stuck], timeout: 10)
         await Task.yield()
@@ -560,7 +562,7 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertTrue(viewModel.parity.queueFailed)
 
         await emit([Self.card(Self.chat, title: "GOAT", status: "running", extra: ["activeRunId": "run-1", "appliedSeq": 6])], hub)
-        sync(viewModel, hub)
+        await sync(viewModel, hub)
         XCTAssertFalse(viewModel.parity.isQueueStuck, "a run that reads the queue removes the strip")
     }
 
@@ -575,4 +577,154 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertEqual(viewModel.parity.live, GoatBotParityState())
         XCTAssertEqual(viewModel.parity.poolPhase, .idle)
     }
+
+    // MARK: - Review round 1
+
+    func testAChildApprovalOffersOnlyWhatEveryRequestAcceptsAndExplainsItself() async throws {
+        var item = Self.approvalItem("thr-child")
+        item["context"] = "Approve: this exact single call only."
+        let hub = try await hub([
+            Self.card("thr-child", title: "Worker", status: "needs_approval", extra: ["parent": ["threadId": Self.chat]]),
+            ["type": "inbox", "items": [item]],
+        ])
+        let viewModel = await chat(hub)
+        let approval = try XCTUnwrap(viewModel.parity.live.childApprovals.first?.approval)
+        XCTAssertEqual(approval.options.map(\.decision), [.accept, .decline], "the inbox does not say whether a lasting grant is offered")
+        XCTAssertEqual(approval.detail, "make release")
+        XCTAssertEqual(approval.reason, "Approve: this exact single call only.")
+    }
+
+    func testAnApprovalFromAWorkersOwnWorkerReachesTheChat() async throws {
+        let hub = try await hub([
+            Self.card("thr-a", title: "Lead", status: "running", extra: ["parent": ["threadId": Self.chat]]),
+            Self.card("thr-b", title: "Helper", status: "needs_approval", extra: ["parent": ["threadId": "thr-a"]]),
+            Self.card("thr-loop", title: "Loop", status: "needs_approval", extra: ["parent": ["threadId": "thr-loop"]]),
+            ["type": "inbox", "items": [Self.approvalItem("thr-b"), Self.approvalItem("thr-loop", request: "req-2")]],
+        ])
+        let viewModel = await chat(hub)
+        XCTAssertEqual(viewModel.parity.live.childApprovals.map(\.approval.heading), ["Approval from Helper"])
+    }
+
+    func testMovingAnOfflineHomeOpensTheBotOnTheNewComputer() async throws {
+        let hub = try await hub([Self.status(["machine": Self.hub])])
+        hub.answer("pool_primary_set") { ["poolPrimary": ["primarySet": $0["primary"] ?? ""]] }
+        func main(_ machine: String) -> GoatBotFullBot {
+            GoatBotFullBot(id: "\(machine)::goat", name: "GOAT", machineName: machine, machineID: machine, isConnected: true,
+                           chats: [GoatBotChat(id: "chat-\(machine)", title: "GOAT")], isMain: true)
+        }
+        let service = ScriptedGoatBotService(bots: [main("old")])
+        let viewModel = await GoatBotFullTestHarness.loaded(service)
+        viewModel.liveVoiceClient = hub.client
+        await service.setBots([main("old"), main(Self.hub)])
+        await viewModel.moveHome(to: GoatBotHomeMove(environmentID: Self.hub, label: "Studio Hub"))
+        await GoatBotFullTestHarness.settle(viewModel)
+        XCTAssertEqual(viewModel.bot?.machineID, Self.hub)
+        XCTAssertEqual(viewModel.chatID, "chat-\(Self.hub)")
+        XCTAssertNil(viewModel.parity.homeMoveError)
+        XCTAssertFalse(viewModel.parity.isMovingHome)
+    }
+
+    func testTheModelLineReadsTheBotsOwnComputerAndTheProvidersState() async throws {
+        func provider(_ status: String) -> [String: Any] {
+            ["type": "providers", "subId": "p", "providers": [[
+                "instanceId": "codex", "driver": "codex", "enabled": true,
+                "probe": ["installed": true, "status": status, "auth": ["status": "authenticated"], "models": [["slug": "gpt-5.4", "name": "GPT-5.4"]]],
+            ]]]
+        }
+        func main(_ model: String) -> [String: Any] {
+            ["botId": "goat", "role": "main", "name": "GOAT", "sessionThreadId": Self.chat,
+             "defaultModelSelection": ["instanceId": "codex", "model": model]]
+        }
+        let hub = try await hub([provider("ready"), ["type": "bot_changed", "subId": "c", "bot": main("gpt-5.4")]])
+        let viewModel = await chat(hub)
+        XCTAssertNil(viewModel.parity.live.unavailableModel)
+        await emit([provider("error")], hub)
+        await sync(viewModel, hub)
+        XCTAssertEqual(viewModel.parity.live.unavailableModel, "GPT-5.4", "a provider that cannot run lists its models all the same")
+
+        await emit([["type": "host_status", "poolOwner": [
+            "v": 1, "phase": "ready", "clusterId": "cl-1", "nodeId": "env-cloud", "generation": "2", "rosterRevision": "3", "roster": ["main": "goat"],
+        ], "poolMain": ["nodeId": "env-cloud", "botId": "goat"]]], hub)
+        hub.client.frames.botSettings.replaceRemoteHubBotProfiles(
+            transportEnvironmentID: Self.hub, hubNodeID: "env-cloud", botObjects: [main("cloud-only")]
+        )
+        XCTAssertNotNil(try hub.client.confirmedBotTarget("env-cloud::goat").remoteMachine)
+        let relayed = await hub.client.goatBotParityState(botID: "env-cloud::goat", chatID: Self.chat)
+        XCTAssertNil(relayed.unavailableModel, "this computer's catalog says nothing about the Hub's models")
+    }
+
+    func testAQueuedPhotoMessageIsNotEditedIntoText() async throws {
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let photo = ThreadMessageAttachment(id: "att-photo", kind: .image, name: "desk.png", mimeType: "image/png", sizeBytes: 2_048)
+        let rows = [
+            GoatBotChatRow(id: "in-1", kind: .user, text: "Look", createdAt: Date(), delivery: .queued, attachments: [photo]),
+            GoatBotChatRow(id: "in-2", kind: .user, text: "Words", createdAt: Date(), delivery: .queued),
+        ]
+        viewModel.replaceRows(rows)
+        XCTAssertFalse(GoatBotUserBubbleView.actions(for: rows[0], viewModel: viewModel).contains(.edit), "editing would drop the photo")
+        XCTAssertTrue(GoatBotUserBubbleView.actions(for: rows[1], viewModel: viewModel).contains(.edit))
+    }
+
+    func testAPhotoShowsWhileItsMessageIsSentAndAfterItFails() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("i7-\(UUID().uuidString).png")
+        try Data([1, 2, 3]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        viewModel.enqueueMessage("", attachments: [ComposerAttachmentItem(
+            id: "pick-1", fileName: "desk.png", mimeType: "image/png", sizeLabel: "3 B", localURI: file.absoluteString
+        )])
+        let row = try XCTUnwrap(viewModel.rows.last)
+        XCTAssertEqual(row.attachments.map(\.name), ["desk.png"])
+        XCTAssertEqual(row.attachments.first?.sizeBytes, 3)
+        XCTAssertFalse(row.showsText, "a photo alone draws no empty bubble")
+        let shown = try XCTUnwrap(row.attachments.first)
+        let loader = try XCTUnwrap(viewModel.sentAttachmentLoader)
+        let bytes = try await loader.loadSentAttachment(thread: GoatThreadRef(environmentId: "e", threadId: "t"), attachment: shown)
+        XCTAssertEqual(bytes, Data([1, 2, 3]), "read from the phone, since the host may not have it")
+    }
+
+    func testAPhoneThatCannotWriteSettingsIsNotOfferedADraftReply() async throws {
+        let hub = try await hub([["type": "phone_hello", "environmentId": Self.hub, "label": "Studio Hub", "trustLevel": "owner",
+                                  "scopes": ["orchestration:read", "orchestration:operate"]]])
+        Self.answerProactive(hub)
+        let viewModel = await chat(hub)
+        await viewModel.loadBriefingDrafts()
+        await viewModel.openDraftReply(try XCTUnwrap(viewModel.briefing?.items.first))
+        XCTAssertNil(viewModel.parity.draftReply, "the host refuses the approval to this phone")
+    }
+
+    func testAFailedPageIsNotDrawnAndAnUnreadPageCounts() {
+        let page: [String: Any] = ["attachmentId": "att-page", "title": "Release report"]
+        XCTAssertEqual(Self.project([Self.htmlRenderLine(page, status: "failed")]).rows, [])
+        var failed = Self.htmlRenderLine(page)
+        failed["item"] = (failed["item"] as? [String: Any])?.merging(["outputMeta": ["htmlRender": page, "isError": true]]) { $1 }
+        XCTAssertEqual(Self.project([failed]).rows, [])
+
+        let at = Date(timeIntervalSinceReferenceDate: 100)
+        let rows = [GoatBotChatRow(
+            id: "p", kind: .htmlRender(GoatBotHtmlRenderRef(attachmentID: "a", title: "Page", height: nil)), text: "Page", createdAt: at
+        )]
+        XCTAssertEqual(goatBotUnreadMark(rows: rows, readUpTo: at.addingTimeInterval(-1), newestAtOpen: at)?.count, 1)
+    }
+
+    func testTheScreenFollowsTheHostWhileItIsOpen() async throws {
+        let hub = try await hub()
+        let viewModel = await chat(hub)
+        let following = Task { await viewModel.followParity() }
+        defer { following.cancel() }
+        let changed = expectation(description: "pool")
+        withObservationTracking { _ = viewModel.parity } onChange: { changed.fulfill() }
+        await emit([Self.status(["machine": Self.hub, "primary": Self.hub, "answering": Self.hub])], hub)
+        await fulfillment(of: [changed], timeout: 10)
+        await Task.yield()
+        XCTAssertNotNil(viewModel.parity.live.pool)
+        let screen = try Self.source("Features/Bots/Chat/GoatBotChatView.swift")
+        XCTAssertTrue(screen.contains("await viewModel.followParity()"))
+        XCTAssertTrue(screen.contains(".modifier(GoatBotDraftReplyPresentation("))
+        XCTAssertTrue(try Self.source("Features/Bots/Chat/GoatBotBriefingCardView.swift").contains("await viewModel.loadBriefingDrafts()"))
+    }
+}
+
+private extension ScriptedGoatBotService {
+    func setBots(_ next: [GoatBotFullBot]) { bots = next }
 }

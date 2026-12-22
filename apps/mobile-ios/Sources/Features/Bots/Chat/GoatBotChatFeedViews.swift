@@ -452,16 +452,20 @@ struct GoatBotUserBubbleView: View {
         MobileFeatureL10n.formatString(.botReceiptRead, locale: locale, clock.time(date))
     }
 
-    var body: some View {
-        let colors = GoatBotPersonMessageColors(palette: palette)
-        let userActions = GoatBotMessageActionsResolver.actionsForUserMessage(
+    static func actions(for row: GoatBotChatRow, viewModel: GoatBotFullViewModel) -> [GoatBotBubbleAction] {
+        GoatBotMessageActionsResolver.actionsForUserMessage(
             row: row,
             canRetry: viewModel.chatCanSend,
-            canEdit: viewModel.canEditMessageAction(rowID: row.id),
+            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(rowID: row.id),
             canQuote: viewModel.chatCanSend,
             canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
             canDelete: true
         )
+    }
+
+    var body: some View {
+        let colors = GoatBotPersonMessageColors(palette: palette)
+        let userActions = Self.actions(for: row, viewModel: viewModel)
         VStack(alignment: .trailing, spacing: 4) {
             if row.showsText {
                 if !row.attachments.isEmpty { sentAttachments }
@@ -475,7 +479,7 @@ struct GoatBotUserBubbleView: View {
     }
 
     private var sentAttachments: some View {
-        GoatBotSentAttachmentsView(viewModel: viewModel, attachments: row.attachments)
+        GoatBotSentAttachmentsView(viewModel: viewModel, attachments: row.attachments, isOnPhone: row.id.hasPrefix("local-"))
             .frame(maxWidth: min(max(maxWidth, 80), GoatBotSentAttachmentsView.maxWidth), alignment: .trailing)
     }
 

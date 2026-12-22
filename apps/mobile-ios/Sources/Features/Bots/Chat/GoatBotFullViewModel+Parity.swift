@@ -203,12 +203,10 @@ extension GoatBotFullViewModel {
         }
         let raw = HostScopedThreadID.rawThreadID(from:)
         let chatIDs = Set(chats.map { raw($0.id) })
+        let lineage = GoatBotThreadLineage(homeWorkThreads)
         let shown = Set(parity.live.childApprovals.map { raw($0.threadID) })
         // The Home list also holds other threads of this computer. Only the ones this bot started wait on its behalf.
-        let started = homeWorkThreads.filter { thread in
-            [thread.parentThreadID, thread.launchOrigin?.threadID].compactMap { $0.map(raw) }.contains(where: chatIDs.contains)
-                && !shown.contains(raw(thread.id))
-        }
+        let started = homeWorkThreads.filter { !shown.contains(raw($0.id)) && lineage.isStarted($0, by: chatIDs) }
         let toApprove = started.filter { $0.status == .approval }
         let toAnswer = started.filter { $0.status == .input }
         let inChat = approvals.count + parity.live.childApprovals.count + questions.count
@@ -227,12 +225,25 @@ extension GoatBotFullViewModel {
         let captured = generation
         parity.isMovingHome = true
         parity.homeMoveError = nil
-        var failure: String?
         do { try await parityClient.goatBotMoveHome(environmentID: move.environmentID) }
-        catch { failure = Self.parityMessage(error) }
+        catch {
+            guard captured == generation else { return }
+            parity.isMovingHome = false
+            parity.homeMoveError = Self.parityMessage(error)
+            return
+        }
+        let listed = (try? await service.listBots()) ?? []
         guard captured == generation else { return }
         parity.isMovingHome = false
-        parity.homeMoveError = failure
+        guard let target = listed.first(where: { $0.isMain && $0.isConnected && $0.machineID == move.environmentID }) else {
+            parity.homeMoveError = GoatBotParityCopy(GoatL10n.activeLocale).homeMovedNotListed(move.label)
+            return
+        }
+        // The route named the bot on the computer that is offline. Coming back must open this one.
+        if requestedBotID != nil { requestedBotID = target.id }
+        if requestedMachineID != nil { requestedMachineID = target.machineID }
+        bots = listed
+        open(bot: target)
     }
 
     // MARK: - Draft replies
@@ -245,8 +256,12 @@ extension GoatBotFullViewModel {
         parity.drafts = drafts
     }
 
+    func offersDraftReply(_ item: GoatBotBriefingItem) -> Bool {
+        parity.live.canSendDrafts && parity.drafts[item.causeKey]?.canReply == true
+    }
+
     func openDraftReply(_ item: GoatBotBriefingItem) async {
-        guard parity.draftReply == nil, let draft = parity.drafts[item.causeKey], draft.canReply else { return }
+        guard parity.draftReply == nil, offersDraftReply(item), let draft = parity.drafts[item.causeKey] else { return }
         parity.draftReply = GoatBotDraftReply(draft: draft, sourceLabel: item.sourceLabel)
         await prepareDraftReply()
     }
@@ -386,6 +401,8 @@ extension GoatBotFullViewModel {
         bots = listed
         self.bot = updated
         chats = updated.chats
+        // The composer sends the mode it shows with the next model change, so it must not keep the old one.
+        if chatID == updated.chats.first?.id, let state = updated.modelState { activeModelState = state }
     }
 
     /// Nil for a cancelled call, which is not a failure to report.

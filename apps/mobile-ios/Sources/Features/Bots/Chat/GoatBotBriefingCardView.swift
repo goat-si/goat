@@ -97,7 +97,7 @@ struct GoatBotBriefingCardView: View {
                 if item.externalURL != nil {
                     actionButton("Open PR") { viewModel.openBriefingPR(item) }
                 }
-                if viewModel.parity.drafts[item.causeKey]?.canReply == true {
+                if viewModel.offersDraftReply(item) {
                     actionButton(GoatBotParityCopy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).draftReply) {
                         Task { await viewModel.openDraftReply(item) }
                     }

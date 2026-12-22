@@ -39,7 +39,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             let reader = Task { [weak self] in
                 var last: GoatBotParityState?
                 for await _ in ticks {
-                    guard let state = self?.goatBotParityState(botID: botID, chatID: chatID) else { break }
+                    guard let state = await self?.goatBotParityState(botID: botID, chatID: chatID) else { break }
                     if state != last { continuation.yield(state) }
                     last = state
                 }
@@ -60,7 +60,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         func stop() { NotificationCenter.default.removeObserver(token) }
     }
 
-    func goatBotParityState(botID: String, chatID: String) -> GoatBotParityState {
+    func goatBotParityState(botID: String, chatID: String) async -> GoatBotParityState {
         var state = GoatBotParityState()
         guard let target = try? confirmedBotTarget(botID) else {
             guard let home = HostScopedThreadID.parse(botID)?.environmentID else { return state }
@@ -80,7 +80,8 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             && frames.botSettings.snapshot(for: host).canOperate(connected: true)
         state.childApprovals = childApprovals(chatID: chatID, target: target)
         state.isQueueHeld = isQueueHeld(chatID: chatID, target: target)
-        state.unavailableModel = unavailableModel(target)
+        state.unavailableModel = await unavailableModel(target)
+        state.canSendDrafts = frames.botSettings.snapshot(for: host).canWriteSettings(connected: true)
         return state
     }
 
@@ -110,16 +111,13 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
     private func childApprovals(chatID: String, target: ConfirmedBotTarget) -> [GoatBotChildApproval] {
         let waiting = frames.liveInboxItems().filter { $0.kind == .approval }
         guard !waiting.isEmpty else { return [] }
-        let threads = Dictionary(frames.liveThreads().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let homes = [target.botEnvironmentID, target.transportEnvironmentID]
+        let live = frames.liveThreads()
+        let threads = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let lineage = GoatBotThreadLineage(live, homes: [target.botEnvironmentID, target.transportEnvironmentID])
         var seen: Set<String> = []
         return waiting.compactMap { item in
             guard let thread = threads[item.threadID], HostScopedThreadID.rawThreadID(from: thread.id) != chatID else { return nil }
-            let isLocalChild = thread.parentThreadID.map(HostScopedThreadID.rawThreadID(from:)) == chatID && homes.contains(thread.machineID)
-            let isLaunched = thread.launchOrigin.map { origin in
-                HostScopedThreadID.rawThreadID(from: origin.threadID) == chatID && homes.contains(origin.environmentID ?? thread.machineID)
-            } ?? false
-            guard isLocalChild || isLaunched, seen.insert(item.id).inserted else { return nil }
+            guard lineage.isStarted(thread, by: [chatID]), seen.insert(item.id).inserted else { return nil }
             return GoatBotChildApproval(item: item, title: thread.title)
         }
     }
@@ -133,14 +131,18 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         }
     }
 
-    /// RN `goatBotModelStatus`: the chosen model must be one its provider offers now. A member with no model of its own
-    /// uses the main bot's. An empty catalog says nothing yet.
-    private func unavailableModel(_ target: ConfirmedBotTarget) -> String? {
+    /// RN `goatBotModelStatus`: the chosen model must be one a ready provider offers now. A member with no model of its
+    /// own uses the main bot's. A Hub-relayed bot is judged by the Hub's catalog, and an empty catalog says nothing yet.
+    private func unavailableModel(_ target: ConfirmedBotTarget) async -> String? {
         let host = target.transportEnvironmentID
-        let catalog = resolvedBotModels(for: host)
+        let isRelayed = target.remoteMachine != nil
+        let settings = frames.botSettings.snapshot(for: host)
+        let catalog = isRelayed
+            ? frames.catalog.liveModelsByEnvironment()[target.botEnvironmentID]?.models ?? []
+            : resolvedBotModels(for: host)
+        let profiles = isRelayed ? settings.remoteHubBotsByNodeID[target.botEnvironmentID] ?? [:] : settings.botsByID
         let inherited = {
-            self.frames.botSettings.snapshot(for: host).botsByID.values
-                .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
+            profiles.values.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
                 .first(where: LiveGoatCoreClientProjections.isMainBotProfile)?["defaultModelSelection"] as? [String: Any]
         }
         guard !catalog.isEmpty,
@@ -152,7 +154,12 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
                 || option.providerInstanceID?.caseInsensitiveCompare(instance ?? "") == .orderedSame)
         }
         guard let offered else { return model }
-        return offered.isUnavailable ? offered.displayName : nil
+        if offered.isUnavailable { return offered.displayName }
+        // Provider states are kept for paired computers only. Reading them sends nothing.
+        guard !isRelayed, let provider = instance ?? offered.providerInstanceID,
+              let status = (try? await loadProviderAccounts(environmentID: host))?.providers.first(where: { $0.instanceID == provider })?.status
+        else { return nil }
+        return status == "ready" ? nil : offered.displayName
     }
 
     // MARK: - Pool and home
@@ -225,7 +232,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
     }
 
     public func goatBotPrepareDraft(botID: String, draftID: String) async throws -> GoatBotDraftChallenge {
-        let result = try await proactiveDraftAction(botID: botID, ["action": "prepare_draft_send", "draftId": draftID])
+        let result = try await proactiveDraftAction(botID: botID, ["action": "prepare_draft_send", "draftId": draftID], sends: true)
         guard let challenge = GoatBotDraftChallenge(wire: result["draftChallenge"]), challenge.draftID == draftID else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a draft approval challenge.")
         }
@@ -244,21 +251,25 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             "approvedTextSha256": SHA256.hash(data: Data(approved.utf8)).map { String(format: "%02x", $0) }.joined(),
         ]
         if let threadTS = challenge.threadTS { action["expectedThreadTs"] = threadTS }
-        _ = try await proactiveDraftAction(botID: botID, action)
+        _ = try await proactiveDraftAction(botID: botID, action, sends: true)
     }
 
     public func goatBotDiscardDraft(botID: String, draftID: String) async throws {
         _ = try await proactiveDraftAction(botID: botID, ["action": "discard_draft", "draftId": draftID])
     }
 
-    private func proactiveDraftAction(botID: String, _ action: [String: Any]) async throws -> [String: Any] {
+    /// The host admits preparing and sending a draft only with `settings:write` (`phone_policy.rs`). It answers after the
+    /// message went out, so sending waits as long as the RN app does.
+    private func proactiveDraftAction(botID: String, _ action: [String: Any], sends: Bool = false) async throws -> [String: Any] {
         let target = try confirmedBotTarget(botID)
-        let host = try requireOperableBotSettingsEnvironment(
-            target.transportEnvironmentID, message: "Permission required to answer proactive drafts."
-        )
+        let refusal = "Permission required to answer proactive drafts."
+        let host = sends
+            ? try requireWritableBotSettingsEnvironment(target.transportEnvironmentID, message: refusal)
+            : try requireOperableBotSettingsEnvironment(target.transportEnvironmentID, message: refusal)
         let raw = try await performCanonicalRPC(
             environmentID: host, method: "proactive_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["action": action]), clientRequestID: UUID().uuidString
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["action": action]), clientRequestID: UUID().uuidString,
+            timeoutMs: sends ? 30_000 : Self.defaultRpcTimeoutMs
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         return (root["proactive"] as? [String: Any]) ?? root

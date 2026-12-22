@@ -151,19 +151,57 @@ public struct GoatBotChildApproval: Identifiable, Sendable, Equatable {
 
     init?(item: InboxDecisionItem, title: String) {
         guard item.kind == .approval, let request = item.approval else { return nil }
+        // The inbox carries no choices, so its parser fills in defaults. A lasting grant is one the request may not offer
+        // or may mean more by, so only the thread itself offers that.
+        let choices = request.options == InboxApprovalRequest.defaultOptions
+            ? request.options.filter { $0.decision != .acceptForSession } : request.options
+        let detail = request.detail ?? item.summary
+        let reasons = [request.reason ?? (item.summary == detail ? nil : item.summary), request.externalSendWarning].compactMap { $0 }
         self.init(id: item.id, threadID: item.threadID, approval: GoatBotApproval(
             requestID: item.id,
             threadTitle: title,
             requestKind: .command,
             appName: request.appName ?? item.title,
-            detail: request.detail ?? item.summary,
-            reason: request.reason ?? request.externalSendWarning,
-            options: request.options.compactMap { option in
+            detail: detail,
+            reason: reasons.isEmpty ? nil : reasons.joined(separator: "\n"),
+            options: choices.compactMap { option in
                 GoatBotApprovalDecision(rawValue: option.decision.rawValue).map { GoatBotApprovalOption(decision: $0, label: option.label) }
             },
             responseCapability: request.isLive ? .live : .notResumable,
             canOperate: item.canOperate && !item.isPaused
         ))
+    }
+}
+
+/// Which threads a chat started, itself or through the workers it started (RN `childThreadInputsAtom`).
+struct GoatBotThreadLineage {
+    private let threads: [String: ThreadSummary]
+    /// The computers whose thread ids the chat's id belongs to; nil accepts any.
+    private let homes: Set<String>?
+
+    init(_ threads: [ThreadSummary], homes: Set<String>? = nil) {
+        self.threads = Dictionary(threads.map { (Self.key($0.machineID, $0.id), $0) }, uniquingKeysWith: { first, _ in first })
+        self.homes = homes
+    }
+
+    private static func key(_ machineID: String, _ threadID: String) -> String {
+        HostScopedThreadID.format(environmentID: machineID, threadID: HostScopedThreadID.rawThreadID(from: threadID))
+    }
+
+    func isStarted(_ thread: ThreadSummary, by chatIDs: Set<String>) -> Bool {
+        func isChat(_ threadID: String, on machineID: String) -> Bool {
+            chatIDs.contains(HostScopedThreadID.rawThreadID(from: threadID)) && homes?.contains(machineID) != false
+        }
+        var current = thread
+        var seen: Set<String> = []
+        while seen.insert(current.id).inserted {
+            if let origin = current.launchOrigin, isChat(origin.threadID, on: origin.environmentID ?? current.machineID) { return true }
+            guard let parent = current.parentThreadID else { return false }
+            if isChat(parent, on: current.machineID) { return true }
+            guard let next = threads[Self.key(current.machineID, parent)] else { return false }
+            current = next
+        }
+        return false
     }
 }
 
@@ -193,6 +231,8 @@ public struct GoatBotParityState: Sendable, Equatable {
     public var isHomeOffline = false
     public var homeMove: GoatBotHomeMove?
     public var canEditMember = false
+    /// This phone may approve and send draft replies.
+    public var canSendDrafts = false
 
     public init() {}
 }
@@ -382,9 +422,11 @@ public struct GoatBotHtmlRenderRef: Sendable, Equatable, Hashable {
         self.height = height
     }
 
-    /// The page a finished tool call left behind (`outputMeta.htmlRender`).
+    /// The page a finished tool call left behind (`outputMeta.htmlRender`). A failed call leaves none.
     init?(completedItem item: [String: Any]) {
-        guard let render = (item["outputMeta"] as? [String: Any])?["htmlRender"] as? [String: Any],
+        let output = item["outputMeta"] as? [String: Any]
+        guard item["status"] as? String == "completed", output?["isError"] as? Bool != true, item["isError"] as? Bool != true,
+              let render = output?["htmlRender"] as? [String: Any],
               let attachmentID = LiveGoatCoreClientBotSettingsStore.nonEmpty(render["attachmentId"]) else { return nil }
         self.init(
             attachmentID: attachmentID, title: LiveGoatCoreClientBotSettingsStore.nonEmpty(render["title"]) ?? "HTML",

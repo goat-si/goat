@@ -109,7 +109,7 @@ public func goatBotUnreadMark(
     var ids: [String] = []
     for row in rows {
         if !kept.contains(row.id) {
-            guard row.kind == .bot else { continue }
+            guard row.countsAsUnread else { continue }
             let spoke = row.createdAt.timeIntervalSinceReferenceDate
             guard intervals.contains(where: { spoke > $0.after && spoke <= $0.upTo }) else {
                 continue

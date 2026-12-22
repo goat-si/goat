@@ -161,7 +161,13 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     }
 
     /// A message of only attachments carries their names as text, for search and copy; the previews replace that text.
-    var showsText: Bool { attachments.isEmpty || text != GoatBotPageProjection.attachmentFallbackText(attachments) }
+    var showsText: Bool { attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)) }
+
+    /// What the bot said counts as unread, a page it made included (rows.ts).
+    var countsAsUnread: Bool {
+        if case .htmlRender = kind { return true }
+        return kind == .bot
+    }
 
     var isPersonSide: Bool { kind == .user }
 }

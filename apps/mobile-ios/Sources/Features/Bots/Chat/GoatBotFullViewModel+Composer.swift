@@ -220,13 +220,14 @@ extension GoatBotFullViewModel {
         guard chatCanSend, let bot, let chatID else { return }
         nextClientKey += 1
         let key = "local-\(UUID().uuidString)"
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = sent.map(ThreadMessageAttachment.init(onPhone:))
+        let trimmed = Self.hostText(text, shown)
         let baselineCount = rows.filter {
             $0.kind == .user && !$0.id.hasPrefix("local-")
                 && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
         }.count
         optimisticBaselineUserCountByKey[key] = baselineCount
-        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
+        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending, attachments: shown)
         var next = rows
         next.append(row)
         replaceRows(next)
@@ -281,6 +282,12 @@ extension GoatBotFullViewModel {
     /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
     /// stays available) while dropping any optimistic row only once the server snapshot echoes a NEW matching user
     /// message beyond the baseline count present when the message was enqueued.
+    /// The text the host's row of this message has: the file names when it carries only attachments.
+    static func hostText(_ text: String, _ attachments: [ThreadMessageAttachment]) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? GoatBotPageProjection.attachmentFallbackText(attachments) : trimmed
+    }
+
     static func reconcileOptimisticRows(
         existing: [GoatBotChatRow],
         incoming: [GoatBotChatRow],
@@ -315,7 +322,7 @@ extension GoatBotFullViewModel {
             if incomingIDs.contains(row.id) {
                 continue
             }
-            let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = hostText(row.text, row.attachments)
             let baseline = baselineCounts[row.id] ?? 0
             let incomingTotal = incomingCountByText[trimmed, default: 0]
             let alreadyConsumed = consumedNewByText[trimmed, default: 0]

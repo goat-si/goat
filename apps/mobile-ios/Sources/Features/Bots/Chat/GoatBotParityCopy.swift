@@ -133,6 +133,10 @@ struct GoatBotParityCopy {
 
     func homeOffline(_ computer: String) -> String { pick("Home machine is offline (\(computer))", "홈 컴퓨터가 오프라인입니다 (\(computer))") }
     func moveHome(_ computer: String) -> String { pick("Make \(computer) the home", "\(computer)을(를) 홈으로 설정") }
+    func homeMovedNotListed(_ computer: String) -> String {
+        pick("\(computer) is now the home. Its bot is not ready yet, so open it again in a moment.",
+             "\(computer)이(가) 이제 홈입니다. 봇이 아직 준비되지 않았으니 잠시 후 다시 여세요.")
+    }
     func modelUnavailable(_ model: String) -> String { pick("Model unavailable: \(model)", "사용할 수 없는 모델: \(model)") }
     func waiting(approvals: Int, answers: Int) -> String {
         [approvals > 0 ? pick("\(approvals) waiting for your approval", "승인 대기 \(approvals)건") : nil,
