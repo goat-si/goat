@@ -35,8 +35,8 @@ enum ThreadBranchL10n {
              "이전 시점으로 되돌아왔습니다. 메시지를 보내면 새 분기가 시작됩니다.", locale)
     }
     static func notLoaded(_ locale: Locale) -> String {
-        pick("The selected branch is further back and is not loaded yet. These messages are from another branch.",
-             "선택한 분기는 더 이전에 있어 아직 불러오지 못했습니다. 지금 보이는 메시지는 다른 분기의 내용입니다.", locale)
+        pick("The selected branch is further back and is not loaded. These messages are from another branch.",
+             "선택한 분기는 더 이전에 있어 불러오지 못했습니다. 지금 보이는 메시지는 다른 분기의 내용입니다.", locale)
     }
     static func goBack(_ locale: Locale) -> String { pick("Return", "원래 분기로 돌아가기", locale) }
     static func rewindFailed(_ locale: Locale) -> String { pick("Could not rewind conversation", "대화를 되돌리지 못했어요", locale) }

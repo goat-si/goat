@@ -70,8 +70,11 @@ struct ThreadBranchProjection: Sendable, Equatable {
                 runlessWorkActive: source.runlessWorkActive
             )
         }
+        let messages = detail.messages.filter { !removedIDs.contains($0.id) }
+        // A rewind to the start really is empty. Any other branch has turns, so an empty result means they are not loaded.
+        if messages.isEmpty, feed?.entries.isEmpty ?? true, activeHeadRunID != nil { return detail }
         return ThreadDetailSnapshot(
-            summary: detail.summary, messages: detail.messages.filter { !removedIDs.contains($0.id) },
+            summary: detail.summary, messages: messages,
             activeModelLabel: detail.activeModelLabel, composerConfig: detail.composerConfig,
             availableModels: detail.availableModels, autocompleteItems: detail.autocompleteItems,
             outboxEntries: detail.outboxEntries, isStreamingActive: detail.isStreamingActive,
@@ -110,8 +113,8 @@ private struct ThreadBranchTreeBuilder {
     private var headByInput: [String: String?] = [:]
     private var personInputs: Set<String> = []
     private var steers: Set<String> = []
-    /// Runs with a line on this page, as opposed to runs a branch line only names.
-    private var loadedRuns: Set<String> = []
+    /// Runs with finished work on this page. Start and finish lines alone draw nothing in the feed.
+    private var runsWithItems: Set<String> = []
 
     mutating func read(_ line: [String: Any]) {
         let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) ?? 0
@@ -137,7 +140,6 @@ private struct ThreadBranchTreeBuilder {
             if let activeHead { touch(activeHead, seq) }
         case "run.started":
             guard let runID else { return }
-            loadedRuns.insert(runID)
             for id in (line["inputIds"] as? [String]) ?? [] { runByInput[id] = runID }
             if nodes[runID] == nil { addNode(runID, parent: headParent, seq: seq) } else { touch(runID, seq) }
             activeHead = runID
@@ -156,6 +158,7 @@ private struct ThreadBranchTreeBuilder {
             if (line["as"] as? String) == "steer" { steers.insert(inputID) }
         case "item.completed":
             guard let runID else { return }
+            runsWithItems.insert(runID)
             adoptRunningTurn(runID, seq)
             readUserMessage(line["item"] as? [String: Any], runID: runID)
         case "run.accepted":
@@ -185,7 +188,6 @@ private struct ThreadBranchTreeBuilder {
 
     /// A page that starts inside a turn has that turn's work but not its `run.started`.
     private mutating func adoptRunningTurn(_ runID: String, _ seq: UInt64) {
-        loadedRuns.insert(runID)
         guard !headIsKnown, nodes[runID] == nil else { return }
         addNode(runID, parent: .unknown, seq: seq)
         activeHead = runID
@@ -248,7 +250,8 @@ private struct ThreadBranchTreeBuilder {
 
         result.hiddenRunIDs = Set(nodes.keys).subtracting(result.activeRunIDs)
         let hiddenRuns = result.hiddenRunIDs
-        result.isActiveBranchMissing = !hiddenRuns.isEmpty && activeHead.map { !loadedRuns.contains($0) } ?? false
+        let drawnRuns = runsWithItems.union(headByInput.keys.compactMap { runByInput[$0] })
+        result.isActiveBranchMissing = !hiddenRuns.isEmpty && activeHead.map { !drawnRuns.contains($0) } ?? false
         if result.isActiveBranchMissing, result.rejoinRunID == nil {
             // Nothing of the active branch is here to switch from, so the way back is the newest turn on the page.
             result.rejoinRunID = ordered.last { hiddenRuns.contains($0.key) }?.key

@@ -287,6 +287,31 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         XCTAssertEqual(vm.branchVisibleMessages.map(\.id), ["in_1", "reply-run_1"])
     }
 
+    /// A page can start on the active turn's last lines. They draw nothing, so the branch still counts as not loaded.
+    func testLinesThatDrawNothingDoNotCountAsTheActiveBranch() async throws {
+        let first = Self.turn(2, run: "run_1", input: "in_1", text: "First try")
+        for (name, kept) in [("run.finished", ["run.finished"]), ("run.started", ["run.started", "run.finished"])] {
+            let tail = first.filter { kept.contains($0["type"] as? String ?? "") }
+            let lines = tail + [Self.switched(7, head: nil, before: "run_1")] + Self.newestBranchLines
+            let projection = ThreadBranchProjection.project(lines: lines)
+            XCTAssertTrue(projection.isActiveBranchMissing, name)
+            XCTAssertEqual(projection.rejoinRunID, "run_2", name)
+        }
+        let whole = ThreadBranchProjection.project(lines: first + [Self.switched(7, head: nil, before: "run_1")] + Self.newestBranchLines)
+        XCTAssertFalse(whole.isActiveBranchMissing)
+
+        // Whatever the log says, filtering never empties a thread that has messages.
+        var stale = whole
+        stale.hiddenMessageIDs = ["only"]
+        let detail = ThreadDetailSnapshot(
+            summary: ThreadSummary(id: "t", title: "T", projectName: "", machineName: "", previewText: "", runState: .idle,
+                                   unreadCount: 0, isPinned: false, machineID: "env-1", projectID: ""),
+            messages: [ThreadMessageItem(id: "only", role: .user, authorLabel: "You", body: "Hi", timestampLabel: "", isStreaming: false)],
+            activeModelLabel: "Codex"
+        )
+        XCTAssertEqual(stale.visible(detail).messages.map(\.id), ["only"])
+    }
+
     private nonisolated static var olderBranchLines: [[String: Any]] {
         [created] + turn(2, run: "run_1", input: "in_1", text: "First try")
     }
