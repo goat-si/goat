@@ -696,21 +696,18 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         XCTAssertEqual(limit.status, .ready)
         XCTAssertEqual(limit.windows.first?.usedPercent, 42.5)
         XCTAssertEqual(limit.resetCredits?.availableCount, 2)
-        XCTAssertEqual(limit.resetCredits?.canManage, true, "A connected computer with credits offers the action")
+        XCTAssertEqual(limit.resetCredits?.canManage, false)
 
-        // The request reaches the host, and an answer without an outcome is an error, never a silent success.
+        // Verify consumeResetCredit returns honest desktop-only error instead of coreBindingNotAttached.
         do {
             _ = try await usageService.consumeResetCredit(accountID: limit.id)
-            XCTFail("An unconfirmed redemption must not be reported as done")
-        } catch {
-            XCTAssertEqual(error as? GoatCoreError, .rpcFailure(message: "Host did not confirm reset credit redemption."))
+            XCTFail("Expected desktop-only error")
+        } catch let err as GoatCoreError {
+            if case .coreBindingNotAttached = err {
+                XCTFail("consumeResetCredit must not throw coreBindingNotAttached")
+            }
+            XCTAssertTrue(err.localizedDescription.lowercased().contains("desktop"))
         }
-        let redeemCalls = stack.bridge.recordedRPCs.filter { $0.method == LiveGoatCoreClient.providerConsumeResetCreditMethod }
-        XCTAssertEqual(redeemCalls.map(\.environmentID), [Self.hubEnvID])
-        XCTAssertEqual(
-            LiveGoatCoreClientProjections.parseJSONObject(redeemCalls.first?.paramsJSON)?["instanceId"] as? String,
-            limit.id
-        )
     }
 
     @MainActor

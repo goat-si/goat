@@ -334,12 +334,19 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         ))
         await client.waitForDrainIdle()
 
-        let presenceFrame = bridge.inner.rawFramesSent
-            .compactMap { Self.parseJSON($0.text) }
-            .last(where: { ($0["type"] as? String) == "set_client_presence" })
-        XCTAssertEqual(presenceFrame?["focused"] as? Bool, false)
-        XCTAssertEqual(presenceFrame?["visible"] as? Bool, true)
-        XCTAssertEqual(presenceFrame?["mode"] as? String, "threads")
+        func lastPresence() -> [String: Any]? {
+            bridge.inner.rawFramesSent
+                .compactMap { Self.parseJSON($0.text) }
+                .last(where: { ($0["type"] as? String) == "set_client_presence" })
+        }
+        XCTAssertEqual(lastPresence()?["focused"] as? Bool, false)
+        XCTAssertEqual(lastPresence()?["visible"] as? Bool, true)
+        XCTAssertEqual(lastPresence()?["mode"] as? String, "threads")
+
+        // Hiding the app while connected tells the host, so it stops holding push alerts back.
+        client.updateClientPresence(ClientPresenceState(focused: false, visible: false, mode: "threads"))
+        XCTAssertEqual(lastPresence()?["visible"] as? Bool, false)
+        XCTAssertEqual(lastPresence()?["focused"] as? Bool, false)
     }
 
     func testPhoneAlertAndTemporaryWebSessionAlertFramesAreHandledAndDeduplicated() async throws {

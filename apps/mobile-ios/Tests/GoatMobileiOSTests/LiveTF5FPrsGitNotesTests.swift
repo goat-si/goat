@@ -443,17 +443,15 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
         XCTAssertEqual((vcsParams["machine"] as? [String: Any])?["nodeId"] as? String, Self.remotePeerID)
         XCTAssertEqual(vcsParams["threadId"] as? String, Self.remoteThreadID)
 
-        // Standalone Notes on an unpaired remote peer go through the hub, and every call names the peer.
+        // Standalone Notes on an unpaired remote peer must fail closed without sending threadless `machine`.
         let beforeNotesCount = stack.bridge.recordedRPCs.count
-        _ = try await stack.gated.loadNotesFeed(environmentID: Self.remotePeerID)
-        let notesCalls = stack.bridge.recordedRPCs.dropFirst(beforeNotesCount)
-        XCTAssertEqual(notesCalls.first?.method, "notes.list")
-        for call in notesCalls {
-            XCTAssertEqual(call.environmentID, Self.hubEnvID, "\(call.method) must use the hub's socket")
-            let params = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(call.paramsJSON))
-            let machine = try XCTUnwrap(params["machine"] as? [String: Any], "\(call.method) must not read the hub's own notes")
-            XCTAssertEqual(machine["nodeId"] as? String, Self.remotePeerID)
+        do {
+            _ = try await stack.gated.loadNotesFeed(environmentID: Self.remotePeerID)
+            XCTFail("Expected standalone Notes on unpaired remote peer to fail closed")
+        } catch {
+            // Expected environmentOffline
         }
+        XCTAssertEqual(stack.bridge.recordedRPCs.count, beforeNotesCount)
     }
 
     // MARK: - P1-21: Empty CommandValue {} PR mutations preserve comments, labels & real comment IDs

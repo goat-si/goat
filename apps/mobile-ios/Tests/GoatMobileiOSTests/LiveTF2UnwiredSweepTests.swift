@@ -668,6 +668,25 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         }
         XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "link_thread_pull_request" })
 
+        // Watching a pull request is allowed from a phone. Its reference always names a host, and an invalid one is
+        // refused before anything is sent.
+        _ = try await gated.setThreadPullRequestWatch(thread: ref, url: "goat-si/goat#7000", watching: true)
+        let watchCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "watch_thread_pull_request" })
+        let watchParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(watchCall.paramsJSON))
+        let watchedRef = try XCTUnwrap(watchParams["pullRequest"] as? [String: Any])
+        XCTAssertEqual(watchedRef["host"] as? String, "github.com")
+        XCTAssertEqual(watchedRef["repository"] as? String, "goat-si/goat")
+        XCTAssertEqual(watchedRef["number"] as? Int, 7000)
+        for invalid in ["not-a-pr", "goat-si/goat#0"] {
+            do {
+                _ = try await gated.setThreadPullRequestWatch(thread: ref, url: invalid, watching: true)
+                XCTFail("Expected rejection of \(invalid)")
+            } catch {
+                XCTAssertEqual(error as? GoatCoreError, .rpcFailure(message: "Enter a valid pull request URL or number."))
+            }
+        }
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "watch_thread_pull_request" }.count, 1)
+
         // P0-7 & P1-3: Nested `vcs_diff`/`vcs_patch` parsing + `ComposerDraftStore.live` persistence.
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: threadID)
         let draftKey = ComposerDraftStore.key(environmentID: envID, threadID: scoped)

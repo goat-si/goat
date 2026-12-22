@@ -1450,7 +1450,8 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
 
         // 1. [P1-2] Real Pen sequence: `socketStateChanged("connected")` fires BEFORE `phone_hello` with `push/1`.
         try client.connectMachineSocket(rec1, demand: .homeOrExisting)
-        let sock1 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env1] })
+        // The fake bridge reports "connected" from another queue, so the socket is either still pending or already live.
+        let sock1 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env1] ?? client.socketIDByEnv[env1] })
         bridge.inner.triggerWake(with: NativeChangeBatch(
             changes: [.socketStateChanged(
                 environmentID: env1,
