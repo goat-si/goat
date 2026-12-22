@@ -26,11 +26,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Icon
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
-import si.goat.mobile.features.threads.ThreadChildKind
-import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
@@ -297,41 +296,62 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
         else -> if (agent.status.isActive) colors.attention else colors.foregroundTertiary
     }
     val child = agent.childThreadId
+    val openable = child != null && onOpenChild != null
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .workLogPressable(onTap = if (child != null && onOpenChild != null) ({ onOpenChild(child) }) else null, onLongPress = null)
+            .workLogPressable(onTap = if (openable) ({ onOpenChild!!(child!!) }) else null, onLongPress = null)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.padding(top = 6.dp).size(7.dp).background(dot, CircleShape))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    agent.title,
-                    style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Text("·", style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted)
-                Text(agent.statusLabel, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = dot)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                ThreadChildKindBadge(kind = ThreadChildKind.SUBAGENT, colors = colors)
-                if (agent.isProviderNative && agent.childThreadId.isNullOrBlank()) {
-                    ProviderNativeReadOnlyBadge(colors = colors)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        agent.title,
+                        style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text("·", style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted)
+                    Text(agent.statusLabel, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = dot)
                 }
-                if (!agent.remoteHost.isNullOrBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Computer,
-                            contentDescription = null,
-                            tint = colors.foregroundTertiary,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(agent.remoteHost, style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = colors.foregroundTertiary, maxLines = 1)
+                if (openable) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.foregroundTertiary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            val showReadOnly = agent.isProviderNative && agent.childThreadId.isNullOrBlank()
+            if (showReadOnly || !agent.remoteHost.isNullOrBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (showReadOnly) {
+                        ProviderNativeReadOnlyBadge(colors = colors)
+                    }
+                    if (!agent.remoteHost.isNullOrBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Computer,
+                                contentDescription = null,
+                                tint = colors.foregroundTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(agent.remoteHost, style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = colors.foregroundTertiary, maxLines = 1)
+                        }
                     }
                 }
             }

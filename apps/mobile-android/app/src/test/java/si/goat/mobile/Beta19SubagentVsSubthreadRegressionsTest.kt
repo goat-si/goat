@@ -243,13 +243,12 @@ class Beta19SubagentVsSubthreadRegressionsTest {
         assertEquals(1_000L, remEntry.startedAtMs)
         assertEquals("Remote subagent host must resolve to env-linux", "env-linux", remEntry.childEnvironmentId)
 
-        // Subthread-only thread still gets a live capsule pill!
+        // Subthread-only thread must NOT populate ThreadAgentsSheet or floating agents capsule (RN parity)!
         val subthreadOnlySections = projectThreadAgentsSheetSections(parentRef, snapshot = null, workspace = workspace, metadata = metadata)
         assertEquals(0, subthreadOnlySections.subagents.size)
-        assertEquals(1, subthreadOnlySections.subthreads.size)
+        assertEquals(0, subthreadOnlySections.subthreads.size)
         val capsule = deriveAgentsCapsulePill(subthreadOnlySections)
-        assertNotNull("Subthread-only thread must surface floating capsule to reach ThreadAgentsSheet", capsule)
-        assertEquals("1/1", capsule!!.label)
+        assertNull("Subthread-only thread must NOT surface floating agents capsule", capsule)
 
         // Non-stoppable provider-native active agent must never show a broken Stop button
         val nativeActive = SubagentEntry(
@@ -260,10 +259,13 @@ class Beta19SubagentVsSubthreadRegressionsTest {
             id = "sa-rem-live", label = "Unresolved Remote", runId = "r1", status = SubagentStatus.RUNNING,
             startedAtMs = 1_000L, updatedAtMs = 2_000L, childThreadId = "thr_x", remoteHost = "Unknown Box", childEnvironmentId = null,
         )
-        val stoppableSubthread = subthreadOnlySections.subthreads.single()
+        val stoppableSubagent = SubagentEntry(
+            id = "sa-app-live", label = "App Subagent", runId = "r1", status = SubagentStatus.RUNNING,
+            startedAtMs = 1_000L, updatedAtMs = 2_000L, childThreadId = "thr_sub_live", childEnvironmentId = "env-hub",
+        )
         assertFalse(canStopAgentSheetEntry(nativeActive))
         assertFalse(canStopAgentSheetEntry(unresolvedRemoteActive))
-        assertTrue(canStopAgentSheetEntry(stoppableSubthread))
+        assertTrue(canStopAgentSheetEntry(stoppableSubagent))
     }
 
     @Test

@@ -27,11 +27,11 @@
     <string name="thread_child_kind_subthread">Subthread</string>
     <string name="thread_child_kind_side_chat">Chat lateral</string>
     <string name="thread_child_kind_read_only">Somente leitura</string>
-    <string name="thread_agents_sheet_title">Agentes e threads</string>
+    <string name="thread_agents_sheet_title">Agentes</string>
     <string name="thread_agents_sheet_title_agents_only">Agentes</string>
     <string name="thread_agents_sheet_title_subthreads_only">Subthreads</string>
     <string name="thread_agents_sheet_close">Fechar agentes</string>
-    <string name="thread_agents_sheet_empty">Nenhum agente ou subthread neste turno.</string>
+    <string name="thread_agents_sheet_empty">Nenhum agente neste turno.</string>
     <string name="thread_agents_section_subagents">Subagentes (%1$d)</string>
     <string name="thread_agents_section_subthreads">Subthreads (%1$d)</string>
     <string name="thread_agents_native_hint">Subagente gerenciado pelo provedor · executa sozinho</string>

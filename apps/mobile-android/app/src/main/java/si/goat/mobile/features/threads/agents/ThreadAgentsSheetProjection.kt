@@ -7,41 +7,38 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.resolveThreadChildKind
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
- * Grouped sections rendered by [ThreadAgentsSheetContent] so users can immediately scan
- * **Subagents** (`서브에이전트`) separately from **Launched Subthreads** (`하위 스레드`).
+ * Projected subagent roster for [ThreadAgentsSheetContent] and the Thread Detail floating capsule,
+ * matching RN `packages/client-runtime/src/state/threadSubagents.ts` (`deriveThreadTurnSubagents`
+ * + `resolveSubagentPillSegment`) and `apps/mobile/src/features/threads/ThreadAgentsSheet.tsx`.
  *
- * Faithful port of:
- * - Desktop `apps/web/src/agents/project.ts:11-190` (app-owned local + remote `delegate_task` + provider-native)
- * - RN `apps/mobile/src/features/threads/ThreadAgentsSheet.tsx` & `threadAgentsPresentation.ts:104-121`
+ * Strictly includes ONLY subagents (turn `subagent` items, workflow agents, and active/turn-scoped
+ * `task.create`/`delegate_task` subagents) — NEVER launched subthreads (`thread.launch`).
  */
 data class ThreadAgentsSheetSections(
     val subagents: List<SubagentEntry>,
-    val subthreads: List<SubagentEntry>,
+    val subthreads: List<SubagentEntry> = emptyList(),
+    val turn: ThreadTurnSubagents? = null,
+    val turnEvaluated: Boolean = false,
 ) {
-    val allEntries: List<SubagentEntry> get() = subagents + subthreads
-    val totalCount: Int get() = subagents.size + subthreads.size
-    val isEmpty: Boolean get() = subagents.isEmpty() && subthreads.isEmpty()
-    val hasBothKinds: Boolean get() = subagents.isNotEmpty() && subthreads.isNotEmpty()
+    val allEntries: List<SubagentEntry> get() = subagents
+    val totalCount: Int get() = subagents.size
+    val isEmpty: Boolean get() = subagents.isEmpty()
+    val hasBothKinds: Boolean get() = false
 }
 
-/** Partitions an arbitrary list of [SubagentEntry] rows into grouped subagent vs subthread sections. */
+/** Filters an arbitrary list of [SubagentEntry] rows to subagents only (never launched subthreads). */
 fun groupThreadAgentsEntries(entries: List<SubagentEntry>): ThreadAgentsSheetSections {
-    val subagents = ArrayList<SubagentEntry>(entries.size)
-    val subthreads = ArrayList<SubagentEntry>()
-    for (entry in entries) {
-        if (entry.childKind == ThreadChildKind.SUBTHREAD) {
-            subthreads.add(entry)
-        } else {
-            subagents.add(entry)
-        }
+    val subagents = entries.filter {
+        it.childKind != ThreadChildKind.SUBTHREAD && it.childKind != ThreadChildKind.SIDE_CHAT
     }
-    return ThreadAgentsSheetSections(subagents = subagents, subthreads = subthreads)
+    return ThreadAgentsSheetSections(subagents = subagents, subthreads = emptyList())
 }
 
 /**
@@ -56,48 +53,29 @@ fun canStopAgentSheetEntry(entry: SubagentEntry): Boolean =
         (entry.remoteHost == null || !entry.childEnvironmentId.isNullOrBlank())
 
 /**
- * Derives the floating capsule [SubagentPillSegment] aligned 1:1 with [ThreadAgentsSheetSections]
- * so threads with launched subthreads OR remote/local subagents can always open [ThreadAgentsSheet]
- * with matching counts.
+ * Derives the floating capsule [SubagentPillSegment] strictly matching RN
+ * `resolveSubagentPillSegment` (`packages/client-runtime/src/state/threadSubagents.ts:95-117`).
  */
 fun deriveAgentsCapsulePill(
     sections: ThreadAgentsSheetSections,
     fallbackPill: SubagentPillSegment? = null,
 ): SubagentPillSegment? {
-    if (sections.isEmpty) return fallbackPill
-    val total = sections.totalCount
-    val liveCount = sections.allEntries.count { it.status.isActive }
-    val settledCount = sections.allEntries.count { it.status.isTerminal }
-    val noun = when {
-        sections.hasBothKinds -> if (total == 1) "item" else "items"
-        sections.subthreads.isNotEmpty() -> if (total == 1) "subthread" else "subthreads"
-        else -> if (total == 1) "agent" else "agents"
+    if (sections.turnEvaluated) {
+        return SubagentRoster.pillSegment(sections.turn)
     }
-    return when {
-        liveCount > 0 -> SubagentPillSegment(
-            label = "$liveCount/$total",
-            accessibilityLabel = "$liveCount of $total $noun working",
-        )
-        settledCount > 0 -> SubagentPillSegment(
-            label = "$settledCount done",
-            accessibilityLabel = "$settledCount $noun done",
-        )
-        else -> SubagentPillSegment(
-            label = "$total",
-            accessibilityLabel = "$total $noun",
-        )
-    }
+    if (sections.subagents.isEmpty()) return fallbackPill
+    return SubagentRoster.pillSegment(SubagentRoster.derive(emptyList(), sections.subagents))
 }
 
 /**
- * Projects all children of [parentRef] into grouped [ThreadAgentsSheetSections]:
- * 1. Turn `subagent` items (provider-native read-only + app-owned subagents, processed oldest->newest
- *    so latest status wins while preserving earliest `startedAtMs`, Desktop `agents/project.ts:137-146`)
- * 2. App-owned child subagents from [workspace] + [metadata] (`parent.threadId` / `lineageRelationship == "subagent"` / remote `delegate_task`)
- * 3. Launched child subthreads from [workspace] + [metadata] (`launchedBy.kind == "launch" && via != "delegate_task"`)
- *
- * Side chats (`sideChatOf != null`) are excluded so they are never misclassified as subagents.
- * Entries sharing `(environmentId, childThreadId)` are deduplicated, enriching turn entries with live card status.
+ * Projects turn-scoped subagents of [parentRef] following RN `deriveThreadTurnSubagents`:
+ * 1. Turn `subagent` items (provider-native + app-owned + workflow agents, processed oldest->newest
+ *    so latest status wins while retaining earliest `startedAtMs`).
+ * 2. Matching workspace `SUBAGENT` cards (`task.create` / `delegate_task` / `parent.threadId` /
+ *    `lineageRelationship == "subagent"` / `kind == "subagent"`) enrich turn entries or join when
+ *    referenced by a turn `task.create` card target or still active (`status.isActive`).
+ * 3. Launched subthreads (`ThreadChildKind.SUBTHREAD`), side chats (`ThreadChildKind.SIDE_CHAT`),
+ *    and historical finished subagents from prior turns are strictly excluded.
  */
 fun projectThreadAgentsSheetSections(
     parentRef: GoatThreadRef,
@@ -111,11 +89,25 @@ fun projectThreadAgentsSheetSections(
     val hostNamesById = hosts.associate { it.id to it.name }
 
     val subagentsByKey = LinkedHashMap<String, SubagentEntry>()
-    val subagentChildKeys = HashSet<String>()
+    val taskTargetRunByChildKey = HashMap<String, String?>()
 
-    // 1. Turn subagent items (`snapshot.items` is newest-first -> iterate chronological oldest-first so
-    //    newer updates win while retaining the earliest `startedAtMs`).
-    for (item in snapshot?.items.orEmpty().asReversed()) {
+    // 1. Turn `subagent` items + `task.create` subagent targets (`snapshot.items` is newest-first;
+    //    iterate chronological oldest-first so newer updates win while retaining earliest `startedAtMs`).
+    val chronologicalItems = snapshot?.items.orEmpty().asReversed()
+    for (item in chronologicalItems) {
+        for (target in item.threadCardTargets) {
+            if (target.childKind != ThreadChildKind.SUBAGENT) continue
+            val parsedTarget = HostScopedThreadId.parse(target.threadId, "")
+            val rawTargetId = parsedTarget.threadId.takeIf { it.isNotEmpty() } ?: continue
+            val targetEnv = resolveSubagentItemEnvironmentId(
+                explicitEnv = target.nodeId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parsedTarget.environmentId.takeIf { it.isNotBlank() },
+                remoteHost = target.host,
+                parentEnv = parentEnv,
+                hosts = hosts,
+            )
+            taskTargetRunByChildKey[childKey(targetEnv ?: parentEnv, rawTargetId)] = item.runId
+        }
         val sub = item.subagent ?: continue
         val parsedChild = sub.childThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { HostScopedThreadId.parse(it, "") }
@@ -137,7 +129,7 @@ fun projectThreadAgentsSheetSections(
         val startedAtMs = listOfNotNull(previous?.startedAtMs, sub.startedAtEpochMs ?: item.createdAtEpochMs)
             .filter { it > 0L }
             .minOrNull()
-        val entry = SubagentEntry(
+        subagentsByKey[dedupeKey] = SubagentEntry(
             id = sub.subagentId,
             label = sub.title.ifBlank { previous?.label.orEmpty() },
             runId = item.runId ?: previous?.runId,
@@ -155,22 +147,27 @@ fun projectThreadAgentsSheetSections(
             isProviderNative = sub.isProviderNative && rawChildId == null,
             childEnvironmentId = resolvedEnvId ?: previous?.childEnvironmentId,
         )
-        subagentsByKey[dedupeKey] = entry
-        if (rawChildId != null) subagentChildKeys.add(dedupeKey)
     }
 
-    // 2. App-owned subagent children + remote task.create + launched subthreads from workspace cards.
-    val subthreadsByKey = LinkedHashMap<String, SubagentEntry>()
+    // 2. Workspace `SUBAGENT` cards: enrich existing turn subagents, include turn `task.create`
+    //    subagents with their turn `runId`, and include active background/remote subagents.
+    //    NEVER include launched subthreads (`ThreadChildKind.SUBTHREAD`) or historical finished cards.
     for (summary in workspace?.threads.orEmpty()) {
         if (summary.isArchived) continue
         val meta = metadata[summary.id]
-        val childKind = resolveThreadChildKind(summary, meta, depth = 0) ?: continue
-        if (childKind == ThreadChildKind.SIDE_CHAT) continue
+        val childKind = resolveThreadChildKind(summary, meta, depth = 0)
+        if (childKind != ThreadChildKind.SUBAGENT) continue
         if (!matchesParentThread(summary, meta, parentRawId, parentEnv)) continue
 
         val parsedChild = HostScopedThreadId.parse(summary.id, summary.environmentId)
         val rawChildId = parsedChild.threadId
         val childEnvId = parsedChild.environmentId.ifBlank { summary.environmentId }.trim()
+        val dedupeKey = childKey(childEnvId.ifBlank { parentEnv }, rawChildId)
+        val existing = subagentsByKey[dedupeKey]
+        val status = mapListStatusToSubagentStatus(summary, meta)
+        val hasTurnTaskTarget = dedupeKey in taskTargetRunByChildKey
+        if (existing == null && !status.isActive && !hasTurnTaskTarget) continue
+
         val isRemote = childEnvId.isNotBlank() && parentEnv.isNotBlank() && childEnvId != parentEnv
         val remoteHostName = if (isRemote) {
             meta?.remoteMachineName?.takeIf { it.isNotBlank() }
@@ -180,7 +177,6 @@ fun projectThreadAgentsSheetSections(
         } else {
             null
         }
-        val status = mapListStatusToSubagentStatus(summary, meta)
         val detail = summary.lastMessagePreview.takeIf { it.isNotBlank() } ?: meta?.lastError
         val workspaceBranch = !meta?.branchName.isNullOrBlank()
         val workspaceLabel = meta?.branchName?.takeIf { it.isNotBlank() }
@@ -188,10 +184,8 @@ fun projectThreadAgentsSheetSections(
 
         val cardEntry = SubagentEntry(
             id = "thread:$childEnvId:$rawChildId",
-            label = summary.title.ifBlank {
-                if (childKind == ThreadChildKind.SUBAGENT) "Subagent" else "Subthread"
-            },
-            runId = null,
+            label = summary.title.ifBlank { "Subagent" },
+            runId = taskTargetRunByChildKey[dedupeKey],
             status = status,
             startedAtMs = summary.activeRunStartedAtMs ?: meta?.createdAtEpochMs,
             updatedAtMs = summary.updatedEpochMs,
@@ -201,43 +195,94 @@ fun projectThreadAgentsSheetSections(
             workspaceLabel = workspaceLabel,
             workspaceBranch = workspaceBranch,
             remoteHost = remoteHostName,
-            childKind = childKind,
+            childKind = ThreadChildKind.SUBAGENT,
             isProviderNative = false,
             childEnvironmentId = childEnvId.ifBlank { null },
         )
-
-        val dedupeKey = childKey(childEnvId.ifBlank { parentEnv }, rawChildId)
-        if (childKind == ThreadChildKind.SUBAGENT) {
-            val existing = subagentsByKey[dedupeKey]
-            subagentsByKey[dedupeKey] = if (existing != null) {
-                existing.copy(
-                    label = cardEntry.label.ifBlank { existing.label },
-                    status = cardEntry.status,
-                    providerName = existing.providerName ?: cardEntry.providerName,
-                    detail = existing.detail ?: cardEntry.detail,
-                    workspaceLabel = existing.workspaceLabel ?: cardEntry.workspaceLabel,
-                    workspaceBranch = existing.workspaceBranch || cardEntry.workspaceBranch,
-                    remoteHost = existing.remoteHost ?: cardEntry.remoteHost,
-                    childEnvironmentId = cardEntry.childEnvironmentId ?: existing.childEnvironmentId,
-                    isProviderNative = false,
-                )
-            } else {
-                cardEntry
-            }
-            subagentChildKeys.add(dedupeKey)
-        } else if (childKind == ThreadChildKind.SUBTHREAD && dedupeKey !in subagentChildKeys) {
-            subthreadsByKey.putIfAbsent(dedupeKey, cardEntry)
+        subagentsByKey[dedupeKey] = if (existing != null) {
+            val mergedStatus = mergeCardStatusWithTurnStatus(existing.status, cardEntry.status)
+            existing.copy(
+                label = cardEntry.label.ifBlank { existing.label },
+                status = mergedStatus,
+                providerName = existing.providerName ?: cardEntry.providerName,
+                detail = existing.detail ?: cardEntry.detail,
+                workspaceLabel = existing.workspaceLabel ?: cardEntry.workspaceLabel,
+                workspaceBranch = existing.workspaceBranch || cardEntry.workspaceBranch,
+                remoteHost = existing.remoteHost ?: cardEntry.remoteHost,
+                childEnvironmentId = cardEntry.childEnvironmentId ?: existing.childEnvironmentId,
+                isProviderNative = false,
+            )
+        } else {
+            cardEntry
         }
     }
 
-    val comparator = compareByDescending<SubagentEntry> { it.status.isActive }
-        .thenByDescending { it.updatedAtMs }
-        .thenBy { it.id }
-
+    val runs = buildTurnRunsFromSnapshot(snapshot, chronologicalItems)
+    val turn = SubagentRoster.derive(runs, subagentsByKey.values.toList())
+    val turnEvaluated = snapshot != null || turn != null
     return ThreadAgentsSheetSections(
-        subagents = subagentsByKey.values.sortedWith(comparator),
-        subthreads = subthreadsByKey.values.sortedWith(comparator),
+        subagents = turn?.subagents.orEmpty(),
+        subthreads = emptyList(),
+        turn = turn,
+        turnEvaluated = turnEvaluated,
     )
+}
+
+private fun mergeCardStatusWithTurnStatus(
+    turnStatus: SubagentStatus,
+    cardStatus: SubagentStatus,
+): SubagentStatus = when {
+    cardStatus.isActive || cardStatus == SubagentStatus.FAILED -> cardStatus
+    turnStatus.isActive || turnStatus == SubagentStatus.IDLE -> cardStatus
+    else -> turnStatus
+}
+
+private fun buildTurnRunsFromSnapshot(
+    snapshot: ThreadDetailSnapshot?,
+    chronologicalItems: List<ThreadFeedItem>,
+): List<TurnRun> {
+    if (snapshot == null) return emptyList()
+    val firstItemTsByRunId = HashMap<String, Long>()
+    val streamingByRunId = HashSet<String>()
+    val orderedItemRunIds = LinkedHashSet<String>()
+    for (item in chronologicalItems) {
+        val rid = item.runId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        orderedItemRunIds.add(rid)
+        item.createdAtEpochMs?.let { ts ->
+            val prev = firstItemTsByRunId[rid]
+            if (prev == null || ts < prev) firstItemTsByRunId[rid] = ts
+        }
+        if (item.isStreaming) streamingByRunId.add(rid)
+    }
+    val runs = ArrayList<TurnRun>(maxOf(snapshot.runBoundaries.size, orderedItemRunIds.size))
+    val seenRunIds = HashSet<String>()
+    snapshot.runBoundaries.forEachIndexed { idx, boundary ->
+        val rid = boundary.runId.trim().takeIf { it.isNotEmpty() } ?: return@forEachIndexed
+        if (!seenRunIds.add(rid)) return@forEachIndexed
+        val isOpen = boundary.finishedAtEpochMs == null && (snapshot.isStreaming || rid in streamingByRunId)
+        runs.add(
+            TurnRun(
+                id = rid,
+                ordinal = idx,
+                startedAtMs = boundary.startedAtEpochMs ?: firstItemTsByRunId[rid] ?: (idx + 1).toLong(),
+                active = isOpen,
+            ),
+        )
+    }
+    val itemOnlyRuns = orderedItemRunIds.filter { it !in seenRunIds }
+    itemOnlyRuns.forEachIndexed { offset, rid ->
+        val ordinal = runs.size
+        val isLastItemRun = offset == itemOnlyRuns.lastIndex && snapshot.runBoundaries.isEmpty()
+        runs.add(
+            TurnRun(
+                id = rid,
+                ordinal = ordinal,
+                startedAtMs = firstItemTsByRunId[rid] ?: (ordinal + 1).toLong(),
+                active = rid in streamingByRunId || (isLastItemRun && snapshot.isStreaming),
+            ),
+        )
+    }
+    return runs
 }
 
 private fun childKey(envId: String, rawChildId: String): String =
@@ -263,8 +308,6 @@ private fun matchesParentThread(
     parentRawId: String,
     parentEnv: String,
 ): Boolean {
-    // Respect canonical lineage/launch parent first; never attribute an explicitly detached thread
-    // via a stale sidebar display parent.
     val rawCandidate = meta?.directParentThreadId?.trim()?.takeIf { it.isNotEmpty() }
         ?: meta?.rawLaunchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
         ?: meta?.takeIf { !it.launchedByDetached }?.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }

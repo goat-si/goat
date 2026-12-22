@@ -22,8 +22,6 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
-import si.goat.mobile.features.threads.ThreadChildKind
-import si.goat.mobile.features.threads.ThreadChildKindBadge
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -315,32 +313,34 @@ private fun SubagentMemberRow(
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ThreadChildKindBadge(kind = ThreadChildKind.SUBAGENT, colors = colors)
-                if (agent.isProviderNative && agent.childThreadId.isNullOrBlank()) {
-                    ProviderNativeReadOnlyBadge(colors = colors)
-                }
-                if (!agent.remoteHost.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Computer,
-                            contentDescription = null,
-                            tint = colors.foregroundTertiary,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = agent.remoteHost,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+            val showReadOnly = agent.isProviderNative && agent.childThreadId.isNullOrBlank()
+            if (showReadOnly || !agent.remoteHost.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (showReadOnly) {
+                        ProviderNativeReadOnlyBadge(colors = colors)
+                    }
+                    if (!agent.remoteHost.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Computer,
+                                contentDescription = null,
+                                tint = colors.foregroundTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = agent.remoteHost,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

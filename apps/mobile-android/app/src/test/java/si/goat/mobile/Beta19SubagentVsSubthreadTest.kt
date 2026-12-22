@@ -244,38 +244,36 @@ class Beta19SubagentVsSubthreadTest {
 
     @Test
     fun foldSummaryFormattingDistinguishesSubthreadsSubagentsAndMixedInEnAndKo() {
-        // Subthreads only
+        // Pure RN launchGroupSummaryText parity (no subthread/subagent breakdown in Home Threads List).
         assertEquals(
-            "1 subthread",
+            "1 thread",
             formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 1, subthreadCount = 1), Locale.US),
         )
         assertEquals(
-            "5 subthreads · 2 working",
+            "5 threads · 2 running",
             formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 5, subthreadCount = 5, workingCount = 2), Locale.US),
         )
         assertEquals(
-            "하위 스레드 5 · 2개 작업 중",
+            "스레드 5 · 2개 실행 중",
             formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 5, subthreadCount = 5, workingCount = 2), Locale.KOREA),
         )
 
-        // Subagents only
         assertEquals(
-            "1 subagent",
+            "1 thread",
             formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 1, subagentCount = 1), Locale.US),
         )
         assertEquals(
-            "2 subagents · 1 needs you",
+            "2 threads · 1 needs you",
             formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 2, subagentCount = 2, attentionCount = 1), Locale.US),
         )
         assertEquals(
-            "서브에이전트 2 · 1개 확인 필요",
+            "스레드 2 · 1건 확인 필요",
             formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 2, subagentCount = 2, attentionCount = 1), Locale.KOREA),
         )
 
-        // Mixed subthreads + subagents
         val mixed = LaunchGroupKindCounts(totalCount = 5, subthreadCount = 3, subagentCount = 2, attentionCount = 1, workingCount = 1)
-        assertEquals("3 subthreads · 2 subagents · 1 needs you · 1 working", formatLaunchGroupSummary(mixed, Locale.US))
-        assertEquals("하위 스레드 3 · 서브에이전트 2 · 1개 확인 필요 · 1개 작업 중", formatLaunchGroupSummary(mixed, Locale.KOREA))
+        assertEquals("5 threads · 1 running · 1 needs you", formatLaunchGroupSummary(mixed, Locale.US))
+        assertEquals("스레드 5 · 1개 실행 중 · 1건 확인 필요", formatLaunchGroupSummary(mixed, Locale.KOREA))
     }
 
     // ---- 3. Threads List Partition: Mixed Fold + Child Row Kinds ----
@@ -327,15 +325,15 @@ class Beta19SubagentVsSubthreadTest {
 
         val group = result.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
         assertEquals(3, group.kindCounts.totalCount)
-        assertEquals(2, group.kindCounts.subthreadCount)
-        assertEquals(1, group.kindCounts.subagentCount)
-        assertEquals("2 subthreads · 1 subagent · 1 needs you · 1 working", group.label)
+        assertEquals(3, group.kindCounts.subthreadCount)
+        assertEquals(0, group.kindCounts.subagentCount)
+        assertEquals("3 threads · 1 running · 1 needs you", group.label)
 
         val rowsById = result.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().associateBy { it.thread.id }
         assertNull("Normal root thread stays silent", rowsById[parent.id]?.childKind)
-        assertEquals(ThreadChildKind.SUBTHREAD, rowsById[subthread1.id]?.childKind)
-        assertEquals(ThreadChildKind.SUBTHREAD, rowsById[subthread2.id]?.childKind)
-        assertEquals(ThreadChildKind.SUBAGENT, rowsById[remoteSubagent.id]?.childKind)
+        assertNull("Home Threads List rows carry no kind badges", rowsById[subthread1.id]?.childKind)
+        assertNull("Home Threads List rows carry no kind badges", rowsById[subthread2.id]?.childKind)
+        assertNull("Home Threads List rows carry no kind badges", rowsById[remoteSubagent.id]?.childKind)
     }
 
     // ---- 4. Thread Agents / Children Sheet Projection & Grouping ----
@@ -472,7 +470,7 @@ class Beta19SubagentVsSubthreadTest {
             metadata = metadata,
         )
 
-        // Subagents section has native + deduped local + remote delegated task (3 total), never side chat
+        // Subagents section has native + deduped local + active remote delegated task (3 total), never side chat or launched subthreads
         assertEquals(3, sections.subagents.size)
         assertTrue(sections.subagents.all { it.childKind == ThreadChildKind.SUBAGENT })
         val nativeEntry = sections.subagents.first { it.id == "sa-native" }
@@ -482,14 +480,10 @@ class Beta19SubagentVsSubthreadTest {
         assertEquals("Linux Box", remoteEntry.remoteHost)
         assertEquals("env-linux", remoteEntry.childEnvironmentId)
 
-        // Subthreads section has the launched child thread (1 total), distinct from subagents
-        assertEquals(1, sections.subthreads.size)
-        assertEquals(ThreadChildKind.SUBTHREAD, sections.subthreads.single().childKind)
-        assertEquals("thr_launched_1", sections.subthreads.single().childThreadId)
-        assertEquals("Launched Follow-up Lane", sections.subthreads.single().label)
-
-        assertTrue(sections.hasBothKinds)
-        assertEquals(4, sections.totalCount)
+        // Launched subthreads NEVER appear in ThreadAgentsSheetSections (RN threadSubagents.ts parity)
+        assertTrue(sections.subthreads.isEmpty())
+        assertFalse(sections.hasBothKinds)
+        assertEquals(3, sections.totalCount)
     }
 
     // ---- 5. TurnThreadCards Wire Parsing, Deduplication & Feed Attachment ----
@@ -650,21 +644,25 @@ class Beta19SubagentVsSubthreadTest {
 
     @Test
     fun composeSurfacesRenderDistinguishableBadgesSectionHeadersAndInlineCards() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
-
         fun renderAndCollectTexts(content: @androidx.compose.runtime.Composable () -> Unit): List<String> {
-            activity.setContent { GoatNativeTheme(darkTheme = false) { content() } }
-            ShadowLooper.idleMainLooper()
-            val viewRoot = findViewRoot(activity.window.decorView)
-            assertNotNull("Compose ViewRootForTest must mount", viewRoot)
-            return viewRoot!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-                .flatMap { node ->
-                    val list = mutableListOf<String>()
-                    node.config.getOrNull(SemanticsProperties.Text)?.forEach { list.add(it.text) }
-                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { list.add(it) }
-                    list
-                }
+            val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+            try {
+                val activity = controller.get()
+                activity.setContent { GoatNativeTheme(darkTheme = false) { content() } }
+                ShadowLooper.idleMainLooper()
+                val viewRoot = findViewRoot(activity.window.decorView)
+                assertNotNull("Compose ViewRootForTest must mount", viewRoot)
+                return viewRoot!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                    .flatMap { node ->
+                        val list = mutableListOf<String>()
+                        node.config.getOrNull(SemanticsProperties.Text)?.forEach { list.add(it.text) }
+                        node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { list.add(it) }
+                        list
+                    }
+            } finally {
+                controller.pause().stop().destroy()
+                ShadowLooper.idleMainLooper()
+            }
         }
 
         val listAndCardsTexts = renderAndCollectTexts {
@@ -744,10 +742,10 @@ class Beta19SubagentVsSubthreadTest {
                 onClose = {},
             )
         }
-        assertTrue("Expected grouped Subagents section header, got: $sheetTexts", sheetTexts.any { it.contains("Subagents (1)") })
-        assertTrue("Expected grouped Subthreads section header, got: $sheetTexts", sheetTexts.any { it.contains("Subthreads (1)") })
+        assertTrue("Expected Agents title, got: $sheetTexts", sheetTexts.any { it == "Agents" })
+        assertTrue("Expected Audit Worker subagent row, got: $sheetTexts", sheetTexts.any { it.contains("Audit Worker") })
+        assertFalse("Launched subthreads must not render in ThreadAgentsSheet, got: $sheetTexts", sheetTexts.any { it.contains("Follow-up Lane") })
         assertTrue("Expected provider-native read-only hint, got: $sheetTexts", sheetTexts.any { it.contains("Provider-managed subagent") })
-        controller.destroy()
     }
 
     private fun findViewRoot(view: android.view.View): ViewRootForTest? {

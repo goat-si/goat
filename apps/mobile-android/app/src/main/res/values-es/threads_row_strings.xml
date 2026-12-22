@@ -27,11 +27,11 @@
     <string name="thread_child_kind_subthread">Subhilo</string>
     <string name="thread_child_kind_side_chat">Chat lateral</string>
     <string name="thread_child_kind_read_only">Solo lectura</string>
-    <string name="thread_agents_sheet_title">Agentes e hilos</string>
+    <string name="thread_agents_sheet_title">Agentes</string>
     <string name="thread_agents_sheet_title_agents_only">Agentes</string>
     <string name="thread_agents_sheet_title_subthreads_only">Subhilos</string>
     <string name="thread_agents_sheet_close">Cerrar agentes</string>
-    <string name="thread_agents_sheet_empty">No hay agentes ni subhilos en este turno.</string>
+    <string name="thread_agents_sheet_empty">No hay agentes en este turno.</string>
     <string name="thread_agents_section_subagents">Subagentes (%1$d)</string>
     <string name="thread_agents_section_subthreads">Subhilos (%1$d)</string>
     <string name="thread_agents_native_hint">Subagente gestionado por el proveedor · se ejecuta solo</string>

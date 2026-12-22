@@ -29,7 +29,6 @@ import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import si.goat.mobile.features.threads.ThreadChildKind
-import si.goat.mobile.features.threads.ThreadChildKindBadge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -228,8 +227,8 @@ internal fun ThreadAgentsSheetContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val sections = remember(subagents) { groupThreadAgentsEntries(subagents) }
-    val hasActive = subagents.any { it.status.isActive }
+    val agentsOnly = remember(subagents) { groupThreadAgentsEntries(subagents).subagents }
+    val hasActive = agentsOnly.any { it.status.isActive }
     var liveNowMs by remember { mutableLongStateOf(nowMs ?: System.currentTimeMillis()) }
     LaunchedEffect(hasActive, nowMs) {
         if (nowMs != null) {
@@ -242,20 +241,14 @@ internal fun ThreadAgentsSheetContent(
         }
     }
     val effectiveNowMs = nowMs ?: liveNowMs
-    val sheetTitle = stringResource(
-        when {
-            sections.hasBothKinds -> R.string.thread_agents_sheet_title
-            sections.subthreads.isNotEmpty() && sections.subagents.isEmpty() -> R.string.thread_agents_sheet_title_subthreads_only
-            else -> R.string.thread_agents_sheet_title_agents_only
-        },
-    )
+    val sheetTitle = stringResource(R.string.thread_agents_sheet_title)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.screen)
             .padding(bottom = 24.dp),
     ) {
-        // Header: centered bold localized title + right circular bordered X close button.
+        // Header: centered bold localized title ("Agents" / "에이전트") + right circular bordered X close button.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -296,7 +289,7 @@ internal fun ThreadAgentsSheetContent(
             }
         }
 
-        if (sections.isEmpty) {
+        if (agentsOnly.isEmpty()) {
             Text(
                 text = stringResource(R.string.thread_agents_sheet_empty),
                 fontSize = 14.sp,
@@ -324,71 +317,23 @@ internal fun ThreadAgentsSheetContent(
                     .heightIn(max = 460.dp)
                     .padding(horizontal = 20.dp),
             ) {
-                if (sections.subagents.isNotEmpty()) {
-                    item(key = "section-subagents") {
-                        ThreadAgentsSectionHeader(
-                            title = stringResource(R.string.thread_agents_section_subagents, sections.subagents.size),
+                items(agentsOnly, key = { "subagent:${it.id}" }) { subagent ->
+                    val presentation = ThreadAgentsPresentation.present(subagent, effectiveNowMs)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ThreadAgentRow(
+                            subagent = subagent,
+                            presentation = presentation,
+                            onOpen = openActionFor(subagent, presentation),
+                            onStop = if (canStopAgentSheetEntry(subagent) && onStopSubagent != null) {
+                                { onStopSubagent(subagent) }
+                            } else null,
                         )
-                    }
-                    items(sections.subagents, key = { "subagent:${it.id}" }) { subagent ->
-                        val presentation = ThreadAgentsPresentation.present(subagent, effectiveNowMs)
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            ThreadAgentRow(
-                                subagent = subagent,
-                                presentation = presentation,
-                                onOpen = openActionFor(subagent, presentation),
-                                onStop = if (canStopAgentSheetEntry(subagent) && onStopSubagent != null) {
-                                    { onStopSubagent(subagent) }
-                                } else null,
-                            )
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.divider))
-                        }
-                    }
-                }
-                if (sections.subthreads.isNotEmpty()) {
-                    item(key = "section-subthreads") {
-                        ThreadAgentsSectionHeader(
-                            title = stringResource(R.string.thread_agents_section_subthreads, sections.subthreads.size),
-                            topPadding = if (sections.subagents.isNotEmpty()) 12.dp else 4.dp,
-                        )
-                    }
-                    items(sections.subthreads, key = { "subthread:${it.id}" }) { subthread ->
-                        val presentation = ThreadAgentsPresentation.present(subthread, effectiveNowMs)
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            ThreadAgentRow(
-                                subagent = subthread,
-                                presentation = presentation,
-                                onOpen = openActionFor(subthread, presentation),
-                                onStop = if (canStopAgentSheetEntry(subthread) && onStopSubagent != null) {
-                                    { onStopSubagent(subthread) }
-                                } else null,
-                            )
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.divider))
-                        }
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.divider))
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun ThreadAgentsSectionHeader(
-    title: String,
-    topPadding: androidx.compose.ui.unit.Dp = 4.dp,
-) {
-    val colors = GoatTheme.colors
-    Text(
-        text = title,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = colors.foregroundTertiary,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = topPadding, bottom = 4.dp)
-            .semantics { heading() },
-    )
 }
 
 @Composable
@@ -494,34 +439,36 @@ private fun ThreadAgentRow(
                     }
                 }
 
-                // Kind + read-only + remote host badge strip (consistent with Threads List & TurnThreadCards).
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ThreadChildKindBadge(kind = subagent.childKind, colors = colors)
-                    if (subagent.isProviderNative && subagent.childThreadId.isNullOrBlank()) {
-                        ProviderNativeReadOnlyBadge(colors = colors)
-                    }
-                    if (!subagent.remoteHost.isNullOrBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Computer,
-                                contentDescription = null,
-                                tint = colors.foregroundTertiary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = subagent.remoteHost,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = colors.foregroundTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                // Optional read-only / remote host metadata strip (matching RN `SubagentRow.tsx` without redundant kind badges).
+                val showReadOnly = subagent.isProviderNative && subagent.childThreadId.isNullOrBlank()
+                if (showReadOnly || !subagent.remoteHost.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showReadOnly) {
+                            ProviderNativeReadOnlyBadge(colors = colors)
+                        }
+                        if (!subagent.remoteHost.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Computer,
+                                    contentDescription = null,
+                                    tint = colors.foregroundTertiary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = subagent.remoteHost,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = colors.foregroundTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

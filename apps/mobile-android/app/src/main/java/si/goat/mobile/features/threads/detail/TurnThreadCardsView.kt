@@ -14,8 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,10 +47,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.resolveThreadChildKindBadgeColors
-import si.goat.mobile.features.threads.threadChildKindIcon
 
 private const val TURN_THREAD_CARDS_VISIBLE_LIMIT = 3
 private val TURN_CARD_SHAPE = RoundedCornerShape(10.dp)
@@ -58,10 +56,11 @@ private val EmptyTurnCardMetadataFlow: StateFlow<Map<String, ThreadListItemMetad
 private val EmptyTurnCardWorkspaceFlow: StateFlow<WorkspaceSnapshot?> = MutableStateFlow(null)
 
 /**
- * Inline child/launch cards rendered after a turn's answer, faithfully porting Desktop
- * (`apps/web/src/components/chat/TurnThreadCards.tsx`) and RN (`apps/mobile/src/features/threads/TurnThreadCards.tsx`),
- * with the unified [ThreadChildKindBadge] ("서브에이전트" vs "하위 스레드") so users immediately
- * distinguish subagent tasks from launched subthreads.
+ * Inline thread cards rendered after a turn's answer, faithfully matching Desktop
+ * (`apps/web/src/components/chat/TurnThreadCards.tsx:50-169`) and RN
+ * (`apps/mobile/src/features/threads/TurnThreadCards.tsx:160-226`):
+ * neutral muted leading icon square, 1-line title + 1-line muted detail, and compact trailing
+ * status dot + label + chevron (zero loud kind badge pills).
  */
 @Composable
 internal fun TurnThreadCardsView(
@@ -126,11 +125,10 @@ private fun TurnThreadCardItem(
     colors: GoatColorTokens,
     onOpenThread: ((String) -> Unit)?,
 ) {
-    val badgePalette = resolveThreadChildKindBadgeColors(presentation.childKind, colors)
     val leadingIcon = if (presentation.target.via == TurnThreadCardVia.SEND) {
-        Icons.AutoMirrored.Rounded.ArrowForward
+        Icons.AutoMirrored.Rounded.Send
     } else {
-        threadChildKindIcon(presentation.childKind)
+        Icons.Rounded.NorthEast
     }
     val startedFallback = stringResource(
         if (presentation.target.via == TurnThreadCardVia.SEND) {
@@ -141,6 +139,8 @@ private fun TurnThreadCardItem(
     )
     val detailLine = when {
         presentation.isDeleted -> stringResource(R.string.turn_thread_card_deleted)
+        !presentation.detailExcerpt.isNullOrBlank() && !presentation.hostLabel.isNullOrBlank() ->
+            "${presentation.hostLabel} · ${presentation.detailExcerpt}"
         !presentation.detailExcerpt.isNullOrBlank() -> presentation.detailExcerpt
         presentation.openTargetId == null && !presentation.hostLabel.isNullOrBlank() ->
             stringResource(R.string.turn_thread_card_on_host, presentation.hostLabel)
@@ -195,26 +195,26 @@ private fun TurnThreadCardItem(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(TURN_CARD_ICON_BOX_SHAPE)
-                    .background(badgePalette.container, TURN_CARD_ICON_BOX_SHAPE),
+                    .background(colors.groupedCard, TURN_CARD_ICON_BOX_SHAPE),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    tint = badgePalette.foreground,
+                    tint = colors.foregroundMuted,
                     modifier = Modifier.size(16.dp),
                 )
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = presentation.title,
@@ -225,62 +225,44 @@ private fun TurnThreadCardItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ThreadChildKindBadge(kind = presentation.childKind, colors = colors)
-                    if (!presentation.hostLabel.isNullOrBlank() && !presentation.detailExcerpt.isNullOrBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Computer,
-                                contentDescription = null,
-                                tint = colors.foregroundTertiary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = presentation.hostLabel,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = colors.foregroundTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Text(
-                        text = detailLine,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
+                Text(
+                    text = detailLine,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
-            if (statusLabel != null) {
+            if (statusLabel != null || openId != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor),
-                    )
-                    Text(
-                        text = statusLabel,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                    )
+                    if (statusLabel != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                        )
+                        Text(
+                            text = statusLabel,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    if (openId != null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.foregroundTertiary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }

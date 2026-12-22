@@ -27,11 +27,11 @@
     <string name="thread_child_kind_subthread">Unterthread</string>
     <string name="thread_child_kind_side_chat">Nebenchat</string>
     <string name="thread_child_kind_read_only">Schreibgeschützt</string>
-    <string name="thread_agents_sheet_title">Agenten &amp; Threads</string>
+    <string name="thread_agents_sheet_title">Agenten</string>
     <string name="thread_agents_sheet_title_agents_only">Agenten</string>
     <string name="thread_agents_sheet_title_subthreads_only">Unterthreads</string>
     <string name="thread_agents_sheet_close">Agenten schließen</string>
-    <string name="thread_agents_sheet_empty">Keine Agenten oder Unterthreads in diesem Schritt.</string>
+    <string name="thread_agents_sheet_empty">Keine Agenten in diesem Schritt.</string>
     <string name="thread_agents_section_subagents">Subagenten (%1$d)</string>
     <string name="thread_agents_section_subthreads">Unterthreads (%1$d)</string>
     <string name="thread_agents_native_hint">Vom Anbieter verwalteter Subagent · läuft eigenständig</string>

@@ -28,11 +28,11 @@
     <string name="thread_child_kind_subthread">Subthread</string>
     <string name="thread_child_kind_side_chat">Side chat</string>
     <string name="thread_child_kind_read_only">Read-only</string>
-    <string name="thread_agents_sheet_title">Agents &amp; threads</string>
+    <string name="thread_agents_sheet_title">Agents</string>
     <string name="thread_agents_sheet_title_agents_only">Agents</string>
     <string name="thread_agents_sheet_title_subthreads_only">Subthreads</string>
     <string name="thread_agents_sheet_close">Close agents</string>
-    <string name="thread_agents_sheet_empty">No agents or subthreads in this turn.</string>
+    <string name="thread_agents_sheet_empty">No agents in this turn.</string>
     <string name="thread_agents_section_subagents">Subagents (%1$d)</string>
     <string name="thread_agents_section_subthreads">Subthreads (%1$d)</string>
     <string name="thread_agents_native_hint">Provider-managed subagent · runs on its own</string>

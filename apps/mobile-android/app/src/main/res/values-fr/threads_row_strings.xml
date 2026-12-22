@@ -27,11 +27,11 @@
     <string name="thread_child_kind_subthread">Sous-fil</string>
     <string name="thread_child_kind_side_chat">Chat latéral</string>
     <string name="thread_child_kind_read_only">Lecture seule</string>
-    <string name="thread_agents_sheet_title">Agents et fils</string>
+    <string name="thread_agents_sheet_title">Agents</string>
     <string name="thread_agents_sheet_title_agents_only">Agents</string>
     <string name="thread_agents_sheet_title_subthreads_only">Sous-fils</string>
     <string name="thread_agents_sheet_close">Fermer les agents</string>
-    <string name="thread_agents_sheet_empty">Aucun agent ni sous-fil dans ce tour.</string>
+    <string name="thread_agents_sheet_empty">Aucun agent dans ce tour.</string>
     <string name="thread_agents_section_subagents">Sous-agents (%1$d)</string>
     <string name="thread_agents_section_subthreads">Sous-fils (%1$d)</string>
     <string name="thread_agents_native_hint">Sous-agent géré par le fournisseur · autonome</string>

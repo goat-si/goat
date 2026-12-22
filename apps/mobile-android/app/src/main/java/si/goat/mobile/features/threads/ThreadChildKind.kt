@@ -73,7 +73,36 @@ fun resolveThreadChildKind(
     return if (depth > 0) ThreadChildKind.SUBTHREAD else null
 }
 
-/** Structured counts for a parent thread's folded launch/child summary pill. */
+/**
+ * Whether [meta] represents a subagent (`relationshipToParent == "subagent"` in RN
+ * `apps/mobile/src/features/threads/threadListV2.ts:380-385`,
+ * `packages/client-runtime/src/goat2/shellProjection.ts:384`) that must NEVER appear in the Home
+ * Threads List (used only as an invisible owner-chain bridge per `launchFold.ts:95,140-165`).
+ *
+ * Remote `task.create` children (`isRemoteDelegatedChild == true`, `card.parent == null`) follow
+ * RN `packages/shared/src/threadLaunchState.ts:69-85` and `launchFold.ts:75,232-246`.
+ */
+fun isSubagentExcludedFromThreadsList(meta: ThreadListItemMetadata?): Boolean {
+    if (meta == null) return false
+    if (meta.isSubagent || meta.lineageRelationship.equals("subagent", ignoreCase = true)) {
+        return true
+    }
+    val launchedKind = meta.launchedByKind?.trim()?.lowercase().orEmpty()
+    val launchedVia = meta.launchedByVia?.trim()?.lowercase().orEmpty()
+    val isFork = launchedKind == "fork" || meta.lineageRelationship.equals("fork", ignoreCase = true)
+    if (!meta.directParentThreadId.isNullOrBlank() && !isFork && launchedKind != "launch") {
+        return true
+    }
+    if (meta.isWorkerKind && !isFork && launchedKind != "launch") {
+        return true
+    }
+    if (launchedVia == "delegate_task" && !meta.isRemoteDelegatedChild) {
+        return true
+    }
+    return false
+}
+
+/** Structured counts for a parent thread's folded launch summary pill. */
 data class LaunchGroupKindCounts(
     val totalCount: Int,
     val subthreadCount: Int = 0,
@@ -82,44 +111,36 @@ data class LaunchGroupKindCounts(
     val workingCount: Int = 0,
 ) {
     val effectiveSubthreadCount: Int
-        get() {
-            val known = subthreadCount + subagentCount
-            return if (known < totalCount) subthreadCount + (totalCount - known) else subthreadCount
-        }
+        get() = totalCount.coerceAtLeast(0)
 }
 
 /**
- * Formats a parent thread's fold summary pill in English or Korean so users immediately see
- * whether folded rows are Subthreads (하위 스레드), Subagents (서브에이전트), or both.
+ * Formats a parent thread's fold summary pill matching RN `launchGroupSummaryText`
+ * (`packages/client-runtime/src/state/launchFold.ts:327-337`) in English or Korean:
+ * - EN: `"{count} threads · {running} running · {attention} needs you"`
+ * - KO: `"스레드 {count} · {running}개 실행 중 · {attention}건 확인 필요"`
  *
- * Examples:
- * - EN: `"5 subthreads · 2 working"`, `"2 subagents · 1 needs you"`, `"3 subthreads · 2 subagents · 1 needs you"`
- * - KO: `"하위 스레드 5 · 2개 작업 중"`, `"서브에이전트 2 · 1개 확인 필요"`, `"하위 스레드 3 · 서브에이전트 2 · 1개 확인 필요"`
+ * Never displays subagent counts or `"하위 스레드 X · 서브에이전트 Y"` in the Home Threads List.
  */
 fun formatLaunchGroupSummary(
     counts: LaunchGroupKindCounts,
     locale: Locale = Locale.US,
 ): String {
+    val total = counts.totalCount.coerceAtLeast(0)
+    val running = counts.workingCount.coerceAtLeast(0)
+    val attention = counts.attentionCount.coerceAtLeast(0)
     val isKorean = locale.language.equals("ko", ignoreCase = true)
-    val subthreads = counts.effectiveSubthreadCount.coerceAtLeast(0)
-    val subagents = counts.subagentCount.coerceAtLeast(0)
-    val parts = ArrayList<String>(4)
+    val parts = ArrayList<String>(3)
     if (isKorean) {
-        if (subthreads > 0) parts += "하위 스레드 $subthreads"
-        if (subagents > 0) parts += "서브에이전트 $subagents"
-        if (parts.isEmpty() && counts.totalCount > 0) parts += "하위 스레드 ${counts.totalCount}"
-        if (counts.attentionCount > 0) parts += "${counts.attentionCount}개 확인 필요"
-        if (counts.workingCount > 0) parts += "${counts.workingCount}개 작업 중"
+        if (total > 0) parts += "스레드 $total"
+        if (running > 0) parts += "${running}개 실행 중"
+        if (attention > 0) parts += "${attention}건 확인 필요"
     } else {
-        if (subthreads > 0) parts += "$subthreads ${if (subthreads == 1) "subthread" else "subthreads"}"
-        if (subagents > 0) parts += "$subagents ${if (subagents == 1) "subagent" else "subagents"}"
-        if (parts.isEmpty() && counts.totalCount > 0) {
-            parts += "${counts.totalCount} ${if (counts.totalCount == 1) "subthread" else "subthreads"}"
+        if (total > 0) parts += "$total ${if (total == 1) "thread" else "threads"}"
+        if (running > 0) parts += "$running running"
+        if (attention > 0) {
+            parts += "$attention ${if (attention == 1) "needs you" else "need you"}"
         }
-        if (counts.attentionCount > 0) {
-            parts += "${counts.attentionCount} ${if (counts.attentionCount == 1) "needs you" else "need you"}"
-        }
-        if (counts.workingCount > 0) parts += "${counts.workingCount} working"
     }
     return parts.joinToString(" · ")
 }
