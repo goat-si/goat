@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.core.content.FileProvider
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.time.Duration
@@ -97,6 +98,7 @@ class Beta21DiffReviewP0AndFilesTest {
 
     @Before
     fun setUp() {
+        forgetFileProviderRoots()
         GitLiveSubscriptionStore.resetForTesting()
         ReviewCommentSelectionStore.clear()
         PullRequestFileFilterPreferences.Shared.showAllFiles()
@@ -134,10 +136,17 @@ class Beta21DiffReviewP0AndFilesTest {
     @After
     fun tearDown() {
         clientScope.cancel()
+        forgetFileProviderRoots()
         GitLiveSubscriptionStore.resetForTesting()
         ReviewCommentSelectionStore.clear()
         PullRequestFileFilterPreferences.Shared.showAllFiles()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+    }
+
+    /** FileProvider keeps each authority's folders in a static map, but every Robolectric test has its own cache folder. */
+    private fun forgetFileProviderRoots() {
+        val roots = FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>
+        synchronized(roots) { roots.clear() }
     }
 
     // P0-03 ----------------------------------------------------------------------------------------------------------
@@ -333,8 +342,8 @@ class Beta21DiffReviewP0AndFilesTest {
             waitFor("the saved file") { saved.size() == PNG.size }
 
             click("Share")
-            waitFor("the share sheet") { shadowOf(activity).peekNextStartedActivity() != null }
-            assertEquals(Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity.action)
+            // The Save picker is in this list too, so wait for the chooser itself.
+            waitFor("the share sheet") { shadowOf(activity).peekNextStartedActivity()?.action == Intent.ACTION_CHOOSER }
         }
     }
 
