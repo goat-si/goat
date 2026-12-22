@@ -334,6 +334,16 @@ struct ComposerTextEditor: UIViewRepresentable {
         context.coordinator.lastAppliedPlaceholder = placeholder
         context.coordinator.lastAppliedPlaceholderHidden = hidePlaceholder
         context.coordinator.lastAppliedAccessibilityLabel = placeholder
+        let isDark = ComposerInlineTokens.isDarkInterface(for: textColor, traitCollection: view.traitCollection)
+        if ComposerInlineTokens.applyLiveComposerHighlights(
+            to: view,
+            baseFont: Self.font,
+            baseTextColor: textColor,
+            isDark: isDark
+        ) {
+            context.coordinator.lastHighlightedText = text
+            context.coordinator.lastHighlightedIsDark = isDark
+        }
         return view
     }
 
@@ -431,6 +441,23 @@ struct ComposerTextEditor: UIViewRepresentable {
             view.accessibilityLabel = placeholder
             coordinator.lastAppliedAccessibilityLabel = placeholder
         }
+        let isDark = ComposerInlineTokens.isDarkInterface(for: textColor, traitCollection: view.traitCollection)
+        let currentViewText = view.text ?? ""
+        if ComposerInlineTokens.shouldApplyLiveHighlight(
+            hasMarkedText: view.markedTextRange != nil,
+            currentText: currentViewText,
+            lastHighlightedText: coordinator.lastHighlightedText,
+            currentIsDark: isDark,
+            lastHighlightedIsDark: coordinator.lastHighlightedIsDark
+        ), ComposerInlineTokens.applyLiveComposerHighlights(
+            to: view,
+            baseFont: Self.font,
+            baseTextColor: textColor,
+            isDark: isDark
+        ) {
+            coordinator.lastHighlightedText = currentViewText
+            coordinator.lastHighlightedIsDark = isDark
+        }
         view.onPasteImages = onPasteImages
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
@@ -495,7 +522,35 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastAppliedPlaceholder: String?
         var lastAppliedPlaceholderHidden: Bool?
         var lastAppliedAccessibilityLabel: String?
+        var lastHighlightedText: String?
+        var lastHighlightedIsDark: Bool?
         init(_ parent: ComposerTextEditor) { self.parent = parent }
+
+        private func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
+            let currentText = textView.text ?? ""
+            let isDark = ComposerInlineTokens.isDarkInterface(
+                for: parent.textColor,
+                traitCollection: textView.traitCollection
+            )
+            guard ComposerInlineTokens.shouldApplyLiveHighlight(
+                hasMarkedText: textView.markedTextRange != nil,
+                currentText: currentText,
+                lastHighlightedText: lastHighlightedText,
+                currentIsDark: isDark,
+                lastHighlightedIsDark: lastHighlightedIsDark
+            ) else {
+                return
+            }
+            if ComposerInlineTokens.applyLiveComposerHighlights(
+                to: textView,
+                baseFont: ComposerTextEditor.font,
+                baseTextColor: parent.textColor,
+                isDark: isDark
+            ) {
+                lastHighlightedText = currentText
+                lastHighlightedIsDark = isDark
+            }
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             let outcome = ComposerIMESyncEngine.handleTextChange(
@@ -510,10 +565,12 @@ struct ComposerTextEditor: UIViewRepresentable {
                 (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = outcome.hidePlaceholder
                 lastAppliedPlaceholderHidden = outcome.hidePlaceholder
             }
+            refreshInlineTokenHighlightsIfSafe(in: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard textView.markedTextRange == nil else { return }
+            refreshInlineTokenHighlightsIfSafe(in: textView)
             let range = textView.selectedRange
             let offset = range.location + range.length
             guard offset != lastReportedSelectionUTF16 else { return }
@@ -536,6 +593,7 @@ struct ComposerTextEditor: UIViewRepresentable {
                 (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = hidePlaceholder
                 lastAppliedPlaceholderHidden = hidePlaceholder
             }
+            refreshInlineTokenHighlightsIfSafe(in: textView)
         }
     }
 }

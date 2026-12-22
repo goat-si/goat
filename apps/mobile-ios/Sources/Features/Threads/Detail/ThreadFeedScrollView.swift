@@ -120,13 +120,13 @@ public struct ThreadFeedScrollView: View {
                 }
                 .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
-            // RN hides the list until it has landed at the end, so the reader never sees it jump (`ThreadFeed.tsx:407,767`).
-            .opacity(isLandingSettling && !staticRendering ? 0 : 1)
+            // Keep the feed permanently visible at opacity 1 (never hide behind `.opacity(isLandingSettling ? 0 : 1)`):
+            // `.defaultScrollAnchor(.bottom, for: .initialOffset)` anchors initial load at the newest row without
+            // risking a solid white screen during streaming or LazyVStack cell layout.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .alignment)
-            // Do NOT attach `.defaultScrollAnchor(..., for: .sizeChanges)` onto a LazyVStack ScrollView:
-            // on iOS 18/26, size-change anchor offset shifts fight LazyVStack's visible-rect cache during
-            // streaming, live-html resizes, and photo sends, culling all visible rows into a solid white flash.
+            // Do NOT attach `.defaultScrollAnchor(..., for: .sizeChanges)` or `.defaultScrollAnchor(..., for: .alignment)`
+            // onto a LazyVStack ScrollView: on iOS 18/26/27, size-change and alignment anchor shifts fight LazyVStack's
+            // visible-rect cache during open, scrolling, streaming, and live-html resizes, culling visible rows white.
             // Bottom following is handled exclusively by `scheduleCoalescedScrollToBottom` below.
             // RN's feed never dismisses the keyboard on scroll (`keyboardDismissMode="none"`, `ThreadFeed.tsx:844-845`, U3-32).
             .scrollDismissesKeyboard(.never)
@@ -189,7 +189,7 @@ public struct ThreadFeedScrollView: View {
                 if phase == .interacting {
                     scrollTracker.endFollow.userScrollBegan()
                     syncLandingSettling()
-                    scrollTracker.landingTask?.cancel()
+                    scrollTracker.cancelLandingTasks()
                     scrollTracker.cancelPendingBottomFollow()
                 }
             }
@@ -199,8 +199,10 @@ public struct ThreadFeedScrollView: View {
                 guard scrollTracker.endFollow.begin(key: key) else { return }
                 syncLandingSettling()
                 scrollTracker.landingStartedAt = Date()
+                scrollTracker.cancelLandingTasks()
                 viewModel.markJumpedToBottom()
                 if lastRowID != nil { scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true) }
+                armLandingHardDeadline()
                 scheduleLandingSettle()
             }
             // The screen moved the feed: Latest or a send goes to the newest message, find in thread to a match.
@@ -432,16 +434,36 @@ public struct ThreadFeedScrollView: View {
         }
     }
 
-    /// Reveals the landed feed once its rows hold still for a moment, and at the latest half a second after landing began
-    /// (RN reveals when the list settles, with a 500 ms fallback, `ThreadFeed.tsx:871-890`).
+    /// Settles landing once rows hold still briefly, settling synchronously once `maxLandingSettleDuration`
+    /// has elapsed so continuous 60/120Hz streaming geometry updates can never wedge `isSettling == true`.
     private func scheduleLandingSettle() {
-        scrollTracker.landingTask?.cancel()
         let elapsed = scrollTracker.landingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-        let wait = max(0, min(0.15, 0.5 - elapsed))
+        if scrollTracker.endFollow.settleIfExpired(elapsed: elapsed) {
+            scrollTracker.cancelLandingTasks()
+            syncLandingSettling()
+            return
+        }
+        scrollTracker.landingTask?.cancel()
+        let wait = max(0, min(0.15, ThreadFeedEndFollow.maxLandingSettleDuration - elapsed))
         scrollTracker.landingTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(wait))
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+            }
             guard !Task.isCancelled else { return }
             scrollTracker.endFollow.settled()
+            scrollTracker.cancelLandingTasks()
+            syncLandingSettling()
+        }
+    }
+
+    /// Hard uncancelled landing deadline guaranteeing `isSettling` clears even under nonstop geometry churn.
+    private func armLandingHardDeadline() {
+        scrollTracker.landingDeadlineTask?.cancel()
+        scrollTracker.landingDeadlineTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ThreadFeedEndFollow.maxLandingSettleDuration))
+            guard !Task.isCancelled else { return }
+            scrollTracker.endFollow.settled()
+            scrollTracker.cancelLandingTasks()
             syncLandingSettling()
         }
     }
@@ -522,6 +544,7 @@ final class ThreadFeedScrollTracker {
     var handledFindReveals = 0
     var landingStartedAt: Date?
     var landingTask: Task<Void, Never>?
+    var landingDeadlineTask: Task<Void, Never>?
     var settleTask: Task<Void, Never>?
     var bottomFollowTask: Task<Void, Never>?
     private var bottomFollowToken: UInt64 = 0
@@ -557,9 +580,15 @@ final class ThreadFeedScrollTracker {
         bottomFollowTask = nil
     }
 
-    func cancelAllTasks() {
+    func cancelLandingTasks() {
         landingTask?.cancel()
         landingTask = nil
+        landingDeadlineTask?.cancel()
+        landingDeadlineTask = nil
+    }
+
+    func cancelAllTasks() {
+        cancelLandingTasks()
         settleTask?.cancel()
         settleTask = nil
         bottomFollowTask?.cancel()

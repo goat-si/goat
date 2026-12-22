@@ -518,6 +518,7 @@ public struct ThreadFeedRowView: View {
                 .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: displayMessage))
                 .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: displayMessage))
                 .environment(\.threadMessageMoveQueuedDownAction, moveQueuedDownAction(for: displayMessage))
+                .environment(\.threadFeedHighlightInlineTokens, displayMessage.role == .user)
                 // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
                 // for a leading assistant/system message (or vice versa) during scroll recycling.
                 .id("\(displayMessage.id)::\(displayMessage.role.rawValue)")

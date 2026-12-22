@@ -63,8 +63,20 @@ struct ThreadFeedEndFollow: Equatable {
         isFollowing && !disclosing && !contentFits && !atBottom
     }
 
+    /// Maximum wall-clock duration landing may stay in the settling state even under continuous streaming churn.
+    static let maxLandingSettleDuration: TimeInterval = 0.5
+
     /// The rows held still after landing.
     mutating func settled() { isSettling = false }
+
+    /// Guarantees landing settles synchronously once `maxLandingSettleDuration` has elapsed so
+    /// continuous streaming geometry updates can never starve/cancel landing settlement.
+    @discardableResult
+    mutating func settleIfExpired(elapsed: TimeInterval) -> Bool {
+        guard isSettling, elapsed >= Self.maxLandingSettleDuration else { return false }
+        isSettling = false
+        return true
+    }
 
     /// The user touched the feed: landing ends where they are.
     mutating func userScrollBegan() {

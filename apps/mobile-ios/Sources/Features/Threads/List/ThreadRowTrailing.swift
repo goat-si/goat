@@ -12,12 +12,26 @@ enum ThreadRowTrailing: Equatable {
     case time
     case none
 
+    /// Reconciles live `ThreadListLifecycle` status onto `ThreadRowVoiceOver.status(row)` so a live
+    /// working or input-requesting thread never renders a stale `14m` timestamp or blank pin icon.
+    static func effectiveStatus(_ row: ThreadListRowModel) -> ThreadListStatus {
+        let base = ThreadRowVoiceOver.status(row)
+        if base == .ready {
+            if row.lifecycle.needsInput { return .input }
+            if row.lifecycle.isWorking { return .working }
+        }
+        return base
+    }
+
     static func resolve(_ row: ThreadListRowModel, snoozeWakeLabel: String?, canDismissWoke: Bool) -> ThreadRowTrailing {
         if row.snoozed, let snoozeWakeLabel { return .wake(snoozeWakeLabel) }
+        let status = effectiveStatus(row)
         // RN: `showsWoke ? Woke : statusLabel ? status : timeLabel` on a card (`thread-list-v2-items.tsx:1106-1191`).
-        if row.variant != .slim, ThreadRowVoiceOver.showsWoke(row) { return .woke(dismissible: canDismissWoke) }
-        if row.variant != .slim, let status = ThreadRowStatusPresentation.presentation(for: ThreadRowVoiceOver.status(row)) {
-            return .status(status)
+        if row.variant != .slim, status == .ready, ThreadRowVoiceOver.showsWoke(row) {
+            return .woke(dismissible: canDismissWoke)
+        }
+        if row.variant != .slim, let presentation = ThreadRowStatusPresentation.presentation(for: status) {
+            return .status(presentation)
         }
         if ThreadRowVoiceOver.showsRelativeTime(row) { return .time }
         return .none

@@ -265,7 +265,7 @@ extension ThreadsViewModel {
         var listed: [ThreadSummary] = []
         listed.reserveCapacity(pagerThreads.count)
         for row in pagerThreads where seenCanonical.insert(canonicalDedupKey(row)).inserted {
-            listed.append(row)
+            listed.append(Self.reconcileLiveStatus(row, lifecycle: lifecycle))
         }
         let fetchedChildren = Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID)
         guard let liveThreads = workspaceThreads else {
@@ -376,6 +376,7 @@ extension ThreadsViewModel {
             listed.append(row)
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
+            listed = listed.map { Self.reconcileLiveStatus($0, lifecycle: lifecycle) }
             if isBrowsing && !fetchedLaunchChildren.isEmpty {
                 let attached = ThreadListPartition.collectFoldableDescendants(
                     of: listed,
@@ -387,7 +388,7 @@ extension ThreadsViewModel {
                         && child.sideChatOfThreadID == nil
                         && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
                         && seenCanonical.insert(canonicalDedupKey(child)).inserted {
-                    listed.append(child)
+                    listed.append(Self.reconcileLiveStatus(child, lifecycle: lifecycle))
                 }
             }
             return (listed, [:])
@@ -401,45 +402,49 @@ extension ThreadsViewModel {
                 if life.needsInput { needsInputIDs.insert(id) }
             }
         }
-        if !listed.isEmpty && !liveIndex.indexByID.isEmpty {
+        if !listed.isEmpty && (!liveIndex.indexByID.isEmpty || !lifecycle.lifecycles.isEmpty) {
             let preserveSearchSnippet = !isBrowsing
             listed = listed.compactMap { row -> ThreadSummary? in
-                guard let fresher = liveIndex.thread(for: row.id) else { return row }
+                guard let fresher = liveIndex.thread(matching: row) else {
+                    return Self.reconcileLiveStatus(row, lifecycle: lifecycle)
+                }
                 if fresher.isArchived { return nil }
-                if preserveSearchSnippet && !row.previewText.isEmpty && fresher.previewText != row.previewText {
+                let reconciled = Self.reconcileLiveStatus(fresher, lifecycle: lifecycle)
+                if preserveSearchSnippet && !row.previewText.isEmpty && reconciled.previewText != row.previewText {
                     return ThreadSummary(
-                        id: fresher.id,
-                        title: fresher.title,
-                        projectName: fresher.projectName,
-                        machineName: fresher.machineName,
+                        id: reconciled.id,
+                        title: reconciled.title,
+                        projectName: reconciled.projectName,
+                        machineName: reconciled.machineName,
                         previewText: row.previewText,
-                        runState: fresher.runState,
-                        unreadCount: fresher.unreadCount,
-                        isPinned: fresher.isPinned,
-                        isArchived: fresher.isArchived,
-                        isOwnedAgent: fresher.isOwnedAgent,
-                        machineID: fresher.machineID,
-                        status: fresher.status,
-                        projectID: fresher.projectID,
-                        projectTitle: fresher.projectTitle,
-                        projectWorkspaceRoot: fresher.projectWorkspaceRoot,
-                        updatedAt: fresher.updatedAt,
-                        providerID: fresher.providerID,
-                        botSession: fresher.botSession,
-                        botWorkKind: fresher.botWorkKind,
-                        launchedBy: fresher.launchedBy,
-                        launchedByVia: fresher.launchedByVia,
-                        launchedByEnvironmentID: fresher.launchedByEnvironmentID,
-                        lineageParentThreadID: fresher.lineageParentThreadID,
-                        lineageRelationship: fresher.lineageRelationship,
-                        sideChatOfThreadID: fresher.sideChatOfThreadID,
-                        parentThreadID: fresher.parentThreadID,
-                        launchOrigin: fresher.launchOrigin,
-                        organizedParent: fresher.organizedParent,
-                        childCounts: fresher.childCounts
+                        runState: reconciled.runState,
+                        unreadCount: reconciled.unreadCount,
+                        isPinned: reconciled.isPinned,
+                        isArchived: reconciled.isArchived,
+                        isOwnedAgent: reconciled.isOwnedAgent,
+                        machineID: reconciled.machineID,
+                        status: reconciled.status,
+                        projectID: reconciled.projectID,
+                        projectTitle: reconciled.projectTitle,
+                        projectWorkspaceRoot: reconciled.projectWorkspaceRoot,
+                        updatedAt: reconciled.updatedAt,
+                        lastPromptAt: reconciled.lastPromptAt,
+                        providerID: reconciled.providerID,
+                        botSession: reconciled.botSession,
+                        botWorkKind: reconciled.botWorkKind,
+                        launchedBy: reconciled.launchedBy,
+                        launchedByVia: reconciled.launchedByVia,
+                        launchedByEnvironmentID: reconciled.launchedByEnvironmentID,
+                        lineageParentThreadID: reconciled.lineageParentThreadID,
+                        lineageRelationship: reconciled.lineageRelationship,
+                        sideChatOfThreadID: reconciled.sideChatOfThreadID,
+                        parentThreadID: reconciled.parentThreadID,
+                        launchOrigin: reconciled.launchOrigin,
+                        organizedParent: reconciled.organizedParent,
+                        childCounts: reconciled.childCounts
                     )
                 }
-                return fresher
+                return reconciled
             }
         }
         if isBrowsing {
@@ -452,7 +457,7 @@ extension ThreadsViewModel {
                       thread.isVisibleBrowseRoot(inMachineID: machineFilter),
                       seen.insert(thread.id).inserted,
                       seenCanonical.insert(canonicalDedupKey(thread)).inserted else { return }
-                listed.append(thread)
+                listed.append(Self.reconcileLiveStatus(thread, lifecycle: lifecycle))
             }
             func orderedLookup(_ ids: some Sequence<String>) -> [ThreadSummary] {
                 ids.compactMap { id -> (Int, ThreadSummary)? in
@@ -604,6 +609,72 @@ extension ThreadsViewModel {
             }
         }
         return (listed, launcherRollups)
+    }
+
+    /// Promotes a stale `.ready` `ThreadSummary` when live `ThreadListLifecycle` reports active work
+    /// or pending input, checking both exact `id` and canonical `(machineID, rawThreadID)`.
+    nonisolated static func reconcileLiveStatus(
+        _ thread: ThreadSummary,
+        lifecycle: ThreadListLifecycleSnapshot
+    ) -> ThreadSummary {
+        guard thread.status == .ready, !lifecycle.lifecycles.isEmpty else { return thread }
+        let life: ThreadListLifecycle
+        if let exact = lifecycle.lifecycles[thread.id] {
+            life = exact
+        } else {
+            let scoped = HostScopedThreadID.format(
+                environmentID: thread.machineID,
+                threadID: HostScopedThreadID.rawThreadID(from: thread.id)
+            )
+            guard let matched = lifecycle.lifecycles[scoped] else { return thread }
+            life = matched
+        }
+        let nextStatus: ThreadListStatus
+        let nextRunState: ThreadRunState
+        if life.needsInput {
+            nextStatus = .input
+            nextRunState = .needsApproval
+        } else if life.isWorking {
+            nextStatus = .working
+            nextRunState = .running
+        } else if life.isWaiting {
+            nextStatus = .waiting
+            nextRunState = .running
+        } else {
+            return thread
+        }
+        return ThreadSummary(
+            id: thread.id,
+            title: thread.title,
+            projectName: thread.projectName,
+            machineName: thread.machineName,
+            previewText: thread.previewText,
+            runState: nextRunState,
+            unreadCount: thread.unreadCount,
+            isPinned: thread.isPinned,
+            isArchived: thread.isArchived,
+            isOwnedAgent: thread.isOwnedAgent,
+            machineID: thread.machineID,
+            status: nextStatus,
+            projectID: thread.projectID,
+            projectTitle: thread.projectTitle,
+            projectWorkspaceRoot: thread.projectWorkspaceRoot,
+            updatedAt: thread.updatedAt,
+            lastPromptAt: thread.lastPromptAt,
+            providerID: thread.providerID,
+            botSession: thread.botSession,
+            botWorkKind: thread.botWorkKind,
+            launchedBy: thread.launchedBy,
+            launchedByVia: thread.launchedByVia,
+            launchedByEnvironmentID: thread.launchedByEnvironmentID,
+            lineageParentThreadID: thread.lineageParentThreadID,
+            lineageRelationship: thread.lineageRelationship,
+            sideChatOfThreadID: thread.sideChatOfThreadID,
+            parentThreadID: thread.parentThreadID,
+            launchOrigin: thread.launchOrigin,
+            organizedParent: thread.organizedParent,
+            childCounts: thread.childCounts
+        )
     }
 
     private var trimmedSearch: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
