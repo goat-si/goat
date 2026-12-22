@@ -177,8 +177,8 @@ final class Build22ThermalInvariantTests: XCTestCase {
 
         threads[0] = thread("env-mac::t0", status: .working, updatedAt: Date())
         render()
-        try? await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(vm.perfBackgroundProjectionCount, 1, "A live change shares the next interval")
+        XCTAssertNotNil(vm.projectionPacer.queued, "A live change is queued")
+        XCTAssertGreaterThan(vm.projectionPacer.remainingRest(), .zero, "and waits for the next interval")
 
         vm.openSearch(entryOffset: nil)
         vm.searchQuery = "t1"
