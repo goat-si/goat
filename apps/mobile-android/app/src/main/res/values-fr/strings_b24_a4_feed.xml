@@ -29,4 +29,5 @@
     <string name="b24f_tool_failed">Échec de l’outil</string>
     <string name="b24f_history_incomplete">Une partie de la conversation précédente n’est plus sur l’ordinateur.</string>
     <string name="b24f_draft_first">Envoyez ou effacez d’abord votre brouillon.</string>
+    <string name="b24f_follow_up_waits">Ajouté à votre brouillon. Répondez d’abord à la demande en attente.</string>
 </resources>

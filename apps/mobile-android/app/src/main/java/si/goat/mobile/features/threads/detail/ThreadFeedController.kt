@@ -721,8 +721,13 @@ class ThreadFeedController(
         scope.launch {
             var outcome = ThreadOlderHistory.FAILED
             try {
-                val ownIsLoaded = threadFlow.value?.hasMoreHistory != true && extras.hasMoreInherited
-                val result = if (ownIsLoaded) extras.loadOlderInherited() else coreClient.loadOlderThreadHistory(threadId)
+                val before = threadFlow.value
+                val ownIsLoaded = before?.hasMoreHistory != true && extras.hasMoreInherited
+                var result = if (ownIsLoaded) extras.loadOlderInherited() else coreClient.loadOlderThreadHistory(threadId)
+                // The computer's "there is more" can mean only the inherited part. Then the thread's own log has nothing to add.
+                val now = threadFlow.value
+                val ownWasEmpty = !ownIsLoaded && now?.hasMoreHistory != true && now?.items?.size == before?.items?.size
+                if (ownWasEmpty && result == CoreActionResult.Accepted && extras.hasMoreInherited) result = extras.loadOlderInherited()
                 if (result == CoreActionResult.Accepted) outcome = ThreadOlderHistory.IDLE
             } catch (cancelled: CancellationException) {
                 throw cancelled

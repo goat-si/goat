@@ -38,6 +38,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.richcontent.livehtml.LIVE_VISUAL_ANDROID_BRIDGE_NAME
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
@@ -64,6 +65,8 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
         mounted(client) {
             assertNotNull("The reason shows", findContaining("git fetch failed"))
             assertNull("Only an unapproved setup script can be skipped", find("Continue without setup"))
+            relaid()
+            assertTrue("Retry stands under what failed", find("Retry")!!.boundsInRoot.top > find("Workspace preparation failed")!!.boundsInRoot.top)
             click("Retry")
             val (_, params) = client.calls.single { it.first == "retry_thread" }
             assertEquals(rawThread, params.getString("threadId"))
@@ -113,15 +116,24 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
         val client = host(started("r1"), reply("r1", "a1", "```live-html\n<button>Explain</button>\n```"), finished("r1"))
         mounted(client) {
             idle()
-            val web = requireNotNull(webView()) { "The visual has no page" }
-            val now = SystemClock.uptimeMillis()
-            web.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 1f, 1f, 0))
-            val secret = requireNotNull(Regex("[0-9a-f]{32}").find(shadowOf(web).lastLoadDataWithBaseURL.data)).value
-            val bridge = shadowOf(web).getJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
-            bridge.javaClass.getDeclaredMethod("postMessage", String::class.java).apply { isAccessible = true }
-                .invoke(bridge, """{"secret":"$secret","type":"goat/follow-up","prompt":"Explain the spike","title":"Latency"}""")
-            idle()
+            followUp("Explain the spike")
             assertEquals(listOf("Explain the spike"), client.sent)
+        }
+    }
+
+    @Test
+    fun aFollowUpWaitsInTheComposerWhileTheThreadAsksSomething() {
+        val client = host(
+            started("r1"), reply("r1", "a1", "```live-html\n<button>Explain</button>\n```"),
+            line("request.opened", """"runId":"r1","requestId":"q1","kind":"approval","summary":"Run ls""""),
+        )
+        val drafts = ThreadDraftStore(persistence = null)
+        mounted(client, drafts) {
+            idle()
+            followUp("Explain the spike")
+            assertEquals(emptyList<String>(), client.sent)
+            assertTrue(listOf(rawThread, key).any { "Explain the spike" in drafts.get(it).toString() })
+            assertNotNull("The button says where its words went. ${shown()}", findContaining("Added to your draft"))
         }
     }
 
@@ -186,6 +198,16 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
     )) {
         assertNotNull(find("Bad gateway"))
         assertNull(find("The run failed."))
+    }
+
+    @Test
+    fun aFailureAfterARecoveredRetryStillSaysWhy() = mounted(host(
+        said("u1", "Go"), started("r1"),
+        item("r1", "e1", "error", """"status":"completed","failure":{"class":"unknown","message":"529 overloaded"},"retry":{"attempt":1,"maxAttempts":5,"retryDelayMs":null}"""),
+        finished("r1", "failed", "Out of memory"),
+    )) {
+        assertNotNull(shown().toString(), find("The run failed."))
+        assertNotNull(findContaining("Out of memory"))
     }
 
     // ---- FR-15: provider retries ----
@@ -360,6 +382,18 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
 
     private fun labels(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
         node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+
+    /** Presses a button of the live visual that asks for a follow-up. */
+    private fun Screen.followUp(prompt: String) {
+        val web = requireNotNull(webView()) { "The visual has no page" }
+        val now = SystemClock.uptimeMillis()
+        web.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 1f, 1f, 0))
+        val secret = requireNotNull(Regex("[0-9a-f]{32}").find(shadowOf(web).lastLoadDataWithBaseURL.data)).value
+        val bridge = shadowOf(web).getJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
+        bridge.javaClass.getDeclaredMethod("postMessage", String::class.java).apply { isAccessible = true }
+            .invoke(bridge, """{"secret":"$secret","type":"goat/follow-up","prompt":"$prompt","title":"Latency"}""")
+        idle()
+    }
 
     private fun webView(): WebView? {
         fun find(view: View?): WebView? = when (view) {

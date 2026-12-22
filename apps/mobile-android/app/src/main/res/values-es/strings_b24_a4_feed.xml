@@ -29,4 +29,5 @@
     <string name="b24f_tool_failed">Error de la herramienta</string>
     <string name="b24f_history_incomplete">Parte de la conversación anterior ya no está en el ordenador.</string>
     <string name="b24f_draft_first">Envía o borra primero tu borrador.</string>
+    <string name="b24f_follow_up_waits">Añadido a tu borrador. Responde primero a la solicitud abierta.</string>
 </resources>

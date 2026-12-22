@@ -1,8 +1,15 @@
 package si.goat.mobile
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -18,6 +25,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.FeedInnerCallStatus
 import si.goat.mobile.core.rpc.FeedRowFacts
 import si.goat.mobile.core.rpc.FeedRowFactsParser
@@ -28,14 +37,35 @@ import si.goat.mobile.core.rpc.InheritedHistoryParser
 import si.goat.mobile.core.rpc.InheritedHistoryStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.ProviderRetryWording
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.mcpapp.McpAppTestComposeHost
+import si.goat.mobile.features.mcpapp.RecordingMcpAppHost
+import si.goat.mobile.features.mcpapp.makeMcpAppTestNavigator
+import si.goat.mobile.features.richcontent.livehtml.LocalThreadWidgetVisibility
+import si.goat.mobile.features.richcontent.livehtml.MobileWidgetVisibility
+import si.goat.mobile.features.richcontent.livehtml.mobileWidgetWebViewLru
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ForkConversationHost
+import si.goat.mobile.features.threads.detail.PROPOSED_PLAN_AUTHOR_LABEL
 import si.goat.mobile.features.threads.detail.SubagentStep
 import si.goat.mobile.features.threads.detail.SubagentTranscript
+import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadFeedExtrasController
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderDetector
+import si.goat.mobile.features.threads.detail.ThreadInheritedMcpApp
 import si.goat.mobile.features.threads.detail.ThreadPlanDecision
+import si.goat.mobile.features.threads.detail.actionablePlanId
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** The parts behind [Beta24FeedPlansTest], with the cases a screen test does not reach. */
@@ -176,6 +206,60 @@ class Beta24FeedPlansPartsTest {
         assertEquals("Another conversation replaces it", listOf("x"), InheritedHistoryStore.of("t")!!.items.map { it.id })
     }
 
+    /** The Rust session says "there is more" for a fork's inherited part, and the app keeps that as the thread's own. */
+    @Test
+    fun oneTapLoadsTheOlderPartWhenTheOwnLogIsComplete() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val key = HostScopedThreadId.format("env-hub", "fork-older")
+        val thread = MutableStateFlow(base.observeThread("thread-m3b").value!!.copy(threadId = key, items = emptyList(), hasMoreHistory = true))
+        val reads = mutableListOf<JSONObject>()
+        val client = object : GoatCoreClient by base, LiveViewHostRpc {
+            override fun observeThread(threadId: String) = thread
+            override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult { thread.update { it.copy(hasMoreHistory = false) }; return CoreActionResult.Accepted }
+            override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> {
+                reads += params
+                return CoreValueResult.Success(JSONObject().put("inheritedHistory", inheritedPart("old")).toString())
+            }
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+        }
+        InheritedHistoryStore.receiveFirst(key, inheritedPart("new").put("nextCursor", JSONObject().put("through", 40))) { _, _ -> }
+        val controller = ThreadFeedController(key, client, backgroundScope)
+        runCurrent()
+        assertTrue(controller.uiState.value.hasMoreHistory)
+        controller.loadOlderHistory()
+        runCurrent()
+        assertEquals(40, reads.single().getJSONObject("inheritedCursor").getInt("through"))
+        assertEquals(listOf("new", "old"), InheritedHistoryStore.of(key)!!.items.map { it.id })
+        assertFalse(controller.uiState.value.hasMoreHistory)
+    }
+
+    private fun inheritedPart(id: String) = JSONObject("""{"status":"resolved","segments":[{"threadId":"p","epoch":"e","through":9,"contextLines":[],
+        "lines":[{"seq":1,"type":"item.completed","item":{"id":"$id","type":"assistant_message","text":"$id"}}]}]}""")
+
+    @Test
+    fun anInheritedAppTalksToTheFork() {
+        val host = RecordingMcpAppHost()
+        val compose = McpAppTestComposeHost()
+        try {
+            compose.setContent {
+                GoatNativeTheme(darkTheme = false) {
+                    CompositionLocalProvider(
+                        LocalGoatNavigator provides makeMcpAppTestNavigator(),
+                        LocalThreadWidgetVisibility provides MobileWidgetVisibility(visible = true, sizeVisible = 2f),
+                    ) { Box(Modifier.width(360.dp)) { ThreadInheritedMcpApp("env-1", "t-source", "t-fork", "item-1", "rev-1", host) } }
+                }
+            }
+            compose.pumpFrames()
+            val opened = host.openCalls.single()
+            assertEquals("Its page is the source's", "t-source", opened.threadId)
+            assertEquals("Its words are the fork's", "t-fork", opened.conversationThreadId)
+        } finally {
+            compose.dispose()
+            mobileWidgetWebViewLru.reset()
+        }
+        assertEquals("Only this pair", "t-source", ForkConversationHost(host, "t-source", "t-fork").conversationThreadFor("env-1", "t-source", "t-other"))
+    }
+
     // ---- Facts in memory ----
 
     @Test
@@ -188,6 +272,18 @@ class Beta24FeedPlansPartsTest {
     }
 
     // ---- Plan decisions ----
+
+    @Test
+    fun aPlanWhoseAnswerStillWaitsIsClosed() {
+        val item = ThreadFeedItem("plan", ThreadMessageKind.ASSISTANT, PROPOSED_PLAN_AUTHOR_LABEL, "# Plan", "now")
+        val plan = ThreadFeedRow.Message("plan", ThreadFeedMessage(item, "r1", createdAt = 0L), showsAssistantMeta = false)
+        fun waiting(internal: Boolean) = ThreadFeedRow.PendingMessage(
+            "p", OutboxMessageItem("p", "t", "Approved.", status = OutboxStatus.QUEUED, isInternalDelivery = internal), null, canRetry = false, canCancel = true,
+        )
+        assertEquals("plan", actionablePlanId(listOf(plan)))
+        assertNull("Approved while offline", actionablePlanId(listOf(plan, waiting(internal = false))))
+        assertEquals("A child's report is no answer", "plan", actionablePlanId(listOf(plan, waiting(internal = true))))
+    }
 
     @Test
     fun aPlanTakesOneAnswerAndARefusalGivesItBack() = runTest(UnconfinedTestDispatcher()) {

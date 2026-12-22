@@ -314,7 +314,9 @@ private fun ThreadFeedRowView(
         is ThreadFeedRow.McpApp -> {
             val scope = LocalRichContentScope.current ?: return
             val threadId = scope.threadId ?: return
-            ThreadMcpAppInline(scope.environmentId, threadId, threadId, row.itemId, row.revision, scope.host)
+            val fork = extras.controller?.openThreadId?.takeIf { extras.sourceThreadOf(row) != null }
+            if (fork != null) ThreadInheritedMcpApp(scope.environmentId, threadId, fork, row.itemId, row.revision, scope.host)
+            else ThreadMcpAppInline(scope.environmentId, threadId, threadId, row.itemId, row.revision, scope.host)
         }
         is ThreadFeedRow.HtmlRender -> {
             ThreadHtmlRenderRetainedCard(row = row)
@@ -678,20 +680,23 @@ private fun ThreadFeedRowView(
             ).distinct().joinToString("\n").ifBlank { null }
             val resolvedTime = meta?.timeLabel
             val copyText = listOfNotNull(resolvedTitle, resolvedMessage).distinct().joinToString("\n")
-            ThreadWorkErrorRow(
-                title = resolvedTitle,
-                message = resolvedMessage,
-                timeLabel = resolvedTime,
-                usageLimit = row.usageLimit,
-                copied = copied,
-                onLongPress = { onCopy(row.key, copyText) },
-            )
-            val preparation = extras.preparation?.takeIf { facts?.preparation != null && it.itemId == facts.itemId }
-            if (preparation != null) {
-                ThreadPreparationActions(
-                    preparation, enabled = actions.canOperateThread, onRetry = { skip -> extras.controller?.retryPreparation(skip) },
-                    modifier = Modifier.padding(start = ThreadWorkLogMetrics.DetailIndent, bottom = 8.dp),
+            // One node: the list is laid out from the bottom up, so loose children would stand in reverse order.
+            Column {
+                ThreadWorkErrorRow(
+                    title = resolvedTitle,
+                    message = resolvedMessage,
+                    timeLabel = resolvedTime,
+                    usageLimit = row.usageLimit,
+                    copied = copied,
+                    onLongPress = { onCopy(row.key, copyText) },
                 )
+                val preparation = extras.preparation?.takeIf { facts?.preparation != null && it.itemId == facts.itemId }
+                if (preparation != null) {
+                    ThreadPreparationActions(
+                        preparation, enabled = actions.canOperateThread, onRetry = { skip -> extras.controller?.retryPreparation(skip) },
+                        modifier = Modifier.padding(start = ThreadWorkLogMetrics.DetailIndent, top = 8.dp, bottom = 8.dp),
+                    )
+                }
             }
         }
         is ThreadFeedRow.Subagents -> {

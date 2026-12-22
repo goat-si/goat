@@ -456,7 +456,12 @@ private fun ThreadFeedPane(
             },
             mathRenderingEnabled = true,
             onFollowUp = { text ->
-                feedController.extras.sendFollowUp(text, onResult = { actionResultFeedback(it)?.let(viewModel::showFeedback) }) {
+                val now = feedController.uiState.value
+                // An open request is answered first, so the words wait in the composer (web ThreadColumn.tsx:358-373).
+                if (now.approval != null || now.question != null) {
+                    viewModel.updateDraftText(listOf(viewModel.uiState.value.draftText.trimEnd(), text.trim()).filter(String::isNotEmpty).joinToString("\n"))
+                    viewModel.showFeedback(resources.getString(R.string.b24f_follow_up_waits))
+                } else feedController.extras.sendFollowUp(text, onResult = { actionResultFeedback(it)?.let(viewModel::showFeedback) }) {
                     feedController.sendPlanDecision(it, viewModel.uiState.value.composerSelection)
                 }
             },
@@ -562,7 +567,10 @@ private fun ThreadFeedPane(
                 }
                 // Find also reads the messages a closed fold hides, and opens the fold to show one.
                 val messages = remember(feed.rows, extras.messages) { findableMessages(feed.rows, extras.messages) }
-                Wave11FFeedOverlays(wave11f, messages, listState, chips) { id ->
+                Wave11FFeedOverlays(
+                    wave11f, messages, listState, chips,
+                    hasOlderHistory = feed.hasMoreHistory, isLoadingOlder = feed.olderHistory == ThreadOlderHistory.LOADING, onLoadOlder = feedController::loadOlderHistory,
+                ) { id ->
                     val index = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == id }
                     if (index < 0) uiScope.launch { feedController.findMessageRow(id)?.let { listState.animateScrollToItem(it) } }
                     index

@@ -29,4 +29,5 @@
     <string name="b24f_tool_failed">工具失败</string>
     <string name="b24f_history_incomplete">较早对话的一部分已不在电脑上。</string>
     <string name="b24f_draft_first">请先发送或清除草稿。</string>
+    <string name="b24f_follow_up_waits">已添加到草稿。请先回复待处理的请求。</string>
 </resources>

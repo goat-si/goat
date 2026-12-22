@@ -30,4 +30,5 @@
     <string name="b24f_tool_failed">Tool failed</string>
     <string name="b24f_history_incomplete">Part of the earlier conversation is no longer on the computer.</string>
     <string name="b24f_draft_first">Send or clear your draft first.</string>
+    <string name="b24f_follow_up_waits">Added to your draft. Answer the open request first.</string>
 </resources>

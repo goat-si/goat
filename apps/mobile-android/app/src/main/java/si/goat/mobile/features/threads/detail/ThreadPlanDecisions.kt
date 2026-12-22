@@ -12,6 +12,8 @@ enum class ThreadPlanDecision { SENDING, APPROVED, REVISED, REJECTED }
 internal fun actionablePlanId(rows: List<ThreadFeedRow>): String? {
     if (rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking }) return null
     for (row in rows.asReversed()) {
+        // An answer that still waits to be sent is an answer too.
+        if (row is ThreadFeedRow.PendingMessage && !row.item.isInternalDelivery) return null
         val item = (row as? ThreadFeedRow.Message)?.message?.item ?: continue
         if (item.kind == ThreadMessageKind.USER) return null
         if (isProposedPlanFeedItem(item)) return item.id.takeUnless { item.isStreaming }

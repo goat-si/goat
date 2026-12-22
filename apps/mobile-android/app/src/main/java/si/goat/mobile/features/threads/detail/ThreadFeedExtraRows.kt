@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.rpc.FeedInnerCall
 import si.goat.mobile.core.rpc.FeedInnerCallStatus
 import si.goat.mobile.core.rpc.FeedInnerCalls
@@ -42,7 +44,11 @@ import si.goat.mobile.core.rpc.FeedPlanStepStatus
 import si.goat.mobile.core.rpc.FeedRunEnd
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.devtools.mcpapp.ThreadMcpAppInline
 import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 /** Draws a row a fork inherited in the thread it came from, where its files and pages are. */
 @Composable
@@ -50,6 +56,29 @@ internal fun InSourceThread(sourceThreadId: String?, content: @Composable () -> 
     val scope = LocalRichContentScope.current
     if (sourceThreadId == null || scope == null) return content()
     CompositionLocalProvider(LocalRichContentScope provides remember(scope, sourceThreadId) { scope.copy(threadId = sourceThreadId) }, content = content)
+}
+
+/**
+ * An MCP app of an inherited row. Its page and tools belong to [sourceThreadId]; what it says goes to [forkThreadId], the
+ * thread the person is in (web `mcp-app/feature.tsx`). It stays inline, because the full screen finds the conversation by
+ * itself and would answer the source.
+ */
+@Composable
+internal fun ThreadInheritedMcpApp(
+    environmentId: String, sourceThreadId: String, forkThreadId: String, itemId: String, revision: String?, host: GoatRichContentHost,
+) {
+    val navigator = LocalGoatNavigator.current
+    val inline = remember(navigator) { GoatNavigator(navigator.state, GoatDestinationRegistry(), navigator.effects, onUnregisteredRoute = {}) }
+    val forkHost = remember(host, sourceThreadId, forkThreadId) { ForkConversationHost(host, sourceThreadId, forkThreadId) }
+    CompositionLocalProvider(LocalGoatNavigator provides inline) {
+        ThreadMcpAppInline(environmentId, sourceThreadId, forkThreadId, itemId, revision, forkHost)
+    }
+}
+
+/** The phone's host confirms no lineage. The feed knows it here: the fork showed the source's own row. */
+internal class ForkConversationHost(private val host: GoatRichContentHost, private val source: String, private val fork: String) : GoatRichContentHost by host {
+    override fun conversationThreadFor(environmentId: String, threadId: String, requested: String?): String =
+        if (threadId == source && requested == fork) fork else host.conversationThreadFor(environmentId, threadId, requested)
 }
 
 /** The end of a run that was stopped, with the computer's reason. A failed run draws as [ThreadWorkErrorRow]. */
@@ -193,7 +222,7 @@ private fun ThreadInnerCallRow(call: FeedInnerCall) {
         call.errorCode?.let {
             Text(
                 it, style = ThreadWorkLogMetrics.NoteStyle.copy(fontFamily = FontFamily.Monospace), color = colors.danger,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.5f, fill = false),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp),
             )
         }
         status?.let { Text(it, style = ThreadWorkLogMetrics.NoteStyle, color = tone, maxLines = 1) }

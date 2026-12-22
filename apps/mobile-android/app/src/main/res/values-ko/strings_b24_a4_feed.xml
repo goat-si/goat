@@ -29,4 +29,5 @@
     <string name="b24f_tool_failed">도구 실패</string>
     <string name="b24f_history_incomplete">이전 대화의 일부가 컴퓨터에 더 이상 없습니다.</string>
     <string name="b24f_draft_first">작성 중인 메시지를 먼저 보내거나 지우세요.</string>
+    <string name="b24f_follow_up_waits">초안에 추가했습니다. 먼저 열려 있는 요청에 답해 주세요.</string>
 </resources>

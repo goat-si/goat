@@ -29,4 +29,5 @@
     <string name="b24f_tool_failed">ツールの失敗</string>
     <string name="b24f_history_incomplete">以前の会話の一部はコンピュータに残っていません。</string>
     <string name="b24f_draft_first">先に下書きを送信するか消去してください。</string>
+    <string name="b24f_follow_up_waits">下書きに追加しました。先に未対応の確認に回答してください。</string>
 </resources>

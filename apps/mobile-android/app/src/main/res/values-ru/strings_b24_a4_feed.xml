@@ -29,4 +29,5 @@
     <string name="b24f_tool_failed">Ошибка инструмента</string>
     <string name="b24f_history_incomplete">Часть прежней беседы больше не хранится на компьютере.</string>
     <string name="b24f_draft_first">Сначала отправьте или удалите черновик.</string>
+    <string name="b24f_follow_up_waits">Добавлено в черновик. Сначала ответьте на открытый запрос.</string>
 </resources>

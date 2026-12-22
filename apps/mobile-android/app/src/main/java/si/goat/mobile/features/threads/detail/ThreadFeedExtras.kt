@@ -70,6 +70,8 @@ internal class ThreadFeedExtrasController(
     private val onError: (CoreActionResult) -> Unit,
 ) {
     private val scoped = HostScopedThreadId.parse(threadId)
+    /** The thread on screen, as its computer names it. */
+    val openThreadId: String get() = scoped.threadId
     private val historyKey = HostScopedThreadId.format(scoped.environmentId, scoped.threadId)
     private val _state = MutableStateFlow(ThreadFeedExtras(controller = this))
     val state: StateFlow<ThreadFeedExtras> = _state.asStateFlow()
@@ -193,6 +195,7 @@ internal class ThreadFeedExtrasController(
         if (if (skipSetup) !target.failure.canSkipSetup else !target.failure.canRetry) return
         val item = coreClient.observeThread(threadId).value?.items?.firstOrNull { it.id == target.itemId } ?: return
         val attempt = item.attemptKey()
+        if (attempt in retried.value) return
         retried.update { it + attempt }
         scope.launch {
             val params = JSONObject().put("threadId", scoped.threadId)

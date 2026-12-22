@@ -40,10 +40,10 @@ internal object RunEndRows {
         )
     }
 
-    /** An agent that reported its own error already said why the run failed. */
+    /** An agent that reported its own error already said why the run failed. One it recovered from says nothing about the end. */
     fun withoutRepeatedErrors(items: List<ThreadFeedItem>): List<ThreadFeedItem> {
         if (items.none { it.isFailedEnd() }) return items
-        val explained = items.mapNotNullTo(HashSet()) { item -> item.runId.takeIf { item.toolCall?.itemType == "error" && !item.isFailedEnd() } }
+        val explained = items.mapNotNullTo(HashSet()) { item -> item.runId.takeIf { item.toolCall?.itemType == "error" && item.toolCall.isSevereError && !item.isFailedEnd() } }
         return items.filterNot { it.isFailedEnd() && it.runId in explained }
     }
 
