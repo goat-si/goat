@@ -197,6 +197,7 @@ export function useTimelineBranchController(input: {
   if (dialog !== null && dialog.threadId !== threadId) setDialog(null);
   const target = dialog?.threadId === threadId ? dialog : null;
   const branching = useHostStatusFlag(client, (c) => c.conversationBranching?.());
+  if (dialog !== null && branching === false) setDialog(null);
   const branchable = !stopped && !isRemoteThread;
   const enabled = branchable && branching === true;
   // A reconnect clears the flags until the host's next status: an open edit stays, with its typed text, until it says no.
@@ -270,6 +271,7 @@ export function useTimelineBranchController(input: {
     }
     const turn = activeDialog.checkpointTurn;
     if (planHash === undefined) {
+      if (editWaits) return Promise.resolve(); // the rollback dialog can preview only once the host's status is back
       setDialog(null);
       onConfirmRestoreFiles(turn);
       return Promise.resolve();

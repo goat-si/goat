@@ -49,7 +49,7 @@ function turn(seq: number, n: number, text: string): LogLine[] {
 let host: HTMLDivElement;
 let root: Root;
 
-async function mount(options: { readonly hold: boolean; readonly lines?: LogLine[] }) {
+async function mount(options: { readonly hold: boolean; readonly lines?: LogLine[]; readonly checkpoints?: boolean }) {
   const lines = options.lines ?? [...turn(1, 1, "First prompt"), ...turn(10, 2, "Second prompt")];
   const world = demoWorld();
   const base = Object.values(world.threads)[0]!.card;
@@ -57,6 +57,10 @@ async function mount(options: { readonly hold: boolean; readonly lines?: LogLine
   const fake = new FakeHost(world, { connect: "open" });
   if (options.hold) fake.holdHostStatus();
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+  if (options.checkpoints) {
+    const turns = [0, 1, 2].map((n) => ({ turn: n, runId: n === 0 ? null : "r-" + n, status: "ready", files: { count: 0, additions: 0, deletions: 0 } }));
+    vi.spyOn(client, "vcsDiff").mockResolvedValue({ scope: "turn", state: "ready", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns } as never);
+  }
   await act(async () => {
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date(), desktop: false, build: null },
@@ -84,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
 });
 
 describe("Edit follows the host's own host_status", () => {
@@ -143,6 +148,28 @@ describe("Edit follows the host's own host_status", () => {
     await act(async () => fake.releaseHostStatus());
     await vi.waitFor(() => expect(textarea()).toBeNull());
     serves.mockRestore();
+    await reconnect();
+    expect(textarea()).toBeNull(); // a closed edit never comes back with the next drop
+  });
+
+  it("asks for no unpreviewed file restore while a reconnect waits for its status", async () => {
+    const { client, fake } = await mount({ hold: false, checkpoints: true });
+    vi.spyOn(client, "checkpointRestorePlan").mockImplementation(() => client.conversationBranching());
+    await act(async () => fake.releaseHostStatus());
+    await act(async () => edits()[1]!.click());
+    const filesOnly = () => host.querySelector<HTMLButtonElement>("[data-restore-files-only]");
+    await vi.waitFor(() => expect(filesOnly()).not.toBeNull());
+    fake.holdHostStatus();
+    await act(async () => fake.drop());
+    await act(async () => fake.reconnect());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    await act(async () => filesOnly()?.click());
+    expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
+    expect(host.querySelector("[data-user-message-editor]")).not.toBeNull();
+    await act(async () => fake.releaseHostStatus());
+    await vi.waitFor(() => expect(filesOnly()).not.toBeNull());
+    await act(async () => filesOnly()!.click());
+    await vi.waitFor(() => expect(document.querySelector("[data-checkpoint-rollback-dialog]")).not.toBeNull());
   });
 
   it("offers Edit on a steer that started its own run, and not on one that joined a running turn", async () => {

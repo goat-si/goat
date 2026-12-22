@@ -67,12 +67,19 @@ Round 1 (`anthropic/claude-opus-5-6`, high, on `20a55569a8e`): FAIL with one P1 
 3. P2, fixed: a reconnect discarded the text typed in an open editor. Regression in
    `userMessageEditHostStatus.browser.test.tsx`, red before the fix.
 
+Round 2 (same reviewer, on `a7155237341`): PASS, no P0 or P1. Its three smaller findings came from this change and are
+fixed with regressions, red before each fix. That last step was not reviewed again.
+
+1. P2: "Restore files only" during a reconnect opened a rollback dialog that could not preview. It now waits for the status.
+2. P2: a previewed plan was dropped while a full card sync briefly held no card for the thread. It is now kept.
+3. P3: an edit closed by a host that does not branch came back on the next drop. It is now cleared.
+
 ## Verification Proofs
 
 - Red on the baseline code, green now: three cases of `userMessageEditHostStatus.browser.test.tsx`, the four existing
   screens of `hostStatusFlag.test.tsx`, and `e2e/user-message-edit-host-status.spec.ts` in light and dark.
 - On the final code: web typecheck, oxlint on the changed files, `check:ratchets` and `check:frontend` pass. The related
-  unit folders pass (3587 of 3587), as do the `src/timeline` browser tests (95 of 95) and the new Playwright spec (2 of 2).
+  unit folders pass (3587 of 3587), as do the `src/timeline` browser tests (96 of 96) and the new Playwright spec (2 of 2).
 - NOT RUN: the full web suite and the packaged app on a live host.
 
 ## Open Gaps

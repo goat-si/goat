@@ -111,6 +111,13 @@ it("keeps a blocked plan's restore disabled through a reconnect whose host statu
     await say(true);
     expect(document.querySelector("[data-checkpoint-restore-blocked]")).not.toBeNull();
     expect(confirmButton().disabled).toBe(true);
+    // A full card sync can drop the thread's card for a moment.
+    const cards = vi.spyOn(client, "getSnapshot").mockReturnValue({ connection: "open", state: { cards: {} } } as never);
+    await say(null);
+    await say(true);
+    expect(document.querySelector("[data-checkpoint-restore-blocked]")).not.toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+    cards.mockRestore();
     expect(onConfirm).not.toHaveBeenCalled();
   } finally {
     await dialog.close();

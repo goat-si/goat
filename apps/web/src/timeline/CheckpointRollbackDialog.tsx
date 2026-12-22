@@ -86,9 +86,9 @@ export function CheckpointRollbackDialog({
   const requestThreadId = request?.threadId ?? null;
   const planServed = useHostStatusFlag(client, (c) => c.checkpointRestorePlan?.());
   const planSupported = useCheckpointPlanSupported(client, requestThreadId);
-  // A reconnect clears the flag until the host's next status: a request that previewed a plan never drops to the revert
-  // flow meanwhile, which would offer the restore its plan refused.
-  const planActive = planSupported || (planServed === null && request !== null && planCheck?.request === request);
+  // A reconnect clears the flag until the host's next status, and a full card sync can drop the card for a moment: a
+  // request that previewed a plan never falls to the revert flow meanwhile, which would offer the restore its plan refused.
+  const planActive = planSupported || (planServed !== false && request !== null && planCheck?.request === request);
 
   // ratchet-allow react-effect-hooks -- fetches fresh external-edit restoreSafety when the rollback dialog opens
   useEffect(() => {
