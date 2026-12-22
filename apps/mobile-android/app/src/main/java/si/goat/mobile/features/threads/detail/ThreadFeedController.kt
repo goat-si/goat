@@ -6,9 +6,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -724,10 +726,7 @@ class ThreadFeedController(
                 val before = threadFlow.value
                 val ownIsLoaded = before?.hasMoreHistory != true && extras.hasMoreInherited
                 var result = if (ownIsLoaded) extras.loadOlderInherited() else coreClient.loadOlderThreadHistory(threadId)
-                // The computer's "there is more" can mean only the inherited part. Then the thread's own log has nothing to add.
-                val now = threadFlow.value
-                val ownWasEmpty = !ownIsLoaded && now?.hasMoreHistory != true && now?.items?.size == before?.items?.size
-                if (ownWasEmpty && result == CoreActionResult.Accepted && extras.hasMoreInherited) result = extras.loadOlderInherited()
+                if (!ownIsLoaded && result == CoreActionResult.Accepted && before != null && ownLogHadNothing(before) && extras.hasMoreInherited) result = extras.loadOlderInherited()
                 if (result == CoreActionResult.Accepted) outcome = ThreadOlderHistory.IDLE
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -738,6 +737,16 @@ class ThreadFeedController(
                 bump { it.copy(olderHistory = outcome) }
             }
         }
+    }
+
+    /**
+     * The computer's "there is more" can mean only the part a fork inherited, and then the thread's own log adds nothing.
+     * The app shows a copy of the thread that follows a moment later, so this waits until the copy has the answer.
+     */
+    private suspend fun ownLogHadNothing(before: ThreadDetailSnapshot): Boolean {
+        val oldest = before.items.lastOrNull()?.id
+        val after = withTimeoutOrNull(OWN_LOG_ANSWER_MS) { threadFlow.first { it?.hasMoreHistory != true || it.items.lastOrNull()?.id != oldest } }
+        return after != null && !after.hasMoreHistory && after.items.lastOrNull()?.id == oldest
     }
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
@@ -770,6 +779,8 @@ class ThreadFeedController(
         errorText(result)?.let { message -> bump { it.copy(errorMessage = message) } }
     }
 }
+
+private const val OWN_LOG_ANSWER_MS = 2_000L
 
 private fun errorText(result: CoreActionResult): String? = when (result) {
     is CoreActionResult.Rejected -> result.message

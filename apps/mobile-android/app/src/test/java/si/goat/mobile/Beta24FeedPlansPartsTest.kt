@@ -9,7 +9,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -50,9 +54,9 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ForkConversationHost
 import si.goat.mobile.features.threads.detail.PROPOSED_PLAN_AUTHOR_LABEL
@@ -212,9 +216,11 @@ class Beta24FeedPlansPartsTest {
         val base = PreviewGoatCoreClient()
         val key = HostScopedThreadId.format("env-hub", "fork-older")
         val thread = MutableStateFlow(base.observeThread("thread-m3b").value!!.copy(threadId = key, items = emptyList(), hasMoreHistory = true))
+        // The installed app hands out a copy that follows on another thread (CutoverGatedGoatCoreClient.observeThread).
+        val copy = thread.stateIn(backgroundScope + StandardTestDispatcher(testScheduler), SharingStarted.Eagerly, thread.value)
         val reads = mutableListOf<JSONObject>()
         val client = object : GoatCoreClient by base, LiveViewHostRpc {
-            override fun observeThread(threadId: String) = thread
+            override fun observeThread(threadId: String) = copy
             override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult { thread.update { it.copy(hasMoreHistory = false) }; return CoreActionResult.Accepted }
             override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> {
                 reads += params
@@ -231,6 +237,18 @@ class Beta24FeedPlansPartsTest {
         assertEquals(40, reads.single().getJSONObject("inheritedCursor").getInt("through"))
         assertEquals(listOf("new", "old"), InheritedHistoryStore.of(key)!!.items.map { it.id })
         assertFalse(controller.uiState.value.hasMoreHistory)
+    }
+
+    @Test
+    fun anIdBothThreadsUseBelongsToTheFork() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val key = HostScopedThreadId.format("env-hub", "fork-same-id")
+        val own = ThreadFeedItem("same", ThreadMessageKind.ASSISTANT, "", "The fork's own", "now")
+        val extras = ThreadFeedExtrasController(key, base, backgroundScope, { _, _ -> CoreActionResult.Accepted }, {})
+        InheritedHistoryStore.receiveFirst(key, inheritedPart("same")) { _, _ -> }
+        val merged = extras.withInherited(base.observeThread("thread-m3b").value!!.copy(threadId = key, items = listOf(own)))
+        assertEquals(listOf("The fork's own"), merged.items.map { it.body })
+        assertEquals("Its details are read in the fork", key, extras.threadKeyOfItem("same"))
     }
 
     private fun inheritedPart(id: String) = JSONObject("""{"status":"resolved","segments":[{"threadId":"p","epoch":"e","through":9,"contextLines":[],

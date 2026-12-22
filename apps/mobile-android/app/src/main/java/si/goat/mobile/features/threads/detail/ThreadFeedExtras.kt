@@ -119,11 +119,11 @@ internal class ThreadFeedExtrasController(
     /** Puts the inherited conversation before the thread's own. Its lines have no place in this thread's count. */
     fun withInherited(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
         val history = inherited
-        _state.update { if (it.inherited === history) it else it.copy(inherited = history) }
-        val own = if (history == null) snapshot.items else {
-            val ownIds = snapshot.items.mapTo(HashSet()) { it.id }
-            snapshot.items + history.items.filterNot { it.id in ownIds }
-        }
+        val ownIds = if (history == null) emptySet() else snapshot.items.mapTo(HashSet()) { it.id }
+        // An id both threads use is this thread's own row, and its details are read here.
+        val shown = if (history == null || ownIds.none { it in history.sourceByItemId }) history else history.copy(sourceByItemId = history.sourceByItemId - ownIds)
+        _state.update { if (it.inherited === shown || it.inherited == shown) it else it.copy(inherited = shown) }
+        val own = if (history == null) snapshot.items else snapshot.items + history.items.filterNot { it.id in ownIds }
         val items = RunEndRows.withoutRepeatedErrors(own)
         if (history == null) return if (items.size == snapshot.items.size) snapshot else snapshot.copy(items = items)
         return snapshot.copy(items = items, runBoundaries = history.boundaries + snapshot.runBoundaries)
@@ -222,7 +222,7 @@ internal class ThreadFeedExtrasController(
     /** The host looks a run up in the log of the thread it ran in. */
     fun threadKeyOfRun(runId: String): String = inherited?.sourceByRunId?.get(runId)?.let(::threadKeyOf) ?: threadId
 
-    fun threadKeyOfItem(itemId: String): String = inherited?.sourceByItemId?.get(itemId)?.let(::threadKeyOf) ?: threadId
+    fun threadKeyOfItem(itemId: String): String = _state.value.inherited?.sourceByItemId?.get(itemId)?.let(::threadKeyOf) ?: threadId
 
     fun fetchTurnItem(itemId: String, runId: String?, onFailed: (String) -> Unit, onLoaded: (JSONObject) -> Unit) {
         val key = threadKeyOfItem(itemId)
