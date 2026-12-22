@@ -97,11 +97,13 @@ sealed interface GoatDeepLink {
             val trimmed = rawUrl.trim()
             if (trimmed.isEmpty() || !trimmed.startsWith("https://", ignoreCase = true)) return null
             val lower = trimmed.lowercase()
-            if (hasUnsafePercentEscape(lower) || lower.contains("%2f")) return null
+            if (hasEncodedControlOrBackslash(lower)) return null
             val afterScheme = trimmed.substring("https://".length)
             if (afterScheme.isEmpty() || afterScheme.startsWith("/")) return null
             val beforeFragment = afterScheme.substringBefore('#')
             val authorityAndPath = beforeFragment.substringBefore('?')
+            val lowerAuthorityAndPath = authorityAndPath.lowercase()
+            if (hasUnsafePercentEscape(lowerAuthorityAndPath) || lowerAuthorityAndPath.contains("%2f")) return null
             if (authorityAndPath.contains('@')) return null
             val rawAuthority = authorityAndPath.substringBefore('/')
             if (rawAuthority.isEmpty() || rawAuthority.contains(':') || rawAuthority.any(Char::isWhitespace)) return null
@@ -111,11 +113,26 @@ sealed interface GoatDeepLink {
             if (rawPath.isEmpty()) return null
             val normalizedPath = rawPath.trim('/')
             if (normalizedPath.isEmpty() || isBlockedNotificationPath(normalizedPath)) return null
+            for (rawSegment in normalizedPath.split('/')) {
+                if (rawSegment.isEmpty() || rawSegment == "." || rawSegment == "..") return null
+                val decoded = GoatLinkMatcher.decodePathSegment(rawSegment)
+                if (decoded.isEmpty() || decoded == "." || decoded == ".." ||
+                    decoded.any { it.isISOControl() || it == '/' || it == '\\' }
+                ) {
+                    return null
+                }
+            }
             val parsedUri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
             if (!"https".equals(parsedUri.scheme, ignoreCase = true)) return null
             if (parsedUri.host?.lowercase() != host) return null
             if (parsedUri.port != -1 || !parsedUri.rawUserInfo.isNullOrEmpty()) return null
             val rawQuery = beforeFragment.substringAfter('?', "")
+            if (rawQuery.isNotEmpty()) {
+                val parsedQuery = parseQuery(rawQuery)
+                if (parsedQuery.entries.any { (k, v) -> k.any(Char::isISOControl) || v.any(Char::isISOControl) }) {
+                    return null
+                }
+            }
             val candidate = buildString {
                 append(appScheme)
                 append("://")
@@ -126,6 +143,27 @@ sealed interface GoatDeepLink {
                 }
             }
             return candidate.takeIf { parse(it) != null }
+        }
+
+        /** Rejects encoded ASCII controls (`%00`-`%1f`, `%7f`), UTF-8 C1 controls (`%c2%80`-`%c2%9f`), and `%5c`. */
+        private fun hasEncodedControlOrBackslash(lower: String): Boolean {
+            if (lower.contains("%5c") || lower.contains("%7f")) return true
+            var i = lower.indexOf('%')
+            while (i >= 0 && i + 2 < lower.length) {
+                val hi = Character.digit(lower[i + 1], 16)
+                val lo = Character.digit(lower[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    val byteVal = (hi shl 4) or lo
+                    if (byteVal < 0x20 || byteVal == 0x7F) return true
+                    if (byteVal == 0xC2 && i + 5 < lower.length && lower[i + 3] == '%') {
+                        val b2Hi = Character.digit(lower[i + 4], 16)
+                        val b2Lo = Character.digit(lower[i + 5], 16)
+                        if (b2Hi >= 0 && b2Lo >= 0 && (((b2Hi shl 4) or b2Lo) in 0x80..0x9F)) return true
+                    }
+                }
+                i = lower.indexOf('%', i + 1)
+            }
+            return false
         }
 
         fun parse(rawPath: String, query: Map<String, String> = emptyMap()): GoatDeepLink? {

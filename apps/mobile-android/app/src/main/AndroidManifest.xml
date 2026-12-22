@@ -85,13 +85,16 @@
                 <data android:pathPrefix="/library" />
                 <data android:pathPrefix="/decisions" />
                 <data android:pathPrefix="/pull-requests" />
+                <data android:pathPrefix="/artifact" />
                 <data android:pathPrefix="/artifacts" />
                 <data android:pathPrefix="/notes" />
                 <data android:pathPrefix="/settings" />
                 <data android:pathPrefix="/pair" />
                 <data android:pathPrefix="/connections" />
                 <data android:pathPrefix="/new" />
-                <data android:pathPrefix="/media-studio" />
+                <data android:pathPrefix="/media" />
+                <data android:pathPrefix="/projects" />
+                <data android:pathPrefix="/handoff" />
             </intent-filter>
 
             <intent-filter>

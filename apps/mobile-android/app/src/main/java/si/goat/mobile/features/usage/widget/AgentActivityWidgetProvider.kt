@@ -28,6 +28,8 @@ import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -51,6 +53,7 @@ const val AGENT_ACTIVITY_WIDGET_PREFS_NAME: String = "si.goat.mobile.agent_activ
 const val AGENT_ACTIVITY_STALE_AFTER_MS: Long = 15L * 60_000L
 const val AGENT_ACTIVITY_RECENT_END_MS: Long = 10L * 60_000L
 const val AGENT_ACTIVITY_MAX_ROWS: Int = 4
+const val AGENT_ACTIVITY_COALESCE_DEBOUNCE_MS: Long = 350L
 
 /**
  * Canonical agent activity phase matching RN `widgets/AgentActivity.tsx` and iOS
@@ -161,10 +164,46 @@ data class AgentActivitySnapshot(
             )
         }
         root.put("activities", arr)
+        theme?.let { t ->
+            root.put(
+                "theme",
+                JSONObject()
+                    .put("mode", t.mode)
+                    .put("light", encodeWidgetPalette(t.light))
+                    .put("dark", encodeWidgetPalette(t.dark)),
+            )
+        }
         return root.toString()
     }
 
     companion object {
+        private fun encodeWidgetPalette(p: SubscriptionUsageWidgetPalette): JSONObject = JSONObject()
+            .put("background", p.background)
+            .put("foreground", p.foreground)
+            .put("secondary", p.secondary)
+            .put("accent", p.accent)
+            .put("track", p.track)
+            .put("danger", p.danger)
+
+        private fun decodeWidgetPalette(o: JSONObject?): SubscriptionUsageWidgetPalette? {
+            if (o == null) return null
+            val bg = o.optString("background", "").takeIf { parseWidgetHexColor(it) != null } ?: return null
+            val fg = o.optString("foreground", "").takeIf { parseWidgetHexColor(it) != null } ?: return null
+            val sec = o.optString("secondary", "").takeIf { parseWidgetHexColor(it) != null } ?: return null
+            val acc = o.optString("accent", "").takeIf { parseWidgetHexColor(it) != null } ?: return null
+            val trk = o.optString("track", "").takeIf { parseWidgetHexColor(it) != null } ?: return null
+            val dng = o.optString("danger", "").takeIf { parseWidgetHexColor(it) != null } ?: return null
+            return SubscriptionUsageWidgetPalette(bg, fg, sec, acc, trk, dng)
+        }
+
+        private fun decodeWidgetTheme(o: JSONObject?): SubscriptionUsageWidgetTheme? {
+            if (o == null) return null
+            val mode = o.optString("mode", "system").ifBlank { "system" }
+            val light = decodeWidgetPalette(o.optJSONObject("light")) ?: return null
+            val dark = decodeWidgetPalette(o.optJSONObject("dark")) ?: return null
+            return SubscriptionUsageWidgetTheme(mode = mode, light = light, dark = dark)
+        }
+
         fun unpaired(
             deepLinkUrl: String = AgentActivityWidgetProvider.defaultWidgetDeepLinkUrl(),
             theme: SubscriptionUsageWidgetTheme? = null,
@@ -204,6 +243,7 @@ data class AgentActivitySnapshot(
                 isConnected = root.optBoolean("isConnected", false),
                 activities = rows,
                 deepLinkUrl = sanitizeAgentActivityDeepLink(root.optString("deepLinkUrl", "")),
+                theme = decodeWidgetTheme(root.optJSONObject("theme")),
             )
         }.getOrNull()
     }
@@ -303,8 +343,11 @@ private fun classifyThreadActivityPhase(
     }
 }
 
-private fun isRecentActivity(updatedEpochMs: Long, nowEpochMs: Long): Boolean =
-    updatedEpochMs <= 0L || (nowEpochMs - updatedEpochMs) <= AGENT_ACTIVITY_RECENT_END_MS
+private fun isRecentActivity(updatedEpochMs: Long, nowEpochMs: Long): Boolean {
+    if (nowEpochMs <= 0L || updatedEpochMs <= 0L) return false
+    val ageMs = nowEpochMs - updatedEpochMs
+    return ageMs in 0L..AGENT_ACTIVITY_RECENT_END_MS
+}
 
 private fun encodeSegment(value: String): String =
     URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
@@ -324,14 +367,9 @@ object AgentActivityWidgetStore {
             .apply()
     }
 
-    fun publishSnapshot(
-        context: Context,
-        snapshot: AgentActivitySnapshot,
-        nowEpochMs: Long = System.currentTimeMillis(),
-    ) {
+    fun publishSnapshot(context: Context, snapshot: AgentActivitySnapshot, nowEpochMs: Long = System.currentTimeMillis()) {
         saveSnapshot(context, snapshot)
         AgentActivityWidgetProvider.requestUpdate(context, nowEpochMs)
-        AgentActivityLiveUpdateNotifier.sync(context, snapshot, nowEpochMs)
     }
 
     fun clear(context: Context) {
@@ -349,17 +387,8 @@ object AgentActivityWidgetStore {
  */
 class AgentActivityWidgetProvider : AppWidgetProvider() {
 
-    override fun onUpdate(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray,
-    ) {
-        updateWidgets(
-            context = context,
-            appWidgetManager = appWidgetManager,
-            appWidgetIds = appWidgetIds,
-            nowEpochMs = System.currentTimeMillis(),
-        )
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        updateWidgets(context, appWidgetManager, appWidgetIds, System.currentTimeMillis())
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -368,61 +397,45 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle,
     ) {
-        updateWidget(
-            context = context,
-            appWidgetManager = appWidgetManager,
-            appWidgetId = appWidgetId,
-            options = newOptions,
-            nowEpochMs = System.currentTimeMillis(),
-        )
+        updateWidget(context, appWidgetManager, appWidgetId, newOptions, System.currentTimeMillis())
     }
 
     companion object {
         fun defaultWidgetDeepLinkUrl(channel: String = BuildConfig.GOAT_APP_CHANNEL): String =
             "${SubscriptionUsageWidgetProvider.defaultWidgetAppScheme(channel)}://threads"
 
-        fun requestUpdate(
-            context: Context,
-            nowEpochMs: Long = System.currentTimeMillis(),
-        ) {
-            val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return
+        fun requestUpdate(context: Context, nowEpochMs: Long = System.currentTimeMillis()) {
+            val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull()
             val component = ComponentName(context, AgentActivityWidgetProvider::class.java)
-            val widgetIds = runCatching { manager.getAppWidgetIds(component) }.getOrNull() ?: return
-            if (widgetIds.isEmpty()) return
-            updateWidgets(context, manager, widgetIds, nowEpochMs)
+            val widgetIds = manager?.let { runCatching { it.getAppWidgetIds(component) }.getOrNull() } ?: IntArray(0)
+            if (widgetIds.isNotEmpty() && manager != null) {
+                updateWidgets(context, manager, widgetIds, nowEpochMs)
+            } else {
+                syncLiveUpdateForStoredSnapshot(context, nowEpochMs)
+            }
         }
 
-        internal fun updateWidgets(
-            context: Context,
-            appWidgetManager: AppWidgetManager,
-            appWidgetIds: IntArray,
-            nowEpochMs: Long,
-        ) {
+        internal fun syncLiveUpdateForStoredSnapshot(context: Context, nowEpochMs: Long) {
+            val snapshot = AgentActivityWidgetStore.loadSnapshot(context)
+            if (snapshot != null) {
+                AgentActivityLiveUpdateNotifier.sync(context, snapshot, nowEpochMs)
+            } else {
+                AgentActivityLiveUpdateNotifier.cancel(context)
+            }
+        }
+
+        internal fun updateWidgets(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray, nowEpochMs: Long) {
+            syncLiveUpdateForStoredSnapshot(context, nowEpochMs)
             for (appWidgetId in appWidgetIds) {
                 val options = runCatching { appWidgetManager.getAppWidgetOptions(appWidgetId) }.getOrNull()
                 updateWidget(context, appWidgetManager, appWidgetId, options, nowEpochMs)
             }
         }
 
-        internal fun updateWidget(
-            context: Context,
-            appWidgetManager: AppWidgetManager,
-            appWidgetId: Int,
-            options: Bundle?,
-            nowEpochMs: Long,
-        ) {
-            val snapshot = AgentActivityWidgetStore.loadSnapshot(context)
-                ?: AgentActivitySnapshot.unpaired()
-            val heightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-                ?.takeIf { it > 0 }
-                ?: DEFAULT_WIDGET_HEIGHT_DP
-            val views = buildRemoteViews(
-                context = context,
-                snapshot = snapshot,
-                heightDp = heightDp,
-                nowEpochMs = nowEpochMs,
-                appWidgetId = appWidgetId,
-            )
+        internal fun updateWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, options: Bundle?, nowEpochMs: Long) {
+            val snapshot = AgentActivityWidgetStore.loadSnapshot(context) ?: AgentActivitySnapshot.unpaired()
+            val heightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)?.takeIf { it > 0 } ?: DEFAULT_WIDGET_HEIGHT_DP
+            val views = buildRemoteViews(context, snapshot, heightDp, nowEpochMs, appWidgetId)
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
 
@@ -447,6 +460,8 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
                 ?: context.getColor(R.color.widget_ink_primary)
             val mutedInk = parseWidgetHexColor(palette?.secondary)
                 ?: context.getColor(R.color.widget_ink_muted)
+            val accentInk = parseWidgetHexColor(palette?.accent)
+            val trackInk = parseWidgetHexColor(palette?.track)
             val dangerInk = parseWidgetHexColor(palette?.danger)
                 ?: context.getColor(R.color.widget_ink_danger)
 
@@ -488,15 +503,18 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
                         rowViews.setViewVisibility(R.id.widget_row_progress_normal, View.GONE)
                         rowViews.setViewVisibility(R.id.widget_row_progress_danger, View.VISIBLE)
                         rowViews.setProgressBar(R.id.widget_row_progress_danger, 100, progress, false)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && palette != null) {
+                            rowViews.setColorStateList(R.id.widget_row_progress_danger, "setProgressTintList", ColorStateList.valueOf(dangerInk))
+                            trackInk?.let { rowViews.setColorStateList(R.id.widget_row_progress_danger, "setProgressBackgroundTintList", ColorStateList.valueOf(it)) }
+                        }
                     } else {
                         rowViews.setViewVisibility(R.id.widget_row_progress_normal, View.VISIBLE)
                         rowViews.setViewVisibility(R.id.widget_row_progress_danger, View.GONE)
-                        rowViews.setProgressBar(
-                            R.id.widget_row_progress_normal,
-                            100,
-                            progress,
-                            row.phase == AgentActivityPhase.RUNNING || row.phase == AgentActivityPhase.STARTING,
-                        )
+                        rowViews.setProgressBar(R.id.widget_row_progress_normal, 100, progress, false)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && palette != null) {
+                            accentInk?.let { rowViews.setColorStateList(R.id.widget_row_progress_normal, "setProgressTintList", ColorStateList.valueOf(it)) }
+                            trackInk?.let { rowViews.setColorStateList(R.id.widget_row_progress_normal, "setProgressBackgroundTintList", ColorStateList.valueOf(it)) }
+                        }
                     }
                     rowViews.setViewVisibility(R.id.widget_row_accounts, View.GONE)
                     if (row.projectTitle.isNotBlank()) {
@@ -648,28 +666,47 @@ object AgentActivityLiveUpdateNotifier {
     }
 }
 
+private data class ActivityProjectionFingerprint(
+    val isConnected: Boolean,
+    val activeCount: Int,
+    val deepLinkUrl: String,
+    val rows: List<List<String>>,
+)
+
+private fun AgentActivitySnapshot.fingerprint(): ActivityProjectionFingerprint =
+    ActivityProjectionFingerprint(
+        isConnected = isConnected,
+        activeCount = activeCount,
+        deepLinkUrl = deepLinkUrl,
+        rows = activities.map { listOf(it.environmentId, it.threadId, it.projectTitle, it.threadTitle, it.phase.wireName, it.status, it.deepLink) },
+    )
+
 /**
  * Attaches an Activity-lifecycle-scoped Agent Activity widget + Live Update coordinator to
- * [activity], publishing off the main thread whenever active thread/approval state or theme
- * preferences change (`U-P0-9`).
+ * [activity], publishing off the main thread with coalesced `collectLatest` whenever active
+ * thread/approval state or theme preferences change (`U-P0-9`).
  */
 fun attachAgentActivityWidgetCoordinator(
     activity: ComponentActivity,
     coreClient: GoatCoreClient,
     clock: () -> Long = { System.currentTimeMillis() },
     ioDispatcher: CoroutineDispatcher = defaultWidgetPublishDispatcher(),
+    coalesceDebounceMs: Long = AGENT_ACTIVITY_COALESCE_DEBOUNCE_MS,
 ): Job = activity.lifecycleScope.launch {
+    var hasPublished = false
+    var lastPrefs: AppPreferences? = null
     activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
         combine(
             coreClient.workspace
                 .map { ws ->
-                    buildAgentActivitySnapshot(
+                    val snap = buildAgentActivitySnapshot(
                         workspace = ws,
-                        nowEpochMs = 0L,
+                        nowEpochMs = clock(),
                         appScheme = BuildConfig.APP_SCHEME,
                     )
+                    snap.fingerprint() to snap
                 }
-                .distinctUntilChanged(),
+                .distinctUntilChanged { a, b -> a.first == b.first },
             coreClient.preferences
                 .map {
                     AppPreferences(
@@ -681,8 +718,12 @@ fun attachAgentActivityWidgetCoordinator(
                     )
                 }
                 .distinctUntilChanged(),
-        ) { baseSnapshot, preferences -> baseSnapshot to preferences }
-            .collect { (baseSnapshot, preferences) ->
+        ) { (_, snapshot), preferences -> snapshot to preferences }
+            .collectLatest { (baseSnapshot, preferences) ->
+                val prefsChanged = lastPrefs != null && lastPrefs != preferences
+                if (hasPublished && !prefsChanged && coalesceDebounceMs > 0L) {
+                    delay(coalesceDebounceMs)
+                }
                 val now = clock()
                 try {
                     withContext(ioDispatcher) {
@@ -702,6 +743,8 @@ fun attachAgentActivityWidgetCoordinator(
                             nowEpochMs = now,
                         )
                     }
+                    hasPublished = true
+                    lastPrefs = preferences
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {

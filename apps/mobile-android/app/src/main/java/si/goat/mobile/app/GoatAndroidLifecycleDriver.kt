@@ -15,8 +15,10 @@ import si.goat.mobile.features.richcontent.livehtml.evictWidgetWebViewsOnMemoryW
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.mermaid.MermaidRenderCache
 import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Process lifecycle state matching `NativeSuspension` across iOS and Android.
@@ -435,6 +437,15 @@ class GoatAndroidLifecycleDriver(
         }
         scheduleDrainIfNeeded(shouldSchedule)
         return true
+    }
+
+    /** Drains queued lifecycle executor tasks in unit tests so background threads never race assertions. */
+    internal fun awaitIdleForTests(timeoutMs: Long = 2_000L): Boolean {
+        val latch = CountDownLatch(1)
+        return runCatching {
+            executor.execute { latch.countDown() }
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
     }
 
     /** Must be called only while holding [lock]. */

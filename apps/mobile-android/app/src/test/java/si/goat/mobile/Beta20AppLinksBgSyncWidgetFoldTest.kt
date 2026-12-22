@@ -1,16 +1,17 @@
 package si.goat.mobile
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.job.JobInfo
+import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Rect
-import android.net.Uri
 import android.widget.FrameLayout
+import android.widget.ProgressBar
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -18,7 +19,9 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import androidx.window.layout.FoldingFeature
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -33,14 +36,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.app.BackgroundSyncOutcome
 import si.goat.mobile.app.GoatAndroidLifecycleDriver
 import si.goat.mobile.app.GoatBackgroundSyncScheduler
 import si.goat.mobile.app.GoatBackgroundSyncWorker
+import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.LiveVoiceForegroundService
 import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.CoreConnectionState
@@ -60,13 +67,14 @@ import si.goat.mobile.features.adaptive.selectPrimaryFoldingFeature
 import si.goat.mobile.features.adaptive.toWindowFold
 import si.goat.mobile.features.adaptive.verticalFoldAvoidance
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.usage.widget.AGENT_ACTIVITY_RECENT_END_MS
 import si.goat.mobile.features.usage.widget.AGENT_ACTIVITY_STALE_AFTER_MS
 import si.goat.mobile.features.usage.widget.AgentActivityLiveUpdateNotifier
 import si.goat.mobile.features.usage.widget.AgentActivityPhase
-import si.goat.mobile.features.usage.widget.AgentActivitySnapshot
 import si.goat.mobile.features.usage.widget.AgentActivityWidgetProvider
 import si.goat.mobile.features.usage.widget.AgentActivityWidgetStore
 import si.goat.mobile.features.usage.widget.buildAgentActivitySnapshot
+import si.goat.mobile.features.usage.widget.buildWidgetTheme
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -95,6 +103,11 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        // Quiesce GoatNativeApplication's lifecycleDriver daemon thread so tests never race onCreate() scheduling.
+        (context.applicationContext as? GoatNativeApplication)?.lifecycleDriver?.let { appDriver ->
+            appDriver.detach()
+            appDriver.awaitIdleForTests()
+        }
         GoatBackgroundSyncWorker.syncHandler = null
         GoatBackgroundSyncScheduler.cancelPeriodicSync(context)
         AgentActivityWidgetStore.clear(context)
@@ -126,6 +139,8 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
         assertTrue("Manifest must allowlist goat.si", xml.contains("android:host=\"goat.si\""))
         assertTrue("Manifest must allowlist trygoat.ai", xml.contains("android:host=\"trygoat.ai\""))
         assertTrue("Manifest must allowlist app.trygoat.ai", xml.contains("android:host=\"app.trygoat.ai\""))
+        assertTrue("Manifest must route /media, /projects, /artifact, and /handoff App Links", xml.contains("android:pathPrefix=\"/media\"") && xml.contains("android:pathPrefix=\"/projects\"") && xml.contains("android:pathPrefix=\"/artifact\"") && xml.contains("android:pathPrefix=\"/handoff\""))
+        assertFalse("Manifest must not declare dead /media-studio prefix", xml.contains("android:pathPrefix=\"/media-studio\""))
         assertTrue("Manifest must declare FOREGROUND_SERVICE permission", xml.contains("android.permission.FOREGROUND_SERVICE"))
         assertTrue("Manifest must declare FOREGROUND_SERVICE_MICROPHONE permission", xml.contains("android.permission.FOREGROUND_SERVICE_MICROPHONE"))
         assertTrue(
@@ -169,6 +184,11 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
             "${BuildConfig.APP_SCHEME}://settings/usage?tab=limits",
             GoatDeepLink.normalizeHttpsAppLink("https://app.trygoat.ai/settings/usage?tab=limits#section"),
         )
+        // Encoded path/percent values in query parameters must remain allowed (P1-5).
+        assertEquals(
+            "${BuildConfig.APP_SCHEME}://new?cwd=%2FUsers%2Fjun%2Frepo&prompt=100%25",
+            GoatDeepLink.normalizeHttpsAppLink("https://app.goat.si/new?cwd=%2FUsers%2Fjun%2Frepo&prompt=100%25"),
+        )
         assertEquals(
             "${BuildConfig.APP_SCHEME}://threads/env-1/t-42",
             MainActivity.resolveIncomingDeepLinkUrl("https://app.goat.si/threads/env-1/t-42"),
@@ -197,11 +217,16 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
             "https://user@app.goat.si/inbox",
             "https://user:pass@app.goat.si/inbox",
             "https://app.goat.si/threads/env-1/t-1/files/../secret",
+            "https://app.goat.si/threads/./t-1",
+            "https://app.goat.si/threads/env-1//t-1",
+            "https://app.goat.si/notes/env-1/.",
             "https://app.goat.si/threads/env-1/t-1/files/%2e%2e/secret",
             "https://app.goat.si/threads/env-1/t-1/files/%252e/secret",
             "https://app.goat.si/threads/env-1%2ft-1",
             "https://app.goat.si/threads/env-1\\t-1",
             "https://app.goat.si/threads/env-1/t-1%00",
+            "https://app.goat.si/threads/env-1/t-1%C2%85",
+            "https://app.goat.si/new?prompt=bad%C2%85text",
             "https://app.goat.si/threads/env-1/t-1\n",
             "https://app.goat.si/approve/req-1",
             "https://app.goat.si/mesh-join?code=abc",
@@ -225,8 +250,7 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
 
     @Test
     fun u_p0_14_backgroundSyncSchedulerSchedulesBoundedPeriodicJobIdempotently() {
-        // Cancel any job scheduled asynchronously by GoatNativeApplication.onCreate() before asserting fresh scheduling.
-        GoatBackgroundSyncScheduler.cancelPeriodicSync(context)
+        assertFalse(GoatBackgroundSyncScheduler.isPeriodicSyncScheduled(context))
         assertTrue(
             GoatBackgroundSyncScheduler.schedulePeriodicSync(
                 context = context,
@@ -251,6 +275,26 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
 
         GoatBackgroundSyncScheduler.cancelPeriodicSync(context)
         assertFalse(GoatBackgroundSyncScheduler.isPeriodicSyncScheduled(context))
+    }
+
+    @Test
+    fun u_p0_14_jobServiceDoesNotCallJobFinishedAfterOnStopJob() {
+        val startedLatch = CountDownLatch(1)
+        val finishedCalls = AtomicInteger(0)
+        GoatBackgroundSyncWorker.syncHandler = { _, _ ->
+            startedLatch.countDown()
+            delay(5_000L)
+            BackgroundSyncOutcome.SUCCESS
+        }
+        val controller = Robolectric.buildService(GoatBackgroundSyncWorker::class.java).create()
+        val service = controller.get()
+        service.jobFinishedCallback = { _, _ -> finishedCalls.incrementAndGet() }
+        val params = org.robolectric.util.ReflectionHelpers.callConstructor(JobParameters::class.java)
+        assertTrue(service.onStartJob(params))
+        assertTrue("Sync coroutine should start promptly", startedLatch.await(2, TimeUnit.SECONDS))
+        assertTrue("onStopJob must request reschedule for interrupted active run", service.onStopJob(params))
+        controller.destroy()
+        assertEquals("jobFinished() must NEVER be called after onStopJob/onDestroy", 0, finishedCalls.get())
     }
 
     @Test
@@ -347,6 +391,16 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
                     updatedEpochMs = nowMs - 5_000L,
                     threadStatus = ThreadListStatus.WORKING,
                 ),
+                ThreadSummary(
+                    id = "env-1::thr-old-failed",
+                    title = "Historical failure",
+                    projectName = "goat",
+                    environmentName = "Studio",
+                    updatedRelativeLabel = "1d",
+                    environmentId = "env-1",
+                    updatedEpochMs = nowMs - AGENT_ACTIVITY_RECENT_END_MS - 60_000L,
+                    threadStatus = ThreadListStatus.FAILED,
+                ),
             ),
             inboxItems = listOf(
                 InboxItem(
@@ -373,9 +427,11 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
             ),
         )
 
-        val snapshot = buildAgentActivitySnapshot(workspace, nowEpochMs = nowMs)
+        val widgetTheme = buildWidgetTheme(AppPreferences(), context, sdkInt = 34)
+        val snapshot = buildAgentActivitySnapshot(workspace, nowEpochMs = nowMs, theme = widgetTheme)
         assertEquals(2, snapshot.activeCount)
         assertEquals(2, snapshot.activities.size)
+        assertTrue("Historical failed thread must be excluded", snapshot.activities.none { it.threadId == "thr-old-failed" })
         assertEquals(AgentActivityPhase.WAITING_FOR_APPROVAL, snapshot.activities[0].phase)
         assertEquals("thr-approve", snapshot.activities[0].threadId)
         assertEquals(AgentActivityPhase.RUNNING, snapshot.activities[1].phase)
@@ -383,25 +439,44 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
         assertTrue(snapshot.headline(nowMs).contains("1 needs attention"))
         assertEquals("${BuildConfig.APP_SCHEME}://threads/env-1/thr-approve", snapshot.deepLinkUrl)
 
-        // JSON persistence round-trip & stale expiry projection.
+        // Historical failed threads must never surface when nowEpochMs = 0L either (P1-3).
+        val zeroClockSnapshot = buildAgentActivitySnapshot(workspace, nowEpochMs = 0L)
+        assertTrue(zeroClockSnapshot.activities.none { it.threadId == "thr-old-failed" })
+
+        // JSON persistence round-trip preserves theme & projects stale expiry (P1-2).
         AgentActivityWidgetStore.saveSnapshot(context, snapshot)
         val restored = AgentActivityWidgetStore.loadSnapshot(context)
         assertNotNull(restored)
         assertEquals(2, restored!!.activities.size)
-        val stale = restored.staleProjection(nowMs + AGENT_ACTIVITY_STALE_AFTER_MS + 1_000L)
+        assertEquals(widgetTheme, restored.theme)
+        val staleNowMs = nowMs + AGENT_ACTIVITY_STALE_AFTER_MS + 1_000L
+        val stale = restored.staleProjection(staleNowMs)
         assertEquals(0, stale.activeCount)
         assertTrue(stale.activities.all { it.phase == AgentActivityPhase.STALE })
 
-        // RemoteViews inflation & Live Update notification build.
-        val views = AgentActivityWidgetProvider.buildRemoteViews(context, snapshot, nowEpochMs = nowMs)
+        // RemoteViews inflation uses determinate ProgressBar (P2-3) & Live Update notification cancels when stale (P1-4).
+        val views = AgentActivityWidgetProvider.buildRemoteViews(context, restored, nowEpochMs = nowMs)
         val inflated = views.apply(context, FrameLayout(context))
         assertNotNull(inflated)
+        val normalBar = inflated.findViewById<ProgressBar>(R.id.widget_row_progress_normal)
+        if (normalBar != null) {
+            assertFalse("RemoteViews ProgressBar must not run indeterminate animation", normalBar.isIndeterminate)
+        }
 
+        val notifManager = context.getSystemService(NotificationManager::class.java)!!
         val liveNotif = AgentActivityLiveUpdateNotifier.buildNotification(context, snapshot, nowMs)
         assertEquals(Notification.VISIBILITY_PRIVATE, liveNotif.visibility)
         assertTrue((liveNotif.flags and Notification.FLAG_ONGOING_EVENT) != 0)
         assertEquals(Notification.CATEGORY_PROGRESS, liveNotif.category)
         assertNotNull(liveNotif.publicVersion)
+        notifManager.notify(AgentActivityLiveUpdateNotifier.NOTIFICATION_ID, liveNotif)
+        assertNotNull(shadowOf(notifManager).getNotification(AgentActivityLiveUpdateNotifier.NOTIFICATION_ID))
+        // Background sync past stale deadline must cancel the ongoing notification (P1-4).
+        GoatBackgroundSyncWorker.runDefaultBackgroundSync(context, nowEpochMs = staleNowMs)
+        assertNull(
+            "Stale ongoing Live Update notification must be cancelled on background refresh",
+            shadowOf(notifManager).getNotification(AgentActivityLiveUpdateNotifier.NOTIFICATION_ID),
+        )
 
         // LiveVoiceForegroundService refuses start without RECORD_AUDIO and builds private FGS notification.
         assertFalse(LiveVoiceForegroundService.hasRecordAudioPermission(context))

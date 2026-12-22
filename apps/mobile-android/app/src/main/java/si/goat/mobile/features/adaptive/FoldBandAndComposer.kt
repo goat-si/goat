@@ -23,7 +23,8 @@ fun Modifier.foldBand(band: FoldWorkspaceBand?): Modifier {
 
 /**
  * Keeps compact/overlay content on one side of a separating vertical hinge in book or dual-screen
- * posture (`U-P0-8` / `U-P2-3`) so interactive controls never straddle the physical crease.
+ * posture (`U-P0-8` / `U-P2-3`) using physical left/right coordinates (`PaddingValues.Absolute`)
+ * so RTL locales never mirror the hinge offset onto the wrong side of the crease.
  */
 fun Modifier.verticalFoldAvoidance(
     hinge: FoldRect?,
@@ -31,10 +32,10 @@ fun Modifier.verticalFoldAvoidance(
 ): Modifier {
     if (hinge == null || windowWidthDp <= 0f) return this
     val span = deriveOverlaySpan(windowWidthDp, hinge)
-    val startPad = max(0f, span.left)
-    val endPad = max(0f, windowWidthDp - (span.left + span.width))
-    if (startPad <= 0f && endPad <= 0f) return this
-    val covered = PaddingValues(start = startPad.dp, end = endPad.dp)
+    val leftPad = max(0f, span.left)
+    val rightPad = max(0f, windowWidthDp - (span.left + span.width))
+    if (leftPad <= 0f && rightPad <= 0f) return this
+    val covered = PaddingValues.Absolute(left = leftPad.dp, right = rightPad.dp)
     return padding(covered).consumeWindowInsets(covered)
 }
 

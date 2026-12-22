@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -50,15 +51,25 @@ enum class BackgroundSyncOutcome {
  */
 class GoatBackgroundSyncWorker : JobService() {
 
+    private class ActiveRun(
+        val job: Job,
+        val stoppedBySystem: AtomicBoolean = AtomicBoolean(false),
+    )
+
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeJob = AtomicReference<Job?>(null)
+    private val activeRun = AtomicReference<ActiveRun?>(null)
+    internal var jobFinishedCallback: ((JobParameters, Boolean) -> Unit)? = null
 
     override fun onStartJob(params: JobParameters?): Boolean {
         if (params == null) return false
         val appContext = applicationContext
-        val previous = activeJob.getAndSet(null)
-        previous?.cancel()
-        val launched = workerScope.launch {
+        activeRun.getAndSet(null)?.let { previous ->
+            previous.stoppedBySystem.set(true)
+            previous.job.cancel()
+        }
+        val stopped = AtomicBoolean(false)
+        lateinit var currentRun: ActiveRun
+        val launched = workerScope.launch(start = CoroutineStart.LAZY) {
             var needsReschedule = false
             try {
                 val outcome = executeBoundedSync(
@@ -69,29 +80,39 @@ class GoatBackgroundSyncWorker : JobService() {
                 needsReschedule = outcome == BackgroundSyncOutcome.RETRY ||
                     outcome == BackgroundSyncOutcome.TIMED_OUT
             } catch (cancelled: CancellationException) {
-                needsReschedule = true
                 throw cancelled
             } catch (error: Throwable) {
                 GoatCoreLog.w("GoatBackgroundSyncWorker sync failed: ${error::class.simpleName}")
                 needsReschedule = true
             } finally {
-                activeJob.compareAndSet(coroutineContext[Job], null)
-                runCatching { jobFinished(params, needsReschedule) }
+                activeRun.compareAndSet(currentRun, null)
+                if (!stopped.get()) {
+                    runCatching {
+                        val callback = jobFinishedCallback
+                        if (callback != null) callback(params, needsReschedule) else jobFinished(params, needsReschedule)
+                    }
+                }
             }
         }
-        activeJob.set(launched)
+        currentRun = ActiveRun(launched, stopped)
+        activeRun.set(currentRun)
+        launched.start()
         return true
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
-        val running = activeJob.getAndSet(null)
-        val wasActive = running?.isActive == true
-        running?.cancel()
+        val running = activeRun.getAndSet(null) ?: return false
+        running.stoppedBySystem.set(true)
+        val wasActive = running.job.isActive
+        running.job.cancel()
         return wasActive
     }
 
     override fun onDestroy() {
-        activeJob.getAndSet(null)?.cancel()
+        activeRun.getAndSet(null)?.let { running ->
+            running.stoppedBySystem.set(true)
+            running.job.cancel()
+        }
         workerScope.cancel()
         super.onDestroy()
     }
@@ -128,6 +149,7 @@ class GoatBackgroundSyncWorker : JobService() {
             val appContext = context.applicationContext
             runCatching { PhoneAlertPoster.ensureNotificationChannels(appContext) }
             runCatching { SubscriptionUsageWidgetProvider.requestUpdate(appContext, nowEpochMs) }
+            // Also reconciles/cancels stale ongoing Live Update notifications even with zero widgets installed.
             runCatching { AgentActivityWidgetProvider.requestUpdate(appContext, nowEpochMs) }
             val app = appContext as? GoatNativeApplication
             if (app != null && !app.isCutoverAllowedSync) {
