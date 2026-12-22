@@ -407,9 +407,9 @@ fn same_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> bool {
     if existing.placed && next.placed {
         let both_launch =
             existing.via == TurnThreadCardVia::Launch && next.via == TurnThreadCardVia::Launch;
-        return (existing.host == next.host && existing.node_id == next.node_id)
-            || (existing.node_id.is_some() && existing.node_id == next.node_id)
-            || (both_launch && names_machine(existing) != names_machine(next));
+        let same_machine = existing.node_id == next.node_id
+            && (existing.node_id.is_some() || existing.host == next.host);
+        return same_machine || (both_launch && names_machine(existing) != names_machine(next));
     }
     if !existing.placed && !next.placed {
         return !nodes_differ;
