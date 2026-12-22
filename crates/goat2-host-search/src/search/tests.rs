@@ -1264,7 +1264,7 @@ fn cjk_old_corpus() {
                     3 => "かな文字 kestrel",
                     _ => "ordinary filler",
                 };
-                let bigrams = super::cjk_bigrams_opt(body);
+                let bigrams = super::index_pairs(&tx, rowid, body).unwrap();
                 tx.execute("INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text, indexed, cjk_bigrams) VALUES (?1, ?2, ?3, 'user', '2026-01-01T00:00:00Z', ?4, 1, ?5)", rusqlite::params![rowid, id, format!("m{k}"), body, bigrams]).unwrap();
                 tx.execute(
                     "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
@@ -1326,7 +1326,8 @@ fn cjk_old_corpus() {
             };
             tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])
                 .unwrap();
-            let bigrams = super::cjk_bigrams_opt(body);
+            super::unindex_pairs(&tx, rowid).unwrap();
+            let bigrams = super::index_pairs(&tx, rowid, body).unwrap();
             tx.execute(
                 "UPDATE messages SET text = ?2, cjk_bigrams = ?3 WHERE rowid = ?1",
                 rusqlite::params![rowid, body, bigrams],
@@ -1523,7 +1524,8 @@ fn bench_10k_threads() {
         let body = "결제 q9raremixedmarker";
         tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])
             .unwrap();
-        let bigrams = super::cjk_bigrams_opt(body);
+        super::unindex_pairs(&tx, rowid).unwrap();
+        let bigrams = super::index_pairs(&tx, rowid, body).unwrap();
         tx.execute(
             "UPDATE messages SET text = ?2, cjk_bigrams = ?3 WHERE rowid = ?1",
             rusqlite::params![rowid, body, bigrams],
@@ -3011,6 +3013,93 @@ fn the_wrapper_reports_the_thread_incarnation() {
     store.create(&id, created("again", None)).unwrap();
     let again = store.thread_incarnation(&id);
     assert!(again.is_some() && again != first);
+}
+
+/// Bytes of pair terms kept in `messages` beside the ones `pair_search` indexes.
+fn stored_pair_text(index: &SearchIndex) -> i64 {
+    index
+        .write
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT coalesce(sum(length(CAST(cjk_bigrams AS BLOB))), 0) FROM messages",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The pair index is the only copy of the pair terms: a second one in `messages` was 60 MB of a
+/// 470 MB index. Two-character searches, edits of the index and deletes work as before.
+#[test]
+fn pair_terms_are_not_stored_a_second_time() {
+    let mut w = World::new();
+    let id = w.thread("pairs", "neutral", None);
+    w.say(&id, "검색 기능 배포", None);
+    let other = w.thread("other", "neutral", None);
+    w.say(&other, "배포 only", None);
+    assert_eq!(w.find("검색"), vec!["pairs"]);
+    w.close();
+    let index = w.open();
+    assert_eq!(stored_pair_text(&index), 0);
+    index.rebuild(&**w.store().inner()).unwrap();
+    assert_eq!(stored_pair_text(&index), 0, "a rebuild stores none either");
+    drop(index);
+    assert_eq!(w.find("검색"), vec!["pairs"]);
+    w.store().delete(&id).unwrap();
+    assert!(w.find("검색").is_empty());
+    assert_eq!(w.find("배포"), vec!["other"]);
+}
+
+/// An index an earlier build wrote: every CJK row holds its terms in `messages` too. The background
+/// pass clears them, the pages that held only them go back to the file system (space inside a page that
+/// also holds a message stays until a full VACUUM), and every search answers as before.
+#[test]
+fn the_background_pass_clears_pair_text_of_an_earlier_build() {
+    let mut w = World::new();
+    let id = w.thread("legacy", "neutral", None);
+    for n in 0..600 {
+        w.say(&id, &format!("검색 기능 배포 확인 {n}"), None);
+    }
+    assert_eq!(w.find("검색"), vec!["legacy"]);
+    w.close();
+    let path = w.dir.path().join("search.sqlite");
+    let size = |path: &std::path::Path| std::fs::metadata(path).unwrap().len();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(super::DROP_PAIR_TRIGGER_SQL).unwrap();
+        conn.execute(
+            "UPDATE messages SET cjk_bigrams = ?1 WHERE cjk_bigrams IS NOT NULL",
+            ["k0123456789abcdef ".repeat(600)],
+        )
+        .unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+    }
+    let before = size(&path);
+    let index = w.open();
+    assert!(stored_pair_text(&index) > 1_000_000);
+    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
+    index.start_backfill(
+        Arc::downgrade(&store),
+        Arc::new(super::backfill::NoPressure),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while index.pair_text_pending() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!index.pair_text_pending());
+    // Wait for the vacuum that follows, then for the worker itself.
+    while index.vacuum_step().unwrap() {}
+    index.stop_backfill();
+    assert_eq!(stored_pair_text(&index), 0);
+    drop(index);
+    let after = size(&path);
+    assert!(after < before / 2, "{before} -> {after}");
+    assert_eq!(w.find("검색"), vec!["legacy"]);
+    assert_eq!(w.find("배포"), vec!["legacy"]);
+    w.store().delete(&id).unwrap();
+    assert!(w.find("검색").is_empty());
 }
 
 #[test]

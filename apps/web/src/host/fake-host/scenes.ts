@@ -507,7 +507,7 @@ export abstract class FakeHostScenes extends FakeHostState {
         : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true, remoteSkillsMcp: true } : {}),
       ...(this.world.remoteProjects ? { remoteProjects: true, remotePanels: true } : {}),
-      ...(this.remoteCheckpointsServed ? { remotePanels: true, remoteThreadCommands: true, remoteSideChatFork: true } : {}),
+      ...(this.remoteCheckpointsServed ? { remotePanels: true, remoteThreadCommands: true, remoteSideChatFork: true, remoteConversationBranching: true } : {}),
       ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),

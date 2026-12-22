@@ -192,6 +192,16 @@ pub(crate) async fn ui_thread_control(
                 }
             )));
         }
+        Some(ThreadCommandKind::Branch) if !client.supports_ui_branch => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to edit earlier messages and switch versions of its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
         Some(_) => {}
         None => {
             return Err(crate::api::command_error(
@@ -301,13 +311,20 @@ pub(crate) async fn ui_thread_control(
     }
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
     // this stream, and the message names its own uploads (ui_thread_control.attachments/1).
-    if let goat2_contracts::ClientFrame::SendInput {
-        thread_id,
-        attachments,
-        ..
-    } = &mut frame
-        && let Some(list) = attachments.as_mut().filter(|l| !l.is_empty())
-    {
+    let uploads = match &mut frame {
+        goat2_contracts::ClientFrame::SendInput {
+            thread_id,
+            attachments,
+            ..
+        } => attachments.as_mut().map(|list| (&*thread_id, list)),
+        goat2_contracts::ClientFrame::RewindBranch {
+            thread_id,
+            attachments,
+            ..
+        } => Some((&*thread_id, attachments)),
+        _ => None,
+    };
+    if let Some((thread_id, list)) = uploads.filter(|(_, list)| !list.is_empty()) {
         if !client.supports_ui_attachments {
             return Err(outdated(&format!(
                 "Update {} to send attachments to its threads. Send the message without them, or update that machine first.",
@@ -335,6 +352,11 @@ pub(crate) async fn ui_thread_control(
             goat2_host_peer::thread_commands::thread_command_machine(&frame),
             Some((_, ThreadCommandKind::Workspace))
         );
+    // A rewind may fork the provider session (up to 20 s) and restore files before it answers.
+    if matches!(frame, goat2_contracts::ClientFrame::RewindBranch { .. }) {
+        client.deadline = tokio::time::Instant::now()
+            + host.inner.mesh.remote_dispatch().rpc_timeout() * FILE_RESTORE_DEADLINES;
+    }
     clear_thread_command_machine(&mut frame);
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);

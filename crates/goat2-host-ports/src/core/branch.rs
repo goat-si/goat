@@ -682,6 +682,30 @@ pub struct RewindBranchReq {
     pub context_records: Vec<goat2_contracts::ComposerContextRecord>,
     pub restore_checkpoint_turn: Option<u32>,
     pub expected_plan_hash: Option<String>,
+    /// The remote caller's live authority (a phone or a peer), read again before files and the log
+    /// are written. None for a person at this machine.
+    pub authority: Option<goat2_host_mesh::caller_authority::CallerAuthority>,
+}
+
+impl RewindBranchReq {
+    /// False once the remote caller lost its access.
+    pub fn still_allowed(&self) -> bool {
+        self.authority.as_ref().is_none_or(|a| a.is_allowed())
+    }
+}
+
+/// A file-bearing rewind names the plan the person saw. Checked before the request leaves this host
+/// and before the owner's actor touches the session.
+pub fn check_rewind_restore_fields(
+    restore_checkpoint_turn: Option<u32>,
+    expected_plan_hash: Option<&str>,
+) -> Result<(), &'static str> {
+    if restore_checkpoint_turn.is_some()
+        && !expected_plan_hash.is_some_and(goat2_contracts::is_checkpoint_plan_hash)
+    {
+        return Err("restoreCheckpointTurn requires expectedPlanHash");
+    }
+    Ok(())
 }
 
 /// Output payload for `Actor::rewind_branch`.

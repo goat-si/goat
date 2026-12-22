@@ -1,7 +1,8 @@
 // Checkpoint restore with a dry-run preview, an exact-plan apply and redo (part 2-02 §3.1-3.2). The rollback dialog
-// previews with checkpoint_restore dryRun on a host that serves it (host_status checkpointRestorePlan) for a thread
-// on this machine; confirm applies exactly the previewed plan (expectedPlanHash); the inline strip's Undo and Redo
-// both call checkpoint_redo with the latest redoId. Other threads keep the revert_checkpoint flow.
+// previews with checkpoint_restore dryRun on a host that serves it (host_status checkpointRestorePlan, or
+// remoteConversationBranching for a thread on another machine); confirm applies exactly the previewed plan
+// (expectedPlanHash); the inline strip's Undo and Redo both call checkpoint_redo with the latest redoId. Other threads
+// keep the revert_checkpoint flow.
 import type { CheckpointRestoreAnswer, CheckpointRestorePlan, CheckpointRestoreRefusal } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
@@ -21,24 +22,28 @@ export function checkpointIdForTurn(turn: number): string {
   return `turn:${turn}`;
 }
 
-/** Whether this thread's rollback previews and applies through checkpoint_restore. */
-export function checkpointPlanSupported(client: HostClient | null | undefined, threadId: string): boolean {
-  if (!client || client.checkpointRestorePlan?.() !== true) return false;
+/** Whether the host serves checkpoint_restore for this thread: its own flag for a thread on this machine, the forwarding
+ * flag for one on another machine; null while its status or the thread's card is missing. */
+export function checkpointPlanServed(client: HostClient, threadId: string): boolean | null {
+  const here = client.checkpointRestorePlan?.() ?? null;
+  const elsewhere = client.remoteConversationBranching?.() ?? null;
+  if (here !== true && elsewhere !== true) return here;
   const card = client.getSnapshot().state.cards[threadId];
-  return card !== undefined && !card.machine;
+  return card === undefined ? null : card.machine ? elsewhere : here;
 }
 
 const NO_SUBSCRIBE = () => () => {};
 
-/** checkpointPlanSupported while rendering: follows both the host's status and the thread's card. */
+/** checkpointPlanServed while rendering: follows both the host's status and the thread's card. */
+export function useCheckpointPlanServed(client: HostClient | null | undefined, threadId: string | null): boolean | null {
+  const read = () => (client && threadId !== null ? checkpointPlanServed(client, threadId) : null);
+  useSyncExternalStore(client?.subscribe ?? NO_SUBSCRIBE, read, () => null);
+  return useHostStatusFlag(client, read);
+}
+
+/** Whether this thread's rollback previews and applies through checkpoint_restore, while rendering. */
 export function useCheckpointPlanSupported(client: HostClient | null | undefined, threadId: string | null): boolean {
-  const served = useHostStatusFlag(client, (c) => c.checkpointRestorePlan?.()) === true;
-  const supported = useSyncExternalStore(
-    client?.subscribe ?? NO_SUBSCRIBE,
-    () => threadId !== null && checkpointPlanSupported(client, threadId),
-    () => false,
-  );
-  return served && supported;
+  return useCheckpointPlanServed(client, threadId) === true;
 }
 
 export type CheckpointPreview =

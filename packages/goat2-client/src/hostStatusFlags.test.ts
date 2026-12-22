@@ -8,7 +8,7 @@ const TRI_ERROR_FALSE = ["remotePanels", "remoteSettings", "remoteStorage", "rem
 const TRI_NULL = [
   "remoteMarkRead", "remoteThreadCommands", "remoteDeleteArchive", "remoteSecretAnswers", "remoteAssets", "remoteSkills",
   "remoteSideChatFork", "remoteMoreThreadCommands", "remoteThreadWorkspace", "remoteMergeAndReceipts", "remoteRemoveWorktree",
-  "remoteWorktreeScripts", "remotePreview",
+  "remoteWorktreeScripts", "remotePreview", "remoteConversationBranching",
 ] as const;
 const BOOL = [
   "executionMachineDefaults",
@@ -47,7 +47,7 @@ describe("readHostStatusFlags", () => {
       remoteMoreThreadCommandsSupported: null, remoteThreadWorkspaceSupported: null, remoteMergeAndReceiptsSupported: null,
       remoteRemoveWorktreeSupported: null, remoteWorktreeScriptsSupported: null, storageCleanupBackgroundSupported: false,
       checkpointRevertMarkersSupported: null, checkpointRestorePlanSupported: null, remotePreviewSupported: null, decisionFreeTextSupported: null,
-      threadPrTrackingSupported: null, threadFindSupported: null, slackChannelSupported: null, fleetUsageSupported: null, conversationBranchingSupported: null, pullRequestMethods: new Set(),
+      threadPrTrackingSupported: null, threadFindSupported: null, slackChannelSupported: null, fleetUsageSupported: null, conversationBranchingSupported: null, remoteConversationBranchingSupported: null, pullRequestMethods: new Set(),
     });
   });
 
