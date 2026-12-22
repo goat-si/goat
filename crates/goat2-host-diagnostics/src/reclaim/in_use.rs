@@ -115,7 +115,7 @@ pub(super) fn open_paths() -> OpenPaths {
 }
 
 /// The paths of an `lsof -Fpn` listing, None when it does not even list this process.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(super) fn parse_lsof(out: &str, own_pid: u32) -> OpenPaths {
     let own = format!("p{own_pid}");
     let mut saw_self = false;
@@ -131,7 +131,7 @@ pub(super) fn parse_lsof(out: &str, own_pid: u32) -> OpenPaths {
 }
 
 /// `lsof` writes a backslash and control characters of a name as escapes.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn unescape(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut chars = path.chars();
