@@ -1178,15 +1178,15 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
-          # Tag-scoped caches cannot be reused by later releases.
-          cache: ${{ github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
+          # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
+          cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
 
       # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
       - name: Setup Go (Pen 2)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: pen/go.mod
-          cache: ${{ github.ref == 'refs/heads/goat2' }}
+          cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
           cache-dependency-path: pen/go.sum
 
       - name: Ensure NSIS makensis on Windows

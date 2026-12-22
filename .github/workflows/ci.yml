@@ -22,6 +22,7 @@
 #   The same lane runs `warm-windows-xbuild-cache` and `warm-windows-native-cache` (goat2 only; the latter can also be
 #   dispatched directly via lane=warm-windows-native-cache): they save the dependency caches that nightly Windows
 #   release cross-builds (`host_xbuild`) and native builds (`desktop_windows` / `desktop_other`) restore; stable releases restore nothing.
+#   windows-release-cache-refresh.yml dispatches lane=warm-windows-native-cache by itself when that cache is missing or out of date.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 7 test shards, Cross-platform: Windows cross-lint,
 #   Windows unit tests, Windows Pen tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
@@ -897,10 +898,11 @@ jobs:
         shell: bash
         run: node --test scripts/check-workflow-pins.test.mjs
 
-      # Guards the 10 GB GitHub Actions cache budget against eviction of release caches (Node built-ins only).
+      # Guards the 10 GB GitHub Actions cache budget against eviction of release caches, and tests the PR cache cleanup and
+      # the Windows release cache refresh rules (Node built-ins, bash and jq only).
       - name: Check CI cache policy and slot target cache helper
         shell: bash
-        run: node --test scripts/check-ci-cache-policy.test.ts
+        run: node --test scripts/check-ci-cache-policy.test.ts .github/scripts/windows-release-cache.test.cjs
 
       # File-level mirror of crates/goat2-host-testkit/tests/links.rs (#4118; dropped in #4321): an integration test in a
       # crate that dev-depends on goat2-host-testkit must name it, or its git runs with the user's global config. Without
@@ -1772,6 +1774,7 @@ jobs:
   # tag and restores caches saved on the default branch (goat2). The runner, RUST_CACHE_ENV_PREFIXES env vars, toolchain,
   # RUSTFLAGS path remap, nightly LTO and rust-cache inputs match desktop_windows 100% (verified by
   # scripts/release/signpath-workflows.test.ts). Stable Windows releases restore nothing.
+  # windows-release-cache-refresh.yml dispatches this lane when the cache is missing or out of date.
   warm-windows-native-cache:
     name: Warm Windows native release cache ${{ matrix.key }}
     needs: [changes]

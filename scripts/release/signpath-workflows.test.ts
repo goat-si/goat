@@ -716,6 +716,29 @@ NodeTest.test("Windows native release cache: ci.yml warms it on goat2 with the e
   NodeAssert.match(warmSteps.get("Build Rust Pen 2 node (goat2-pen-rust)") ?? "", /scripts\/release\/build-pen-rust\.sh.*--target "\$RUST_TARGET".*goat2-pen-rust\.exe/s);
 });
 
+NodeTest.test("windows-release-cache-refresh.yml runs exactly while nightly Windows legs build natively", { skip: HAS_JQ ? false : "jq is not installed" }, () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const refresh = releaseJobBlock(NodeFS.readFileSync(new URL("../../.github/workflows/windows-release-cache-refresh.yml", import.meta.url), "utf8"), "refresh");
+  const repositoryGuard = "github.repository == 'goat-si/goat' && ";
+  const condition = jobField(refresh, "    ", "if");
+  NodeAssert.ok(condition.includes(repositoryGuard));
+  const windowsRun = releaseJobBlock(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"), "desktop_windows");
+  const releaseRun = releaseJobBlock(releaseYml, "desktop_other");
+  const seen = new Set<boolean>();
+  for (const settings of RELEASE_VAR_SETTINGS) {
+    for (const hosted of ["on", "off", ""]) {
+      const vars = { ...settings, GOAT2_WINDOWS_HOSTED_XBUILD: hosted };
+      const inReleaseRun = (JSON.parse(chooseReleaseLegs(releaseYml, vars.GOAT2_SIGNPATH_ENABLED)["desktop_other_legs"] ?? "") as MatrixLeg[])
+        .filter((leg) => leg.platform === "windows");
+      const [job, legs] = inReleaseRun.length > 0 ? [releaseRun, inReleaseRun] : [windowsRun, matrixInclude(windowsRun)];
+      const native = legs.some((leg) => evalWorkflowExpression(jobField(job, "      ", "HOST_PREBUILT"), { vars, matrix: leg }) !== "true");
+      NodeAssert.equal(evalWorkflowExpression(condition.replace(repositoryGuard, ""), { vars }), native, JSON.stringify(vars));
+      seen.add(native);
+    }
+  }
+  NodeAssert.equal(seen.size, 2, "both routes were exercised");
+});
+
 NodeTest.test("nightly builds with CARGO_PROFILE_RELEASE_LTO=false; stable keeps Cargo.toml's lto = \"thin\"", () => {
   NodeAssert.match(NodeFS.readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8"), /\n\[profile\.release\]\nlto = "thin"\n/);
   const ciYml = NodeFS.readFileSync(CI_YML_URL, "utf8");

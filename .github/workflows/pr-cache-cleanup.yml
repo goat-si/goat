@@ -1,0 +1,59 @@
+name: PR cache cleanup
+
+# Deletes a pull request's own GitHub Actions caches when it closes. The repository shares one 10 GB cache budget and
+# GitHub evicts the least recently used entry, so caches of merged pull requests push out the Windows release caches
+# saved on goat2 (docs/design/devlog/2026-12-22-ci-windows-release-cache-eviction.md). No other branch or pull request
+# can restore a refs/pull/<number>/merge cache.
+# pull_request_target because a fork's pull_request run gets a read-only token whatever the permissions key says. The
+# job checks out and runs no repository or pull request code, its token can only manage Actions, and the pull request
+# number is the only event value it reads. Cache keys can carry text from a fork, so they are never printed.
+# Hosted runner only, never lidge.
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    name: Delete the closed pull request's caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete caches of refs/pull/<number>/merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::unexpected pull request number"
+            exit 1
+          fi
+          ref="refs/pull/$PR_NUMBER/merge"
+          # The whole list is read before the first delete, so deleting never shifts a page. The exact ref match repeats
+          # the API's own filter: nothing outside this pull request is deleted even if that filter changes.
+          pages="$(gh api --paginate "repos/$REPO/actions/caches?ref=$ref&per_page=100")"
+          rows="$(jq -r --arg ref "$ref" '.actions_caches[] | select(.ref == $ref) | "\(.id) \(.size_in_bytes)"' <<< "$pages")"
+          deleted=0
+          bytes=0
+          failed=0
+          while read -r id size; do
+            [ -n "$id" ] || continue
+            if out="$(gh api -X DELETE "repos/$REPO/actions/caches/$id" 2>&1)"; then
+              deleted=$((deleted + 1))
+              bytes=$((bytes + size))
+            elif [[ "$out" == *"HTTP 404"* ]]; then
+              echo "cache $id is already gone"
+            else
+              echo "::error::could not delete cache $id"
+              failed=1
+            fi
+          done <<< "$rows"
+          echo "deleted $deleted caches of $ref ($((bytes / 1048576)) MiB)"
+          exit "$failed"
