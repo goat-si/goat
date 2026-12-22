@@ -1,5 +1,7 @@
 package si.goat.mobile.features.prs.list
 
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
@@ -13,6 +15,9 @@ internal fun GoatDestinationRegistry.registerPullRequestListDestinations(
     coreClient: GoatCoreClient,
 ) {
     register(GoatRouteName.PullRequests) { _ ->
+        val context = LocalContext.current
+        // Before the screen builds its list holder, which looks the cache up by client.
+        remember(coreClient, context) { PullRequestListDiskCache.attach(coreClient, context) }
         PullRequestsRouteScreen(coreClient = coreClient)
     }
     register(GoatRouteName.PullRequestFilterSearch) { route ->
