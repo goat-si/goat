@@ -6,6 +6,8 @@ struct ThreadGroupRoute: Sendable, Equatable {
     /// Nil for the computer's own threads. A machine the phone is also paired with has two names: this node ID, and the
     /// phone's own environment ID, which no other client knows.
     let nodeID: String?
+    /// The machine's node ID in every case, for a group another computer keeps.
+    let machineNodeID: String?
 }
 
 /// How the phone reaches a machine and a thread now.
@@ -19,8 +21,12 @@ extension LiveGoatCoreClient: ThreadListRoutingClient {
     func liveSocketID(environmentID: String) -> String? { lock.withLock { socketIDByEnv[environmentID] } }
 
     func groupRoute(threadID: String) -> ThreadGroupRoute? {
-        frames.threadList.lifecycleRecord(forScopedID: threadID).map {
-            ThreadGroupRoute(environmentID: $0.transportEnvironmentID, nodeID: $0.remoteMachineNodeID)
+        frames.threadList.lifecycleRecord(forScopedID: threadID).map { record in
+            let environmentID = record.transportEnvironmentID
+            return ThreadGroupRoute(
+                environmentID: environmentID, nodeID: record.remoteMachineNodeID,
+                machineNodeID: record.remoteMachineNodeID ?? lock.withLock { pairedMachines[environmentID]?.nodeID }
+            )
         }
     }
 }
@@ -32,7 +38,8 @@ extension CutoverGatedGoatCoreClient: ThreadListRoutingClient {
 }
 
 extension DeferredLiveGoatCoreClient: ThreadListRoutingClient {
-    private var routing: (any ThreadListRoutingClient)? { resolveForPenPairing() as? any ThreadListRoutingClient }
+    /// Drawing a row must not start the live client.
+    private var routing: (any ThreadListRoutingClient)? { resolvedClientIfReady() as? any ThreadListRoutingClient }
     func liveSocketID(environmentID: String) -> String? { routing?.liveSocketID(environmentID: environmentID) }
     func groupRoute(threadID: String) -> ThreadGroupRoute? { routing?.groupRoute(threadID: threadID) }
 }

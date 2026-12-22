@@ -192,6 +192,8 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         let store = viewModel.groupsAndAttention
         viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
         XCTAssertNil(store.creationEnvironmentID(selected: nil), "the machine has not answered yet")
+        XCTAssertTrue(viewModel.resolvedThreadGroupSections(threads: [summary("a")]).isEmpty)
+        XCTAssertEqual(viewModel.perfProjectOptionsComputeCount, 0, "a redraw without groups works out no projects")
         try await answerGroups(store, fake, socketID)
         XCTAssertTrue(store.allGroups.isEmpty)
         let environmentID = try XCTUnwrap(store.creationEnvironmentID(selected: nil))
@@ -260,14 +262,8 @@ final class Build22ThreadListGroupsTests: XCTestCase {
     }
 
     func testReplayedHistoryStaysOutOfTheStripUnlessItsThreadStillWaits() {
-        let waiting = ThreadSummary(id: "mac-studio::ask", title: "Ask", projectName: "", machineName: "mac-studio", previewText: "",
-                                    runState: .needsApproval, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: .approval)
-        let answered = ThreadSummary(id: "mac-studio::done", title: "Done", projectName: "", machineName: "mac-studio", previewText: "",
-                                     runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: .ready)
-        let seen = ThreadSummary(id: "mac-studio::seen", title: "Seen", projectName: "", machineName: "mac-studio", previewText: "",
-                                 runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: .ready)
-        let unseen = ThreadSummary(id: "mac-studio::unseen", title: "Unseen", projectName: "", machineName: "mac-studio", previewText: "",
-                                   runState: .idle, unreadCount: 1, isPinned: false, machineID: "mac-studio", status: .ready)
+        let threads = [summary("ask", status: .approval), summary("done", status: .ready), summary("seen", status: .ready),
+                       summary("unseen", status: .ready, unread: 1)]
         let events = [
             event("seen", thread: "seen", seq: 11, .finished), event("unseen", thread: "unseen", seq: 10, .finished),
             event("live-new", thread: "live", seq: 9, .finished), event("live-old", thread: "live", seq: 8, .failed),
@@ -276,27 +272,32 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         ]
         let shown = ThreadAttentionProjection.visible(
             events: events, replayedIDs: Set(["ask", "answered", "history", "history-ask"].map { "mac-studio::\($0)" }),
-            threads: [waiting, answered, seen, unseen]
+            threads: threads
         )
         XCTAssertEqual(shown.map(\.eventID), ["unseen", "live-new", "ask"])
     }
 
     /// A machine filter or a later page leaves threads out of the drawn list. Their state still decides the strip.
-    func testTheStripReadsThreadsTheListLeavesOut() {
-        func thread(_ id: String, _ status: ThreadListStatus) -> ThreadSummary {
-            ThreadSummary(id: "mac-studio::\(id)", title: id, projectName: "", machineName: "mac-studio", previewText: "",
-                          runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: status)
-        }
-        let workspace = [thread("waiting", .approval), thread("answered", .ready), thread("signed-in", .ready), thread("sign-in", .request)]
-        let listed = [thread("page", .ready), thread("answered", .approval)]
-        let known = ThreadsGroupsMountHostView.known(workspace: workspace, listed: listed)
-        XCTAssertEqual(known.map(\.title), ["waiting", "answered", "signed-in", "sign-in", "page"], "the live thread wins over the drawn one")
-        let events = [
-            event("w", thread: "waiting", seq: 4, .approval), event("a", thread: "answered", seq: 3, .question),
-            event("d", thread: "signed-in", seq: 2, .signIn), event("s", thread: "sign-in", seq: 1, .signIn),
-        ]
-        let shown = ThreadAttentionProjection.visible(events: events, replayedIDs: Set(events.map(\.id)), threads: known)
+    func testTheStripReadsThreadsTheListLeavesOut() async throws {
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let store = ThreadsGroupsAndAttentionStore()
+        XCTAssertTrue(store.namedThreads(workspace: [summary("any", machine: Self.envID)], listed: []).isEmpty, "nothing names a thread yet")
+        store.syncSubscriptions(client: client, environmentIDs: [Self.envID])
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_attention").first?["subId"] as? String)
+        let kinds = [("s", "sign-in", "sign_in"), ("d", "signed-in", "sign_in"), ("a", "answered", "question"), ("w", "waiting", "approval")]
+        emit(fake, socketID, ["type": "attention", "subId": subID, "events": kinds.enumerated().map { index, item in
+            ["botId": "b", "botName": "GOAT", "threadId": item.1, "eventId": item.0, "sequence": index + 1, "kind": item.2, "generation": 1,
+             "occurredAt": "2026-12-22T00:00:0\(index)Z"]
+        }])
+        let received = await waitFor { store.attentionEvents.count == 4 }
+        XCTAssertTrue(received)
+        func thread(_ id: String, _ status: ThreadListStatus) -> ThreadSummary { summary(id, machine: Self.envID, status: status) }
+        let workspace = [thread("waiting", .approval), thread("answered", .ready), thread("signed-in", .ready), thread("sign-in", .request), thread("other", .ready)]
+        let named = store.namedThreads(workspace: workspace, listed: [thread("page", .ready), thread("answered", .approval)])
+        XCTAssertEqual(named.map(\.status), [.approval, .ready, .ready, .request], "the live thread wins, and unnamed ones stay out")
+        let shown = ThreadAttentionProjection.visible(events: store.attentionEvents, replayedIDs: store.replayedAttentionEventIDs, threads: named)
         XCTAssertEqual(shown.map(\.eventID), ["w", "s"])
+        store.stopAll()
     }
 
     func testDismissingAnEventClearsTheOlderOnesOfItsThread() async throws {
@@ -353,9 +354,10 @@ final class Build22ThreadListGroupsTests: XCTestCase {
     }
 
     private func summary(_ id: String, machine: String = "mac-studio", organized: ThreadOrganizedParentOverride = .unspecified,
-                         parent: String? = nil, sideChatOf: String? = nil, launchedBy: String? = nil, archived: Bool = false) -> ThreadSummary {
+                         parent: String? = nil, sideChatOf: String? = nil, launchedBy: String? = nil, archived: Bool = false,
+                         projectID: String = "", status: ThreadListStatus? = nil, unread: Int = 0) -> ThreadSummary {
         ThreadSummary(id: "\(machine)::\(id)", title: "Thread \(id)", projectName: "goat", machineName: machine, previewText: "",
-                      runState: .idle, unreadCount: 0, isPinned: false, isArchived: archived, machineID: machine,
+                      runState: .idle, unreadCount: unread, isPinned: false, isArchived: archived, machineID: machine, status: status, projectID: projectID,
                       launchedBy: launchedBy, sideChatOfThreadID: sideChatOf, parentThreadID: parent, organizedParent: organized)
     }
 
@@ -458,6 +460,73 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         let section = ThreadGroupResolution.resolveSections(groups: [group], threads: threads).first
         XCTAssertEqual(section?.threads.map(\.id), ["env-other::only"])
         XCTAssertEqual(section?.unresolvedCount, 1)
+    }
+
+    /// Rows a filter hides stay out of the group and its counts.
+    func testAMachineOrProjectFilterAlsoFiltersTheThreadsOfAGroup() {
+        let ids = [(Self.envID, "a", "web"), (Self.secondEnvID, "b", "web"), (Self.envID, "c", "docs")]
+        let group = ThreadGroupRecord(groupID: "g", environmentID: Self.envID, ownerMachine: Self.nodeID,
+                                      members: ids.map { ThreadGroupMemberRecord(machineID: $0.0, threadID: $0.1) })
+        let threads = ids.map { summary($0.1, machine: $0.0, projectID: $0.2, status: .approval) }
+        func section(machine: String? = nil, project: String? = nil) -> ResolvedThreadGroupSection? {
+            ThreadGroupResolution.resolveSections(groups: [group], threads: threads, machineFilter: machine, projectFilter: project).first
+        }
+        XCTAssertEqual(section()?.threads.map(\.title), ["Thread a", "Thread b", "Thread c"])
+        XCTAssertEqual(section(machine: Self.envID)?.threads.map(\.title), ["Thread a", "Thread c"])
+        XCTAssertEqual(section(machine: Self.envID)?.needsAttentionCount, 2)
+        XCTAssertEqual(section(machine: Self.envID)?.unresolvedCount, 0)
+        XCTAssertEqual(section(machine: Self.secondEnvID)?.threads.map(\.title), ["Thread b"])
+        XCTAssertNil(section(machine: "env-none"))
+        let docs = ThreadProjectRepositoryCatalog.empty.projectOptions(from: [threads[2]]).first?.key
+        XCTAssertEqual(section(project: docs)?.threads.map(\.title), ["Thread c"])
+    }
+
+    /// Another computer's group can hold a thread this phone reaches directly. It is offered only to leave it.
+    func testAThreadCanLeaveAGroupAnotherComputerKeeps() async throws {
+        let (client, fake, _, box) = try await makeConnectedClient(second: true)
+        let store = F.viewModel().groupsAndAttention
+        let secondSocket = Self.socketID(fake, nodeID: Self.secondNodeID, environmentID: Self.secondEnvID)
+        fake.emitInboundFrame(environmentID: Self.secondEnvID, socketID: secondSocket, rawJSON: LiveGoatCoreClientProjections.encodeJSON(
+            ["type": "cards_changed", "cards": [["id": "thr-own", "title": "Own", "status": "idle"]]]))
+        await client.waitForDrainIdle()
+        store.syncSubscriptions(client: client, environmentIDs: [Self.envID])
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_thread_groups").last?["subId"] as? String)
+        let members = [["machineId": Self.secondNodeID, "threadId": "thr-own", "role": "member"]]
+        let groups = [("holds", members), ("other", [])].map { id, members in
+            ["groupId": id, "title": id, "ownerMachine": Self.nodeID, "createdBy": "person", "members": members] as [String: Any]
+        }
+        emit(fake, Self.socketID(fake, nodeID: Self.nodeID, environmentID: Self.envID), ["type": "thread_groups", "subId": subID, "groups": groups])
+        let answered = await waitFor { store.allGroups.count == 2 }; XCTAssertTrue(answered)
+        let thread = summary("thr-own", machine: Self.secondEnvID)
+        XCTAssertEqual(store.groupOptions(for: thread, client: client), [ThreadRowGroupOption(groupID: "holds", title: "holds", isMember: true)])
+        let group = try XCTUnwrap(store.allGroups.first { $0.groupID == "holds" })
+        await store.setThreadMembership(thread: thread, in: group, included: false, client: client)
+        let removed = (box.inputs(op: "update_group").last?["removeMembers"] as? [[String: Any]])?.first
+        XCTAssertEqual(removed?["machineId"] as? String, Self.secondNodeID)
+        store.stopAll()
+    }
+
+    /// The app reaches the live client through the cutover gate, which must pass the socket and the route on.
+    func testTheGatedClientSubscribesAndRoutes() async throws {
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let reader = LegacyExpoSecureStoreReader(accessGroup: nil, backend: InMemoryKeychainBackend(), protectedDataGate: protectedData)
+        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData))
+        let gated = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: gate)
+        XCTAssertNil(gated.liveSocketID(environmentID: Self.envID), "nothing passes before the cutover")
+        _ = await gate.awaitMigration(waitForUnlock: false)
+        emit(fake, socketID, ["type": "cards_changed", "cards": [
+            ["id": "thr-peer", "title": "Peer", "status": "idle", "machine": ["nodeId": "node-peer", "name": "Peer"]],
+        ]])
+        await client.waitForDrainIdle()
+        XCTAssertEqual(gated.groupRoute(threadID: "node-peer::thr-peer"),
+                       ThreadGroupRoute(environmentID: Self.envID, nodeID: "node-peer", machineNodeID: "node-peer"))
+        let store = ThreadsGroupsAndAttentionStore()
+        store.syncSubscriptions(client: gated, environmentIDs: [Self.envID])
+        let types = ["subscribe_thread_groups", "subscribe_attention"]
+        let sent = await waitFor { types.allSatisfy { Self.sentFrames(fake, type: $0).count == 1 } }
+        XCTAssertTrue(sent)
+        store.stopAll()
     }
 
     func testLeavingAGroupNamesTheMemberAsTheHostKeepsIt() async throws {
@@ -566,6 +635,21 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         await model.move(pinned(), from: IndexSet(integer: 2), to: 0, client: PreviewGoatCoreClient(), refresh: {})
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(shown(), ["p1", "p2", "p3"], "a failed move goes back")
+    }
+
+    func testTheOpenSheetReadsAThreadSnoozedElsewhere() async throws {
+        let client = PreviewGoatCoreClient()
+        let threads = try await client.loadWorkspaceSnapshot().threads
+        let thread = try XCTUnwrap(threads.first)
+        let model = ArrangeThreadsModel()
+        await model.loadLifecycle(threads: { threads }, client: client, fallback: .empty)
+        XCTAssertNotNil(model.lifecycle)
+        let until = Date(timeIntervalSince1970: 4_000_000_000)
+        try await client.snoozeThread(threadID: thread.id, until: until)
+        async let first: Void = model.loadLifecycle(threads: { threads }, client: client, fallback: .empty)
+        async let second: Void = model.loadLifecycle(threads: { threads }, client: client, fallback: .empty)
+        _ = await (first, second)
+        XCTAssertEqual(model.lifecycle?.lifecycle(for: thread.id).snoozedUntil, until)
     }
 
     func testTheTabSuppliesArrangeThreadsAndOpensTheSheet() {

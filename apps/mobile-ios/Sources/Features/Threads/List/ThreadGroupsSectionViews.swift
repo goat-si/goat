@@ -111,7 +111,7 @@ public struct ThreadGroupsSectionListView: View {
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.horizontal, 28)
-                                .padding(.bottom, 6)
+                                .padding(.bottom, 12)
                         } else {
                             ForEach(section.threads) { thread in
                                 Button {
@@ -134,7 +134,8 @@ public struct ThreadGroupsSectionListView: View {
                                         }
                                     }
                                     .padding(.horizontal, 28)
-                                    .padding(.vertical, 6)
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }

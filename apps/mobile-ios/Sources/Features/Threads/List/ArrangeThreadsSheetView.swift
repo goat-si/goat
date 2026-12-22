@@ -12,6 +12,8 @@ final class ArrangeThreadsModel {
     private(set) var isBusy = false
     /// The state of every listed thread. The tab reads it only for the rows its filters show.
     private(set) var lifecycle: ThreadListLifecycleSnapshot?
+    @ObservationIgnored private var isLoadingLifecycle = false
+    @ObservationIgnored private var needsLifecycle = false
     var errorMessage: String?
 
     /// The pinned threads of every machine in one list, as the thread list orders them. Threads relayed from another
@@ -23,14 +25,21 @@ final class ArrangeThreadsModel {
         return pendingOrder.compactMap { byID[$0] }
     }
 
-    func loadLifecycle(threads: [ThreadSummary], client: any GoatCoreClientProtocol, fallback: ThreadListLifecycleSnapshot) async {
+    /// Reads the threads' state. Requests that arrive during a read end in one more read, so the newest answer stays.
+    func loadLifecycle(threads: @MainActor () -> [ThreadSummary], client: any GoatCoreClientProtocol, fallback: ThreadListLifecycleSnapshot) async {
         guard let list = ThreadListClientResolver.resolve(client) else { return lifecycle = fallback }
-        do {
-            lifecycle = try await list.loadThreadListLifecycle(threadIDs: threads.map(\.id))
-        } catch is CancellationError {
-            return
-        } catch {
-            if lifecycle == nil { lifecycle = fallback }
+        needsLifecycle = true
+        guard !isLoadingLifecycle else { return }
+        isLoadingLifecycle = true
+        defer { isLoadingLifecycle = false }
+        while needsLifecycle {
+            needsLifecycle = false
+            do {
+                let snapshot = try await list.loadThreadListLifecycle(threadIDs: threads().map(\.id))
+                if lifecycle != snapshot { lifecycle = snapshot }
+            } catch {
+                if lifecycle == nil { lifecycle = fallback }
+            }
         }
     }
 
@@ -156,8 +165,12 @@ struct ArrangeThreadsSheetView: View {
             #endif
         }
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
-        .task(id: threads.map { "\($0.id)|\($0.isPinned)" }.sorted()) {
-            await model.loadLifecycle(threads: threads, client: workspace.client, fallback: viewModel.lifecycle)
+        .onChange(of: threads, initial: true) { _, _ in loadLifecycle() }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)
+        ) { _ in
+            // Settling or snoozing on another device changes no listed thread.
+            loadLifecycle()
         }
         .onChange(of: threads.filter(\.isPinned).map(\.id)) { _, _ in model.hostOrderChanged() }
         .alert(ThreadOrganizeCopy.text("Could not arrange threads", "스레드를 정렬할 수 없습니다", language), isPresented: Binding(
@@ -176,6 +189,10 @@ struct ArrangeThreadsSheetView: View {
 
     private func move(_ shown: [ThreadSummary], from source: IndexSet, to destination: Int) {
         Task { await model.move(shown, from: source, to: destination, client: workspace.client, refresh: refresh) }
+    }
+
+    private func loadLifecycle() {
+        Task { await model.loadLifecycle(threads: { workspace.threads }, client: workspace.client, fallback: viewModel.lifecycle) }
     }
 
     @ViewBuilder

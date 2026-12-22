@@ -130,14 +130,14 @@ public struct ThreadGroupRecord: Identifiable, Sendable, Equatable {
 }
 
 extension ThreadGroupRecord {
-    /// The member entry for a thread. `nodeID` is its machine's when that is not the group's own computer.
+    /// The member entry for a thread. `nodeID` is its machine's when that is not the group's own computer. Build 21 kept
+    /// some members under the phone's environment ID.
     func member(for thread: ThreadSummary, nodeID: String? = nil) -> ThreadGroupMemberRecord? {
         let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
         return members.first { member in
             guard member.threadID == rawID else { return false }
-            if let nodeID { return member.machineID == nodeID }
-            return member.machineID == thread.machineID
-                || (thread.machineID == environmentID && (member.machineID == ownerMachine || member.machineID == "local"))
+            return member.machineID == thread.machineID || (nodeID != nil && member.machineID == nodeID)
+                || (nodeID == nil && thread.machineID == environmentID && (member.machineID == ownerMachine || member.machineID == "local"))
         }
     }
 }
@@ -230,7 +230,8 @@ public enum ThreadGroupResolution {
 
     /// Resolves `ThreadGroupRecord`s against loaded `ThreadSummary` rows, matching direct and owner-machine cards.
     /// Per `crates/goat2-contracts/src/thread_group.rs:83-85`, when `group.projectID` is absent the group is shown
-    /// under every project that holds at least one matching member.
+    /// under every project that holds at least one matching member. A filter also takes the rows it hides out of the
+    /// group and its counts (web `sections.ts:29-53`).
     public static func resolveSections(
         groups: [ThreadGroupRecord],
         threads: [ThreadSummary],
@@ -256,11 +257,6 @@ public enum ThreadGroupResolution {
             return lhs.groupID < rhs.groupID
         }
         return sortedGroups.compactMap { group -> ResolvedThreadGroupSection? in
-            if let machineFilter, !machineFilter.isEmpty {
-                let matchesOwner = group.environmentID == machineFilter || group.ownerMachine == machineFilter
-                let matchesMember = group.members.contains { $0.machineID == machineFilter }
-                guard matchesOwner || matchesMember else { return nil }
-            }
             var matched: [ThreadSummary] = []
             var seenIDs = Set<String>()
             var unresolved = 0
@@ -273,6 +269,9 @@ public enum ThreadGroupResolution {
                     // environment ID, so a thread ID only one machine has is that member.
                     ?? (member.machineID == "local" || !ambiguousRawIDs.contains(member.threadID) ? byRawFallback[member.threadID] : nil)
                 if let card {
+                    if let machineFilter, !machineFilter.isEmpty, card.machineID != machineFilter { continue }
+                    if let projectFilter, !projectFilter.isEmpty,
+                       !projectCatalog.matches(thread: card, selectedProjectKey: projectFilter) { continue }
                     if seenIDs.insert(card.id).inserted {
                         matched.append(card)
                         if card.status == .working || card.status == .waiting || card.runState == .running {
@@ -286,10 +285,13 @@ public enum ThreadGroupResolution {
                     unresolved += 1
                 }
             }
+            if let machineFilter, !machineFilter.isEmpty, matched.isEmpty {
+                let matchesOwner = group.environmentID == machineFilter || group.ownerMachine == machineFilter
+                let matchesMember = group.members.contains { $0.machineID == machineFilter }
+                guard matchesOwner || matchesMember else { return nil }
+            }
             if let projectFilter, !projectFilter.isEmpty {
-                let hasMatchingMember = matched.contains {
-                    projectCatalog.matches(thread: $0, selectedProjectKey: projectFilter)
-                }
+                let hasMatchingMember = !matched.isEmpty
                 if let gp = group.projectID, !gp.isEmpty {
                     let directMatch = gp == projectFilter
                         || projectFilter == "\(group.environmentID):\(gp)"

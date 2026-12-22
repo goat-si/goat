@@ -31,6 +31,7 @@ public final class ThreadsGroupsAndAttentionStore {
 
     @ObservationIgnored private let startedAt: Date
     @ObservationIgnored private var socketIDByEnv: [String: String] = [:]
+    @ObservationIgnored private var namedThreadsCache: (rawIDs: Set<String>, workspace: [ThreadSummary], listed: [ThreadSummary], named: [ThreadSummary])?
     @ObservationIgnored private var groupTasksByEnv: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var groupTaskGenerationByEnv: [String: UInt64] = [:]
     @ObservationIgnored private var attentionTasksByEnv: [String: Task<Void, Never>] = [:]
@@ -265,7 +266,7 @@ public final class ThreadsGroupsAndAttentionStore {
 
     private static func route(of thread: ThreadSummary, client: any GoatCoreClientProtocol) -> ThreadGroupRoute {
         (client as? any ThreadListRoutingClient)?.groupRoute(threadID: thread.id)
-            ?? ThreadGroupRoute(environmentID: thread.machineID, nodeID: nil)
+            ?? ThreadGroupRoute(environmentID: thread.machineID, nodeID: nil, machineNodeID: nil)
     }
 
     /// The computer whose groups can hold the thread: the one it runs on, or for a relayed thread the one it comes through.
@@ -274,11 +275,13 @@ public final class ThreadsGroupsAndAttentionStore {
     }
 
     func groupOptions(for thread: ThreadSummary, client: any GoatCoreClientProtocol) -> [ThreadRowGroupOption] {
-        guard let environmentID = groupEnvironmentID(for: thread, client: client) else { return [] }
-        let nodeID = Self.route(of: thread, client: client).nodeID
-        return (groupsByEnvironment[environmentID] ?? []).map { group in
-            ThreadRowGroupOption(groupID: group.groupID, title: group.displayTitle(locale: GoatL10n.activeLocale),
-                                 isMember: group.member(for: thread, nodeID: nodeID) != nil)
+        guard !groupsByEnvironment.isEmpty else { return [] }
+        let environmentID = groupEnvironmentID(for: thread, client: client)
+        // Another computer's group is listed only while it holds the thread, so the thread can leave it.
+        return allGroups.compactMap { group in
+            let isMember = Self.member(for: thread, in: group, client: client) != nil
+            guard isMember || group.environmentID == environmentID else { return nil }
+            return ThreadRowGroupOption(groupID: group.groupID, title: group.displayTitle(locale: GoatL10n.activeLocale), isMember: isMember)
         }
     }
 
@@ -300,8 +303,7 @@ public final class ThreadsGroupsAndAttentionStore {
     }
 
     private func leaveOtherGroups(_ thread: ThreadSummary, keeping groupID: String, client: any GoatCoreClientProtocol) async {
-        let nodeID = Self.route(of: thread, client: client).nodeID
-        for group in allGroups where group.groupID != groupID && group.isManualPersonGroup && group.member(for: thread, nodeID: nodeID) != nil {
+        for group in allGroups where group.groupID != groupID && group.isManualPersonGroup && Self.member(for: thread, in: group, client: client) != nil {
             await setThreadMembership(thread: thread, in: group, included: false, client: client)
         }
     }
@@ -420,7 +422,7 @@ public final class ThreadsGroupsAndAttentionStore {
         let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
         let machine = Self.wireMachineID(for: thread, in: group.environmentID, client: client)
         let addMembers = included ? [ThreadGroupMemberInputRecord(machineID: machine, threadID: rawID, role: .member)] : []
-        let removeMembers = included ? [] : [ThreadGroupMemberRefRecord(machineID: group.member(for: thread, nodeID: machine)?.machineID ?? machine, threadID: rawID)]
+        let removeMembers = included ? [] : [ThreadGroupMemberRefRecord(machineID: Self.member(for: thread, in: group, client: client)?.machineID ?? machine, threadID: rawID)]
         do {
             let updated = try await rpcs.updateThreadGroup(
                 environmentID: group.environmentID,
@@ -476,7 +478,34 @@ public final class ThreadsGroupsAndAttentionStore {
     private static func wireMachineID(for thread: ThreadSummary, in environmentID: String?, client: any GoatCoreClientProtocol) -> String? {
         let route = route(of: thread, client: client)
         guard let environmentID, route.environmentID != environmentID else { return route.nodeID }
-        return thread.machineID.isEmpty ? nil : thread.machineID
+        return route.machineNodeID ?? (thread.machineID.isEmpty ? nil : thread.machineID)
+    }
+
+    private static func member(for thread: ThreadSummary, in group: ThreadGroupRecord, client: any GoatCoreClientProtocol) -> ThreadGroupMemberRecord? {
+        let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+        guard group.members.contains(where: { $0.threadID == rawID }) else { return nil }
+        return group.member(for: thread, nodeID: wireMachineID(for: thread, in: group.environmentID, client: client))
+    }
+
+    /// The threads that groups and attention events name, out of every thread the phone knows. The list the tab draws
+    /// leaves out other machines, later pages and folded bot work, and those still need their thread's state.
+    func namedThreads(workspace: [ThreadSummary], listed: [ThreadSummary]) -> [ThreadSummary] {
+        var rawIDs = Set(attentionEvents.map(\.threadID))
+        for groups in groupsByEnvironment.values {
+            for group in groups { rawIDs.formUnion(group.members.map(\.threadID)) }
+        }
+        guard !rawIDs.isEmpty else { return [] }
+        if let cached = namedThreadsCache, cached.rawIDs == rawIDs, ThreadsViewModel.sameArray(cached.workspace, workspace),
+           ThreadsViewModel.sameArray(cached.listed, listed) { return cached.named }
+        var seen = Set<String>()
+        var named: [ThreadSummary] = []
+        for source in [workspace, listed] {
+            for thread in source where rawIDs.contains(HostScopedThreadID.rawThreadID(from: thread.id)) && seen.insert(thread.id).inserted {
+                named.append(thread)
+            }
+        }
+        namedThreadsCache = (rawIDs, workspace, listed, named)
+        return named
     }
 
     private func upsertLocalGroup(_ group: ThreadGroupRecord) {
@@ -524,11 +553,14 @@ extension ThreadsViewModel {
         ThreadsGroupsStoreRegistry.store(for: self)
     }
 
-    /// Resolves live thread group sections against `threads`, scoped by current machine & project filters.
-    public func resolvedThreadGroupSections(threads: [ThreadSummary]) -> [ResolvedThreadGroupSection] {
-        let projectScope = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
+    /// Resolves live thread group sections against `threads`, scoped by current machine & project filters. `listed` is the
+    /// list the tab draws, whose project options are already worked out.
+    public func resolvedThreadGroupSections(threads: [ThreadSummary], listed: [ThreadSummary]? = nil) -> [ResolvedThreadGroupSection] {
+        let groups = groupsAndAttention.allGroups
+        guard !groups.isEmpty else { return [] }
+        let projectScope = showsTerminals || selectedProjectName == nil ? nil : scopedProjectKey(in: projectOptions(from: listed ?? threads))
         return ThreadGroupResolution.resolveSections(
-            groups: groupsAndAttention.allGroups,
+            groups: groups,
             threads: threads,
             machineFilter: selectedMachineID,
             projectFilter: projectScope,
