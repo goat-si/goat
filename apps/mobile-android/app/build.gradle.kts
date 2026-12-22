@@ -781,6 +781,8 @@ afterEvaluate {
             testClassesDirs = baseTask.testClassesDirs
             classpath = baseTask.classpath
             systemProperties(baseTask.systemProperties)
+            // AGP opens the java.base packages Robolectric needs here, for example to close a file from a content provider.
+            jvmArgs(baseTask.jvmArgs.orEmpty())
             maxHeapSize = "1g"
             maxParallelForks = 2
             forkEvery = 1
