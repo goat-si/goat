@@ -506,9 +506,12 @@ CALLER
     "$module_dir/../goat-native-controls/ios/InboundBatcher.swift" "$module_dir/ios/GoatPenTransportBridge.swift"
     "$module_dir/../goat-native-controls/ios/NativeSuspension.swift" "$module_dir/ios/GoatConversationCacheHost.swift"
     "$module_dir/../goat-thread-feed/ios/FeedModel.swift" "$module_dir/../goat-thread-feed/ios/FeedPolicies.swift"
-    "$module_dir/ios/GoatFeedReducerBridge.swift"
+    "$module_dir/ios/GoatFeedReducerBridge.swift" "$module_dir/ios/GoatBoardBridge.swift"
+    "$module_dir/ios/GoatPenFramePipeline.swift" "$module_dir/ios/GoatPenPairingBridge.swift"
     "$module_dir/ios/tests/SmokeMain.swift" "$module_dir/ios/tests/ConversationCacheSmoke.swift"
-    "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift"
+    "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift" "$module_dir/ios/tests/BoardSmoke.swift"
+    "$module_dir/ios/tests/Wave2Smoke.swift" "$module_dir/ios/tests/PairingSmoke.swift"
+    "$module_dir/ios/tests/SleepSmoke.swift" "$module_dir/ios/tests/OutboxSmoke.swift"
   )
   # Control: the staticlib as cargo builds it, next to expo-sqlite. It must fail, or this check proves nothing.
   if swiftc -swift-version 6 -parse-as-library -Xcc -fmodule-map-file="$generated/GoatClientCoreFFI.modulemap" -I "$generated" \
@@ -516,7 +519,7 @@ CALLER
     -o "$out/smoke-raw" >"$out/raw.log" 2>&1; then
     die "control: the raw staticlib linked next to expo-sqlite, so this check no longer reproduces the clash it guards"
   fi
-  duplicates="$(grep -oE "duplicate symbol '[^']+'" "$out/raw.log" | sort -u | tr '\n' ' ')"
+  duplicates="$(grep -oE "duplicate symbol '[^']+'" "$out/raw.log" | sort -u | tr '\n' ' ' || true)"
   [ -n "$duplicates" ] || die "control: the raw link failed for another reason: $(grep -E 'error' "$out/raw.log" | head -3 | tr '\n' ' ')"
   echo "control: the raw staticlib fails next to expo-sqlite: $duplicates"
   # The prelinked framework, imported as GoatClientCoreFFI, with every archive member forced in (the strictest link
@@ -525,7 +528,8 @@ CALLER
     -Xlinker -all_load "$out/expo/expo_caller.o" "${sources[@]}" -o "$out/smoke-prelinked" >"$out/prelinked.log" 2>&1 ||
     die "the prelinked framework does not link next to expo-sqlite: $(grep -E 'error|duplicate' "$out/prelinked.log" | head -5 | tr '\n' ' ')"
   if grep -q 'duplicate symbol' "$out/prelinked.log"; then die "duplicate symbols with the prelinked framework"; fi
-  "$out/smoke-prelinked"
+  # The smoke test reads its fixtures by paths relative to the repository root.
+  (cd "$repo_root" && "$out/smoke-prelinked")
   echo "check-host: the prelinked GoatClientCoreFFI framework links next to expo-sqlite with -all_load and the Swift 6 smoke test passes"
 }
 

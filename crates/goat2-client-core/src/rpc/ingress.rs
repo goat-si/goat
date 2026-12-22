@@ -8,6 +8,9 @@ use crate::rpc::types::{
     RpcCloseReport, RpcError, RpcFailedRequest, RpcInboundEvent, RpcWireProtocol, WS_CLOSE_REVOKED,
 };
 
+/// The refusal reason of a node that no longer lists this device (Pen `session.go` `RefusedUnlisted`).
+const REFUSAL_UNLISTED: &str = "unlisted";
+
 impl RpcMultiplexer {
     /// Process one raw inbound WebSocket frame fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn handle_ingress_frame(
@@ -175,6 +178,28 @@ impl RpcMultiplexer {
         attachment_epoch: u64,
         close_code: Option<u16>,
     ) -> Result<RpcCloseReport, RpcError> {
+        self.on_socket_closed_with_refusal(
+            environment_id,
+            socket_id,
+            attachment_epoch,
+            close_code,
+            None,
+        )
+    }
+
+    /// [Self::on_socket_closed] with the node's authenticated refusal reason, when it gave one.
+    ///
+    /// Only a `4401` close refused as [REFUSAL_UNLISTED] latches revocation: the machine no longer
+    /// lists this device. A plain `4401` and `"unregistered"` mean GOAT there quit, restarts or
+    /// updates, so the next socket must still attach (Pen `session.go` `RefusedUnregistered`).
+    pub fn on_socket_closed_with_refusal(
+        &mut self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+        close_code: Option<u16>,
+        refusal_reason: Option<&str>,
+    ) -> Result<RpcCloseReport, RpcError> {
         validate_identifier("environment_id", environment_id)?;
         validate_identifier("socket_id", socket_id)?;
 
@@ -190,7 +215,8 @@ impl RpcMultiplexer {
             });
         }
 
-        let revoked = close_code == Some(WS_CLOSE_REVOKED);
+        let revoked =
+            close_code == Some(WS_CLOSE_REVOKED) && refusal_reason == Some(REFUSAL_UNLISTED);
         Ok(self.teardown_socket_inner(environment_id, socket_id, attachment_epoch, revoked))
     }
 
@@ -265,3 +291,7 @@ impl RpcMultiplexer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests_revocation.rs"]
+mod tests_revocation;
