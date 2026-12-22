@@ -4,7 +4,7 @@ TestFlight 1.0.0 (23) of the native iOS app. The branches and decisions behind i
 `2026-12-22-ios-build23-central-integration.md`.
 
 - Built and uploaded from b2fa936e05, which merges goat2 0d6a765007. Later commits on the branch change only this
-  entry, test files and the time limit of the Native iOS job, not the app.
+  entry and test files, not the app.
 - App Store Connect build 2133dd7f-b2c0-4345-89a8-0dc43028f04f, in testing for GOAT 2 Native Beta and Internal since
   2026-12-22 23:20 KST.
 - The owner chose to upload before the pull request merged, and to distribute with the test failures below known.
@@ -77,7 +77,12 @@ same commit passed all three steps on another Mac (Xcode 27.0): 4,884 tests, 84 
 
 With a delay added at each of those points both tests failed the same way, and passed once fixed. The app sends the
 subscriptions and keeps the loading state either way. Build and tests took 18 min 39 s of the job's 20 minutes, with the
-iOS Simulator build still to run, so its limit is now 40 minutes.
+iOS Simulator build still to run, so that limit is too short. Raising it here made CI run the Rust checks, and Fast
+Windows Rust check timed out twice at 30 minutes with no compile error. The change was taken out of this branch and
+needs its own pull request.
+
+6fd79d09f3 passed the same three steps on another Mac (Xcode 27.0): 4,884 tests, 84 skipped, 0 failures. GitHub had no
+Mac for it. The owner approved merging on that result, without the Native iOS job.
 
 ## Open gaps
 
