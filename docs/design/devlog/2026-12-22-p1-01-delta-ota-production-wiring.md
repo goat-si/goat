@@ -66,7 +66,8 @@ cache root, version folder or archive stops the update with the path and the `--
 With deltas disabled nothing is stored.
 
 D6. **Opt-out.** `goat2-host update --no-delta` or `GOAT2_UPDATE_DISABLE_DELTA=1`. The variable covers
-`goat2 update apply` and automatic updates.
+`goat2 update apply` and automatic updates: `FORWARDED_ENV` in `service/updater_fence.rs` passes it to
+the transient Linux unit that runs an automatic update.
 
 D7. **One TypeScript implementation.** `apps/desktop/src/updates/g2dt.ts` (format and streaming
 applier) and `apps/desktop/src/updates/deltaManifest.ts` (validation, canonical bytes, signature
@@ -83,9 +84,26 @@ equal the feed's installer digest, so the signed feed stays the authority and no
 is needed. (A rollback re-signs the feed with a new serial for an older release, whose manifest keeps
 its old serial. A floor there would block the rollback.)
 
+One manifest per platform serves host and Desktop, in the host's terms. Desktop maps its own values:
+
+| Field | Manifest | Desktop value |
+|---|---|---|
+| `toVersion`, `fromVersion` | `goat2-v<version>` | `goat2-v` + feed version, `goat2-v` + app version |
+| `platform` | `darwin-arm64`, `linux-x64`, `windows-x64`, ... | `win32` becomes `windows` |
+| `channel` | `stable` or `nightly` | derived from the version, never from the feed channel (`latest`, `rc`, `canary`) |
+
+Desktop has the same two error classes. `DeltaFallback` covers a missing manifest or base, network
+errors, limits and corrupt or mismatched patches. `DeltaSecurityError` covers an invalid manifest, a bad
+or missing required signature, expiry, a wrong version, platform or channel, a disallowed URL or
+redirect, and a recorded base that is a symlink or not a regular file. `downloadUpdate` rethrows
+`DeltaSecurityError`, so the full installer is never requested after one.
+
 D10. **Desktop base retention.** A verified installer is kept after installation only when its own
 release published a manifest with a patch for that installer. The disk cost (about 430 MB) then starts
-only on channels that really ship patches. One generation is kept.
+only on channels that really ship patches. `updates/delta-base.json` records version, file name and
+digest. All three prune sites keep the recorded installer of the running version, so it survives the
+download of a newer one that is not installed yet. The next start after an installation drops it. A
+manifest read only to decide retention never fails the update.
 
 D11. **Desktop ML-DSA-65.** Same table as the host: with no built-in key Ed25519 alone decides. With a
 key, a signature that is present must verify, and stable requires one. The key constant is null, like
@@ -102,6 +120,10 @@ prior could not be used. It does fail when a generated patch does not rebuild it
 D14. **Windows.** `goat2-windows-release.yml` hands its signed files to the `assemble` job, which
 generates the Windows patches with the others. That workflow needs no change.
 
+D15. **Name of the rebuilt archive.** The patch writes `reconstructed-<asset>`, which is renamed to
+`<asset>` in the same private folder once its digest matches. `SHA256SUMS` lookup and the staged
+release kept for offline activation both go by that name.
+
 ## Plan
 
 Loop: satisfy the PRD, one work phase (P, A, B, C, D). Non-goals: patching unpacked trees or running
@@ -114,8 +136,8 @@ criterion has fresh proof, or a blocker is reported.
 | 2 | `crates/goat2-host-service/src/update/delta_base.rs` (new) | cache lookup, store, rotation |
 | 3 | `.../update/delta_apply.rs` (new) | fetch manifest, plan, fetch patch, apply, fallback |
 | 4 | `.../update/{release,run,serial,delta_manifest}.rs`, `update.rs` | split download, typed redirect error, retained stage, `no_delta`, floor reader |
-| 5 | `crates/goat2-host-cli/src/cli/update_cmd.rs`, `service/updater/cli.rs`, host README | new option field, flag routing, docs |
-| 6 | `apps/desktop/src/updates/{g2dt,deltaManifest,legacyDeltaG2d1}.ts` (new), `deltaOta.ts`, `ElectronUpdaterAdapter.ts`, `desktopUpdateBackend.ts`, `updateCache.ts` | streaming applier, verification, retention, wiring |
+| 5 | `crates/goat2-host-cli/src/cli/update_cmd.rs`, `crates/goat2-host-service/src/service/{updater/cli,updater_fence}.rs`, host README | new option field, flag routing, forwarded variable, docs |
+| 6 | `apps/desktop/src/updates/{g2dt,deltaManifest,legacyDeltaG2d1}.ts` (new), `deltaOta.ts`, `updateFeedOffer.ts`, `ElectronUpdaterAdapter.ts`, `desktopUpdateBackend.ts`, `updateCache.ts` | streaming applier, verification, retention, wiring |
 | 7 | `scripts/release/binary-delta.ts`, `release-deltas.ts` (new), `fetch-prior-releases.ts` (new), `mldsa65.ts`, `verify-release-artifacts.ts` | encoder, generation, signing, `--delta-base-dir` |
 | 8 | `.github/workflows/goat2-release.yml` | fetch step, `DELTA_PRIOR_RELEASES` (default 3, 0 disables, at most 10), longer job limits |
 
@@ -132,6 +154,10 @@ Every conditional path is driven by a test:
 | each recoverable error | altered base, patch bytes, target digest, op stream, limits, 404 patch | full archive requested, no scratch file left |
 | each hard error | altered Ed25519 or ML-DSA-65 signature, missing required one, expired, low serial, disallowed URL or redirect, symlinked base | error, archive route never requested |
 | rotation | two activations | one generation left |
+| staged patch update | `--stage-only` with a patch, then activation with the mirror gone | same version published offline |
+| Desktop hard error | altered signature, expiry, URL, redirect, symlinked base | installer URL never requested |
+| Desktop retention | download, quit before installing, start again, install, start again | base of the running version kept, older one dropped |
+| both directions of the format | Rust patch applied in TypeScript, TypeScript patch applied in Rust, manifest signed in TypeScript checked in Rust | exact target bytes |
 
 Field chain for `Options.no_delta`: parsed in `Options::parse`, read in `delta_apply` and `run`, not
 serialized (process-local). Bypass record for the 70% rule and signature checks: executed by the
@@ -149,6 +175,16 @@ an independent audit.
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `feat/p1-01-delta-ota-wiring` | P1-01 lane | everything above | see the pull request |
+
+## Audit log
+
+Plan audit round 1 (independent reviewer, 2026-12-22): three P1 findings, all folded in. Desktop version,
+platform and channel mapping (D9), the opt-out variable in automatic Linux updates (D6), and Desktop
+hard errors that the existing catch-all would have turned into a full download (D9). P2 findings on the
+rebuilt archive's name (D15) and Desktop retention (D10) were folded in as well.
+
+Encoder check before implementation: on the published Linux archives above, the TypeScript and Rust op
+streams have the same SHA-256. Encoding took 31 s and applying 2.7 s with Node 26.12.1.
 
 ## Verification Proofs
 
