@@ -135,6 +135,7 @@ class AndroidTF5AWireAndCoreTest {
     fun p0_03_normalThreadSendInputAttachesExpectedPoolOwnerForHubManagedBotThread() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { true to "{}" }
         val hubEnv = "env-hub-uuid-1"
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,

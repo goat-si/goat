@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -62,6 +63,9 @@ internal class LiveGoatCoreClientHostConnector(
     private val phoneKeyProblems = ConcurrentHashMap<String, String>()
     private val savedHostsLock = Any()
     private var savedHostsRead = false
+    private val cleanup = LiveGoatCoreClientMachineCleanup(
+        runtime, application = { synchronized(connectorByRuntimeLock) { applicationByWorkspace[workspaceFlow] }?.applicationContext as? Application },
+    )
 
     init {
         synchronized(connectorByRuntimeLock) {
@@ -247,6 +251,7 @@ internal class LiveGoatCoreClientHostConnector(
 
     suspend fun removeHost(hostId: String): CoreActionResult {
         disconnectHost(hostId)
+        val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot() // Without the computer its node id has no meaning any more.
         pushController.clearEnvironment(hostId)
         onPushStateSynced(pushController.pushRegistrationState.value.registered)
         val pairing = pairingControllerProvider()
@@ -259,6 +264,7 @@ internal class LiveGoatCoreClientHostConnector(
         botAvatarCache.clearEnvironment(hostId)
         runtime.frames.clearEnvironment(hostId)
         terminalsStore.clearEnvironment(hostId)
+        withContext(runtime.ioDispatcher) { cleanup.clear(hostId, nodeIds) }
         if (runtime.activeEnvironmentId == hostId) {
             runtime.activeEnvironmentId = pairing.allHosts().firstOrNull()?.environmentId
         }
@@ -437,6 +443,9 @@ internal class LiveGoatCoreClientHostConnector(
         private val connectorByRuntimeLock = Any()
         private val connectorByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, WeakReference<LiveGoatCoreClientHostConnector>>()
 
+        /** The app of each client, by its workspace: drafts of new tasks are kept per app. */
+        private val applicationByWorkspace = WeakHashMap<MutableStateFlow<WorkspaceSnapshot>, Context>()
+
         suspend fun setHostEnabledForRuntime(
             runtime: LiveGoatCoreClientRuntime,
             hostId: String,
@@ -488,7 +497,7 @@ internal class LiveGoatCoreClientHostConnector(
             ioDispatcher: CoroutineDispatcher,
             clockMs: () -> Long,
         ): LiveCloudAuthAndQrController = LiveCloudAuthAndQrController(
-            bridge = bridge,
+            bridge = bridge.also { if (applicationContext != null) synchronized(connectorByRuntimeLock) { applicationByWorkspace[workspaceFlow] = applicationContext } },
             penChannel = penChannel,
             secretStore = secretStore,
             pairingControllerProvider = pairingProvider,

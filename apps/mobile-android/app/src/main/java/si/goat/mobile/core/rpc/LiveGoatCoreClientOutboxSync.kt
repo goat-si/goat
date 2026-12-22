@@ -45,6 +45,9 @@ internal class LiveGoatCoreClientOutboxSync(
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
     private val baselineOnlyThreads = ConcurrentHashMap.newKeySet<String>()
 
+    internal val notices = LiveGoatCoreClientOutboxNotices()
+    /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
+    internal val triedRequestIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val readPageFullParseCount = AtomicLong(0L)
     @Volatile internal var onEnsureRemoteProviders: ((String, JSONObject) -> Unit)? = null
     @Volatile internal var attachmentUploader: ((String) -> si.goat.mobile.core.media.LiveAttachmentUpload)? = null
@@ -561,72 +564,89 @@ internal class LiveGoatCoreClientOutboxSync(
         targetEntryId: String?,
     ): CoreActionResult = frames.threadModels.delivery(attached.environmentId).withLock {
         val gen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
-        val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
-        var targetOutcome: CoreActionResult = if (targetEntryId != null && ready.none { it.entryId == targetEntryId }) {
-            CoreActionResult.QueuedOffline(targetEntryId, "Message is waiting in the outbox.")
-        } else CoreActionResult.Accepted
-        for (entry in ready) {
-            val parsed = runCatching { JSONObject(entry.payloadJson) }.getOrNull() ?: JSONObject()
-            val method = parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT)
-            val params = parsed.optJSONObject("params") ?: parsed
-            val config = parsed.optJSONObject("changeThread")
-            val sync = if (entry.environmentId != attached.environmentId || parsed.length() == 0 ||
-                (parsed.has("changeThread") && (config == null || !parsed.has("params")))) {
-                CoreValueResult.Failure("Invalid queued message.")
-            } else if (config != null && method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
-                if (config.string("threadId") != entry.threadId || params.string("threadId") != entry.threadId) {
-                    CoreValueResult.Failure("Queued model does not match the thread.")
-                } else {
-                    performCanonicalRpc(attached.environmentId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, config,
-                        "model-${entry.clientRequestId}")
+        val refusalReasons = HashMap<String, String>()
+        var targetOutcome: CoreActionResult =
+            if (targetEntryId == null) CoreActionResult.Accepted else CoreActionResult.QueuedOffline(targetEntryId, OutboxCopy.messageSaved())
+        retireFailedApprovals(attached.environmentId, refusalReasons)
+        // One round takes the oldest entry of each thread. What waited behind a refused answer goes in the next one.
+        do {
+            val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
+            if (targetEntryId != null && ready.any { it.entryId == targetEntryId }) targetOutcome = CoreActionResult.Accepted
+            for (entry in ready) {
+                triedRequestIds += entry.clientRequestId
+                val parsed = runCatching { JSONObject(entry.payloadJson) }.getOrNull() ?: JSONObject()
+                val method = parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT)
+                val params = parsed.optJSONObject("params") ?: parsed
+                val config = parsed.optJSONObject("changeThread")
+                // The connection may end during a round. What is left waits for the next one, which knows what was removed meanwhile.
+                val sync = if (entry !== ready.first() && !isAttachedSocketCurrent(attached.environmentId, attached.socketId)) {
+                    CoreValueResult.Failure("The connection ended before this was sent.", isUnavailable = true)
+                } else if (entry.environmentId != attached.environmentId || parsed.length() == 0 ||
+                    (parsed.has("changeThread") && (config == null || !parsed.has("params")))) {
+                    CoreValueResult.Failure("Invalid queued message.")
+                } else if (config != null && method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
+                    if (config.string("threadId") != entry.threadId || params.string("threadId") != entry.threadId) {
+                        CoreValueResult.Failure("Queued model does not match the thread.")
+                    } else {
+                        performCanonicalRpc(attached.environmentId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, config,
+                            "model-${entry.clientRequestId}")
+                    }
+                } else null
+                val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+                val logicalEnv = rawRemote?.let {
+                    LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
+                } ?: entry.environmentId
+                if (sync is CoreValueResult.Success && config != null) {
+                    frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
                 }
-            } else null
-            val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
-            val logicalEnv = rawRemote?.let {
-                LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
-            } ?: entry.environmentId
-            if (sync is CoreValueResult.Success && config != null) {
-                frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
-            }
-            val preparedSend = if (sync is CoreValueResult.Failure) null else if (method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
-                OutboxAttachmentUploadHelper.prepareParamsForDispatch(
-                    parsed, params, attached.environmentId, logicalEnv, entry.threadId, attached.socketId,
-                    { isAttachedSocketCurrent(attached.environmentId, attached.socketId) },
-                    attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
-                )
-            } else CoreValueResult.Success(params)
-            val result = when {
-                sync is CoreValueResult.Failure -> sync
-                preparedSend is CoreValueResult.Failure -> preparedSend
-                else -> performCanonicalRpc(attached.environmentId, method, (preparedSend as CoreValueResult.Success).value, entry.clientRequestId)
-            }
-            when (val res = result) {
-                is CoreValueResult.Success -> bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
-                is CoreValueResult.Failure -> {
-                    bridge.recordOutboxFailure(
-                        clientRequestId = entry.clientRequestId,
-                        socketGeneration = gen,
-                        error = res.message,
-                        permanent = !res.isUnavailable,
-                        nowMs = clockMs(),
+                val preparedSend = if (sync is CoreValueResult.Failure) null else if (method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
+                    OutboxAttachmentUploadHelper.prepareParamsForDispatch(
+                        parsed, params, attached.environmentId, logicalEnv, entry.threadId, attached.socketId,
+                        { isAttachedSocketCurrent(attached.environmentId, attached.socketId) },
+                        attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
                     )
-                    if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) {
-                        targetOutcome = if (res.isUnavailable) {
-                            CoreActionResult.QueuedOffline(entry.entryId, "Delivery deferred; retrying when host responds.")
-                        } else {
-                            CoreActionResult.Rejected(res.message)
+                } else CoreValueResult.Success(params)
+                val result = when {
+                    sync is CoreValueResult.Failure -> sync
+                    preparedSend is CoreValueResult.Failure -> preparedSend
+                    else -> performCanonicalRpc(attached.environmentId, method, (preparedSend as CoreValueResult.Success).value, entry.clientRequestId)
+                }
+                when (val res = result) {
+                    is CoreValueResult.Success -> {
+                        bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
+                        triedRequestIds -= entry.clientRequestId
+                    }
+                    is CoreValueResult.Failure -> {
+                        if (!res.isUnavailable) refusalReasons[entry.entryId] = res.message
+                        bridge.recordOutboxFailure(
+                            clientRequestId = entry.clientRequestId,
+                            socketGeneration = gen,
+                            error = res.message,
+                            permanent = !res.isUnavailable,
+                            nowMs = clockMs(),
+                        )
+                        if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) {
+                            targetOutcome = if (res.isUnavailable) {
+                                CoreActionResult.QueuedOffline(entry.entryId, OutboxCopy.messageSaved())
+                            } else {
+                                CoreActionResult.Rejected(res.message)
+                            }
                         }
                     }
                 }
             }
-        }
+        } while (retireFailedApprovals(attached.environmentId, refusalReasons))
         refreshOutboxSnapshots()
         onDeliveryRound?.invoke(attached)
         targetOutcome
     }
 
+    private fun retireFailedApprovals(environmentId: String, reasons: Map<String, String>): Boolean =
+        notices.retireFailedApprovals(bridge, environmentId, frames.localNodeIdToEnvironmentIdSnapshot(), reasons, clockMs())
+
     fun refreshOutboxSnapshots() {
         val entries = bridge.listOutboxEntries(null)
+        notices.settle(entries)
         val activeEnv = activeEnvironmentIdProvider().orEmpty()
         val nodeIds = frames.localNodeIdToEnvironmentIdSnapshot()
         for ((scopedId, flow) in threadFlows) {
@@ -662,10 +682,10 @@ internal class LiveGoatCoreClientOutboxSync(
             val extracted = ArrayList<JSONObject>(3)
             val len = rawJson.length; var i = arrayStart + 1
             while (i < len) {
-                i = skipWhitespace(rawJson, i)
+                i = JsonTextScan.skipWhitespace(rawJson, i)
                 if (i >= len || rawJson[i] == ']') break
                 if (rawJson[i] == ',') { i++; continue }
-                val elemStart = i; val elemEnd = skipJsonValueEnd(rawJson, elemStart)
+                val elemStart = i; val elemEnd = JsonTextScan.valueEnd(rawJson, elemStart)
                 if (elemEnd < 0) break
                 if (rawJson[elemStart] == '{' && containsAnyMarkerInRange(rawJson, elemStart, elemEnd)) {
                     val obj = runCatching { JSONObject(rawJson.substring(elemStart, elemEnd)) }.getOrNull()
@@ -709,27 +729,27 @@ internal class LiveGoatCoreClientOutboxSync(
 
         private fun scanPageEnvelope(raw: String, objStart: Int = -1, allowNestedPage: Boolean = true): Pair<Int?, String?> {
             val len = raw.length
-            val start = if (objStart >= 0) objStart else skipWhitespace(raw, 0)
+            val start = if (objStart >= 0) objStart else JsonTextScan.skipWhitespace(raw, 0)
             if (start >= len || raw[start] != '{') return null to null
             val hasMachineKey = raw.contains("\"machine\"")
             var i = start + 1
             var linesStart: Int? = null
             var machineName: String? = null
             while (i < len) {
-                i = skipWhitespace(raw, i)
+                i = JsonTextScan.skipWhitespace(raw, i)
                 if (i >= len || raw[i] == '}') break
                 if (raw[i] == ',') { i++; continue }
                 if (raw[i] != '"') break
                 val keyStart = i + 1
-                val keyEnd = scanStringClosingQuote(raw, keyStart)
+                val keyEnd = JsonTextScan.closingQuote(raw, keyStart)
                 if (keyEnd < 0) break
                 val keyLen = keyEnd - keyStart
                 val isLinesKey = keyLen == 5 && raw.regionMatches(keyStart, "lines", 0, 5)
                 val isPageKey = allowNestedPage && keyLen == 4 && raw.regionMatches(keyStart, "page", 0, 4)
                 val isMachineKey = keyLen == 7 && raw.regionMatches(keyStart, "machine", 0, 7)
-                i = skipWhitespace(raw, keyEnd + 1)
+                i = JsonTextScan.skipWhitespace(raw, keyEnd + 1)
                 if (i >= len || raw[i] != ':') break
-                i = skipWhitespace(raw, i + 1)
+                i = JsonTextScan.skipWhitespace(raw, i + 1)
                 if (i >= len) break
                 if (isLinesKey && raw[i] == '[' && linesStart == null) {
                     linesStart = i
@@ -741,7 +761,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     if (machineName == null) machineName = nested.second
                     if (linesStart != null && (machineName != null || !hasMachineKey)) break
                 }
-                val next = skipJsonValueEnd(raw, i)
+                val next = JsonTextScan.valueEnd(raw, i)
                 if (next < 0) break
                 if (isMachineKey && raw[i] == '{' && machineName == null) {
                     machineName = runCatching { JSONObject(raw.substring(i, next)) }.getOrNull()
@@ -755,38 +775,5 @@ internal class LiveGoatCoreClientOutboxSync(
 
         private fun containsAnyMarkerInRange(raw: String, start: Int, endExclusive: Int): Boolean =
             LIFECYCLE_LINE_MARKERS.any { m -> raw.indexOf(m, start) in start until (endExclusive - m.length + 1) }
-
-        private fun skipWhitespace(raw: String, start: Int): Int {
-            var i = start; while (i < raw.length && raw[i] <= ' ') i++; return i
-        }
-
-        private fun scanStringClosingQuote(raw: String, startAfterQuote: Int): Int {
-            var i = startAfterQuote
-            while (i < raw.length) { when (raw[i]) { '\\' -> i += 2; '"' -> return i; else -> i++ } }
-            return -1
-        }
-
-        private fun skipJsonValueEnd(raw: String, start: Int): Int {
-            val len = raw.length; if (start >= len) return -1
-            return when (raw[start]) {
-                '"' -> scanStringClosingQuote(raw, start + 1).let { if (it < 0) -1 else it + 1 }
-                '{', '[' -> {
-                    var depth = 1; var i = start + 1
-                    while (i < len && depth > 0) {
-                        when (raw[i]) {
-                            '"' -> { val end = scanStringClosingQuote(raw, i + 1); if (end < 0) return -1; i = end + 1 }
-                            '{', '[' -> { depth++; i++ }
-                            '}', ']' -> { depth--; i++ }
-                            else -> i++
-                        }
-                    }
-                    if (depth == 0) i else -1
-                }
-                else -> {
-                    var i = start; while (i < len && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] > ' ') i++
-                    if (i == start) -1 else i
-                }
-            }
-        }
     }
 }
