@@ -1100,6 +1100,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
             lan_connections: None,
+            public_webhook_base_url: None,
             direct_mode: None,
             pen_impl: None,
             automatic_runtime_updates: None,

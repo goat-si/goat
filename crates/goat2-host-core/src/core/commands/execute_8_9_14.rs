@@ -303,6 +303,7 @@ pub(super) async fn execute_9(
             keep_awake_while_agents_work,
             keep_awake_display,
             lan_connections,
+            public_webhook_base_url,
             direct_mode,
             pen_impl,
             automatic_runtime_updates,
@@ -397,6 +398,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(url) = public_webhook_base_url {
+                        s.public_webhook_base_url = Some(url).filter(|url| !url.is_empty());
                     }
                     if let Some(policy) = pull_request_watch_policy {
                         s.pull_request_watch_policy = policy;

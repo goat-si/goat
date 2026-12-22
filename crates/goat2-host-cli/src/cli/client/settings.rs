@@ -221,6 +221,7 @@ pub(super) fn update_settings_frame(
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
         lan_connections: None,
+        public_webhook_base_url: None,
         direct_mode: None,
         pen_impl: None,
         automatic_runtime_updates: None,

@@ -593,6 +593,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             keep_awake_while_agents_work,
             keep_awake_display,
             lan_connections,
+            public_webhook_base_url,
             direct_mode,
             pen_impl,
             automatic_runtime_updates,
@@ -665,6 +666,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && keep_awake_while_agents_work.is_none()
                 && keep_awake_display.is_none()
                 && lan_connections.is_none()
+                && public_webhook_base_url.is_none()
                 && direct_mode.is_none()
                 && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
