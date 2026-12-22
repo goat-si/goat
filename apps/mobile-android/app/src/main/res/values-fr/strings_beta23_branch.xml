@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">Impossible de préparer l\'aperçu.</string>
     <string name="b23_branch_rewind_failed">Impossible de revenir en arrière</string>
     <string name="b23_branch_switch_failed">Impossible de changer de branche</string>
+    <string name="b23_branch_already_replaced">Ce message a déjà une version plus récente et ne peut pas être renvoyé d\'ici. Copiez votre texte ou fermez cette fenêtre.</string>
 </resources>

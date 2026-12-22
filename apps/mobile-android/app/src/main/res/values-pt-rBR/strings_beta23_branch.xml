@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">Não foi possível preparar a prévia.</string>
     <string name="b23_branch_rewind_failed">Não foi possível voltar na conversa</string>
     <string name="b23_branch_switch_failed">Não foi possível alternar o ramo</string>
+    <string name="b23_branch_already_replaced">Esta mensagem já tem uma versão mais nova e não pode ser reenviada daqui. Copie seu texto ou feche.</string>
 </resources>

@@ -54,6 +54,9 @@ internal data class ThreadBranchUiState(
     val isIdle: Boolean get() = !isRunning && !isMutating
     val canUseControls: Boolean get() = showsControls && isIdle
 
+    /** A phone that may only read cannot make a thread either. */
+    val canFork: Boolean get() = canOperate && isIdle
+
     /** The turn an edit of this message replaces, or null when it cannot be edited here. */
     fun editRunId(messageId: String): String? {
         if (!showsControls || messageId !in messages.editableMessageIds) return null
@@ -144,7 +147,12 @@ internal class ThreadBranchController(
     init {
         ThreadBranchHostStore.attach()
         scope.launch { ThreadBranchAvailabilityResolver.askWhileUnknown(coreClient, scoped.environmentId) }
-        scope.launch { state.map { it.projection.isActiveBranchMissing }.distinctUntilChanged().collect { if (it) loadActiveBranch() } }
+        // The log can name the active branch before the thread knows that it has older pages.
+        val hasOlderPages = coreClient.observeThread(threadKey).map { it?.hasMoreHistory == true }
+        scope.launch {
+            combine(state, hasOlderPages) { now, hasOlder -> now.projection.isActiveBranchMissing && hasOlder }
+                .distinctUntilChanged().collect { if (it) loadActiveBranch() }
+        }
     }
 
     // ---- Edit ----
@@ -211,8 +219,12 @@ internal class ThreadBranchController(
         return ThreadBranchFilePlan.Ready(hash, result.created, result.modified, result.deleted, plan?.optJSONArray("dirtyConflicts")?.length() ?: 0)
     }
 
+    /** The turn being edited was already replaced, for example by a send whose answer got lost. Sending again would run it twice. */
+    fun isReplaced(state: ThreadBranchUiState, edit: ThreadBranchEdit): Boolean = state.projection.isAbandoned(edit.runId)
+
     /** Send waits for a file plan that was asked for, so files are never restored or skipped behind the person's back. */
     fun canSend(state: ThreadBranchUiState, edit: ThreadBranchEdit): Boolean = state.canUseControls && edit.draft.text.isNotBlank() &&
+        !isReplaced(state, edit) &&
         (!edit.restoresFiles || (state.availability.canRestoreFiles && edit.restore != null))
 
     fun sendEdit() {
@@ -247,7 +259,7 @@ internal class ThreadBranchController(
     fun fork(item: ThreadFeedItem) {
         val open = onOpenThread ?: return
         val point = state.value.forkPoint(item.id) as? ThreadForkPoint.After ?: return
-        if (!state.value.isIdle || !mutating.compareAndSet(expect = false, update = true)) return
+        if (!state.value.canFork || !mutating.compareAndSet(expect = false, update = true)) return
         scope.launch {
             try {
                 val (result, createdId) = coreClient.forkThreadFromMessage(threadKey, point.runId)

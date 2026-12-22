@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">无法准备预览。</string>
     <string name="b23_branch_rewind_failed">无法回溯对话</string>
     <string name="b23_branch_switch_failed">无法切换分支</string>
+    <string name="b23_branch_already_replaced">这条消息已有更新的版本，无法从这里再次发送。请复制您的文字或关闭此窗口。</string>
 </resources>

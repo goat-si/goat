@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">Vorschau konnte nicht erstellt werden.</string>
     <string name="b23_branch_rewind_failed">Unterhaltung konnte nicht zurückgespult werden</string>
     <string name="b23_branch_switch_failed">Zweig konnte nicht gewechselt werden</string>
+    <string name="b23_branch_already_replaced">Diese Nachricht hat schon eine neuere Version und kann hier nicht erneut gesendet werden. Kopiere deinen Text oder schließe dies.</string>
 </resources>

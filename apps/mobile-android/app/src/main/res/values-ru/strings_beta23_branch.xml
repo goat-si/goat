@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">Не удалось подготовить предпросмотр.</string>
     <string name="b23_branch_rewind_failed">Не удалось откатить диалог</string>
     <string name="b23_branch_switch_failed">Не удалось переключить ветку</string>
+    <string name="b23_branch_already_replaced">У этого сообщения уже есть более новая версия, отправить его отсюда снова нельзя. Скопируйте текст или закройте окно.</string>
 </resources>

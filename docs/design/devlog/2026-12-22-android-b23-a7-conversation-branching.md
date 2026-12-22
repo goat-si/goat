@@ -38,10 +38,14 @@ Baseline 40eb7a38b2 (`pr/android-native-beta22`, one docs commit above 336e49edc
 
 ## Verification Proofs
 
-- `Beta23ConversationBranchingTest` (preview debug): 24 tests, 0 failures.
+- `Beta23ConversationBranchingTest` (preview debug): 25 tests, 0 failures.
 - With six fixes removed one line each, seven of those tests fail.
 - With the integration patch: `Beta23BranchControlsInFeedTest` 1 test, 0 failures. Light and Dark (Korean) renders of the
   thread, the banner and the sheet were looked at (headless).
+- Independent review round 1 on d387824e91: one P1 (a send whose answer got lost could be sent twice), two P2 (paging to
+  an unloaded branch could give up early, Fork on a read-only phone). All fixed with tests.
+- `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc` fails on JDK 21 with and without this work. JDK 21 writes a
+  narrow space in "9:05 AM". CI uses JDK 17.
 
 NOT RUN: an emulator or a phone, and a live computer that sends `remoteConversationBranching`.
 
@@ -52,3 +56,6 @@ NOT RUN: an emulator or a phone, and a live computer that sends `remoteConversat
    threads show controls that fail with a clear error.
 2. The integration patch has to land with lane A6's rows.
 3. `ThreadFeedActions.onEditAndResend` and `onSwitchBranch` have no caller left. That file is outside this lane.
+4. The phone shows how many files a restore changes but not their names, and offers no Undo. The host still refuses
+   `checkpoint_redo` from phones.
+5. A checkpoint that is still being saved when the sheet opens is not offered until the sheet is opened again.

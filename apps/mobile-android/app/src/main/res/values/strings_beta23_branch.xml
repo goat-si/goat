@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">Couldn\'t prepare the preview.</string>
     <string name="b23_branch_rewind_failed">Could not rewind conversation</string>
     <string name="b23_branch_switch_failed">Could not switch branch</string>
+    <string name="b23_branch_already_replaced">This message already has a newer version, so it can\'t be sent again from here. Copy your text or close this.</string>
 </resources>

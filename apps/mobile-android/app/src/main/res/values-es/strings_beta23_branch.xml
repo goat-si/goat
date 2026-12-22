@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">No se pudo preparar la vista previa.</string>
     <string name="b23_branch_rewind_failed">No se pudo retroceder la conversación</string>
     <string name="b23_branch_switch_failed">No se pudo cambiar de rama</string>
+    <string name="b23_branch_already_replaced">Este mensaje ya tiene una versión más reciente y no se puede volver a enviar desde aquí. Copia tu texto o cierra esto.</string>
 </resources>

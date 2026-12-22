@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">미리보기를 준비하지 못했습니다.</string>
     <string name="b23_branch_rewind_failed">대화를 되돌리지 못했어요</string>
     <string name="b23_branch_switch_failed">분기를 전환하지 못했어요</string>
+    <string name="b23_branch_already_replaced">이 메시지에는 이미 새 버전이 있어 여기서 다시 보낼 수 없습니다. 작성한 내용을 복사하거나 창을 닫으세요.</string>
 </resources>

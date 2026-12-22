@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.TextFieldValue
@@ -65,7 +64,8 @@ internal fun ThreadBranchEditSheet(controls: ThreadBranchController) {
         title = stringResource(R.string.b23_branch_edit),
     ) {
         ThreadBranchEditContent(
-            edit = edit, state = state, canSend = controls.canSend(state, edit), onDraft = controls::updateDraft,
+            edit = edit, state = state, canSend = controls.canSend(state, edit), isReplaced = controls.isReplaced(state, edit),
+            onDraft = controls::updateDraft,
             onRestoresFiles = controls::setRestoresFiles, onCancel = controls::cancelEdit, onSend = controls::sendEdit,
         )
     }
@@ -76,6 +76,7 @@ internal fun ThreadBranchEditContent(
     edit: ThreadBranchEdit,
     state: ThreadBranchUiState,
     canSend: Boolean,
+    isReplaced: Boolean,
     onDraft: (TextFieldValue) -> Unit,
     onRestoresFiles: (Boolean) -> Unit,
     onCancel: () -> Unit,
@@ -102,6 +103,7 @@ internal fun ThreadBranchEditContent(
             }
             when {
                 isSending -> Unit
+                isReplaced -> Text(stringResource(R.string.b23_branch_already_replaced), style = GoatType.Caption, color = colors.foreground)
                 state.isRunning -> Text(stringResource(R.string.b23_branch_turn_running), style = GoatType.Caption, color = colors.foreground)
                 !state.showsControls -> Text(stringResource(R.string.b23_branch_unavailable), style = GoatType.Caption, color = colors.foreground)
             }
@@ -147,8 +149,7 @@ private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (
             .background(colors.groupedCard, shape)
             .border(GoatLayout.BorderWidth, colors.border, shape)
             .padding(12.dp)
-            .focusRequester(focus)
-            .semantics { contentDescription = label },
+            .focusRequester(focus),
         decorationBox = { field ->
             Box {
                 if (draft.text.isEmpty()) Text(label, style = GoatType.Body, color = colors.foregroundMuted)

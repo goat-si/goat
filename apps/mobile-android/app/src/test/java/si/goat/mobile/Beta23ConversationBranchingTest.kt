@@ -120,7 +120,7 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
     @Test
     fun aBranchThatIsNotLoadedKeepsThePageVisibleAndIsPagedIn() {
         val tail = listOf(accepted(50, "m5"), started(51, "r5", "m5"), answered(52, "r5"), finished(53, "r5"), switched(54, "r1"))
-        val page = load(tail, more = true)
+        val page = load(tail)
         assertTrue(branches().isActiveBranchMissing)
         assertTrue("Hiding r5 would leave a blank page", page.items.all(branches()::isVisible))
         assertEquals("r5", branches().rejoinRunId)
@@ -133,6 +133,9 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
             client.thread.value = load(older + tail, more = false)
         }
         val controls = controller(client)
+        assertEquals("The thread does not know of older pages yet", 0, pages)
+        client.thread.value = page.copy(hasMoreHistory = true)
+        settle()
         assertEquals(1, pages)
         assertFalse(controls.state.value.projection.isActiveBranchMissing)
         assertFalse("Now that r1 is here, r5 is another branch", branches().isVisible(item(client, "m5")))
@@ -195,6 +198,10 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
         hostStatus(env, branching)
         assertNull(controls.state.value.editRunId("m3"))
         assertNull(controls.state.value.siblings("m3"))
+        shown(controls, { ThreadUserMessageBranchFooterActions(item(client, "m3")) }) { assertFalse(has("Fork")) }
+        controls.fork(item(client, "m3"))
+        settle()
+        assertTrue(client.forks.isEmpty())
     }
 
     // ---- Footer, switcher, banner ----
@@ -288,6 +295,27 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
             assertNull("The host took it", controls.edit)
             assertTrue("The sheet shows its own errors", feedback.isEmpty())
         }
+    }
+
+    @Test
+    fun aSendWhoseAnswerGotLostIsNotSentTwice() {
+        val client = BranchClient(load(branchedLines()))
+        val controls = controller(client)
+        hostStatus(env, branching)
+        controls.beginEdit("m3", "Use Kotlin 2")
+        client.result = { CoreActionResult.Unavailable("The computer did not answer.") }
+        shown(controls, { ThreadBranchEditSheet(controls) }) {
+            press("Resend")
+            assertTrue(isEnabled("Resend"))
+            // It had arrived after all. The log says so once the connection is back.
+            client.thread.value = load(branchedLines() + listOf(
+                switched(15, "r1", before = "r3"), accepted(16, "m4", "Use Kotlin 2"), started(17, "r4", "m4"), finished(18, "r4"),
+            ))
+            assertFalse("The prompt would run a second time", isEnabled("Resend"))
+            assertTrue(hasPart("already has a newer version"))
+            assertEquals("Use Kotlin 2", typed())
+        }
+        assertEquals(1, client.rewinds.size)
     }
 
     @Test

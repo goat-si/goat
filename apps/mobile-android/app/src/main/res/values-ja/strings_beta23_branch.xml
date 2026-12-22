@@ -31,4 +31,5 @@
     <string name="b23_branch_plan_failed">プレビューを準備できませんでした。</string>
     <string name="b23_branch_rewind_failed">会話を巻き戻せませんでした</string>
     <string name="b23_branch_switch_failed">分岐を切り替えられませんでした</string>
+    <string name="b23_branch_already_replaced">このメッセージにはすでに新しい版があるため、ここからは再送信できません。入力した内容をコピーするか、閉じてください。</string>
 </resources>

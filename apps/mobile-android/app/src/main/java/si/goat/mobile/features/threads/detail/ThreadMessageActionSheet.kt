@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -271,8 +272,10 @@ internal class ThreadMessageBranchDispatcher(
             is CoreValueResult.Failure -> ThreadBranchOutcome.Failed(answer.message)
             is CoreValueResult.Success -> {
                 val restored = (answer.value.optJSONObject("value") ?: answer.value).optJSONObject("checkpointRestore")
-                if (restored?.optString("status") != "refused") ThreadBranchOutcome.Done
-                else restored.optJSONObject("refusal").let { ThreadBranchOutcome.Failed(it?.optString("message"), it?.optString("reason") == "stalePlan") }
+                val refusal = restored?.optJSONObject("refusal")
+                // Files were asked for, so only an answer that says they went back is a success.
+                if (restored?.optString("status") == "restored") ThreadBranchOutcome.Done
+                else ThreadBranchOutcome.Failed(refusal?.optString("message"), refusal?.optString("reason") == "stalePlan")
             }
         }
     }
@@ -405,6 +408,8 @@ internal fun ThreadMessageActionSheetHost(
         ThreadSelectTextSheet(text = raw, onDismiss = { selectText = null })
     }
 
+    // A turn that starts closes the list for good, so it does not come back by itself when the turn ends.
+    LaunchedEffect(branchState.canUseControls) { if (!branchState.canUseControls) switchOptions = emptyList() }
     if (switchOptions.isNotEmpty() && branchState.canUseControls) {
         ThreadSwitchBranchSheet(
             branches = switchOptions,

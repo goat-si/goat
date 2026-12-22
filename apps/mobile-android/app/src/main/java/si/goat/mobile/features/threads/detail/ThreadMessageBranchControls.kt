@@ -80,7 +80,7 @@ internal fun rememberThreadBranchControls(
 internal fun ThreadUserMessageBranchFooterActions(item: ThreadFeedItem) {
     val controls = LocalThreadBranchControls.current ?: return
     val state by controls.state.collectAsStateWithLifecycle()
-    val forkPoint = state.forkPoint(item.id).takeIf { controls.onOpenThread != null }
+    val forkPoint = state.forkPoint(item.id).takeIf { controls.onOpenThread != null && state.canOperate }
     val canEdit = state.editRunId(item.id) != null
     if (!canEdit && forkPoint == null) return
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -93,7 +93,7 @@ internal fun ThreadUserMessageBranchFooterActions(item: ThreadFeedItem) {
         if (forkPoint != null) {
             BranchIconButton(
                 icon = Icons.AutoMirrored.Outlined.CallSplit, label = stringResource(R.string.b23_branch_fork),
-                enabled = forkPoint is ThreadForkPoint.After && state.isIdle,
+                enabled = forkPoint is ThreadForkPoint.After && state.canFork,
                 unavailableReason = when (forkPoint) {
                     is ThreadForkPoint.After -> null
                     ThreadForkPoint.FirstMessage -> stringResource(R.string.b23_branch_fork_first)
