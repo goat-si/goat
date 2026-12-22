@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.settings.AttachedLiveSettings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -190,18 +191,23 @@ internal fun TaskPickerRow(
 }
 
 /**
- * Whether GOAT Bot answers [task]. A GOAT 2 computer does not mark such a routine, so one bound to a chat of a bot
- * counts too.
+ * Whether a bot answers [task]. A GOAT 2 computer does not mark such a routine, so one bound to a chat of a bot counts
+ * too. [botByThread] has the bot's name for each of its chats.
  */
-internal fun isGoatBotRoutine(task: ScheduledTaskRecord?, botThreadIds: Set<String>): Boolean {
-    if (task == null) return false
+internal fun botRoutineName(task: ScheduledTaskRecord?, botByThread: Map<String, String>): String? {
+    if (task == null) return null
     val thread = task.threadId?.let { HostScopedThreadId.parse(it, task.environmentId).threadId }
-    return task.goatBotRoutine || thread in botThreadIds
+    return botByThread[thread] ?: "GOAT Bot".takeIf { task.goatBotRoutine }
 }
 
-private fun attachedBotThreadIds(environmentId: String?): Set<String> =
-    AttachedLiveSettings.service?.runtime?.frames?.botRoster?.machines?.value?.get(environmentId)?.profiles?.values.orEmpty()
-        .flatMap { bot -> listOf(bot.session) + bot.chatTabs.map { it.threadId } }.toSet()
+@Composable
+private fun attachedBotsByThread(environmentId: String?): Map<String, String> {
+    val roster = AttachedLiveSettings.service?.runtime?.frames?.botRoster ?: return emptyMap()
+    val machines by roster.machines.collectAsState()
+    return machines[environmentId]?.profiles?.values.orEmpty().flatMap { bot ->
+        (listOf(bot.session) + bot.chatTabs.map { it.threadId }).map { it to bot.entry.name }
+    }.toMap()
+}
 
 /** RN ScheduledTaskContextSections.tsx:77-279. */
 @Composable
@@ -214,18 +220,19 @@ internal fun ScheduledTaskContextBlocks(
     val colors = GoatTheme.colors
     val locked = state.saving || state.environmentUnavailable
     // First, on every host: a paired GOAT 2 computer also fixes the run context, but a bot answers with its own model.
-    if (isGoatBotRoutine(draft.task, attachedBotThreadIds(draft.task?.environmentId))) {
-        TaskSectionCard("GOAT Bot") {
+    val botName = botRoutineName(draft.task, attachedBotsByThread(draft.task?.environmentId))
+    if (botName != null) {
+        TaskSectionCard(botName) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(stringResource(R.string.b21_routine_model), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                Text(stringResource(R.string.b21_routine_bot_model), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(stringResource(R.string.b21_routine_bot_model, botName), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             HorizontalDivider(color = colors.divider)
             Text(
-                stringResource(R.string.b21_routine_note),
+                stringResource(R.string.b21_routine_note, botName),
                 modifier = Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,

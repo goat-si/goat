@@ -125,8 +125,8 @@
     <string name="b21_machine_update">기본 기기를 고르려면 %1$s의 GOAT를 업데이트하세요.</string>
     <string name="b21_machine_not_saved">컴퓨터가 설정을 저장하지 않았어요.</string>
     <string name="b21_routine_model">모델</string>
-    <string name="b21_routine_bot_model">GOAT Bot 모델</string>
-    <string name="b21_routine_note">이 루틴은 GOAT Bot에게 프롬프트를 보내요. GOAT Bot은 자체 모델 설정으로 답하므로 여기서 고른 모델은 사용되지 않아요.</string>
+    <string name="b21_routine_bot_model">%1$s 모델</string>
+    <string name="b21_routine_note">이 루틴은 %1$s에게 프롬프트를 보내요. 답할 때는 봇의 자체 모델 설정을 쓰므로 여기서 고른 모델은 사용되지 않아요.</string>
     <string name="b21_proactive_title">능동형 봇</string>
     <string name="b21_proactive_enable">능동형 봇 켜기</string>
     <string name="b21_proactive_enable_detail">프로젝트 기억을 쌓고 비공개 아침 브리핑이나 중요한 알림을 보내요.</string>
@@ -188,4 +188,8 @@
     <string name="b21_proactive_unreadable">이 컴퓨터의 설정을 읽지 못했어요.</string>
     <string name="b21_proactive_no_permission">이 기기에서는 능동형 봇 설정을 바꿀 수 없어요.</string>
     <string name="b21_proactive_direct_only">능동형 봇 작업을 쓰려면 이 컴퓨터에 직접 연결하세요.</string>
+    <string name="b21_bot_face_goat">GOAT</string>
+    <string name="b21_bot_value_locked">저장된 값을 아직 받지 못해 여기서 바꿀 수 없어요.</string>
+    <string name="b21_retry">다시 시도</string>
+    <string name="b21_machine_unreadable">%1$s의 설정을 아직 읽지 못했어요.</string>
 </resources>

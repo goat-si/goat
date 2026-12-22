@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.bot
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,28 +60,64 @@ internal val BOT_RUNTIME_MODES = listOf(
 
 private const val DEFAULT_FACE_COLOR = "#64748B"
 
-/** A bot's editable profile. A null [runtimeMode] or [finalConfirm] means this phone does not know the saved value. */
+/**
+ * A bot's editable profile. A null [instructions], [runtimeMode] or [finalConfirm], or a false [faceKnown], means this
+ * phone does not know the saved value.
+ */
 internal data class BotProfileDraft(
     val name: String,
     val purpose: String = "",
-    val instructions: String = "",
+    val instructions: String? = "",
     val avatar: String = "goat",
     val color: String? = null,
     val imageUrl: String? = null,
     val imageCrop: String? = null,
     val runtimeMode: String? = null,
     val finalConfirm: Boolean? = null,
+    val faceKnown: Boolean = true,
 )
+
+/** Keeps the person's edits when the activity is recreated. */
+private val DraftSaver = listSaver<BotProfileDraft, Any?>(
+    save = { with(it) { listOf(name, purpose, instructions, avatar, color, imageUrl, imageCrop, runtimeMode, finalConfirm, faceKnown) } },
+    restore = {
+        BotProfileDraft(
+            it[0] as String, it[1] as String, it[2] as String?, it[3] as String, it[4] as String?, it[5] as String?,
+            it[6] as String?, it[7] as String?, it[8] as Boolean?, it[9] as Boolean,
+        )
+    },
+)
+
+@StringRes
+private fun faceLabel(shape: String): Int = when (shape) {
+    "round" -> R.string.bot_roster_shape_round
+    "squircle" -> R.string.bot_roster_shape_squircle
+    "bean" -> R.string.bot_roster_shape_bean
+    "pebble" -> R.string.bot_roster_shape_pebble
+    "hex" -> R.string.bot_roster_shape_hex
+    "tri" -> R.string.bot_roster_shape_triangle
+    "cloud" -> R.string.bot_roster_shape_cloud
+    "flower" -> R.string.bot_roster_shape_flower
+    "drop" -> R.string.bot_roster_shape_drop
+    "diamond" -> R.string.bot_roster_shape_diamond
+    "shield" -> R.string.bot_roster_shape_shield
+    "tall" -> R.string.bot_roster_shape_tall
+    "cat" -> R.string.bot_roster_shape_cat
+    "star" -> R.string.bot_roster_shape_star
+    "clover" -> R.string.bot_roster_shape_clover
+    "ghost" -> R.string.bot_roster_shape_ghost
+    else -> R.string.b21_bot_face_goat
+}
 
 /** The `update_bot` fields that differ from [saved]. An unknown value is only sent once the person picked one. */
 internal fun botProfilePatch(saved: BotProfileDraft, draft: BotProfileDraft): JSONObject {
     val patch = JSONObject()
     if (draft.name.trim() != saved.name.trim()) patch.put("name", draft.name.trim())
     if (draft.purpose.trim() != saved.purpose.trim()) patch.put("purpose", draft.purpose.trim())
-    if (draft.instructions.trim() != saved.instructions.trim()) {
+    if (saved.instructions != null && draft.instructions != null && draft.instructions.trim() != saved.instructions.trim()) {
         patch.put("instructions", draft.instructions.trim().take(LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS))
     }
-    if (listOf(draft.avatar, draft.color, draft.imageUrl, draft.imageCrop) != listOf(saved.avatar, saved.color, saved.imageUrl, saved.imageCrop)) {
+    if (saved.faceKnown && listOf(draft.avatar, draft.color, draft.imageUrl, draft.imageCrop) != listOf(saved.avatar, saved.color, saved.imageUrl, saved.imageCrop)) {
         val face = JSONObject().put("shape", draft.avatar.ifBlank { "circle" }).put("color", draft.color ?: DEFAULT_FACE_COLOR)
             .put("goat", draft.avatar == "goat")
         draft.imageUrl?.let { face.put("imageUrl", it).put("imageCrop", draft.imageCrop ?: "circle") }
@@ -119,7 +158,7 @@ internal fun BotProfileEditorSheet(
 ) {
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf(saved) }
+    var draft by rememberSaveable(stateSaver = DraftSaver) { mutableStateOf(saved) }
     var tab by remember { mutableStateOf("face") }
     var saving by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
@@ -159,14 +198,15 @@ internal fun BotProfileEditorSheet(
             }
             error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }, color = colors.danger) }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Preview(draft, roster, environmentId) }
-            if (roster != null && environmentId != null) {
+            if (roster != null && environmentId != null && saved.faceKnown) {
                 BotsAvatarTabs(roster.botCreationCapabilities(environmentId), tab, !busy) { tab = it }
             }
-            if (tab == "face") {
+            if (!saved.faceKnown) Note(R.string.b21_bot_value_locked)
+            if (tab == "face" && saved.faceKnown) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     (listOf("goat") + botFaceShapes.keys).distinct().forEach { shape ->
                         GoatFaceChoice(
-                            stringResource(R.string.b21_bot_face_a11y, shape), draft.imageUrl == null && draft.avatar == shape, !busy,
+                            stringResource(R.string.b21_bot_face_a11y, stringResource(faceLabel(shape))), draft.imageUrl == null && draft.avatar == shape, !busy,
                             onClick = { draft = draft.copy(avatar = shape, imageUrl = null, imageCrop = null) },
                         ) {
                             BotRosterAvatar(BotRosterEntry("face", draft.name, avatar = shape, avatarColor = draft.color), 40.dp, false, false)
@@ -174,7 +214,7 @@ internal fun BotProfileEditorSheet(
                     }
                 }
             }
-            if (roster != null && environmentId != null) {
+            if (roster != null && environmentId != null && saved.faceKnown) {
                 BotsNewBotOptions(
                     roster, environmentId, saving, tab, draft.name, draft.color, draft.imageUrl, draft.imageCrop ?: "circle",
                     onColor = { draft = draft.copy(color = it) },
@@ -185,7 +225,8 @@ internal fun BotProfileEditorSheet(
             }
             ProfileField(draft.name, R.string.b21_bot_name, !busy, 1) { draft = draft.copy(name = it.take(64)) }
             ProfileField(draft.purpose, R.string.b21_bot_purpose, !busy, 2) { draft = draft.copy(purpose = it.take(4000)) }
-            ProfileField(draft.instructions, R.string.b21_bot_instructions, !busy, 3) {
+            if (saved.instructions == null) Note(R.string.b21_bot_value_locked)
+            ProfileField(draft.instructions.orEmpty(), R.string.b21_bot_instructions, !busy && saved.instructions != null, 3) {
                 draft = draft.copy(instructions = it.take(LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS))
             }
             Heading(R.string.b21_bot_mode, R.string.b21_bot_mode_detail)

@@ -34,6 +34,9 @@ internal data class LiveBotProfile(
     val chatTabs: List<LiveBotChatTabRecord> = emptyList(),
     val parsedModel: ParsedBotModelSelection? = null,
     val pendingDeferredSwitch: ParsedBotModelSelection? = null,
+    val instructions: String? = null,
+    val runtimeMode: String? = null,
+    val finalConfirm: Boolean? = null,
 )
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
@@ -83,6 +86,10 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         chatTabs = chatTabs,
         parsedModel = parseBotModelSelectionJson(modelStr),
         pendingDeferredSwitch = parseBotModelSelectionJson(deferredObj?.toString()),
+        // The computer leaves empty instructions and a false finalConfirm out, so their absence is an answer.
+        instructions = row.string("instructions").orEmpty(),
+        runtimeMode = row.string("runtimeMode"),
+        finalConfirm = row.optBoolean("finalConfirm", false),
     )
 }
 

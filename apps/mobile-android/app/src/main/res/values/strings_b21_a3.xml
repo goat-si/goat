@@ -125,8 +125,8 @@
     <string name="b21_machine_update">Update GOAT on %1$s to choose a default machine.</string>
     <string name="b21_machine_not_saved">The computer did not save the setting.</string>
     <string name="b21_routine_model">Model</string>
-    <string name="b21_routine_bot_model">GOAT Bot\'s model</string>
-    <string name="b21_routine_note">This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings, so a model chosen here would not be used.</string>
+    <string name="b21_routine_bot_model">%1$s\'s model</string>
+    <string name="b21_routine_note">This routine sends its prompt to %1$s. %1$s answers with its own model settings, so a model chosen here would not be used.</string>
     <string name="b21_proactive_title">Proactive Bot</string>
     <string name="b21_proactive_enable">Enable Proactive Bot</string>
     <string name="b21_proactive_enable_detail">Builds project memory and sends private morning briefings or important nudges.</string>
@@ -188,4 +188,8 @@
     <string name="b21_proactive_unreadable">Couldn\'t read this computer\'s settings.</string>
     <string name="b21_proactive_no_permission">This device can\'t change Proactive Bot settings.</string>
     <string name="b21_proactive_direct_only">Connect to this computer directly to use Proactive Bot actions.</string>
+    <string name="b21_bot_face_goat">GOAT</string>
+    <string name="b21_bot_value_locked">This phone has not received the saved value yet, so it can\'t be changed here.</string>
+    <string name="b21_retry">Try again</string>
+    <string name="b21_machine_unreadable">Couldn\'t read the settings of %1$s yet.</string>
 </resources>

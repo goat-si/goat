@@ -1,43 +1,31 @@
 package si.goat.mobile
 
-import android.os.Handler
-import android.os.Looper
+import android.os.*
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import java.time.Duration
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
-import org.json.JSONArray
-import org.json.JSONObject
-import org.junit.After
+import org.json.*
+import org.junit.*
 import org.junit.Assert.*
-import org.junit.Before
-import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
+import org.robolectric.*
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.AppPreferences
-import si.goat.mobile.core.ffi.NativeChangeKind
-import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.*
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
-import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.*
 import si.goat.mobile.designsystem.theme.*
+import si.goat.mobile.features.bots.parseLiveBotProfile
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.*
@@ -45,6 +33,7 @@ import si.goat.mobile.features.settings.bot.*
 import si.goat.mobile.features.settings.machines.*
 import si.goat.mobile.features.settings.pages.*
 import si.goat.mobile.features.settings.scheduledtasks.*
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -98,9 +87,7 @@ class Beta21ChannelsP0AndSettingsTest {
             } else true to emptyAnswer(rpc)
         }
 
-        val result = service.apply(
-            SettingsMutation.Act(SettingsControlIds.CHANNEL_CONNECT_PREFIX + SettingsChannelPlatform.DISCORD.name),
-        )
+        val result = service.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_CONNECT_PREFIX + SettingsChannelPlatform.DISCORD.name))
 
         assertTrue("A refused connect must fail, got $result", result is M4CResult.Failure)
     }
@@ -159,9 +146,7 @@ class Beta21ChannelsP0AndSettingsTest {
         }
         val controller = BotChannelsController(client, ENV, this)
         var cleared = false
-        fun save() = controller.saveByob(
-            SettingsChannelPlatform.SLACK, "Mac Studio", token, "xapp-1-secret", "", null, { it.name },
-        ) { cleared = true }
+        fun save() = controller.saveByob(SettingsChannelPlatform.SLACK, "Mac Studio", token, "xapp-1-secret", "", null, { it.name }) { cleared = true }
 
         save()
         testScheduler.advanceUntilIdle()
@@ -200,13 +185,9 @@ class Beta21ChannelsP0AndSettingsTest {
         val sent = mutableListOf<Pair<String, JSONObject>>()
         val client = channelClient(sent) { op ->
             when (op) {
-                "list_connections" -> answer(JSONObject().put("kind", "connections").put("connections", JSONArray().put(connectionJson())))
-                "test_ping" -> answer(
-                    JSONObject().put("kind", "ping").put("ping", JSONObject().put("ok", false).put("message", "token_revoked")),
-                )
-                "issue_link_code" -> answer(
-                    JSONObject().put("kind", "link_code").put("linkCode", JSONObject().put("code", "ABC123").put("expiresAt", "soon")),
-                )
+                "list_connections" -> connectionsAnswer(connectionJson())
+                "test_ping" -> answer("ping", "ping", JSONObject().put("ok", false).put("message", "token_revoked"))
+                "issue_link_code" -> answer("link_code", "linkCode", JSONObject().put("code", "ABC123").put("expiresAt", "soon"))
                 else -> connectionAnswer()
             }
         }
@@ -242,9 +223,7 @@ class Beta21ChannelsP0AndSettingsTest {
                 CoreValueResult.Success(
                     JSONObject().put("slackChannel", JSONObject().put("config", JSONObject().put("toolOptIns", saved))).toString(),
                 )
-            } else CoreValueResult.Success(
-                answer(JSONObject().put("kind", "connections").put("connections", JSONArray().put(connectionJson()))),
-            )
+            } else CoreValueResult.Success(connectionsAnswer(connectionJson()))
         }
         val connection = (client.connections(ENV) as BotChannelOutcome.Ok).value.single()
         assertTrue(client.setToolOptIns(ENV, connection, SlackToolOptIns(members = true)) is BotChannelOutcome.Ok)
@@ -268,7 +247,7 @@ class Beta21ChannelsP0AndSettingsTest {
         suspend fun save(connection: JSONObject) {
             val client = BotChannelOperationsClient({ true }, { 0L }) { _, method, params ->
                 if (method == "slack_channel") sent += params.getJSONObject("request")
-                CoreValueResult.Success(answer(JSONObject().put("kind", "connections").put("connections", JSONArray().put(connection))))
+                CoreValueResult.Success(connectionsAnswer(connection))
             }
             client.setToolOptIns(ENV, (client.connections(ENV) as BotChannelOutcome.Ok).value.single(), SlackToolOptIns(search = true))
         }
@@ -306,6 +285,38 @@ class Beta21ChannelsP0AndSettingsTest {
         assertEquals(2, completions)
     }
 
+    @Test
+    fun onlyAVerifiedDeclineExpiryOrCancelEndsTheSignIn() = runTest {
+        var now = 0L
+        val client = BotChannelOperationsClient({ true }, { now }) { _, _, _ -> CoreValueResult.Success(oauthStart("https://slack.com/a")) }
+        suspend fun answer(query: String): BotChannelFailure {
+            client.connect(ENV, SettingsChannelPlatform.SLACK)
+            return (client.completeOAuth(BotChannelOperationsClient.CALLBACK_URI + "?" + query) as BotChannelOutcome.Failed).reason
+        }
+        assertEquals(BotChannelFailure.DECLINED, answer("state_ref=x&error=1"))
+        assertTrue("Any page can open such a link", client.pendingOAuth != null)
+        assertEquals(BotChannelFailure.DECLINED, answer("state=$OAUTH_STATE&error=1"))
+        assertNull(client.pendingOAuth)
+        now = 5_000_000_000_000L
+        assertEquals(BotChannelFailure.EXPIRED, answer("state=$OAUTH_STATE&handoff=h"))
+        assertNull(client.pendingOAuth)
+        client.connect(ENV, SettingsChannelPlatform.SLACK)
+        val controller = BotChannelsController(client, ENV, this)
+        controller.cancelSignIn()
+        assertNull(client.pendingOAuth)
+        assertFalse(controller.onCallback(BotChannelOperationsClient.CALLBACK_URI + "?state=$OAUTH_STATE&handoff=late"))
+        assertTrue("A late return says that nothing waits for it", controller.loadError!!.error)
+    }
+
+    @Test
+    fun aPreviewClientNeverReachesTheComputer() = runTest {
+        liveService(FakeNativeClientBridge())
+        assertTrue(AttachedLiveSettings.service != null)
+        SettingsSuiteViewModelHolder().forClient(PreviewGoatCoreClient(), RuntimeEnvironment.getApplication())
+        assertNull(AttachedLiveSettings.service)
+        assertNull(AttachedLiveSettings.roster)
+    }
+
     // ---- P1-62: main bot profile ----
 
     @Test
@@ -341,16 +352,40 @@ class Beta21ChannelsP0AndSettingsTest {
         assertTrue(sent.getBoolean("finalConfirm"))
     }
 
+    @Test
+    fun unknownSavedTextIsNeverReplacedAndTheRosterHasTheRealValues() {
+        val unknown = BotProfileDraft("GOAT Bot", instructions = null, faceKnown = false)
+        assertEquals(0, botProfilePatch(unknown, unknown.copy(instructions = "new", avatar = "hex")).length())
+        val row = JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "t")
+        assertEquals("" to false, parseLiveBotProfile(row)?.let { it.instructions to it.finalConfirm })
+        val full = parseLiveBotProfile(row.put("instructions", "Be brief").put("runtimeMode", "auto").put("finalConfirm", true))
+        assertEquals(listOf("Be brief", "auto", true), listOf(full?.instructions, full?.runtimeMode, full?.finalConfirm))
+    }
+
     // ---- P1-64: default machine ----
+
+    @Test
+    fun defaultMachineFollowsTheComputerAndCanBeSetBack() = runTest {
+        var host = "last"
+        val saved = mutableListOf<String>()
+        val controller = DefaultMachineController(
+            this, read = { JSONObject().put(DEFAULT_MACHINE_KEY, host) }, save = { saved += it; host = it; M4CResult.Success(Unit) },
+        )
+        controller.refresh()
+        host = "hub"
+        controller.choose("last")
+        testScheduler.advanceUntilIdle()
+        assertEquals("The page still showed last, but the computer had hub", listOf("last"), saved)
+        assertEquals("last", controller.value)
+    }
 
     @Test
     fun defaultMachineIsSavedOnlyWhenTheSettingsShowIt() = runTest {
         val bridge = FakeNativeClientBridge()
         val service = liveService(bridge)
         val socket = bridge.openedManagedSockets.last().second.socketId
-        fun settingsFrame(value: String) = bridge.emitInboundFrame(
-            ENV, socket, JSONObject().put("type", "settings").put("settings", JSONObject().put(DEFAULT_MACHINE_KEY, value)).toString(),
-        )
+        fun settingsFrame(value: String) =
+            bridge.emitInboundFrame(ENV, socket, """{"type":"settings","settings":{"$DEFAULT_MACHINE_KEY":"$value"}}""")
         settingsFrame("last")
         bridge.rpcResponder = { rpc -> true to emptyAnswer(rpc) }
         assertTrue("Accepted but ignored is a failure", service.saveDefaultMachineImpl(ENV, "node-2") is M4CResult.Failure)
@@ -365,14 +400,17 @@ class Beta21ChannelsP0AndSettingsTest {
     @Test
     fun defaultMachineChoicesKeepAnUnknownSavedMachine() {
         val options = defaultMachineOptions(
-            fleet = listOf(DefaultMachineOption("n1", "Studio")),
-            paired = listOf(DefaultMachineOption("env-1", "Studio"), DefaultMachineOption("env-2", "Laptop", online = false)),
+            fleet = listOf(DefaultMachineOption("n1", "Studio", environmentId = "env-1")),
+            paired = listOf(DefaultMachineOption("env-1", "Studio"), DefaultMachineOption("env-2", "Studio", online = false)),
             saved = "gone",
         )
         assertEquals(listOf("last", "hub", "n1", "env-2", "gone"), options.map { it.value })
     }
 
     // ---- P1-67: computer theme ----
+
+    private fun pushAppearance(appearance: JSONObject) =
+        SettingsLiveSubscriptionStore.acceptFrame(ENV, JSONObject().put("type", "appearance_updated").put("appearance", appearance))
 
     private fun customTheme(vararg colors: Pair<String, String>, selected: String = "agent-1") = JSONObject().put("themeId", selected).put(
         "environmentTheme",
@@ -417,9 +455,7 @@ class Beta21ChannelsP0AndSettingsTest {
         var reads = 0
         SettingsLiveSubscriptionStore.refreshAppearance(ENV) {
             reads += 1
-            if (reads == 1) SettingsLiveSubscriptionStore.acceptFrame(
-                ENV, JSONObject().put("type", "appearance_updated").put("appearance", JSONObject().put("themeId", "new")),
-            )
+            if (reads == 1) pushAppearance(JSONObject().put("themeId", "new"))
             JSONObject().put("themeId", if (reads == 1) "old" else "new")
         }
         assertEquals(2, reads)
@@ -507,10 +543,10 @@ class Beta21ChannelsP0AndSettingsTest {
             id = "t1", environmentId = ENV, title = "Daily", prompt = "Hi", enabled = true,
             schedule = ScheduledTaskSchedule.Interval(60), projectId = "p1", threadId = "thr_bot",
         )
-        assertTrue(isGoatBotRoutine(task, setOf("thr_bot")))
-        assertFalse(isGoatBotRoutine(task, setOf("thr_other")))
-        assertFalse(isGoatBotRoutine(task.copy(threadId = null), setOf("thr_bot")))
-        assertFalse(isGoatBotRoutine(null, setOf("thr_bot")))
+        assertEquals("Scout", botRoutineName(task, mapOf("thr_bot" to "Scout")))
+        assertNull(botRoutineName(task, mapOf("thr_other" to "Scout")))
+        assertNull(botRoutineName(task.copy(threadId = null), mapOf("thr_bot" to "Scout")))
+        assertEquals("GOAT Bot", botRoutineName(task.copy(goatBotRoutine = true), emptyMap()))
     }
 
     // ---- Rendered screens ----
@@ -541,9 +577,7 @@ class Beta21ChannelsP0AndSettingsTest {
     fun channelsPageConnectsForRealAndShowsTheRefusal() = runTest {
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { rpc ->
-            if (channelOp(rpc) == "start_oauth") {
-                false to "{}"
-            } else true to emptyAnswer(rpc)
+            if (channelOp(rpc) == "start_oauth") false to "{}" else true to emptyAnswer(rpc)
         }
         val ui = screen(bridge) { snapshot, viewModel ->
             SettingsChannelsScreen(snapshot, viewModel.uiState.collectAsState().value, viewModel)
@@ -563,15 +597,12 @@ class Beta21ChannelsP0AndSettingsTest {
             if (rpc.method == "proactive_action") true to JSONObject().put("proactive", JSONObject()).toString() else true to emptyAnswer(rpc)
         }
         val ui = screen(bridge) { snapshot, viewModel ->
-            val service = AttachedLiveSettings.service
-            ProactiveBotSettingsSection(service, ENV, "Mac Studio", connected = true, canWrite = true)
-            DefaultMachineSection(snapshot)
+            val controller = rememberProactiveBotController(AttachedLiveSettings.service, ENV, connected = true)
+            ProactiveBotSettingsSection(controller, "Mac Studio", canWrite = true)
+            DefaultMachineSection(snapshot, rememberDefaultMachineController(snapshot))
         }
         val socket = bridge.openedManagedSockets.last().second.socketId
-        bridge.emitInboundFrame(
-            ENV, socket,
-            JSONObject().put("type", "settings").put("settings", JSONObject().put(DEFAULT_MACHINE_KEY, "last")).toString(),
-        )
+        bridge.emitInboundFrame(ENV, socket, """{"type":"settings","settings":{"$DEFAULT_MACHINE_KEY":"last"}}""")
         awaitText(ui, "Enable Proactive Bot")
         awaitText(ui, "Default machine on")
         assertTrue(ui.has("Last used"))
@@ -590,9 +621,7 @@ class Beta21ChannelsP0AndSettingsTest {
             }
         }
         val phone = screen
-        SettingsLiveSubscriptionStore.acceptFrame(
-            ENV, JSONObject().put("type", "appearance_updated").put("appearance", customTheme("canvas" to "#102030")),
-        )
+        pushAppearance(customTheme("canvas" to "#102030"))
         ui.await("the computer's colour") { screen == Color(0xFF102030) }
         ComputerThemeChoice.set(false)
         ui.await("the phone's own colour") { screen == phone }
@@ -601,10 +630,7 @@ class Beta21ChannelsP0AndSettingsTest {
 
     // ---- Harness ----
 
-    /**
-     * Renders with its own recomposer. Compose's default one is a process singleton bound to the first Robolectric
-     * test's looper, so a later test would draw one frame and then never recompose.
-     */
+    /** Own recomposer: the default one stays bound to the first Robolectric test (Beta21SettingsUsageWorktreesTest). */
     private class Ui(content: @Composable () -> Unit) {
         private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val frameClock = BroadcastFrameClock()
@@ -632,7 +658,6 @@ class Beta21ChannelsP0AndSettingsTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
 
-        /** Loads hop through real IO threads, so poll with a bound instead of assuming one idle pass is enough. */
         fun await(what: String, ready: () -> Boolean) {
             val deadline = System.nanoTime() + 10_000_000_000L
             while (!ready()) {
@@ -666,8 +691,6 @@ class Beta21ChannelsP0AndSettingsTest {
             textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null
         }
 
-        fun canClick(label: String): Boolean = clickable(label).isNotEmpty()
-
         fun click(label: String) {
             val target = clickable(label).lastOrNull() ?: throw AssertionError("No clickable '$label' in ${texts()}")
             target.config[SemanticsActions.OnClick].action?.invoke()
@@ -688,7 +711,6 @@ class Beta21ChannelsP0AndSettingsTest {
         return Ui(content).also { openUi = it }
     }
 
-
     private fun channelClient(
         sent: MutableList<Pair<String, JSONObject>>,
         opened: MutableList<String> = mutableListOf(),
@@ -699,17 +721,17 @@ class Beta21ChannelsP0AndSettingsTest {
         CoreValueResult.Success(respond(request.getString("op")))
     }
 
-    private fun answer(result: JSONObject): String = JSONObject().put("botChannel", result).toString()
+    private fun answer(kind: String, field: String, value: Any, more: JSONObject.() -> Unit = {}): String =
+        JSONObject().put("botChannel", JSONObject().put("kind", kind).put(field, value).apply(more)).toString()
+
+    private fun connectionsAnswer(vararg rows: JSONObject): String = answer("connections", "connections", JSONArray(rows.toList()))
 
     private fun connectionJson() = JSONObject().put("connectionId", "slack-1").put("platform", "slack").put("mode", "byob")
         .put("enabled", true).put("status", "connected").put("displayName", "Acme")
 
-    private fun connectionAnswer(): String = answer(
-        JSONObject().put("kind", "connection").put("connection", connectionJson()).put(
-            "linkedUsers",
-            JSONArray().put(JSONObject().put("externalUserId", "U1").put("goatAccountId", "acct").put("linkedAt", "now")),
-        ),
-    )
+    private fun connectionAnswer(): String = answer("connection", "connection", connectionJson()) {
+        put("linkedUsers", JSONArray().put(JSONObject().put("externalUserId", "U1").put("goatAccountId", "acct").put("linkedAt", "now")))
+    }
 
     private fun channelOp(rpc: FakeNativeClientBridge.SentRpc): String? =
         if (rpc.method != "bot_channel" && rpc.method != "slack_channel") null
@@ -718,29 +740,21 @@ class Beta21ChannelsP0AndSettingsTest {
     private fun channelRequests(bridge: FakeNativeClientBridge, method: String = "bot_channel"): List<JSONObject> =
         bridge.sentRpcs.filter { it.method == method }.mapNotNull { JSONObject(it.paramsJson).optJSONObject("request") }
 
-    private fun oauthStart(url: String): String = JSONObject().put(
-        "botChannel",
-        JSONObject().put("kind", "oauth_start").put(
-            "oauthStart",
-            JSONObject().put("authorizeUrl", url).put("state", OAUTH_STATE).put("expiresAtMs", 4_000_000_000_000L)
-                .put("manualHandoffSupported", true),
-        ),
-    ).toString()
+    private fun oauthStart(url: String): String = answer(
+        "oauth_start", "oauthStart",
+        JSONObject().put("authorizeUrl", url).put("state", OAUTH_STATE).put("expiresAtMs", 4_000_000_000_000L)
+            .put("manualHandoffSupported", true),
+    )
 
     private fun emptyAnswer(rpc: FakeNativeClientBridge.SentRpc): String = when (rpc.method) {
-        "bot_channel" -> JSONObject().put(
-            "botChannel", JSONObject().put("kind", "connections").put("connections", JSONArray()),
-        ).toString()
+        "bot_channel" -> connectionsAnswer()
         else -> "{}"
     }
 
     private fun TestScope.liveService(bridge: FakeNativeClientBridge): LiveSettingsSuiteService =
         attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler)).settingsSuite as LiveSettingsSuiteService
 
-    private fun TestScope.attachLiveClient(
-        bridge: FakeNativeClientBridge,
-        dispatcher: CoroutineDispatcher,
-    ): LiveGoatCoreClient {
+    private fun TestScope.attachLiveClient(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
         val app = RuntimeEnvironment.getApplication()
         val store = InMemorySecretStore()
         store.putString(
@@ -753,22 +767,15 @@ class Beta21ChannelsP0AndSettingsTest {
             ).toString(),
         )
         val client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = dispatcher,
-            applicationContext = app,
+            penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
+            ioDispatcher = dispatcher, applicationContext = app,
         )
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, app)
         bridge.emitChange(
             NativeClientChange(
-                revision = 1L,
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = ENV,
-                socketId = bridge.openedManagedSockets.last().second.socketId,
-                attachmentEpoch = 1L,
-                connected = true,
+                revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
+                socketId = bridge.openedManagedSockets.last().second.socketId, attachmentEpoch = 1L, connected = true,
             ),
         )
         runCurrent()
@@ -779,10 +786,7 @@ class Beta21ChannelsP0AndSettingsTest {
         private val data = LinkedHashMap<String, String>()
         override fun contains(key: String) = key in data
         override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
+        override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
         override fun remove(key: String) = data.remove(key) != null
     }
 

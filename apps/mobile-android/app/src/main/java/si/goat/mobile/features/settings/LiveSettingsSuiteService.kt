@@ -114,7 +114,6 @@ internal class LiveSettingsSuiteService(
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotInstructionsByKey = ConcurrentHashMap<String, String>()
     internal val cachedBotSessionThreadByKey = ConcurrentHashMap<String, String>()
-    internal val cachedBotRecordByKey = ConcurrentHashMap<String, JSONObject>()
     internal val hydratedBotEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val cachedServerMetaByEnv = ConcurrentHashMap<String, CachedServerMeta>()
     internal val cachedVoiceByEnv = ConcurrentHashMap<String, SettingsVoiceEnvironmentState>()

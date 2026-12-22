@@ -361,17 +361,18 @@ object SettingsLiveSubscriptionStore {
 
     /**
      * Reads a computer's appearance into [appearanceByEnv]. A push that lands during the read may be newer than the
-     * answer, so it reads again (RN appearanceMethods.ts goat2AppearanceFeed).
+     * answer, so it reads again (RN appearanceMethods.ts goat2AppearanceFeed). False when the computer gave no answer.
      */
-    suspend fun refreshAppearance(environmentId: String, read: suspend () -> JSONObject?) {
+    suspend fun refreshAppearance(environmentId: String, read: suspend () -> JSONObject?): Boolean {
         repeat(MAX_APPEARANCE_READS) {
             val pushes = appearancePushes[environmentId]
-            val answer = read() ?: return
+            val answer = read() ?: return false
             if (appearancePushes[environmentId] == pushes) {
                 _appearanceByEnv.update { it + (environmentId to answer) }
-                return
+                return true
             }
         }
+        return true
     }
 
     private const val MAX_APPEARANCE_READS = 3

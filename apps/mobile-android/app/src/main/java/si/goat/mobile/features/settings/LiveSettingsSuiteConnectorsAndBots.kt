@@ -120,6 +120,7 @@ internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: Str
     if (!isRemotePoolHubListBotsAllowed(transportEnv, machineRef)) {
         runtime.frames.botRoster.machines.value[envId]?.profiles?.values?.forEach { profile ->
             profile.session.takeIf { it.isNotBlank() }?.let { cachedBotSessionThreadByKey[botCacheKey(envId, profile.entry.id)] = it }
+            profile.instructions?.let { cachedBotInstructionsByKey[botCacheKey(envId, profile.entry.id)] = it }
         }
         if (machineRef == null) hydratedBotEnvs.add(envId)
         return
@@ -135,7 +136,6 @@ internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: Str
 internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj: JSONObject) {
     val botId = botObj.optNonBlank("botId", "id").ifBlank { return }
     val key = botCacheKey(envId, botId)
-    cachedBotRecordByKey[key] = botObj
     if (botObj.has("approvedFallbacks")) {
         cachedFallbacksByBot[key] = LiveSettingsSuiteParsers.parseBotFallbackEntries(botObj.optJSONArray("approvedFallbacks"))
     }
@@ -151,18 +151,16 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
 
 private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
 
-/** The main bot as this phone knows it. Runtime mode and final confirmation stay null until the computer sent them. */
+/** The main bot as the live roster has it. Anything the computer has not sent stays null, so the editor cannot replace it. */
 internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: SettingsGoatBotPrefs): BotProfileDraft {
     val botId = resolvedMainBotId(envId)
-    val entry = runtime.frames.botRoster.machines.value[envId]?.profiles?.get(botId)?.entry
-    val record = cachedBotRecordByKey[botCacheKey(envId, botId)]
+    val profile = runtime.frames.botRoster.machines.value[envId]?.profiles?.get(botId)
+    val entry = profile?.entry
     return BotProfileDraft(
-        name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = prefs.mainBotInstructions,
+        name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = profile?.instructions, faceKnown = entry != null,
         avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
         imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
-        runtimeMode = record?.optNullableString("runtimeMode"),
-        // The computer leaves the field out when it is false, so a known record always answers it.
-        finalConfirm = record?.optBoolean("finalConfirm", false),
+        runtimeMode = profile?.runtimeMode, finalConfirm = profile?.finalConfirm,
     )
 }
 
@@ -206,7 +204,9 @@ internal suspend fun LiveSettingsSuiteService.proactiveActionImpl(envId: String,
     if (!runtime.isDirectlyConnected(envId)) {
         return M4CResult.Failure(M4CServiceError.Offline(text(R.string.b21_proactive_direct_only, "Connect to this computer directly first.")))
     }
-    return when (val result = runtime.performCanonicalRpc(envId, "proactive_action", JSONObject().put("action", action), freshCid())) {
+    // A briefing may take longer than other requests (RN proactiveClient.ts runProactiveAction).
+    val timeoutMs = if (action.optString("action") == "run_now") 30_000L else 15_000L
+    return when (val result = runtime.performCanonicalRpc(envId, "proactive_action", JSONObject().put("action", action), freshCid(), timeoutMs)) {
         is CoreValueResult.Failure -> result.toM4c()
         is CoreValueResult.Success -> {
             val root = runCatching { JSONObject(result.value) }.getOrNull()

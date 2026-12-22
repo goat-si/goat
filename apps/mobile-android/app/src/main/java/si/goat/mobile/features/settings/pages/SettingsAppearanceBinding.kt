@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -185,8 +186,12 @@ internal fun ComputerThemedApp(client: GoatCoreClient, preferences: AppPreferenc
     val computer = active?.first
     LaunchedEffect(client, active, follow) {
         if (computer != null && active?.second == true && follow == true) {
-            SettingsLiveSubscriptionStore.refreshAppearance(computer) {
-                (client.settingsSuite.readAppearance(computer) as? M4CResult.Success)?.value?.raw
+            for (waitMs in APPEARANCE_RETRY_MS) {
+                delay(waitMs)
+                val read = SettingsLiveSubscriptionStore.refreshAppearance(computer) {
+                    (client.settingsSuite.readAppearance(computer) as? M4CResult.Success)?.value?.raw
+                }
+                if (read) break
             }
         }
     }
@@ -245,12 +250,14 @@ private fun customThemeTokens(colors: JSONObject, darkTheme: Boolean): GoatColor
     val accent = ink("accent", base.link)
     val danger = ink("error", base.danger)
     val warning = ink("warning", base.warning)
-    val dangerSurface = role("errorSurface", base.dangerSurface, screen)
-    val warningSurface = role("warningSurface", base.warningSurface, screen)
+    // A tinted surface its own text cannot be read on falls back to the screen, where that text was checked.
+    fun under(wanted: Color, inks: List<Color>) = if (inks.all { contrast(it, wanted) >= MIN_TEXT_CONTRAST }) wanted else screen
+    val dangerSurface = under(role("errorSurface", base.dangerSurface, screen), listOf(danger))
+    val warningSurface = under(role("warningSurface", base.warningSurface, screen), listOf(warning))
     val terminal = role("terminalBackground", base.terminalCanvas, screen)
     return base.copy(
         screen = screen, card = card, groupedCard = grouped, border = border, divider = border.copy(alpha = 0.7f),
-        navSurface = role("sidebar", screen, screen), navSelectedIndicator = grouped,
+        navSurface = under(role("sidebar", screen, screen), listOf(text, muted)), navSelectedIndicator = grouped,
         foreground = text, foregroundMuted = muted, foregroundTertiary = ink("secondaryLabel", muted),
         secondarySurface = grouped, onSecondarySurface = text,
         focus = ink("focus", accent), link = accent,
@@ -263,6 +270,7 @@ private fun customThemeTokens(colors: JSONObject, darkTheme: Boolean): GoatColor
 }
 
 private const val MIN_TEXT_CONTRAST = 4.5f
+private val APPEARANCE_RETRY_MS = listOf(0L, 2_000L, 10_000L)
 
 private fun contrast(a: Color, b: Color): Float {
     val (x, y) = a.luminance() to b.luminance()

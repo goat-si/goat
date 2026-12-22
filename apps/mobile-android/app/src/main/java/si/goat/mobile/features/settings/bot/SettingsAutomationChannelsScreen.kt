@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.util.Consumer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
@@ -87,14 +90,15 @@ internal class BotChannelsController(
         private set
     var loadError by mutableStateOf<ChannelNote?>(null)
         private set
-    var busy by mutableStateOf(false)
-        private set
+    private var running by mutableIntStateOf(0)
+    private val lock = Mutex()
+    val busy: Boolean get() = running > 0
     var waitingForBrowser by mutableStateOf(client.pendingOAuth?.platform)
         private set
     val notes = mutableStateMapOf<String, ChannelNote>()
     val linkCodes = mutableStateMapOf<String, ChannelLinkCode>()
 
-    fun refresh() = run { reload() }
+    fun refresh() = run(queue = true) { reload() }
 
     fun connect(platform: SettingsChannelPlatform) = action(platform.name) {
         when (val started = client.connect(environmentId, platform)) {
@@ -115,14 +119,24 @@ internal class BotChannelsController(
         waitingForBrowser = null
     }
 
-    /** Takes a link the app received; false when it is not the answer to a channel sign-in. */
-    fun onCallback(url: String): Boolean {
-        val pending = client.pendingOAuth ?: return false
+    /**
+     * Takes a link the app received; false when it is not the answer to a channel sign-in. A [fresh] link without a
+     * waiting sign-in (the app was closed meanwhile) says so instead of doing nothing.
+     */
+    fun onCallback(url: String, fresh: Boolean = true): Boolean {
+        val pending = client.pendingOAuth
+        if (pending == null) {
+            if (fresh && !client.isAnswered(url) && url.startsWith(BotChannelOperationsClient.CALLBACK_URI, ignoreCase = true)) {
+                loadError = ChannelNote(BotChannelFailure.NO_PENDING_SIGN_IN.text, error = true)
+            }
+            return false
+        }
         if (!url.startsWith(BotChannelOperationsClient.CALLBACK_URI, ignoreCase = true) || client.isAnswered(url)) return false
-        action(pending.platform.name) {
+        run(queue = true) {
+            if (client.isAnswered(url) || client.pendingOAuth == null) return@run
             val done = client.completeOAuth(url)
             waitingForBrowser = client.pendingOAuth?.platform
-            when (done) {
+            notes[pending.platform.name] = when (done) {
                 is BotChannelOutcome.Failed -> done.note()
                 is BotChannelOutcome.Ok -> {
                     changed()
@@ -244,14 +258,15 @@ internal class BotChannelsController(
         block()?.let { notes[key] = it }
     }
 
-    private fun run(block: suspend () -> Unit) {
-        if (busy) return
-        busy = true
+    /** One operation at a time. A tap while busy is ignored; [queue] keeps work that must not get lost. */
+    private fun run(queue: Boolean = false, block: suspend () -> Unit) {
+        if (busy && !queue) return
+        running += 1
         scope.launch {
             try {
-                block()
+                lock.withLock { block() }
             } finally {
-                busy = false
+                running -= 1
             }
         }
     }
@@ -375,7 +390,7 @@ private fun ChannelSignInReturn(controller: BotChannelsController?) {
         val listener = Consumer<Intent> { intent -> intent.dataString?.let { controller?.onCallback(it) } }
         if (controller != null) {
             activity?.addOnNewIntentListener(listener)
-            activity?.intent?.dataString?.let(controller::onCallback)
+            activity?.intent?.dataString?.let { controller.onCallback(it, fresh = false) }
         }
         onDispose { activity?.removeOnNewIntentListener(listener) }
     }
@@ -531,7 +546,7 @@ private fun BindingsSection(connection: BotChannelConnection, controller: BotCha
     )
 }
 
-private val SLACK_CHANNEL_ID = Regex("^[CG][A-Z0-9]{2,}$")
+private val SLACK_CHANNEL_ID = Regex("^[CG][A-Z0-9]{8,31}$")
 
 @Composable
 private fun SlackToolsSection(

@@ -101,6 +101,7 @@ internal class BotChannelOperationsClient(
 
     /** The last return link that was answered, so reopening the page never plays it again into a newer sign-in. */
     private var answeredCallback: String? = null
+    private var triedCallback: String? = null
 
     /** All connections, each with the people linked to it. */
     suspend fun connections(environmentId: String): BotChannelOutcome<List<BotChannelConnection>> {
@@ -137,6 +138,8 @@ internal class BotChannelOperationsClient(
         }
         if (uri(url)?.scheme?.lowercase(Locale.US) != "https") return BotChannelOutcome.Failed(BotChannelFailure.UNSAFE_URL)
         val state = answer.value.text("state") ?: return BotChannelOutcome.Failed(BotChannelFailure.UNEXPECTED_ANSWER)
+        // A link the last sign-in could not finish with never belongs to this one.
+        triedCallback?.let { answeredCallback = it }
         pendingOAuth = PendingChannelOAuth(environmentId, platform, state, answer.value.optLong("expiresAtMs", 0L))
         if (!openUrl(url)) {
             pendingOAuth = null
@@ -161,7 +164,8 @@ internal class BotChannelOperationsClient(
         val handoff = when (val parsed = parseChannelOAuthCallback(callbackUrl, CALLBACK_URI, pending.state)) {
             is BotChannelOutcome.Failed -> {
                 answeredCallback = callbackUrl
-                if (parsed.reason == BotChannelFailure.DECLINED) pendingOAuth = null
+                // Any page can open a link without the state, so only one that has it may end the sign-in.
+                if (parsed.reason == BotChannelFailure.DECLINED && STATE_PARAMETER.containsMatchIn(callbackUrl)) pendingOAuth = null
                 return parsed
             }
             is BotChannelOutcome.Ok -> parsed.value
@@ -175,7 +179,7 @@ internal class BotChannelOperationsClient(
             op("complete_oauth").put("platform", pending.platform.wire).put("state", pending.state).put("handoffCode", handoff),
         )
         if (done is BotChannelOutcome.Ok && pendingOAuth === pending) pendingOAuth = null
-        if (done !is BotChannelOutcome.Failed || done.reason != BotChannelFailure.UNREACHABLE) answeredCallback = callbackUrl
+        if (done is BotChannelOutcome.Ok) answeredCallback = callbackUrl else triedCallback = callbackUrl
         return done
     }
 
@@ -283,7 +287,8 @@ internal class BotChannelOperationsClient(
     ): BotChannelOutcome<T> = when (val result = call(environmentId, method, JSONObject().put("request", request))) {
         is CoreValueResult.Failure -> BotChannelOutcome.Failed(
             if (result.isUnavailable) BotChannelFailure.UNREACHABLE else BotChannelFailure.REFUSED,
-            redactChannelSecrets(result.message.trim()).takeIf { it.isNotEmpty() },
+            // An unreachable computer sent no words of its own, so the translated text says it.
+            redactChannelSecrets(result.message.trim()).takeIf { it.isNotEmpty() && !result.isUnavailable },
         )
         is CoreValueResult.Success -> {
             val root = runCatching { JSONObject(result.value) }.getOrNull()
@@ -335,6 +340,8 @@ internal fun parseChannelOAuthCallback(raw: String, expectedUri: String, expecte
 internal fun redactChannelSecrets(raw: String): String =
     SECRET_PATTERNS.fold(raw) { text, pattern -> pattern.replace(text, "[redacted]") }
         .let { SECRET_PAIR.replace(it) { m -> "${m.groupValues[1]}=[redacted]" } }
+
+private val STATE_PARAMETER = Regex("[?&]state=[^&]")
 
 private val SECRET_PATTERNS = listOf(
     Regex("""\b(?:xox[a-z]|xapp)-[A-Za-z0-9-]+"""),

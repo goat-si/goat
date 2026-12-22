@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -20,10 +21,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import java.text.DateFormatSymbols
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,7 +41,12 @@ import si.goat.mobile.features.settings.proactiveActionImpl
 import si.goat.mobile.features.settings.saveHostSettingImpl
 
 private val BRIEFING_TIME = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+private const val FOLLOW_MS = 1_000L
 private const val FOUR_HOURS_MS = 4L * 60 * 60 * 1000
+
+/** 0 is Sunday (crates/goat2-contracts ProactiveBotSettings.morning_briefing_weekdays). */
+private val WORKDAYS = (1..5).toList()
+private val ALL_DAYS = (0..6).toList()
 
 private val LEVELS = listOf(
     "off" to R.string.b21_proactive_level_off,
@@ -105,6 +115,14 @@ internal class ProactiveBotController(
         if (settings != null) {
             perform(JSONObject().put("action", "get_status"))
             perform(JSONObject().put("action", "list_audit").put("limit", 5))
+        }
+    }
+
+    /** Follows changes made elsewhere while the page is open. The live settings map has no flow to collect. */
+    suspend fun follow() {
+        while (true) {
+            delay(FOLLOW_MS)
+            if (!busy && settings != null) readChanged()?.let { settings = it }
         }
     }
 
@@ -180,21 +198,31 @@ internal class ProactiveBotController(
     }
 }
 
-/** Settings > GOAT Bot > Proactive Bot (RN MobileProactiveBotSection.tsx). */
 @Composable
-internal fun ProactiveBotSettingsSection(
+internal fun rememberProactiveBotController(
     service: LiveSettingsSuiteService?,
     environmentId: String?,
-    computer: String,
     connected: Boolean,
-    canWrite: Boolean,
-    nowMs: () -> Long = System::currentTimeMillis,
-) {
+): ProactiveBotController? {
     val scope = rememberCoroutineScope()
     val controller = remember(service, environmentId, connected) {
         if (service == null || environmentId == null || !connected) null else ProactiveBotController(service, environmentId, scope)
     }
-    LaunchedEffect(controller) { controller?.load() }
+    LaunchedEffect(controller) {
+        controller?.load()
+        controller?.follow()
+    }
+    return controller
+}
+
+/** Settings > GOAT Bot > Proactive Bot (RN MobileProactiveBotSection.tsx). */
+@Composable
+internal fun ProactiveBotSettingsSection(
+    controller: ProactiveBotController?,
+    computer: String,
+    canWrite: Boolean,
+    nowMs: () -> Long = System::currentTimeMillis,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val settings = controller?.settings
         if (controller == null || settings == null) {
@@ -203,6 +231,9 @@ internal fun ProactiveBotSettingsSection(
                     if (controller == null) stringResource(R.string.b21_proactive_connect, computer)
                     else stringResource(if (controller.loaded) R.string.b21_proactive_unreadable else R.string.b21_proactive_loading),
                 )
+                if (controller?.loaded == true) {
+                    AutomationValueRow(stringResource(R.string.b21_retry), null, !controller.busy, controller::load)
+                }
             }
             return@Column
         }
@@ -261,17 +292,25 @@ private fun ProactiveControls(controller: ProactiveBotController, settings: JSON
     }
 
     val badTime = stringResource(R.string.b21_proactive_time_invalid)
-    val everyDay = (settings.optJSONArray("morningBriefingWeekdays")?.length() ?: 5) == 7
+    val days = (settings.optJSONArray("morningBriefingWeekdays") ?: JSONArray(WORKDAYS)).let { d -> (0 until d.length()).map(d::optInt).sorted() }
     AutomationInsetSection(title = stringResource(R.string.b21_proactive_schedule)) {
         SavedField(settings.optString("morningBriefingTime", "08:30"), R.string.b21_proactive_time, usable) {
             if (BRIEFING_TIME.matches(it.trim())) controller.update { put("morningBriefingTime", it.trim()) } else controller.reject(badTime)
         }
-        AutomationValueRow(
-            stringResource(R.string.b21_proactive_days),
-            stringResource(if (everyDay) R.string.b21_proactive_every_day else R.string.b21_proactive_weekdays),
-            usable,
-            { controller.update { put("morningBriefingWeekdays", JSONArray(if (everyDay) (1..5).toList() else (0..6).toList())) } },
-        )
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.b21_proactive_days), style = MaterialTheme.typography.bodyLarge, color = GoatTheme.colors.foreground)
+            // Days chosen on the computer that match neither set stay as they are until the person picks one.
+            if (days != WORKDAYS && days != ALL_DAYS) {
+                val names = DateFormatSymbols.getInstance().shortWeekdays
+                Text(
+                    days.mapNotNull { names.getOrNull(it + 1) }.joinToString(", "),
+                    style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.foregroundMuted,
+                )
+            }
+            Choices(listOf(WORKDAYS to R.string.b21_proactive_weekdays, ALL_DAYS to R.string.b21_proactive_every_day), days, usable) {
+                controller.update { put("morningBriefingWeekdays", JSONArray(it)) }
+            }
+        }
     }
 
     AutomationInsetSection(title = stringResource(R.string.b21_proactive_sources), footer = stringResource(R.string.b21_proactive_sources_footer)) {
@@ -309,10 +348,12 @@ private fun ProactiveControls(controller: ProactiveBotController, settings: JSON
         if (controller.audit.isEmpty()) Line(stringResource(R.string.b21_proactive_log_empty))
         controller.audit.take(5).forEach { row ->
             HorizontalDivider(color = GoatTheme.colors.divider)
-            AutomationValueRow(
-                stringResource(outcomeLabel(row.optString("outcome"))), null, enabled = false, onClick = {},
-                subtitle = row.optString("detail").trim().takeIf { it.isNotEmpty() },
-            )
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).semantics(mergeDescendants = true) {}) {
+                Text(stringResource(outcomeLabel(row.optString("outcome"))), style = MaterialTheme.typography.bodyLarge, color = GoatTheme.colors.foreground)
+                row.optString("detail").trim().takeIf { it.isNotEmpty() }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted)
+                }
+            }
         }
     }
 }
@@ -374,6 +415,10 @@ private fun Input(value: String, label: Int, enabled: Boolean, secret: Boolean =
     singleLine = true,
     enabled = enabled,
     visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+    keyboardOptions = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+        keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+    ),
     modifier = Modifier.fillMaxWidth(),
 )
 

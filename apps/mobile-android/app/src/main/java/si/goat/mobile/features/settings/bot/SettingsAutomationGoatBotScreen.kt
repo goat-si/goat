@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +71,9 @@ internal fun SettingsGoatBotScreen(
     val homeId = home?.id
     val live = AttachedLiveSettings.service
 
-    var editingProfile by remember { mutableStateOf(false) }
+    var editingProfile by rememberSaveable { mutableStateOf(false) }
+    // Above the list, so scrolling the section away neither drops its state nor cancels a save.
+    val proactive = rememberProactiveBotController(live, homeId, homeConnected)
     var archivedExpanded by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
     var backupPickerOpen by remember { mutableStateOf(false) }
@@ -434,10 +437,8 @@ internal fun SettingsGoatBotScreen(
         if (homeClaimed) {
             item(key = "proactive-bot") {
                 ProactiveBotSettingsSection(
-                    service = live,
-                    environmentId = homeId,
+                    controller = proactive,
                     computer = home?.label ?: botName,
-                    connected = homeConnected,
                     canWrite = homeId != null && SettingsGoatBotLogic.isWritable(snapshot, homeId),
                 )
             }
