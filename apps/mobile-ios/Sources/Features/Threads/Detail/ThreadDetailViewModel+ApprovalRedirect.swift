@@ -41,7 +41,8 @@ extension ThreadDetailViewModel {
             guard !feedback.isEmpty else { return .blocked }
             let answered = await declineForRedirect(first.decisionID) {
                 try await responder.declineThreadApprovalRequest(
-                    threadID: self.threadID, machineID: self.machineID, requestID: first.decisionID, feedback: feedback
+                    threadID: self.threadID, machineID: self.machineID, requestID: first.decisionID,
+                    feedback: ComposerContextSerializer.prepareForSend(text: feedback).text
                 )
             }
             guard answered else { return .blocked }

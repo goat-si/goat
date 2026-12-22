@@ -25,6 +25,19 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
         XCTAssertTrue(ThreadPendingRequests.approvals(in: model.messages).isEmpty, "the approval must not stay open")
     }
 
+    func testDeclineWithFeedbackSendsAMentionLikeAMessageDoes() async {
+        let spy = RequestSpyClient(messages: [approvalMessage("appr-1", supportsFeedback: true)])
+        let model = await loadedModel(spy)
+        let draft = "Check it in [Browser](goat-context://v1/capability/capability_browser)"
+        model.draftText = draft
+
+        let sent = await model.sendDraft()
+
+        XCTAssertTrue(sent)
+        XCTAssertEqual(spy.events, ["feedback thr-parent mac-studio appr-1: \(ComposerContextSerializer.prepareForSend(text: draft).text)"])
+        XCTAssertEqual(model.draftText, "")
+    }
+
     func testFailedFeedbackKeepsTheTextAndTheApprovalOpen() async {
         let spy = RequestSpyClient(messages: [approvalMessage("appr-1", supportsFeedback: true)])
         spy.failResponses = "Host refused the answer"

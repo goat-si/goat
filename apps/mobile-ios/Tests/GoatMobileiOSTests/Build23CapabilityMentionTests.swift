@@ -286,6 +286,80 @@ final class Build23CapabilityMentionTests: XCTestCase {
         XCTAssertEqual(try sent("edit_queued", bridge)["text"] as? String, expected)
     }
 
+    private func newTask(_ text: String, message: String) -> NewTaskEnqueueRequest {
+        NewTaskEnqueueRequest(
+            threadId: "thr-\(message)", commandId: "cmd-\(message)", messageId: message, createdAt: Date(),
+            environmentId: Self.env, projectId: "proj-1", cwd: nil, workspace: NewTaskWorkspaceSelection(mode: .local),
+            currentCheckoutBranch: nil, configuration: ComposerConfiguration(modelID: "default"), text: text, attachments: []
+        )
+    }
+
+    /// C-Gate P1: a new task that waited on the phone and was edited there started its thread with raw links.
+    func testAnEditedNewTaskStartsLikeOneWrittenThatWay() async throws {
+        let (client, bridge, reconnect) = try await makeOfflineClient()
+        let app = "[Safari](goat-context://v1/app/com.apple.Safari)"
+        let first = "Open \(Self.browserLink) and \(app) for [Fix](goat-thread://v1/t8)"
+        let second = "Now open \(Self.browserLink) and \(app) for [Fix](goat-thread://v1/t9)"
+        _ = try await client.enqueueNewThread(newTask(first, message: "edited"))
+        _ = try await client.enqueueNewThread(newTask(second, message: "direct"))
+        func queued(_ message: String) throws -> [String: Any] {
+            let record = try XCTUnwrap(bridge.outboxEntries.first { $0.entryID == "new-thread-\(message)" })
+            return try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(record.payloadJSON))
+        }
+        let entry = OutboxMessageEntry(
+            id: "new-thread-edited", threadID: "\(Self.env)::thr-edited", text: try XCTUnwrap(try queued("edited")["text"] as? String),
+            attachments: [], createdAt: Date()
+        )
+        let vm = ThreadDetailViewModel(threadID: entry.threadID, machineID: Self.env, client: client)
+        vm.beginEditingQueuedMessage(entry)
+        vm.draftText = vm.draftText.replacingOccurrences(of: "Open", with: "Now open").replacingOccurrences(of: "v1/t8", with: "v1/t9")
+        XCTAssertTrue(vm.draftText.contains(Self.browserLink))
+        let saved = await vm.saveEditedQueuedMessage()
+        XCTAssertTrue(saved, vm.sendErrorMessage ?? "")
+
+        let edited = try queued("edited"), direct = try queued("direct")
+        XCTAssertEqual(edited["text"] as? String, direct["text"] as? String)
+        func records(_ payload: [String: Any]) throws -> [String] {
+            try XCTUnwrap(payload["contextRecords"] as? [[String: Any]]).map(LiveGoatCoreClientProjections.encodeJSON).sorted()
+        }
+        XCTAssertEqual(try records(edited), try records(direct))
+        XCTAssertEqual(try records(edited).count, 2)
+        XCTAssertEqual(edited["projectId"] as? String, "proj-1")
+
+        // A reference taken out of the text is no longer attached.
+        _ = try await client.editQueuedMessage(threadID: entry.threadID, entryID: entry.id, newText: "Nothing to open")
+        XCTAssertEqual(try queued("edited")["text"] as? String, "Nothing to open")
+        XCTAssertNil(try queued("edited")["contextRecords"])
+        _ = try await client.editQueuedMessage(threadID: entry.threadID, entryID: entry.id, newText: "Open \(Self.browserLink)")
+        _ = try bridge.cancelOutbox(entryID: "new-thread-direct")
+        reconnect()
+        await client.drainPendingOutbox(environmentID: Self.env)
+        XCTAssertEqual(
+            try sent("start_thread", bridge)["text"] as? String,
+            ComposerContextWireSerializer.prepareForSend(text: "Open \(Self.browserLink)").text
+        )
+    }
+
+    /// The host does not have the thread yet, so it cannot be asked to edit the message.
+    func testEditingAQueuedNewTaskWhileConnectedAsksTheHostForNothing() async throws {
+        let (client, bridge, reconnect) = try await makeOfflineClient()
+        _ = try await client.enqueueNewThread(newTask("Before", message: "late"))
+        reconnect()
+        let edited = try await client.editQueuedMessage(threadID: "\(Self.env)::thr-late", entryID: "new-thread-late", newText: "After")
+        XCTAssertEqual(edited.text, "After")
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "edit_queued" })
+        XCTAssertNil(client.lock.withLock { client.outboxScopeByEntryID["new-thread-late"] })
+    }
+
+    func testAnUnsentTaskIsNamedByWhatWasWritten() {
+        let draft = "Open \(Self.browserLink) here"
+        let sent = [ComposerContextSerializer.prepareForSend(text: draft).text, ComposerContextWireSerializer.prepareForSend(text: draft).text]
+        for text in [draft] + sent {
+            XCTAssertEqual(ThreadUserMessageText.display(text), "Open @Browser here")
+            XCTAssertEqual(PreviewGoatCoreClient.unsentThreadTitle(text: text, attachmentCount: 0), "Open @Browser here")
+        }
+    }
+
     func testStoredLinksAndEditedMessagesOpenClean() {
         let vm = makeViewModel()
         vm.draftText = "Go [@Browser](capability:browser)now"
