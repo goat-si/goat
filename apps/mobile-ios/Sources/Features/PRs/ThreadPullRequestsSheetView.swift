@@ -162,12 +162,24 @@ public struct ThreadLinkedPullRequestRowView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     metaRow
-                    Text(link.title ?? "Waiting for host state")
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
+                    // The line above is full once a pull request has checks, a review, a stack and a time.
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(link.title ?? "Waiting for host state")
+                            .font(GoatTokens.Typography.rowTitle)
+                            .foregroundStyle(palette.foreground.color)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if link.additions > 0 || link.deletions > 0 {
+                            PullRequestDiffStatsView(
+                                additions: link.additions,
+                                deletions: link.deletions,
+                                compact: true
+                            )
+                            .fixedSize()
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -250,6 +262,7 @@ public struct ThreadLinkedPullRequestRowView: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
                 }
+                .fixedSize()
             }
 
             if showsWatchingIndicator {
@@ -268,14 +281,6 @@ public struct ThreadLinkedPullRequestRowView: View {
                 Image(systemName: review.symbolName)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(review.color(in: palette))
-            }
-
-            if link.additions > 0 || link.deletions > 0 {
-                PullRequestDiffStatsView(
-                    additions: link.additions,
-                    deletions: link.deletions,
-                    compact: true
-                )
             }
 
             if let updatedAtMs = link.updatedAtMs, updatedAtMs > 0 {
