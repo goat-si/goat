@@ -396,7 +396,7 @@ fn guard_does_not_take_an_unrelated_card_as_the_echo_of_a_repeated_target() {
     // Out of order: older than the card of B.
     assert_eq!(
         action(&mut guard, A, Some(12), 6),
-        ModelSwitchReconcileAction::HoldPendingStaleBaseline
+        ModelSwitchReconcileAction::HoldPendingStaleSeq
     );
     assert_eq!(
         action(&mut guard, A, Some(14), 7),
@@ -470,4 +470,117 @@ fn guard_expiry_ignores_cards_from_before_the_confirm() {
     action(&mut guard, A, Some(12), 3);
     let expired = guard.expire_switch("t", i64::MAX).unwrap().expect("ended");
     assert!(expired.effective_selection_json.contains("gpt-a"));
+}
+
+#[test]
+fn guard_counts_one_card_for_one_request_of_a_repeated_target() {
+    // A -> B -> A -> B: an unrelated card of A is not the second request.
+    let mut guard = seeded(A);
+    for (id, target) in [("r1", B), ("r2", A), ("r3", B)] {
+        guard
+            .begin_switch("t", id, target, None, Some(10), 1)
+            .unwrap();
+    }
+    for (snapshot, seq) in [(A, 11), (B, 12), (B, 13), (A, 14)] {
+        let held = guard
+            .reconcile_snapshot("t", snapshot, Some(seq), 2)
+            .unwrap();
+        assert!(held.snapped_back_prevented, "seq {seq}");
+        assert!(held.effective_selection_json.contains("opus-b"));
+    }
+    assert_eq!(
+        action(&mut guard, B, Some(15), 3),
+        ModelSwitchReconcileAction::ConfirmedBySnapshot
+    );
+
+    // A -> B -> C -> B -> C.
+    let mut guard = seeded(A);
+    for (id, target) in [("r1", B), ("r2", C), ("r3", B), ("r4", C)] {
+        guard
+            .begin_switch("t", id, target, None, Some(10), 1)
+            .unwrap();
+    }
+    for (snapshot, seq) in [(B, 11), (C, 12), (B, 13)] {
+        assert!(
+            guard
+                .reconcile_snapshot("t", snapshot, Some(seq), 2)
+                .unwrap()
+                .snapped_back_prevented
+        );
+    }
+    assert_eq!(
+        action(&mut guard, C, Some(14), 3),
+        ModelSwitchReconcileAction::ConfirmedBySnapshot
+    );
+}
+
+#[test]
+fn guard_drops_a_choice_carried_over_from_a_refused_switch() {
+    let mode = |guard: &ModelSwitchGuard| {
+        guard
+            .effective_config("t")
+            .unwrap()
+            .and_then(|config| config.interaction_mode)
+    };
+    let b_only = r#"{"instanceId":"claude","model":"opus-b"}"#;
+    let mut guard = seeded(A);
+    guard
+        .begin_switch("t", "r1", A_PLAN, None, Some(10), 1)
+        .unwrap();
+    guard
+        .begin_switch("t", "r2", b_only, None, Some(10), 2)
+        .unwrap();
+    assert_eq!(mode(&guard).as_deref(), Some("plan"));
+    guard.fail_switch("t", "r1", None).unwrap();
+    assert_eq!(mode(&guard).as_deref(), Some("default"));
+    guard.confirm_switch("t", "r2", None, 3).unwrap();
+    guard.expire_switch("t", i64::MAX).unwrap().expect("ended");
+    assert_eq!(mode(&guard).as_deref(), Some("default"));
+    assert!(effective_model(&guard).contains("opus-b"));
+
+    // The same for a model carried into a switch that only chose a mode.
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    guard
+        .begin_switch("t", "r2", r#"{"interactionMode":"plan"}"#, None, None, 2)
+        .unwrap();
+    assert!(effective_model(&guard).contains("opus-b"));
+    guard.fail_switch("t", "r1", None).unwrap();
+    assert!(effective_model(&guard).contains("gpt-a"));
+    assert_eq!(
+        action(&mut guard, A_PLAN, Some(11), 3),
+        ModelSwitchReconcileAction::ConfirmedBySnapshot
+    );
+}
+
+#[test]
+fn guard_does_not_hide_or_undo_what_the_host_did_before_a_late_confirm() {
+    // Another client chose C while r1 was in flight. No card of B follows.
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    action(&mut guard, C, Some(12), 2);
+    guard.confirm_switch("t", "r1", None, 3).unwrap();
+    assert_eq!(
+        action(&mut guard, C, Some(12), 4),
+        ModelSwitchReconcileAction::HoldPendingStaleBaseline,
+        "the same card again proves nothing"
+    );
+    let mut expired = guard.clone();
+    let result = expired.expire_switch("t", i64::MAX).unwrap().unwrap();
+    assert!(result.effective_selection_json.contains("gemini-c"));
+    assert_eq!(
+        action(&mut guard, C, Some(13), 5),
+        ModelSwitchReconcileAction::SupersededByExternalSnapshot
+    );
+
+    // The host published B and went back to A before r1 was answered: r1 is over.
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    guard.begin_switch("t", "r2", C, None, Some(10), 2).unwrap();
+    action(&mut guard, B, Some(11), 3);
+    action(&mut guard, A, Some(12), 4);
+    guard.confirm_switch("t", "r1", None, 5).unwrap();
+    let failed = guard.fail_switch("t", "r2", None).unwrap();
+    assert!(failed.pending.is_none());
+    assert!(effective_model(&guard).contains("gpt-a"));
 }

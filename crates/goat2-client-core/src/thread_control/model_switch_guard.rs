@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use goat2_contracts::ModelSelection;
 use serde::{Deserialize, Serialize};
 
-use super::composer_config::ComposerConfig;
+use super::composer_config::{ComposerConfig, ConfigPatch};
 use super::model_switch::ModelSwitchKind;
 use super::{MAX_GUARDED_THREADS, ThreadControlError, trim_non_empty};
 
@@ -134,19 +135,24 @@ struct PendingEntry {
     request_id: String,
     phase: PendingSwitchPhase,
     switch_kind: ModelSwitchKind,
-    target: ComposerConfig,
+    /// Only what this request changes. Anything else comes from [ThreadSwitchSlot::target_at].
+    chosen: ConfigPatch,
+    /// Selection known when the switch began, for a request that only chose modes.
+    known_selection: ModelSelection,
     baseline: Option<ComposerConfig>,
-    /// Host config seen while the request was in flight. It predates the write, so it is as stale
-    /// as the baseline once the request is confirmed.
-    in_flight_host: Option<ComposerConfig>,
+    /// Another client's config, and its seq, seen before the confirm. The same card again does not
+    /// show whether that change came before or after this one.
+    in_flight_host: Option<(ComposerConfig, Option<u64>)>,
+    /// Half of a commit (of this or an earlier request) that a card showed on the way here.
+    half_commit: Option<ComposerConfig>,
     started_at_ms: i64,
     confirmed_at_ms: Option<i64>,
     min_confirm_seq: Option<u64>,
     /// Newest host seq known to be from before the write landed.
     stale_through_seq: Option<u64>,
     failed: bool,
-    /// The host has published this target.
-    seen: bool,
+    /// The host published this target, or a later one.
+    passed: bool,
 }
 
 impl PendingEntry {
@@ -162,18 +168,28 @@ impl PendingEntry {
         }
     }
 
-    /// True when host still shows the state from before this switch, or half of its commit.
-    fn is_pre_commit(&self, host: &ComposerConfig) -> bool {
-        [&self.baseline, &self.in_flight_host]
-            .into_iter()
-            .flatten()
-            .any(|before| host.matches(before) || host.is_partial_commit(before, &self.target))
+    /// True while the host can still publish this switch.
+    fn can_land(&self) -> bool {
+        !self.failed && !self.passed
     }
 
-    fn returns_to_baseline(&self) -> bool {
+    /// True when host still shows the state from before this switch, or half of its commit.
+    fn is_pre_commit(&self, target: &ComposerConfig, host: &ComposerConfig) -> bool {
         self.baseline
             .as_ref()
-            .is_some_and(|baseline| baseline.matches(&self.target))
+            .is_some_and(|before| host.matches(before) || host.is_partial_commit(before, target))
+    }
+
+    /// Config this request leads to when the host refused every earlier one.
+    fn target_on(&self, host: &ComposerConfig) -> ComposerConfig {
+        ComposerConfig {
+            selection: self
+                .chosen
+                .selection
+                .clone()
+                .unwrap_or_else(|| host.selection.clone()),
+            modes: self.chosen.modes.clone().or(&host.modes),
+        }
     }
 
     /// True when a host config with this seq can already include the write.
@@ -199,7 +215,7 @@ impl ThreadSwitchSlot {
         &self,
         thread_key: &str,
     ) -> Result<Option<PendingModelSwitch>, ThreadControlError> {
-        let Some(p) = &self.pending else {
+        let (Some(p), Some(target)) = (&self.pending, self.pending_target()) else {
             return Ok(None);
         };
         Ok(Some(PendingModelSwitch {
@@ -208,9 +224,9 @@ impl ThreadSwitchSlot {
             request_id: p.request_id.clone(),
             phase: p.phase,
             switch_kind: p.switch_kind,
-            target_selection_json: p.target.selection_json()?,
-            target_runtime_mode: p.target.runtime_mode.clone(),
-            target_interaction_mode: p.target.interaction_mode.clone(),
+            target_selection_json: target.selection_json()?,
+            target_runtime_mode: target.modes.runtime,
+            target_interaction_mode: target.modes.interaction,
             baseline_selection_json: p
                 .baseline
                 .as_ref()
@@ -230,14 +246,76 @@ impl ThreadSwitchSlot {
             .or_else(|| self.pending.as_ref().and_then(|p| p.baseline.as_ref()))
     }
 
+    /// Config a request leads to. index is its place in replaced, or the length of replaced for the
+    /// pending one. What the request did not choose comes from the earlier requests that count, and
+    /// then from the host, so nothing is carried over from a refused request.
+    fn target_at(
+        &self,
+        index: usize,
+        counts: impl Fn(&PendingEntry) -> bool,
+    ) -> Option<ComposerConfig> {
+        let entry = self.replaced.get(index).or(self.pending.as_ref())?;
+        let chosen = self
+            .replaced
+            .iter()
+            .take(index)
+            .rev()
+            .filter(|earlier| counts(earlier))
+            .fold(entry.chosen.clone(), |chosen, earlier| {
+                chosen.or(&earlier.chosen)
+            });
+        Some(ComposerConfig {
+            selection: chosen.selection.unwrap_or_else(|| {
+                self.latest_host_snapshot
+                    .as_ref()
+                    .map_or(&entry.known_selection, |host| &host.selection)
+                    .clone()
+            }),
+            modes: chosen.modes,
+        })
+    }
+
+    /// Targets the host can still publish, in commit order. The pending one is last.
+    fn targets_ahead(&self) -> Vec<(usize, ComposerConfig)> {
+        (0..=self.replaced.len())
+            .filter(|index| self.replaced.get(*index).is_none_or(PendingEntry::can_land))
+            .filter_map(|index| Some((index, self.target_at(index, PendingEntry::can_land)?)))
+            .collect()
+    }
+
+    fn pending_target(&self) -> Option<ComposerConfig> {
+        self.pending.as_ref()?;
+        self.target_at(self.replaced.len(), PendingEntry::can_land)
+    }
+
+    /// True when host is a state from before the request at index landed: its baseline, an earlier
+    /// target, or half of a commit. Anything else is a change by another client.
+    fn is_on_the_way_to(&self, index: usize, host: &ComposerConfig) -> bool {
+        let Some(baseline) = self
+            .replaced
+            .get(index)
+            .or(self.pending.as_ref())
+            .and_then(|entry| entry.baseline.as_ref())
+        else {
+            return false;
+        };
+        let targets: Vec<(usize, ComposerConfig)> = (0..=index)
+            .filter(|place| self.replaced.get(*place).is_none_or(|r| !r.failed))
+            .filter_map(|place| Some((place, self.target_at(place, PendingEntry::can_land)?)))
+            .collect();
+        host.matches(baseline)
+            || targets
+                .iter()
+                .any(|(place, target)| *place < index && host.matches(target))
+            || shows_half_commit(host, baseline, &targets)
+    }
+
     /// Config the composer should show. Modes nobody chose come from the host.
     fn effective_config(&self) -> Option<ComposerConfig> {
-        self.pending
-            .as_ref()
-            .map(|p| &p.target)
-            .or(self.confirmed.as_ref())
-            .or(self.latest_host_snapshot.as_ref())
-            .map(|config| config.clone().with_modes_from(self.host_config()))
+        self.pending_target()
+            .or_else(|| self.confirmed.clone())
+            .or_else(|| self.latest_host_snapshot.clone())
+            .map(|config| config.with_modes_from(self.host_config()))
     }
 
     fn effective_selection_json(&self) -> Result<Option<String>, ThreadControlError> {
@@ -254,41 +332,59 @@ impl ThreadSwitchSlot {
         self.confirmed_seq = self.confirmed_seq.max(seq);
     }
 
-    /// True when host proves that the pending switch landed.
+    /// Follows the host through the requests, which it commits in order. Returns true when the card
+    /// proves that it reached the pending one.
     ///
-    /// A target that was already shown or requested before (A -> B -> A, A -> B -> C -> B) can come
-    /// from a late card. The seq does not tell, because every log line raises it. So each other
-    /// target requested in between must have failed or been published first, and host must be the
-    /// newest config (is_latest).
-    fn is_echo(&self, pending: &PendingEntry, host: &ComposerConfig, is_latest: bool) -> bool {
-        if !host.matches(&pending.target) {
-            return false;
-        }
-        let returns_to_baseline = pending.returns_to_baseline();
-        // A card that leaves out the changed mode matches the baseline too and proves nothing.
-        if !returns_to_baseline
-            && pending
-                .baseline
-                .as_ref()
-                .is_some_and(|baseline| host.matches(baseline))
-        {
-            return false;
-        }
-        let same_target = |r: &PendingEntry| r.target.matches(&pending.target);
-        let first_request = if returns_to_baseline {
+    /// The seq cannot tell which request a card shows, because every log line raises it. So a card
+    /// counts for the next request when it shows that target. It counts for a later one (the host
+    /// may skip cards) only when the config changed since previous. In A -> B -> A, another card of
+    /// A therefore proves nothing until B was published or refused.
+    fn follow_host(
+        &mut self,
+        reported: &ComposerConfig,
+        snapshot: &ComposerConfig,
+        previous: Option<&ComposerConfig>,
+    ) -> bool {
+        let pending_index = self.replaced.len();
+        let ahead = self.targets_ahead();
+        let shows_next = ahead
+            .first()
+            .is_some_and(|(_, target)| snapshot.satisfies(target));
+        let first = if shows_next {
             Some(0)
-        } else {
-            self.replaced
+        } else if let Some(previous) = previous {
+            ahead
                 .iter()
-                .position(|r| !r.failed && same_target(r))
+                .position(|(index, target)| {
+                    reported.newly_shows(target, previous)
+                        || self.replaced.get(*index).is_some_and(|replaced| {
+                            reported.newly_shows(&replaced.target_on(previous), previous)
+                        })
+                })
+                // Half of an earlier commit can look like a later target.
+                .filter(|found| !shows_half_commit(snapshot, previous, &ahead[..*found]))
+        } else {
+            // No earlier config to compare with: only the next request can be told apart.
+            ahead
+                .first()
+                .filter(|(_, target)| reported.matches(target))
+                .map(|_| 0)
         };
-        let mut between = self
-            .replaced
+        let Some(first) = first else {
+            return false;
+        };
+        // Requests in a row for the same config cannot be told apart, and need not be.
+        let reached = ahead
             .iter()
-            .skip(first_request.unwrap_or(self.replaced.len()))
-            .filter(|r| !r.failed && !same_target(r))
-            .peekable();
-        between.peek().is_none() || (is_latest && between.all(|r| r.seen))
+            .skip(first + 1)
+            .take_while(|(_, target)| snapshot.satisfies(target))
+            .last()
+            .or(ahead.get(first))
+            .map_or(0, |(index, _)| *index);
+        for passed in self.replaced.iter_mut().take(reached + 1) {
+            passed.passed = true;
+        }
+        reached == pending_index
     }
 
     fn reconcile_result(
@@ -306,12 +402,26 @@ impl ThreadSwitchSlot {
         Ok(ModelSwitchReconcileResult {
             action,
             effective_selection_json: effective.selection_json()?,
-            effective_runtime_mode: effective.runtime_mode,
-            effective_interaction_mode: effective.interaction_mode,
+            effective_runtime_mode: effective.modes.runtime,
+            effective_interaction_mode: effective.modes.interaction,
             snapped_back_prevented,
             pending: self.pending_view(thread_key)?,
         })
     }
+}
+
+/// True when card can be the first half of one of the commits in targets. The host may have skipped
+/// cards, so that commit can start from previous or from any earlier target.
+fn shows_half_commit(
+    card: &ComposerConfig,
+    previous: &ComposerConfig,
+    targets: &[(usize, ComposerConfig)],
+) -> bool {
+    targets.iter().enumerate().any(|(place, (_, target))| {
+        std::iter::once(previous)
+            .chain(targets[..place].iter().map(|(_, earlier)| earlier))
+            .any(|before| card.is_partial_commit(before, target))
+    })
 }
 
 fn required<'a>(value: &'a str, field: &str) -> Result<&'a str, ThreadControlError> {
@@ -381,19 +491,22 @@ impl ModelSwitchGuard {
         let explicit_baseline = baseline_selection_json
             .and_then(trim_non_empty)
             .filter(|s| *s != "null")
-            .map(|s| ComposerConfig::parse(s, "baseline_selection_json", None))
+            .map(|s| {
+                let field = "baseline_selection_json";
+                ConfigPatch::parse(s, field)?.on(None, field)
+            })
             .transpose()?;
+        let field = "target_selection_json";
+        let chosen = ConfigPatch::parse(target_selection_json, field)?;
         let known = self
             .slot(key)
             .and_then(|(_, slot)| slot.effective_config())
             .or_else(|| explicit_baseline.clone());
-        let target = ComposerConfig::parse(
-            target_selection_json,
-            "target_selection_json",
-            known.as_ref(),
-        )?;
-        if target
-            .selection
+        let selection = chosen
+            .clone()
+            .on(known.as_ref().map(|config| &config.selection), field)?
+            .selection;
+        if selection
             .instance_id
             .as_str()
             .eq_ignore_ascii_case("default")
@@ -413,7 +526,7 @@ impl ModelSwitchGuard {
             .or(explicit_baseline);
         let switch_kind = match baseline.as_ref() {
             None => ModelSwitchKind::Initial,
-            Some(base) if base.selection.instance_id == target.selection.instance_id => {
+            Some(base) if base.selection.instance_id == selection.instance_id => {
                 ModelSwitchKind::SameProvider
             }
             Some(_) => ModelSwitchKind::CrossProvider,
@@ -428,28 +541,32 @@ impl ModelSwitchGuard {
         .flatten()
         .max();
 
+        slot.replaced.extend(previous);
+        if slot.replaced.len() > MAX_REMEMBERED_SWITCH_TARGETS {
+            let forgotten = slot.replaced.remove(0);
+            if forgotten.can_land()
+                && let Some(next) = slot.replaced.first_mut()
+            {
+                next.chosen = next.chosen.clone().or(&forgotten.chosen);
+            }
+        }
         slot.pending = Some(PendingEntry {
             generation: slot.next_generation,
             request_id,
             phase: PendingSwitchPhase::InFlight,
             switch_kind,
-            // Modes chosen in a switch that is still pending stay chosen.
-            target: target.with_modes_from(previous.as_ref().map(|p| &p.target)),
+            chosen,
+            known_selection: selection,
             baseline,
             in_flight_host: None,
+            half_commit: None,
             started_at_ms: now_ms,
             confirmed_at_ms: None,
             min_confirm_seq: newest_known_seq,
             stale_through_seq: newest_known_seq,
             failed: false,
-            seen: false,
+            passed: false,
         });
-        if let Some(previous) = previous {
-            if slot.replaced.len() >= MAX_REMEMBERED_SWITCH_TARGETS {
-                slot.replaced.remove(0);
-            }
-            slot.replaced.push(previous);
-        }
 
         slot.pending_view(key)?
             .ok_or_else(|| ThreadControlError::InvalidInput {
@@ -476,43 +593,53 @@ impl ModelSwitchGuard {
                 pending: None,
             });
         };
+        let host = slot.latest_host_snapshot.clone();
+        let host_seq = slot.latest_host_seq;
+        let pending_index = slot.replaced.len();
         let is_current = slot
             .pending
             .as_ref()
             .is_some_and(|p| p.request_id == request_id);
-        let host = slot.latest_host_snapshot.clone();
-        let host_seq = slot.latest_host_seq;
+        let index = if is_current {
+            Some(pending_index)
+        } else {
+            slot.replaced
+                .iter()
+                .rposition(|r| r.request_id == request_id)
+        };
+        let target = index.and_then(|index| slot.target_at(index, PendingEntry::can_land));
 
-        let already_echoed = is_current
-            && slot.pending.as_ref().is_some_and(|p| {
-                host.as_ref()
-                    .is_some_and(|host| slot.is_echo(p, host, true))
-                    && confirmed_seq.is_none_or(|min| host_seq.is_some_and(|seq| seq >= min))
-            });
-        let outcome = if already_echoed {
-            if let Some(target) = slot.pending.as_ref().map(|p| p.target.clone()) {
-                slot.settle(target, confirmed_seq.or(host_seq));
-            }
+        // The host already shows the target, and no earlier switch can still change that.
+        let echoed = host.clone().filter(|host| {
+            is_current
+                && !slot.replaced.iter().any(PendingEntry::can_land)
+                && target.as_ref().is_some_and(|target| host.satisfies(target))
+                && confirmed_seq.is_none_or(|min| host_seq.is_some_and(|seq| seq >= min))
+        });
+        let outcome = if let Some(echoed) = echoed {
+            slot.settle(echoed, confirmed_seq.or(host_seq));
             SwitchConfirmOutcome::AlreadyEchoed
         } else {
-            let entry = if is_current {
-                slot.pending.as_mut()
-            } else {
-                slot.replaced
-                    .iter_mut()
-                    .rev()
-                    .find(|r| r.request_id == request_id)
+            let on_the_way = index
+                .zip(host.as_ref())
+                .is_some_and(|(index, host)| slot.is_on_the_way_to(index, host));
+            let entry = match index {
+                Some(index) if index < pending_index => slot.replaced.get_mut(index),
+                Some(_) => slot.pending.as_mut(),
+                None => None,
             };
-            if let Some(entry) = entry {
+            if let (Some(entry), Some(target)) = (entry, target) {
                 entry.phase = PendingSwitchPhase::AwaitingEcho;
                 entry.confirmed_at_ms = Some(now_ms);
                 entry.min_confirm_seq = entry.min_confirm_seq.max(confirmed_seq);
-                // Unless the host config is known to be newer than this write, it predates it.
                 let host_is_newer =
                     confirmed_seq.is_some_and(|seq| host_seq.is_some_and(|host| host >= seq));
-                if !host_is_newer {
-                    entry.stale_through_seq = entry.stale_through_seq.max(host_seq);
-                    entry.in_flight_host = host.filter(|host| !host.matches(&entry.target));
+                if let Some(host) = host.filter(|_| !host_is_newer) {
+                    if on_the_way {
+                        entry.stale_through_seq = entry.stale_through_seq.max(host_seq);
+                    } else if !host.matches(&target) {
+                        entry.in_flight_host = Some((host, host_seq));
+                    }
                 }
             }
             if is_current {
@@ -565,12 +692,12 @@ impl ModelSwitchGuard {
             });
         };
 
-        let restorable = slot.replaced.iter().rposition(|r| {
-            !r.failed
+        let restorable = (0..slot.replaced.len()).rev().find(|&index| {
+            slot.replaced[index].can_land()
                 && slot
                     .latest_host_snapshot
                     .as_ref()
-                    .is_none_or(|host| r.is_pre_commit(host))
+                    .is_none_or(|host| slot.is_on_the_way_to(index, host))
         });
         if let Some(index) = restorable {
             slot.replaced.truncate(index + 1);
@@ -612,14 +739,13 @@ impl ModelSwitchGuard {
             .slot(key)
             .and_then(|(_, slot)| slot.host_config())
             .cloned();
-        let reported = ComposerConfig::parse(
-            snapshot_selection_json,
-            "snapshot_selection_json",
-            known.as_ref(),
-        )?;
+        let field = "snapshot_selection_json";
+        let reported = ConfigPatch::parse(snapshot_selection_json, field)?
+            .on(known.as_ref().map(|config| &config.selection), field)?;
         let snapshot = reported.clone().with_modes_from(known.as_ref());
         let config = self.config;
         let slot = self.ensure_slot(key)?;
+        let previous_seq = slot.latest_host_seq;
 
         // Never overwrite a sequenced host snapshot with an unsequenced or older snapshot.
         let is_latest = match (snapshot_seq, slot.latest_host_seq) {
@@ -649,7 +775,10 @@ impl ModelSwitchGuard {
 
         // 1. Stale sequence number must be rejected BEFORE target match or timeout adoption so
         // an out-of-order snapshot (e.g. A->B->A race) can never prematurely confirm or regress seq.
-        let min_seq_floor = pending.min_confirm_seq.max(slot.confirmed_seq);
+        let min_seq_floor = pending
+            .min_confirm_seq
+            .max(slot.confirmed_seq)
+            .max(previous_seq);
         if let (Some(incoming), Some(floor)) = (snapshot_seq, min_seq_floor)
             && incoming < floor
         {
@@ -660,13 +789,13 @@ impl ModelSwitchGuard {
             );
         }
 
-        for replaced in &mut slot.replaced {
-            replaced.seen |= snapshot.matches(&replaced.target);
-        }
-
-        // 2. Snapshot matches pending target (and is not stale-seq) -> host echoed our switch.
-        if slot.is_echo(&pending, &reported, is_latest) {
-            let echoed = reported.with_modes_from(Some(&pending.target));
+        // 2. Snapshot shows that the host reached the pending switch. A snapshot without a seq has no
+        // place in the order once others have one, so it counts only for a lone switch.
+        let has_order = is_latest || !slot.replaced.iter().any(PendingEntry::can_land);
+        if has_order && slot.follow_host(&reported, &snapshot, known.as_ref()) {
+            let mut echoed = reported;
+            echoed.modes = echoed.modes.or(&pending.chosen.modes);
+            let echoed = echoed.with_modes_from(known.as_ref());
             if is_latest {
                 slot.latest_host_snapshot = Some(echoed.clone());
             }
@@ -689,7 +818,26 @@ impl ModelSwitchGuard {
         }
 
         // 4. Snapshot still carries the state from before the switch, or its first half.
-        if pending.is_pre_commit(&snapshot) {
+        let target = slot.pending_target();
+        let is_half_commit = pending
+            .half_commit
+            .as_ref()
+            .is_some_and(|half| snapshot.matches(half))
+            || known.as_ref().is_some_and(|previous| {
+                !snapshot.matches(previous)
+                    && shows_half_commit(&snapshot, previous, &slot.targets_ahead())
+            });
+        let is_repeated_in_flight_host =
+            pending.in_flight_host.as_ref().is_some_and(|(host, seq)| {
+                snapshot.matches(host) && (snapshot_seq.is_none() || snapshot_seq <= *seq)
+            });
+        if let Some(pending) = slot.pending.as_mut().filter(|_| is_half_commit) {
+            pending.half_commit = Some(snapshot.clone());
+        }
+        if is_half_commit
+            || is_repeated_in_flight_host
+            || target.is_some_and(|target| pending.is_pre_commit(&target, &snapshot))
+        {
             return slot.reconcile_result(
                 key,
                 ModelSwitchReconcileAction::HoldPendingStaleBaseline,
@@ -698,7 +846,11 @@ impl ModelSwitchGuard {
         }
 
         // 5. Snapshot carries the target of a switch that this one replaced.
-        if slot.replaced.iter().any(|r| reported.matches(&r.target)) {
+        let shows_replaced = (0..slot.replaced.len()).any(|index| {
+            slot.target_at(index, PendingEntry::can_land)
+                .is_some_and(|target| reported.matches(&target))
+        });
+        if shows_replaced {
             return slot.reconcile_result(
                 key,
                 ModelSwitchReconcileAction::HoldPendingSupersededTarget,
@@ -761,15 +913,20 @@ impl ModelSwitchGuard {
             .clone()
             .or_else(|| slot.confirmed.clone())
             .or_else(|| pending.baseline.clone());
-        let keeps_target = pending.phase == PendingSwitchPhase::AwaitingEcho
-            && host.as_ref().is_none_or(|host| match host_seq {
-                Some(_) => !pending.is_after_write(host_seq),
-                None => pending.is_pre_commit(host),
-            });
-        let settled = if keeps_target {
-            pending.target.clone().with_modes_from(host.as_ref())
-        } else {
-            host.unwrap_or(pending.target)
+        // Requests without an answer do not count: they may never have reached the host.
+        let target = slot.target_at(slot.replaced.len(), |earlier| {
+            earlier.can_land() && earlier.phase == PendingSwitchPhase::AwaitingEcho
+        });
+        let settled = match (target, host) {
+            (Some(target), Some(host))
+                if pending.phase == PendingSwitchPhase::AwaitingEcho
+                    && slot.is_on_the_way_to(slot.replaced.len(), &host)
+                    && !pending.is_after_write(host_seq) =>
+            {
+                target.with_modes_from(Some(&host))
+            }
+            (_, Some(host)) | (Some(host), None) => host,
+            (None, None) => return Ok(None),
         };
         // Later switches start from, and fail back to, the config that was settled here.
         slot.latest_host_snapshot = Some(settled.clone());
@@ -808,8 +965,8 @@ impl ModelSwitchGuard {
             .map(|config| {
                 Ok(EffectiveComposerConfig {
                     selection_json: config.selection_json()?,
-                    runtime_mode: config.runtime_mode,
-                    interaction_mode: config.interaction_mode,
+                    runtime_mode: config.modes.runtime,
+                    interaction_mode: config.modes.interaction,
                 })
             })
             .transpose()

@@ -14,88 +14,157 @@ const INTERACTION_MODE_KEY: &str = "interactionMode";
 const ENGINE_CONFIG_KEY: &str = "cwd";
 const DEFAULT_INTERACTION_MODE: &str = "default";
 
-/// A mode of None was not reported. It matches any mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ComposerConfig {
-    pub(crate) selection: ModelSelection,
-    pub(crate) runtime_mode: Option<String>,
-    pub(crate) interaction_mode: Option<String>,
+/// Runtime and interaction mode. None was not reported or not chosen, and matches any mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Modes {
+    pub(crate) runtime: Option<String>,
+    pub(crate) interaction: Option<String>,
 }
 
-impl ComposerConfig {
+impl Modes {
+    /// These modes, with the missing ones taken from other.
+    pub(crate) fn or(self, other: &Self) -> Self {
+        Self {
+            runtime: self.runtime.or_else(|| other.runtime.clone()),
+            interaction: self.interaction.or_else(|| other.interaction.clone()),
+        }
+    }
+
+    fn pairs<'a>(&'a self, other: &'a Self) -> [(Option<&'a String>, Option<&'a String>); 2] {
+        [
+            (self.runtime.as_ref(), other.runtime.as_ref()),
+            (self.interaction.as_ref(), other.interaction.as_ref()),
+        ]
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.pairs(other)
+            .into_iter()
+            .all(|(left, right)| left.is_none() || right.is_none() || left == right)
+    }
+}
+
+/// What one switch request or one host snapshot names. The rest stays as it is on the host.
+#[derive(Debug, Clone)]
+pub(crate) struct ConfigPatch {
+    pub(crate) selection: Option<ModelSelection>,
+    pub(crate) modes: Modes,
+}
+
+impl ConfigPatch {
     /// Reads one of these shapes:
     /// - a ModelSelection, optionally with runtimeMode and interactionMode beside its fields
     /// - ThreadCard.engine or change_thread params: modelSelection, runtimeMode, interactionMode
-    /// - only modes (a thread.changed line), which keeps the selection of known
-    pub(crate) fn parse(
-        raw: &str,
-        field: &str,
-        known: Option<&Self>,
-    ) -> Result<Self, ThreadControlError> {
+    /// - only modes, as in a thread.changed line
+    pub(crate) fn parse(raw: &str, field: &str) -> Result<Self, ThreadControlError> {
         check_json_size(raw, MAX_MODEL_SWITCH_JSON_BYTES)?;
         let invalid_json = |err: serde_json::Error| ThreadControlError::InvalidJson {
             field: field.to_owned(),
             reason: err.to_string(),
         };
-        let invalid_input = |reason: &str| ThreadControlError::InvalidInput {
-            field: field.to_owned(),
-            reason: reason.to_owned(),
-        };
         let mut value: Value = serde_json::from_str(raw).map_err(invalid_json)?;
-        let (runtime_mode, interaction_mode) = match value.as_object() {
-            Some(obj) => (
-                read_mode(obj, RUNTIME_MODE_KEY, normalize_runtime_mode),
+        let modes = value
+            .as_object()
+            .map(|obj| Modes {
+                runtime: read_mode(obj, RUNTIME_MODE_KEY, normalize_runtime_mode),
                 // A card leaves the interaction mode out until it is first changed.
-                read_mode(obj, INTERACTION_MODE_KEY, normalize_interaction_mode).or_else(|| {
-                    obj.contains_key(ENGINE_CONFIG_KEY)
-                        .then(|| DEFAULT_INTERACTION_MODE.to_owned())
-                }),
-            ),
-            None => (None, None),
-        };
+                interaction: read_mode(obj, INTERACTION_MODE_KEY, normalize_interaction_mode)
+                    .or_else(|| {
+                        obj.contains_key(ENGINE_CONFIG_KEY)
+                            .then(|| DEFAULT_INTERACTION_MODE.to_owned())
+                    }),
+            })
+            .unwrap_or_default();
         let nested = value
             .get_mut(MODEL_SELECTION_KEY)
             .map(Value::take)
             .filter(|nested| !nested.is_null());
         let names_model = value.get("instanceId").is_some() || value.get("model").is_some();
-        let only_modes = nested.is_none()
-            && !names_model
-            && (runtime_mode.is_some() || interaction_mode.is_some());
-        let selection = if only_modes {
-            known
-                .map(|config| config.selection.clone())
-                .ok_or_else(|| invalid_input("names no model and none is known for this thread"))?
-        } else {
-            serde_json::from_value(nested.unwrap_or(value)).map_err(invalid_json)?
-        };
-        if trim_non_empty(selection.instance_id.as_str()).is_none() {
-            return Err(invalid_input("instanceId must be non-empty"));
+        if nested.is_none() && !names_model && modes != Modes::default() {
+            return Ok(Self {
+                selection: None,
+                modes,
+            });
         }
-        if trim_non_empty(&selection.model).is_none() {
-            return Err(invalid_input("model must be non-empty"));
+        let selection: ModelSelection =
+            serde_json::from_value(nested.unwrap_or(value)).map_err(invalid_json)?;
+        for (part, name) in [
+            (selection.instance_id.as_str(), "instanceId"),
+            (selection.model.as_str(), "model"),
+        ] {
+            if trim_non_empty(part).is_none() {
+                return Err(ThreadControlError::InvalidInput {
+                    field: field.to_owned(),
+                    reason: format!("{name} must be non-empty"),
+                });
+            }
         }
         Ok(Self {
-            selection,
-            runtime_mode,
-            interaction_mode,
+            selection: Some(selection),
+            modes,
         })
     }
 
-    /// Fills the modes this config did not report from other.
+    /// This patch, with the parts it does not name taken from other.
+    pub(crate) fn or(self, other: &Self) -> Self {
+        Self {
+            selection: self.selection.or_else(|| other.selection.clone()),
+            modes: self.modes.or(&other.modes),
+        }
+    }
+
+    /// Full config on the known selection. Modes that are not named stay None.
+    pub(crate) fn on(
+        self,
+        known: Option<&ModelSelection>,
+        field: &str,
+    ) -> Result<ComposerConfig, ThreadControlError> {
+        let selection = self.selection.or_else(|| known.cloned()).ok_or_else(|| {
+            ThreadControlError::InvalidInput {
+                field: field.to_owned(),
+                reason: "names no model and none is known for this thread".to_owned(),
+            }
+        })?;
+        Ok(ComposerConfig {
+            selection,
+            modes: self.modes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComposerConfig {
+    pub(crate) selection: ModelSelection,
+    pub(crate) modes: Modes,
+}
+
+impl ComposerConfig {
     pub(crate) fn with_modes_from(mut self, other: Option<&Self>) -> Self {
         if let Some(other) = other {
-            self.runtime_mode = self.runtime_mode.or_else(|| other.runtime_mode.clone());
-            self.interaction_mode = self
-                .interaction_mode
-                .or_else(|| other.interaction_mode.clone());
+            self.modes = self.modes.or(&other.modes);
         }
         self
     }
 
     pub(crate) fn matches(&self, other: &Self) -> bool {
         model_selections_match(&self.selection, &other.selection)
-            && modes_match(&self.runtime_mode, &other.runtime_mode)
-            && modes_match(&self.interaction_mode, &other.interaction_mode)
+            && self.modes.matches(&other.modes)
+    }
+
+    /// True when self reports everything target asks for.
+    pub(crate) fn satisfies(&self, target: &Self) -> bool {
+        model_selections_match(&self.selection, &target.selection)
+            && self
+                .modes
+                .pairs(&target.modes)
+                .into_iter()
+                .all(|(own, wanted)| wanted.is_none() || own == wanted)
+    }
+
+    /// True when this card shows target although previous, the config known before it, did not.
+    pub(crate) fn newly_shows(&self, target: &Self, previous: &Self) -> bool {
+        self.matches(target)
+            && (!self.matches(previous) || (self.satisfies(target) && !previous.satisfies(target)))
     }
 
     /// True while self is a card the host published halfway through the switch from baseline to
@@ -104,12 +173,21 @@ impl ComposerConfig {
     pub(crate) fn is_partial_commit(&self, baseline: &Self, target: &Self) -> bool {
         let target_changes_model = target.selection.model != baseline.selection.model
             || target.selection.instance_id != baseline.selection.instance_id;
+        let modes_agree = self
+            .modes
+            .pairs(&baseline.modes)
+            .into_iter()
+            .zip(self.modes.pairs(&target.modes))
+            .all(|((own, before), (_, after))| {
+                own.is_none()
+                    || before.is_none()
+                    || after.is_none()
+                    || own == before
+                    || own == after
+            });
         target_changes_model
             && model_selections_match(&self.selection, &baseline.selection)
-            && (modes_match(&self.runtime_mode, &baseline.runtime_mode)
-                || modes_match(&self.runtime_mode, &target.runtime_mode))
-            && (modes_match(&self.interaction_mode, &baseline.interaction_mode)
-                || modes_match(&self.interaction_mode, &target.interaction_mode))
+            && modes_agree
     }
 
     pub(crate) fn selection_json(&self) -> Result<String, ThreadControlError> {
@@ -117,13 +195,6 @@ impl ComposerConfig {
             field: "model_selection".to_owned(),
             reason: err.to_string(),
         })
-    }
-}
-
-fn modes_match(left: &Option<String>, right: &Option<String>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => left == right,
-        _ => true,
     }
 }
 

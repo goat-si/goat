@@ -23,6 +23,8 @@ mod tests;
 #[cfg(test)]
 mod tests_guard;
 #[cfg(test)]
+mod tests_guard_model;
+#[cfg(test)]
 mod tests_hold;
 #[cfg(test)]
 mod tests_options;
