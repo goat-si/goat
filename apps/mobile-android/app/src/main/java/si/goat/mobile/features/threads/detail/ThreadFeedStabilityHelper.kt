@@ -92,12 +92,12 @@ internal fun shouldRecoverFeedScrollAnchor(
     if (previousRowCount == 0 && !isScrollInProgress && (firstVisibleItemIndex == 0 || visibleItemsCount == 0)) {
         return true
     }
-    // Only keep bottom pinned when Compose key-anchoring shifted index 0 -> 1 on a single tail append;
+    // Compose anchors by key, so rows that arrive together move the pinned bottom up by their count;
     // never yank a user who scrolled deeper into history.
     if (
         wasPinnedToBottom &&
         !isScrollInProgress &&
-        firstVisibleItemIndex <= 1 &&
+        firstVisibleItemIndex <= maxOf(1, currentRowCount - previousRowCount) &&
         previousBottomKey != null &&
         currentBottomKey != null &&
         previousBottomKey != currentBottomKey
@@ -309,7 +309,7 @@ internal fun stableFeedRowContentType(row: ThreadFeedRow): Any = when (row) {
     is ThreadFeedRow.RunFold -> ThreadFeedRowContentType.RUN_FOLD
     is ThreadFeedRow.McpApp -> ThreadFeedRowContentType.MCP_APP
     is ThreadFeedRow.HtmlRender -> ThreadFeedRowContentType.HTML_RENDER
-    is ThreadFeedRow.Working -> ThreadFeedRowContentType.WORKING
+    is ThreadFeedRow.Working, is ThreadFeedRow.CutOffBySteer -> ThreadFeedRowContentType.WORKING
     is ThreadFeedRow.WorkGroup -> ThreadFeedRowContentType.WORK_GROUP
     is ThreadFeedRow.WorkRow -> ThreadFeedRowContentType.WORK_ROW
     is ThreadFeedRow.Subagents -> ThreadFeedRowContentType.SUBAGENTS

@@ -183,12 +183,12 @@ internal fun ThreadUserMessageRow(
                     Icons.Rounded.SubdirectoryArrowRight, null, tint = colors.foregroundTertiary,
                     modifier = Modifier.size(12.dp),
                 )
-                Text(badge, style = FooterStyle, color = colors.foregroundMuted)
-                Text("·", style = FooterStyle, color = colors.foregroundMuted)
+                Text(badge, style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
+                Text("·", style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
             }
             Text(
                 if (footer.pending) "Pending" else item.timestampLabel,
-                style = FooterStyle, color = colors.foregroundMuted,
+                style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted,
             )
             footer.onPromoteToSteer?.let { steer -> ReplyActionButton(Icons.Rounded.Bolt, "Steer now", steer) }
             footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, "Move up in queue", moveUp) }
@@ -232,7 +232,7 @@ internal fun ThreadUserMessageRow(
         }
         footer.waitReason?.let { reason ->
             Text(
-                reason, style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted,
+                reason, style = GoatTheme.textAppearance.text(TextStyle(fontSize = 12.sp)), color = colors.foregroundMuted,
                 modifier = Modifier.padding(end = 2.dp),
             )
         }
@@ -318,7 +318,7 @@ internal fun ThreadAssistantMessageRow(
                 if (onOpenActions != null) {
                     ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
                 }
-                Text(item.timestampLabel, style = FooterStyle, color = colors.foregroundMuted)
+                Text(item.timestampLabel, style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
             }
             if (threadTargets.isNotEmpty()) {
                 TurnThreadCards(

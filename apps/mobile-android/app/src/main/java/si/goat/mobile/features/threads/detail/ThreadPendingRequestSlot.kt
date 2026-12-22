@@ -210,11 +210,9 @@ internal fun ThreadPendingRequestSlot(
                 canOperateThread = feed.canOperateThread,
                 responding = feed.respondingRequestId == usageLimit.requestId ||
                     feed.respondingRequestId == "usage-retry:${usageLimit.runId}" ||
-                    feed.respondingRequestId == "usage-auto-resume:${usageLimit.runId ?: usageLimit.requestId}" ||
                     feed.respondingRequestId == "usage-snooze:${usageLimit.runId ?: usageLimit.requestId}",
                 onRetry = { usageLimit.runId?.let(controller::retryUsageLimit) },
                 onDismiss = { controller.dismissUsageLimit(usageLimit.requestId, usageLimit.runId) },
-                onToggleAutoResume = if (usageLimit.canSchedule) controller::toggleUsageLimitAutoResume else null,
                 onToggleSnooze = if (usageLimit.canSchedule) controller::toggleUsageLimitSnooze else null,
             )
         }

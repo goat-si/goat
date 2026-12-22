@@ -46,6 +46,8 @@ import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.agents.SubagentStatus
 import si.goat.mobile.features.threads.agents.ThreadAgentsSheetContent
 import si.goat.mobile.features.threads.agents.canStopAgentSheetEntry
+import si.goat.mobile.features.threads.agents.nativeStopTarget
+import si.goat.mobile.features.threads.agents.stopNativeAgent
 import si.goat.mobile.features.threads.agents.deriveAgentsCapsulePill
 import si.goat.mobile.features.threads.agents.projectThreadAgentsSheetSections
 import si.goat.mobile.features.devtools.diff.DiffViewerScreen
@@ -185,6 +187,11 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                 },
                 onStopSubagent = { entry ->
                     if (!canStopAgentSheetEntry(entry)) return@ThreadAgentsSheetContent
+                    nativeStopTarget(entry)?.let { native ->
+                        stopError = null
+                        scope.launch { stopError = stopNativeAgent(coreClient, key, native) }
+                        return@ThreadAgentsSheetContent
+                    }
                     val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
                     val targetEnv = entry.childEnvironmentId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.environmentId
                     val targetKey = coreClient.threadKey(targetEnv, childId)

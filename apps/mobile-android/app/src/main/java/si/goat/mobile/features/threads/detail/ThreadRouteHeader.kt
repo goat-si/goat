@@ -289,7 +289,7 @@ internal fun headerProjection(
         board = board,
         sideChat = sideChatRole,
         remoteManagementReason = remoteManagementReason,
-        syncStatus = if (loading) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
+        syncStatus = if (loading || state.isSyncing) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
         contentKind = if (loading) ThreadContentKind.LOADING else ThreadContentKind.READY,
     )
 }

@@ -631,7 +631,7 @@ data class ThreadUiState(
         running = isStreaming,
         canSteer = canSteerActiveTurn,
         followUpBehavior = followUpBehavior,
-        deliveryDeferred = isOffline || outbox.isNotEmpty(),
+        deliveryDeferred = isOffline || outbox.any { !it.isInternalDelivery },
     ),
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
     val isForceStopping: Boolean = false,
@@ -645,6 +645,8 @@ data class ThreadUiState(
     val connectionPhase: ComposerConnectionPhase = ComposerConnectionPhase.CONNECTED,
     val snapshotCapturedAtMs: Long? = null,
     val liveReconnectStartedAtMs: Long? = null,
+    /** Newer messages are on their way while saved ones already show. */
+    val isSyncing: Boolean = false,
     val enterBehavior: si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior =
         si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
     val feedLoadState: ThreadFeedLoadState =

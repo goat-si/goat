@@ -92,7 +92,6 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.threads.detail.MAX_THREAD_HISTORY_ITEMS
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
@@ -231,21 +230,14 @@ class ThreadPerfE120HzTest {
 
             val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
             val rows = controller.uiState.value.rows
-            assertEquals(MAX_THREAD_HISTORY_ITEMS, rows.size)
+            assertEquals("Every loaded message stays reachable", 800, rows.size)
             val newestRow = rows.last() as ThreadFeedRow.Message
             val oldestRow = rows.first() as ThreadFeedRow.Message
             assertEquals("hist-800", newestRow.message.item.id)
-            assertEquals("hist-301", oldestRow.message.item.id)
-            assertFalse(
-                "hasMoreHistory must stop pagination once history cap is reached",
-                controller.uiState.value.hasMoreHistory,
-            )
+            assertEquals("hist-1", oldestRow.message.item.id)
+            assertTrue("A long thread still offers earlier messages", controller.uiState.value.hasMoreHistory)
             controller.loadOlderHistory()
-            assertEquals(
-                "loadOlderHistory must no-op once history cap is reached",
-                0,
-                loadOlderCalls.get(),
-            )
+            assertEquals("A long thread still loads earlier messages", 1, loadOlderCalls.get())
 
             val presentationsBefore = controller.feedState.presentationCount
             workspaceFlow.value = workspaceFlow.value.copy(
@@ -257,8 +249,7 @@ class ThreadPerfE120HzTest {
                 controller.feedState.presentationCount,
             )
 
-            // P2 regression: when snapshot.feed != null has > 500 entries (activities + messages) and
-            // snapshot.items has fewer entries, merge() must NOT resurrect dropped older messages.
+            // A feed and its item list that differ in length still merge without losing or repeating a message.
             val feedEntries = mutableListOf<ThreadFeedSourceEntry>()
             val mergedItems = mutableListOf<ThreadFeedItem>()
             for (seq in 1..650) {
@@ -300,18 +291,17 @@ class ThreadPerfE120HzTest {
             )
             val feedRows = controller.uiState.value.rows
             val messageIds = feedRows.filterIsInstance<ThreadFeedRow.Message>().map { it.message.item.id }
-            assertFalse("Dropped older feed message fm-1 must not be resurrected by merge()", "fm-1" in messageIds)
+            assertEquals("Every message shows exactly once", (1..650 step 2).map { "fm-$it" }, messageIds)
             assertTrue("Newest feed message fm-649 must be retained", "fm-649" in messageIds)
-            assertTrue("Capped feed rows must remain bounded <= $MAX_THREAD_HISTORY_ITEMS", feedRows.size <= MAX_THREAD_HISTORY_ITEMS)
 
-            // Normal < 500 thread still allows older-history pagination.
+            // A short thread pages the same way.
             val smallItems = (1..20).map { i ->
                 ThreadFeedItem("small-$i", ThreadMessageKind.USER, "You", "Msg $i", "10:00 AM", createdAtEpochMs = i * 1_000L)
             }.asReversed()
             threadFlow.value = hugeSnapshot.copy(items = smallItems, feed = null, hasMoreHistory = true)
-            assertTrue("Threads under cap must preserve hasMoreHistory=true", controller.uiState.value.hasMoreHistory)
+            assertTrue("A short thread keeps hasMoreHistory", controller.uiState.value.hasMoreHistory)
             controller.loadOlderHistory()
-            assertEquals("Threads under cap must still invoke loadOlderThreadHistory", 1, loadOlderCalls.get())
+            assertEquals("A short thread loads earlier messages", 2, loadOlderCalls.get())
         }
 
     @Test

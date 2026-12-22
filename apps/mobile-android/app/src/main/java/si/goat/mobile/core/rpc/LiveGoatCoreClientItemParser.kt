@@ -27,7 +27,9 @@ import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
+import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
 import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.parseWireInputIntent
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -169,14 +171,7 @@ internal object LiveGoatCoreClientItemParser {
                     runId = runId, createdAtEpochMs = tsMs,
                 )
             }
-            "compaction" -> {
-                val beforeTokens = item.optLong("beforeTokenCount", -1L)
-                val afterTokens = item.optLong("afterTokenCount", -1L)
-                val body = item.optNonNullString("summary").trim().ifEmpty {
-                    if (beforeTokens > 0L && afterTokens >= 0L) "Conversation compacted ($beforeTokens -> $afterTokens tokens)" else "Conversation compacted"
-                }
-                ThreadFeedItem(id = id, kind = ThreadMessageKind.SYSTEM, authorLabel = "System", body = body, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs)
-            }
+            "compaction" -> parseCompactionTurnItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "handoff" -> {
                 val target = item.optNonNullString("toModel").trim().ifEmpty { item.optNonNullString("toProviderInstanceId").trim().ifEmpty { "another model" } }
                 val body = item.optNonNullString("summary").trim().ifEmpty {
@@ -222,7 +217,8 @@ internal object LiveGoatCoreClientItemParser {
             }
             else -> null
         }
-        return parsed?.copy(seq = itemSeq)
+        val interrupted = item.optNonNullString("status").trim().lowercase() in setOf("interrupted", "cancelled")
+        return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted)
     }
 
     private fun parseUserMessageItem(
@@ -283,6 +279,7 @@ internal object LiveGoatCoreClientItemParser {
                 attachments = files, id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You",
                 body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                 readAtEpochMs = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById),
+                intent = parseWireInputIntent(item.optNonNullString("inputIntent")),
             )
         }
     }

@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.find.ConversationFindEntry
@@ -326,11 +327,15 @@ fun resolveWave11FHistoryHitAction(
     currentThreadId: String,
     items: List<ThreadFeedItem>,
     hit: HistorySearchHit,
+    /** Called with a message this screen does not have yet; its thread loads earlier pages and scrolls to it. */
+    onFindLater: (rawThreadId: String, messageId: String) -> Unit = ThreadPendingJumps::request,
     canDrawThread: (GoatRoute.Thread) -> Boolean,
 ): Wave11FHistoryHitAction {
     if (isSameWave11FHistoryHitThread(environmentId, currentThreadId, hit)) {
         val index = hit.messageId?.let { wave11fFindScrollIndex(items, it) } ?: -1
-        return if (index >= 0) Wave11FHistoryHitAction.JumpInThread(index) else Wave11FHistoryHitAction.None
+        if (index >= 0) return Wave11FHistoryHitAction.JumpInThread(index)
+        hit.messageId?.let { onFindLater(HostScopedThreadId.parse(currentThreadId, environmentId).threadId, it) }
+        return Wave11FHistoryHitAction.None
     }
     val hitFallbackEnv = hit.environmentId?.takeIf { it.isNotBlank() } ?: environmentId
     val parsedHit = HostScopedThreadId.parse(hit.threadId, hitFallbackEnv)
@@ -340,7 +345,9 @@ fun resolveWave11FHistoryHitAction(
     val route = GoatRoute.Thread(
         GoatThreadTarget.Existing(GoatThreadRef(targetEnvironmentId, targetThreadId)),
     )
-    return if (canDrawThread(route)) Wave11FHistoryHitAction.OpenThread(route) else Wave11FHistoryHitAction.None
+    if (!canDrawThread(route)) return Wave11FHistoryHitAction.None
+    hit.messageId?.let { onFindLater(targetThreadId, it) }
+    return Wave11FHistoryHitAction.OpenThread(route)
 }
 
 /**

@@ -996,7 +996,7 @@ class Beta18LiveVoiceV2Test {
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, false, false, false))
 
         val threadDetail = locateMainJavaRoot()
-            .resolve("si/goat/mobile/features/threads/detail/ThreadDetailScreen.kt")
+            .resolve("si/goat/mobile/features/threads/detail/ThreadComposerSection.kt")
             .readText()
         assertTrue(threadDetail.contains("rememberThreadLiveVoiceEntry"))
         assertTrue(threadDetail.contains("rememberLiveVoiceCallRunning"))
