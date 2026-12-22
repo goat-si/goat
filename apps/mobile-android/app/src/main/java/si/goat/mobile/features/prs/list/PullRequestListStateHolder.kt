@@ -32,6 +32,7 @@ import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestEnvironment
 import si.goat.mobile.features.prs.data.PullRequestListEntry
+import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListResult
 import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.prs.data.PullRequestState
@@ -47,6 +48,7 @@ class PullRequestListStateHolder(
     private val preferencesStore: PullRequestListPreferencesStore,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val diskCache: PullRequestListDiskCache? = PullRequestListDiskCache.attachedTo(coreClient),
 ) {
     private val _uiState = MutableStateFlow(PullRequestListUiState())
     val uiState: StateFlow<PullRequestListUiState> = _uiState.asStateFlow()
@@ -264,25 +266,17 @@ class PullRequestListStateHolder(
                     connected.map { target ->
                         async {
                             semaphore.withPermit {
-                                val response = try {
-                                    try {
-                                        coreClient.invalidatePullRequests(target.environment.id, ref = null)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Throwable) {
-                                        // Still attempt listPullRequests / isolate invalidate failure to this host.
-                                    }
-                                    coreClient.listPullRequests(target.environment.id, target.input)
+                                try {
+                                    coreClient.invalidatePullRequests(target.environment.id, ref = null)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
-                                } catch (error: Throwable) {
-                                    CoreValueResult.Failure(
-                                        error.message?.takeIf { it.isNotBlank() } ?: "Couldn't load pull requests.",
-                                    )
+                                } catch (_: Throwable) {
+                                    // Still attempt listPullRequests / isolate invalidate failure to this host.
                                 }
+                                val response = listSafely(target.environment.id, target.input, "Couldn't load pull requests.")
                                 stateMutex.withLock {
                                     if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
-                                        applyTargetResponse(target.environment.id, response, resetExisting = true)
+                                        applyTargetResponse(target, response, resetExisting = true)
                                         if (response is CoreValueResult.Success && response.value.entries.isNotEmpty()) {
                                             isPending = false
                                         }
@@ -340,15 +334,7 @@ class PullRequestListStateHolder(
                     continuations.map { ctx ->
                         async {
                             semaphore.withPermit {
-                                val response = try {
-                                    coreClient.listPullRequests(ctx.first.environment.id, ctx.third)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Throwable) {
-                                    CoreValueResult.Failure(
-                                        error.message?.takeIf { it.isNotBlank() } ?: "Couldn't load more pull requests.",
-                                    )
-                                }
+                                val response = listSafely(ctx.first.environment.id, ctx.third, "Couldn't load more pull requests.")
                                 stateMutex.withLock {
                                     if (scopeGen != scopeGeneration.get() || gen != loadMoreGeneration.get() || activeScopeKey != scopeKey) {
                                         return@withLock
@@ -591,7 +577,7 @@ class PullRequestListStateHolder(
             errorsByEnv.clear()
         }
         val connectedTargets = targets.filter { it.environment.connected }
-        if (connectedTargets.isEmpty()) {
+        if (targets.isEmpty() || (connectedTargets.isEmpty() && diskCache == null)) {
             isPending = false
             publish()
             return
@@ -600,23 +586,16 @@ class PullRequestListStateHolder(
         publish()
         loadJob = scope.launch(dispatcher) {
             try {
+                showSavedPages(targets, gen)
                 val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
                 supervisorScope {
                     connectedTargets.map { target ->
                         async {
                             semaphore.withPermit {
-                                val response = try {
-                                    coreClient.listPullRequests(target.environment.id, target.input)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Throwable) {
-                                    CoreValueResult.Failure(
-                                        error.message?.takeIf { it.isNotBlank() } ?: "Couldn't load pull requests.",
-                                    )
-                                }
+                                val response = listSafely(target.environment.id, target.input, "Couldn't load pull requests.")
                                 stateMutex.withLock {
                                     if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
-                                        applyTargetResponse(target.environment.id, response, resetExisting = resetPages)
+                                        applyTargetResponse(target, response, resetExisting = resetPages)
                                         if (response is CoreValueResult.Success && response.value.entries.isNotEmpty()) {
                                             isPending = false
                                         }
@@ -649,13 +628,42 @@ class PullRequestListStateHolder(
         }
     }
 
-    private fun applyTargetResponse(
+    private suspend fun listSafely(
         environmentId: String,
+        input: PullRequestListInput,
+        fallbackMessage: String,
+    ): CoreValueResult<PullRequestListResult> = try {
+        coreClient.listPullRequests(environmentId, input)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        CoreValueResult.Failure(error.message?.takeIf { it.isNotBlank() } ?: fallbackMessage)
+    }
+
+    /** Fills machines without rows from the lists saved on this device; a host's answer replaces its saved page. */
+    private suspend fun showSavedPages(targets: List<PullRequestListTarget>, gen: Long) {
+        val cache = diskCache ?: return
+        for (target in targets.filter { it.environment.id !in pagesByEnv }) {
+            val saved = cache.load(target.environment.id, target.input) ?: continue
+            stateMutex.withLock {
+                if (gen != scopeGeneration.get()) return
+                pagesByEnv[target.environment.id] = PullRequestListLogic.pullRequestListHead(null, saved)
+                recordKnownProjects(target.environment.id, saved.entries)
+                if (saved.entries.isNotEmpty()) isPending = false
+                publish()
+            }
+        }
+    }
+
+    private fun applyTargetResponse(
+        target: PullRequestListTarget,
         response: CoreValueResult<PullRequestListResult>,
         resetExisting: Boolean,
     ) {
+        val environmentId = target.environment.id
         when (response) {
             is CoreValueResult.Success -> {
+                diskCache?.let { cache -> scope.launch(dispatcher) { cache.save(environmentId, target.input, response.value) } }
                 errorsByEnv.remove(environmentId)
                 val previous = if (resetExisting) null else pagesByEnv[environmentId]
                 val next = PullRequestListLogic.pullRequestListHead(previous, response.value)
@@ -666,6 +674,10 @@ class PullRequestListStateHolder(
                 recordKnownProjects(environmentId, next.entries)
             }
             is CoreValueResult.Failure -> {
+                if (diskCache != null && PullRequestListDiskCache.isReadRefusal(response.message)) {
+                    pagesByEnv.remove(environmentId)
+                    scope.launch(dispatcher) { diskCache.forget(environmentId) }
+                }
                 errorsByEnv[environmentId] = EnvironmentPullRequestListError(
                     environmentId = environmentId,
                     projectTitle = "",
