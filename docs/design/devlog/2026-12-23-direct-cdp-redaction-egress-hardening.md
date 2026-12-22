@@ -39,7 +39,12 @@ Baseline `041eafec55` (`goat2`, contains #7050 `78084f57a0`), 2026-12-23. Paths 
   tab, where Chromium never reports one.
 - A loopback grant is held while the navigation runs and kept only when it lands. Two navigations to one
   origin hold it independently. The proxy checks the exact host and port. A request the Fetch guard lets a
-  loopback page make opens that endpoint, so a local app still reaches its API on another port.
+  loopback page make opens that endpoint, so a local app still reaches its API on another port. The Fetch
+  domain never pauses a WebSocket, so `Network.webSocketCreated` opens its endpoint by the same rule. The event
+  and the connection travel on different channels, so the proxy asks again for up to one second. A socket whose
+  script has no source name stays refused: that is how Chromium reports a `data:` frame in the page's process.
+- The merge with #7073 (`705ace7875`) gives its network, download and `wait_for_function` replies cookies as
+  pairs too, past cookies included. Its route test lets the page call `fetch`, which evaluate now refuses.
 - `file_access_not_enabled` after a file chooser opened is a refusal, as for a plain file input: no file was
   attached, although the trigger was clicked.
 - The evaluate guard judges the new rules in code only. Enumeration is refused when the argument is itself
@@ -53,30 +58,36 @@ Baseline `041eafec55` (`goat2`, contains #7050 `78084f57a0`), 2026-12-23. Paths 
 
 | Branch | Scope | Tip (date) |
 |---|---|---|
-| `goat2_bu4_rust_cdp_redaction_security` | this entry | implementation `05b0d556df` (2026-12-23) |
+| `goat2_bu4_rust_cdp_redaction_security` | this entry | implementation `05b0d556df`, merge with `goat2` `e8e21753a6`, fix `5d5b851a3d` (2026-12-23) |
 
 ## Verification Proofs
 
 - `scripts/disk-preflight.sh` -> ok.
-- `GOAT2_BROWSER_HELPER_SANDBOX=0 cargo test -p goat2-host-screen` -> 908 passed, 0 failed, 1 ignored. The variable is the
-  documented opt-out for Linux hosts that restrict user namespaces; without it Chromium does not start there.
+- `GOAT2_BROWSER_HELPER_SANDBOX=0 cargo test -p goat2-host-screen` -> 950 passed, 0 failed, 1 ignored,
+  three runs in a row at `5d5b851a3d`. The variable is the documented opt-out for Linux hosts that restrict user
+  namespaces; without it Chromium does not start there.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings` -> clean.
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)`.
 - New tests against the baseline production code -> 12 fail, each on the behavior above.
 - `cargo fmt -p goat2-host-screen -- --check` and `python3 scripts/check-layers.py --manifests` -> clean.
-- Independent review of the whole branch, five rounds on one reviewer. P0/P1 counts by head: `b4c866294e` 0/6,
-  `45efed3573` 0/2, `b056cca6a9` 0/0, `77294a61ee` 0/2, `05b0d556df` 0/0. Every P1 was fixed.
+- Independent review of the whole branch, seven rounds on one reviewer. P0/P1 counts by head: `b4c866294e` 0/6,
+  `45efed3573` 0/2, `b056cca6a9` 0/0, `77294a61ee` 0/2, `05b0d556df` 0/0, `e8e21753a6` 0/1, `5d5b851a3d` 0/0.
+  Every P1 was fixed.
 
-NOT RUN: `scripts/check-ratchets.ts` (the checkout has no `typescript` package), macOS and Windows runs, and a Chrome extension session with file access turned off (covered by a
-scripted browser only).
+NOT RUN: `scripts/check-ratchets.ts` (the checkout has no `typescript` package), macOS and Windows runs, and a
+Chrome extension session with file access turned off (covered by a scripted browser only).
 
 ## Open Gaps
 
 - `packages/secret-redaction/src/evaluateGuard.ts` mirrors the Rust guard and does not have the new rules yet.
   The host checks every agent expression with the Rust guard before it reaches the desktop. Next step: port
   `cookie_guard/host_access.rs` with its cases.
-- WebSocket handshakes do not pass the Fetch guard, so a loopback page can open one only to a port already
-  granted or used by one of its requests.
+- A WebSocket from a worker or a frame of another process is not announced, so it reaches only a loopback
+  port already granted or used by a request. Inside a `data:` frame, any
+  script with a URL (a `blob:` script, one named with `sourceURL`) still counts as the page's. A page that opens
+  its socket later from `eval` code without a source name is refused.
+- A WebSocket preview passes the static rules when it is recorded, before the known values are asked, so a cookie
+  that holds a card-like number can keep its rest there. `goat2` has the same order.
 - Cookie flags are not part of the pair: a 3 to 5 character value of an ordinary HttpOnly cookie is spared.
 - A known value that contains a separator and is glued to a number passing the card check still shows its last
   part: cookie `5943232907.DDnT1YfMXg7` in `4242424242424242_5943232907.DDnT1YfMXg7`. The baseline masked it.
