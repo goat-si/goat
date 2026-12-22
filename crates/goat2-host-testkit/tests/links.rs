@@ -1,7 +1,8 @@
 //! Every integration test of a crate that dev-depends on goat2-host-testkit names the testkit, so the
-//! testkit's pre-main git isolation (`isolate_git_config`) is part of that test binary: a Rust test binary
-//! links only the crates its source names. Without it, product code under test in that binary runs git with
-//! the user's global config (signing, hooks), which is how .git_signing_key_tmp* files piled up in /tmp.
+//! testkit's pre-main git and Pen isolation (`isolate_git_config`, `isolate_pen`) is part of that test binary: a
+//! Rust test binary links only the crates its source names. Without it, product code under test in that binary runs git with
+//! the user's global config (signing, hooks), which is how .git_signing_key_tmp* files piled up in /tmp,
+//! and a test host starts the user's own goat2-pen, which replaced the owner's ~/.ssh/goat2-pen (P0 2026-12-22).
 //! Keep the PR hygiene mirror in scripts/check-testkit-links.mjs in sync with this source of truth.
 
 use std::path::{Path, PathBuf};

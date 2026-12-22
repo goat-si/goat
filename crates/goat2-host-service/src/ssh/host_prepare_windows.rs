@@ -356,7 +356,8 @@ fn pen_join_command(join_code: &str, data_dir: &str) -> Result<String, String> {
 $a=@(& $pen identity --json goat2-installer-probe 2>&1);$r=$LASTEXITCODE
 $o=(($a|Where-Object{{$_ -is [Management.Automation.ErrorRecord]}}|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim()
 if($r -ne 2 -or $o -cne 'usage: goat2-pen identity [--json]'){{[Console]::Error.WriteLine('goat2-pen binary could not be verified');exit 1}}
-$env:GOAT2_PEN_HOME=Join-Path {} 'pen'
+$d={};$env:GOAT2_PEN_HOME=Join-Path $d 'pen'
+if([IO.Path]::GetFullPath($d).TrimEnd('\\') -ine (Join-Path $HOME '.goat2')){{$env:GOAT2_PEN_SSH_DIR=Join-Path $env:GOAT2_PEN_HOME 'ssh'}}
 & $pen join {}
 exit $LASTEXITCODE",
         ps_path(data_dir),
