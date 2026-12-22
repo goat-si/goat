@@ -317,12 +317,17 @@ enum HostThemeColors {
         var border = role("border", base.border, over: canvas)
         var screen = isDark ? canvas : surface
         var card = isDark ? surface : raised
-        var grouped = isDark ? raised : mix(surface, border, 0.25)
-        var selected = mix(grouped, border, 0.5)
-        if max(worst(black, on: [screen, card, grouped, selected]), worst(white, on: [screen, card, grouped, selected])) < minimumTextContrast {
-            // The surfaces are so far apart that no text can be read on all of them.
-            (screen, card, grouped, selected, border) = (base.screen, base.card, base.groupedCard, base.rowSelected, base.border)
+        // The theme's own surfaces are so far apart that no text can be read on all of them.
+        let conflicts = !isReadable([screen, card, isDark ? raised : card])
+        if conflicts {
+            (screen, card, border) = (base.screen, base.card, base.border)
         }
+        // Rows made from the border take less of it when it is so strong that no text could be read on them.
+        func shaded(_ from: GoatHexColor, _ amount: Double, beside others: [GoatHexColor]) -> GoatHexColor {
+            [amount, amount / 2, amount / 4].map { mix(from, border, $0) }.first { isReadable(others + [$0]) } ?? from
+        }
+        let grouped = conflicts ? base.groupedCard : isDark ? raised : shaded(screen, 0.25, beside: [screen, card])
+        let selected = conflicts ? base.rowSelected : shaded(grouped, 0.5, beside: [screen, card, grouped])
         let surfaces = [screen, card, grouped, selected]
         func ink(_ name: String, _ fallback: GoatHexColor) -> GoatHexColor {
             readable(role(name, fallback, over: screen), on: surfaces, stock: fallback)
@@ -352,6 +357,11 @@ enum HostThemeColors {
             terminalForeground: readable(role("terminalForeground", base.terminalForeground, over: terminal), on: [terminal], stock: base.terminalForeground),
             terminalMuted: readable(base.terminalMuted, on: [terminal], stock: base.terminalMuted)
         )
+    }
+
+    /// Black or white text can be read on all of them.
+    private static func isReadable(_ surfaces: [GoatHexColor]) -> Bool {
+        max(worst(black, on: surfaces), worst(white, on: surfaces)) >= minimumTextContrast
     }
 
     /// The wanted color when it can be read on every surface, else the most readable of the stock color, black and white.

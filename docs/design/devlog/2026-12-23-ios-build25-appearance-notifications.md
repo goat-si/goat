@@ -30,7 +30,8 @@ Base: `489e0e1c2d`. Findings from Audit 2524: AP-01, AP-02, AP-06, AP-08, AP-15,
 - The banner needed four new entries in `Localizable.xcstrings`, a shared file. The coordinator approved them. The nine
   translations are the ones Web uses, and no existing entry changed.
 
-- A theme whose surfaces are so far apart that no text can be read on all of them gets the stock surfaces.
+- A theme whose own surfaces are so far apart that no text can be read on all of them gets the stock surfaces.
+  A strong border alone never does that. The rows made from it take less of it instead.
 
 ## Left out
 
@@ -48,12 +49,15 @@ Base: `489e0e1c2d`. Findings from Audit 2524: AP-01, AP-02, AP-06, AP-08, AP-15,
   new way to pass in the notification center, so it was shown failing with only the root's wiring disconnected.
 - The AP-06 test flips the switch in the settings model and counts delivered alerts. The AP-02 and AS-05 tests host the
   real app root in a window, read its pixels and click the buttons.
-- swift build --build-tests with warnings as errors: 0 errors, 0 warnings. swift test: XCTest 5,118 run, 85 skipped,
-  0 failures. Swift Testing 867 passed. Build25AppearanceNotifTests: 18, and 30 repeats without a failure.
+- swift build --build-tests with warnings as errors: 0 errors, 0 warnings. swift test: XCTest 5,120 run, 85 skipped,
+  0 failures. Swift Testing 867 passed. Build25AppearanceNotifTests: 20, and 10
+  repeats on the final code without a failure (30 on a9e246a438).
 - GOAT2Native Debug Simulator build (arm64): passes with a prebuilt Rust core from a Build 23 worktree, older than this
   branch. File lines 0/0, discipline 0.
 - Independent review, round 1 on aee3e22c40: failed on a flaky Keep and Undo test. It also found a crash on hex digits
   outside ASCII, unreadable text on conflicting surfaces, and answer state shared between computers. All are fixed, each
   code fault with a test that failed first.
+- Independent review, round 2 on a9e246a438: passed with no P0 or P1. Its one new P2, a strong border costing a theme its
+  own surfaces, was fixed afterwards with a test that failed first. That last commit had no further review.
 
-NOT RUN: a real or simulated phone paired to a live computer, and the system permission prompt on iOS.
+NOT RUN: a real or simulated phone paired to a live computer, and the system permission prompt on iOS, and real push delivery.

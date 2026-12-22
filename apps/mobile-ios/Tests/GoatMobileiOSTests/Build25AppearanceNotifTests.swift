@@ -312,6 +312,29 @@ final class Build25AppearanceNotifTests: XCTestCase {
         }
     }
 
+    func testAStrongBorderKeepsTheThemesOwnSurfaces() {
+        for (isDark, surface, border) in [(false, "#ffffff", "#000000"), (true, "#000000", "#ffffff"), (true, "#0a1a4a", "#ffffff")] {
+            let palette = HostThemeColors.palette(
+                roles: ["canvas": surface, "surface": surface, "surfaceRaised": surface, "border": border], isDark: isDark
+            )
+            let stock = GoatHexColor(red: 0, green: 0, blue: 0)
+            XCTAssertEqual(palette.screen, HostThemeColors.color(surface, over: stock))
+            XCTAssertEqual(palette.card, HostThemeColors.color(surface, over: stock))
+            XCTAssertEqual(palette.border, HostThemeColors.color(border, over: stock))
+            XCTAssertNotEqual(palette.rowSelected, palette.card, "a selected row still stands out")
+            for surface in [palette.screen, palette.card, palette.groupedCard, palette.rowSelected] {
+                for ink in [palette.foreground, palette.foregroundMuted, palette.danger, palette.primary] {
+                    XCTAssertGreaterThanOrEqual(ink.contrastRatio(against: surface), 4.5)
+                }
+            }
+        }
+    }
+
+    func testAThemeThatSetsOnlyTheRaisedSurfaceKeepsIt() {
+        XCTAssertEqual(HostThemeColors.palette(roles: ["surfaceRaised": "#402040"], isDark: true).groupedCard, GoatHexColor(hex: 0x402040))
+        XCTAssertEqual(HostThemeColors.palette(roles: ["surfaceRaised": "#ffe0ff"], isDark: false).card, GoatHexColor(hex: 0xFFE0FF))
+    }
+
     func testNumbersTooLargeForAColorAreRefused() {
         let huge = String(repeating: "9", count: 400)
         for bad in ["hsl(\(huge), 100%, 25%)", "oklch(0.5 0.1 \(huge))", "oklch(0.5 \(huge) 20)", "rgb(\(huge) 0 0)"] {
