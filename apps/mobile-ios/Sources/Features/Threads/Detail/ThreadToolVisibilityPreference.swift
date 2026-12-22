@@ -51,11 +51,14 @@ enum ThreadToolVisibilityPreference {
         return nil
     }
 
+    private static let liveLabelScanLimit = 2_000
+
     /// The live row's text. In Zen it follows the reply being streamed, which the feed's rows do not hold yet; the text is
     /// read only then, so other settings do not redraw the row for every token.
     static func liveLabel(_ label: String, streaming text: @autoclosure () -> String) -> String {
         guard current == .zen, !label.hasPrefix("Waiting on ") else { return label }
-        let line = ThreadWorkLogText.compact(ThreadWorkLogText.liveThoughtLine(text()))
+        // The line is the first sentence, so a long reply is not scanned again for every token.
+        let line = ThreadWorkLogText.compact(ThreadWorkLogText.liveThoughtLine(String(text().prefix(liveLabelScanLimit))))
         return line.isEmpty ? label : line
     }
 

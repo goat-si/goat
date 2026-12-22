@@ -1,0 +1,71 @@
+# iOS Build 22 integration
+
+## Goal
+
+One branch with every completed Build 22 slice of the native iOS app on the current goat2, wired so
+each feature is reachable, and ready for the Rust client framework rebuild and TestFlight.
+
+## Baseline & Audit Evidence
+
+- Base: 16bcaf1156354c4030140b9b75c381f1b7f30711 (goat2), 2026-12-22.
+- Observed: seven slices start from 68bc2755d9, the Build 21 branch tip. Its `apps/mobile-ios` tree is
+  identical to the squash 8f169bb295 already on goat2.
+- Observed: the full macOS suite fails on the base too, 73 distinct tests (84 assertion failures in
+  4101 XCTest tests, 9 issues in 866 Swift Testing tests). Hosted Native iOS run 50967060175 on goat2
+  fails as well, with 88 assertion failures.
+
+## Decisions
+
+- 68bc2755d9 is merged with the `ours` strategy first. This records it as already landed, so the
+  slices merge against it and Build 21 changes do not conflict with their own squash.
+- A completed command, edit or search is recorded as failed, declined or stopped when the host says
+  so. An ended item whose status is still open counts as completed, so no row works forever.
+- A reply hidden by Zen joins the feed first, and the feed scrolls to it one frame later.
+- Cached inline text is keyed by its `Font`. The font's description names neither size nor weight, so
+  two sizes of the same words shared one entry.
+- Issue and pull request watch numbers also print without thousands separators. This is the same
+  defect as the reported run numbers.
+- The terminal tests of the board slice moved to their own file, which keeps both under 800 lines.
+
+## Active Branches/SHAs
+
+| Branch (origin) | Scope | Tip |
+|---|---|---|
+| pr/ios-native-tf22-build22 | integration | this branch |
+| goat2_ios_b22_i1_notes_p0 | Notes | c7868f813d |
+| goat2_ios_b22_i12_live_voice_persistence | thread detail, Live Voice | 07d3b72a34 |
+| goat2_ios_b22_b_thread_list | thread groups and attention | 7afb3e5496 |
+| goat2_ios_b22_i7_bots_full_parity | Bots | 7af0ce8d3b |
+| goat2_ios_b22_d_git_worktrees_files | Git, worktrees, files | e4b8212859 |
+| goat2_ios_b22_i10_settings_fleet_connections | Settings, Usage, Connections | 0e9df41247 |
+| goat2_ios_b22_child_wake_internal_delivery | child wake card | 716ef0f9b9 |
+| goat2_ios_b22_i2_live_feed_mediagen_tools | live feed, media cards | c5bd6f5698 |
+| goat2_ios_b22_i5_newtask_attachments_zip | New Task, attachments | 2b1c918ed9 |
+| goat2_ios_b22_i9_board_terminal | board plan, terminal | 98735058c2 |
+| goat2_ios_b22_i13_dynamic_type_text_size_prefs | text size, reading settings | d572936b8d |
+| goat2_ios_b22_thermal_cpu_bot_home_cap | idle CPU, Bot Home cap | 7a7fbbb2f8 |
+| goat2_ios_b22_live_ux_keyboard_scroll_table | keyboard, blank feed, tables | ea58917a84 |
+
+## Verification Proofs
+
+- The new integration tests failed on the plain merge: 32 assertion failures in 8 tests.
+- `swift build --build-tests -Xswiftc -warnings-as-errors`: passed.
+- Build 22 suites and S12PullRequestNumberAndDemoGitTests on macOS: 420 tests, 1 skipped, 0 failures.
+- Full macOS suite: no test fails that passes on the base. One base failure is fixed
+  (S12PullRequestNumberAndDemoGitTests). In one earlier full run
+  testOfflineOutboxAutoDrainsOnReconnectWithoutManualRetry failed once. It passed alone 5 of 5 times
+  and in the next full run. The test asserts while the automatic drain may still be acknowledging.
+- iOS Simulator: app build, test target build, and the package build with warnings as errors.
+- Ratchets 0 / 0, discipline 0 findings.
+- Independent review: no P0 or P1. Its three P3 findings are fixed.
+
+NOT RUN: anything that needs the Rust client framework (`GoatClientCore`), which was not present. Code
+inside `#if canImport(GoatClientCore)` was not compiled.
+NOT RUN: live hosts, paired-device QA, pull request screenshots, TestFlight.
+
+## Open Gaps
+
+1. Compile and test with the rebuilt framework.
+2. The task banner does not keep an unfinished Claude list once a newer run starts, as React Native
+   does. The feed does not say which provider wrote a list, so `keepsListAcrossRuns` has no caller.
+3. The 72 remaining base failures keep the opt-in Native iOS job red.

@@ -79,7 +79,7 @@ public struct ForgeIssueDetailView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .refreshable { await viewModel.loadAll() }
-        .navigationTitle("#\(viewModel.issueRef.number)")
+        .navigationTitle(Text(verbatim: "#\(viewModel.issueRef.number)"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

@@ -181,6 +181,25 @@ final class Build22DynamicTypeIntegrationTests: XCTestCase {
         XCTAssertLessThan(banner.lowerBound, composer.lowerBound)
     }
 
+    func testTheFeedUsesTheZenAndTextSizeHelpers() throws {
+        let scroll = try Self.code("Features/Threads/Detail/ThreadFeedScrollView.swift")
+        XCTAssertTrue(scroll.contains("ThreadFeedSearchReveal.show(rowID, in: feedState, rows: currentRows)"))
+        XCTAssertTrue(scroll.contains("ThreadFeedSearchReveal.show(targetID, in: feedState, rows: currentRows)"))
+        XCTAssertTrue(try Self.code("Features/Threads/Detail/ThreadFeedRowView.swift")
+            .contains("ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)"))
+        XCTAssertTrue(try Self.code("Features/Threads/Detail/ThreadMarkdownRenderer.swift")
+            .contains("let widths = columnWidths(cellSize: cellSize)"))
+        XCTAssertTrue(try Self.code("Features/Threads/Detail/ThreadMarkdownRenderer.swift").contains("            cellSize: cellSize\n"))
+    }
+
+    func testIssueScreensPrintNumbersWithoutSeparators() throws {
+        let pattern = try NSRegularExpression(pattern: #"(Text|navigationTitle)\("[^"]*#\\\("#)
+        for file in ["ForgeIssueDetailView", "ForgeIssuesListView"] {
+            let source = try Self.code("Features/Issues/\(file).swift")
+            XCTAssertNil(pattern.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)), file)
+        }
+    }
+
     // MARK: - Helpers
 
     private static func height(_ block: MarkdownBlock, size: DynamicTypeSize = .large) -> CGFloat {
