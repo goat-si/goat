@@ -342,6 +342,15 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         assertEquals("a refusal is not retried", 1, client.starts.size)
         assertEquals("Project was removed.", holder.store.get("draft-1").deliveryError)
         assertEquals("Fix the build", holder.store.pendingDrafts().single().text)
+        client.answers += CoreValueResult.Failure("Project was removed.")
+        client.connect(false)
+        controller.send("draft-1", PROJECT)
+        holder.store.hold("draft-1")
+        client.connect(true)
+        controller.send("draft-1", PROJECT)
+        holder.store.release("draft-1")
+        advanceTimeBy(600_000)
+        assertEquals("refused to the person, then sent anyway", 2, client.starts.size)
     }
 
     @Test
@@ -444,23 +453,23 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
 
     @Test
     fun p155_theHostsOwnCodesDecideWhetherATaskMayHaveStarted() = runTest(mainDispatcher) {
-        // The app receives the host's code ("conflict"), never its reason ("idempotency_conflict").
-        for ((code, message) in listOf("conflict" to "already started", "unknown_outcome" to "may already have started")) {
-            val client = OutboxClient(connected = false)
+        // The app receives the host's code ("conflict"), never its reason ("idempotency_conflict"). When only a checkout ran, its text is shown.
+        for ((code, message, sent) in listOf(Triple("conflict", "may already have started", true), Triple("unknown_outcome", MAYBE_STARTED, true), Triple("unknown_outcome", "Host text", false))) {
+            val client = OutboxClient(connected = false).apply { journals = sent }
             client.answers += CoreValueResult.Failure("Host text", errorCode = code)
-            val holder = newHolder()
-            val controller = holder.controller(client)
-            draftOn(holder, code)
-            controller.send(code, PROJECT)
-            holder.store.update(code) { it.copy(sent = NewTaskSentStart(System.currentTimeMillis(), null)) }
+            val id = "$code-$sent"
+            val holder = newHolder().also { draftOn(it, id) }
+            holder.controller(client).send(id, PROJECT)
+            if (sent) holder.store.update(id) { it.copy(sent = NewTaskSentStart(System.currentTimeMillis(), null)) }
             client.connect(true)
+            waitFor { client.finished == 1 && holder.store.get(id).deliveryError != null }
             advanceTimeBy(600_000)
-            val draft = holder.store.get(code)
+            val draft = holder.store.get(id)
             assertEquals("no automatic resend after $code", 1, client.starts.size)
             assertTrue("$code: ${draft.deliveryError}", draft.deliveryError.orEmpty().contains(message))
-            assertEquals("$code keeps its key", code == "unknown_outcome", draft.startKey == code && draft.sent != null)
-            holder.store.resetWorkspace(code)
-            assertEquals("choosing a project keeps it", code == "unknown_outcome", holder.store.get(code).sent != null)
+            assertEquals("$code keeps its key", sent && code == "unknown_outcome", draft.startKey == id && draft.sent != null)
+            holder.store.resetWorkspace(id)
+            assertEquals("choosing a project keeps it", sent && code == "unknown_outcome", holder.store.get(id).sent != null)
         }
     }
 

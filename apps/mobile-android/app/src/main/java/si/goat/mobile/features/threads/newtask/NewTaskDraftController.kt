@@ -626,14 +626,14 @@ class NewTaskDraftController(
         when (result) {
             is CoreValueResult.Failure -> {
                 // Only the host's code arrives here, not its reason. An edited request under the key of one that was sent
-                // before conflicts because the host knows the earlier one; an exact repeat never does.
+                // before conflicts because the host knows the earlier one, started or refused; an exact repeat never does.
                 val alreadyStarted = result.errorCode == "conflict" && state.sent != null && state.sent.params == null
-                val unknown = result.errorCode == "unknown_outcome"
+                val unknown = result.errorCode == "unknown_outcome" && (wasSent || state.sent != null)
                 val refused = NewTaskStartOutcome.Refused(
-                    if (alreadyStarted) "Task already started" else "Could not queue task",
+                    if (alreadyStarted) "Task may have started" else "Could not queue task",
                     when {
                         unknown -> MAYBE_STARTED
-                        alreadyStarted -> "An earlier version of this task already started. It is in Threads. Sending again starts another one."
+                        alreadyStarted -> "An earlier version of this task may already have started. Check Threads before sending again."
                         else -> result.message.ifBlank { "The task could not be saved to the outbox." }
                     },
                     retry = !alreadyStarted && (result.isUnavailable || result.errorCode == NEW_TASK_UPLOAD_FAILED),
@@ -642,7 +642,9 @@ class NewTaskDraftController(
                 store.updateExisting(requestId) {
                     // A definite answer ends this request; the next send is a new one.
                     val next = if (alreadyStarted || (wasSent && !refused.retry && !unknown)) it.withoutPendingStart() else it
-                    next.copy(submitting = false, startResult = refused.takeUnless { automatic })
+                    // After a final answer to the person's own send, the outbox must not send the task later.
+                    val queued = next.queued.takeIf { automatic || refused.retry }
+                    next.copy(submitting = false, queued = queued, startResult = refused.takeUnless { automatic })
                 }
                 refused
             }
