@@ -1,22 +1,32 @@
 package si.goat.mobile.features.pairing.pairing
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.LiveCloudAuthAndQrController
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.storage.HostStorageFailure
+import si.goat.mobile.core.transport.HostDialFailure
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PairingParseResult
 import si.goat.mobile.core.transport.ParsedPairingPayload
+import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /**
@@ -56,6 +66,8 @@ internal class LivePairingHost(
         }
     },
     private val fleetDependentsProvider: (String) -> List<String> = { emptyList() },
+    /** The reconnect supervisor's state of a machine: attempts, next retry and last error. */
+    private val supervisorStateFor: (String) -> SupervisorHostState = { SupervisorHostState.Disconnected },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : PairingHost {
 
@@ -63,11 +75,43 @@ internal class LivePairingHost(
     private var rememberedHubId: String? = null
     private val snapshotRevision = MutableStateFlow(0L)
 
+    /** Each machine's last connection failure, kept while its retry runs and dropped once it connects or is switched off. */
+    private val connectionFailures = ConcurrentHashMap<String, HostConnectionFailure>()
+
+    init {
+        pairingController.onDialObserved = { envId ->
+            observeConnectionFailure(envId)
+            snapshotRevision.update { it + 1L }
+        }
+    }
+
     override val accountSession: StateFlow<AccountSessionSnapshot> = cloudAuth.accountSession
 
-    override val connections: StateFlow<PairingConnectionsSnapshot> = combine(workspaceFlow, snapshotRevision) { ws, _ ->
-        buildConnectionsSnapshot(ws)
-    }.stateIn(scope, SharingStarted.Eagerly, buildConnectionsSnapshot(workspaceFlow.value))
+    private val _connections = MutableStateFlow(buildConnectionsSnapshot(workspaceFlow.value))
+    override val connections: StateFlow<PairingConnectionsSnapshot> = _connections.asStateFlow()
+
+    init {
+        scope.launch {
+            combine(workspaceFlow, snapshotRevision) { _, _ -> }.collectLatest {
+                publishConnections()
+                // The runtime publishes a failed dial before the supervisor records it, and a machine that never connected
+                // changes nothing else. So each change is read once more, and on while a dial runs, then the timer stops.
+                var reads = 0
+                do {
+                    delay(CONNECTION_REREAD_INTERVAL_MS)
+                    publishConnections()
+                    reads += 1
+                } while (reads < MAX_CONNECTION_REREADS && isAnyMachineDialing())
+            }
+        }
+    }
+
+    private fun publishConnections() {
+        _connections.value = buildConnectionsSnapshot(workspaceFlow.value)
+    }
+
+    private fun isAnyMachineDialing(): Boolean =
+        pairingController.allHosts().any { it.isEnabled && supervisorStateFor(it.environmentId) is SupervisorHostState.Connecting }
 
     override suspend fun connectHub(
         pairingUrl: String,
@@ -248,15 +292,35 @@ internal class LivePairingHost(
         }
     }
 
+    private fun observeConnectionFailure(environmentId: String): HostConnectionFailure? {
+        val next = when (val state = supervisorStateFor(environmentId)) {
+            is SupervisorHostState.Backoff -> HostConnectionFailure(state.lastError, state.attempt, state.retryAtMs)
+            is SupervisorHostState.CircuitOpen -> HostConnectionFailure(state.reason, state.consecutiveFailures, state.cooldownUntilMs)
+            is SupervisorHostState.Connecting ->
+                connectionFailures[environmentId]?.copy(attempts = state.attempt, retryAtMs = null, retrying = true)
+            is SupervisorHostState.Suspended -> connectionFailures[environmentId]?.copy(retryAtMs = null, retrying = false)
+            is SupervisorHostState.Connected, SupervisorHostState.Disconnected -> null
+        }
+        if (next == null) connectionFailures.remove(environmentId) else connectionFailures[environmentId] = next
+        return next
+    }
+
     private fun buildConnectionsSnapshot(snapshot: WorkspaceSnapshot): PairingConnectionsSnapshot {
         val persistedByEnv = pairingController.allHosts().associateBy { it.environmentId }
         val envs = snapshot.hosts.map { host ->
             val persisted = persistedByEnv[host.id]
             val enabled = persisted?.isEnabled ?: true
+            val failure = if (persisted == null || !enabled || host.isOnline) {
+                connectionFailures.remove(host.id)
+                null
+            } else {
+                observeConnectionFailure(host.id)
+            }
             val phase = when {
                 !enabled -> ConnectionPhase.OFFLINE
                 host.authExpired -> ConnectionPhase.ERROR
                 host.isOnline -> ConnectionPhase.CONNECTED
+                failure?.retrying == true -> ConnectionPhase.RECONNECTING
                 host.isActive && snapshot.connectionState is CoreConnectionState.Connecting -> ConnectionPhase.CONNECTING
                 host.isActive && snapshot.connectionState is CoreConnectionState.AuthExpired -> ConnectionPhase.ERROR
                 else -> ConnectionPhase.OFFLINE
@@ -265,6 +329,7 @@ internal class LivePairingHost(
                 !enabled -> "Off"
                 phase == ConnectionPhase.CONNECTED -> "Connected · ${host.routeKind.label}"
                 phase == ConnectionPhase.CONNECTING -> "Connecting…"
+                phase == ConnectionPhase.RECONNECTING -> "Reconnecting…"
                 phase == ConnectionPhase.ERROR -> "Pairing refused — re-pair required"
                 else -> "Offline"
             }
@@ -272,15 +337,24 @@ internal class LivePairingHost(
                 ?: persisted?.relays?.firstOrNull()?.takeIf { it.isNotBlank() }
                 ?: host.endpointSummary.takeIf { it.isNotBlank() }
                 ?: host.routeKind.label
+            val label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name
+            val diagnosis = persisted?.takeIf { enabled }?.let {
+                diagnoseHostConnection(
+                    host = label, routeKind = it.routeKind, refused = phase == ConnectionPhase.ERROR,
+                    failure = failure, dialFailure = pairingController.lastDialFailure(host.id),
+                )
+            }
             SavedEnvironment(
                 environmentId = host.id,
-                label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name,
+                label = label,
                 displayUrl = displayUrl,
                 isEnabled = enabled,
                 isRelayManaged = persisted == null,
                 statusText = statusText,
                 phase = phase,
-                connectionFailed = phase == ConnectionPhase.ERROR,
+                connectionFailed = phase == ConnectionPhase.ERROR || diagnosis != null,
+                diagnosis = diagnosis,
+                retryAttempt = failure?.attempts ?: 0,
                 canRetry = persisted != null,
                 pullRequestRouting = pairingController.getPullRequestRouting(host.id),
             )
@@ -295,9 +369,127 @@ internal class LivePairingHost(
     }
 
     companion object {
+        private const val CONNECTION_REREAD_INTERVAL_MS = 1_000L
+        /** Outlasts the 30 s socket dial (LiveGoatCoreClientRuntimeSocketLifecycle.openSerially). */
+        private const val MAX_CONNECTION_REREADS = 45
         private const val IDENTITY_WAIT_TIMEOUT_MS = 8_000L
         private const val IDENTITY_POLL_INTERVAL_MS = 100L
         internal const val ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE =
             "GOAT Cloud sign-in is not attached on this build yet. Pair by scanning a QR code or pasting a pairing link."
     }
+}
+
+/** What the reconnect supervisor knows about a machine that is not connected. */
+internal data class HostConnectionFailure(
+    val reason: String,
+    val attempts: Int,
+    val retryAtMs: Long?,
+    val retrying: Boolean = false,
+)
+
+private enum class PenHop { DEVICE, RELAY, SERVER }
+
+/**
+ * RN presentConnectionDiagnosis (packages/goat2-client/runtime/connection/diagnosis.ts:172-240) over Pen's hops: this phone,
+ * the Pen relay on relay routes, then GOAT on the machine. Null when nothing has failed. A hop before the failed one reads
+ * "Not checked" unless the failure itself proved that it answered.
+ */
+internal fun diagnoseHostConnection(
+    host: String,
+    routeKind: ConnectionRouteKind,
+    refused: Boolean,
+    failure: HostConnectionFailure?,
+    dialFailure: HostDialFailure?,
+): ConnectionDiagnosis? {
+    if (!refused && failure == null) return null
+    val reason = failure?.reason.orEmpty()
+    val failedHop: PenHop
+    var provenHops = false
+    val headline: String
+    val steps: List<String>
+    val cause: String
+    when {
+        dialFailure?.phoneKeyMissing == true -> {
+            failedHop = PenHop.DEVICE
+            headline = "This device could not prepare the connection"
+            steps = listOf("Pair this phone with $host again.")
+            cause = "phone_key_missing"
+        }
+        dialFailure != null -> {
+            // The dial threw on this phone, so nothing was sent to the machine.
+            failedHop = PenHop.DEVICE
+            headline = "This device could not prepare the connection"
+            steps = listOf("Restart GOAT on this device.", "If it keeps failing, remove $host from this device and add it again.")
+            cause = "dial_failed"
+        }
+        refused -> {
+            failedHop = PenHop.SERVER
+            provenHops = true
+            headline = "GOAT on $host did not accept this device"
+            steps = listOf("Make sure GOAT is running on $host.", "If GOAT is running on $host, pair this phone with it again.")
+            cause = "authentication"
+        }
+        reason == "ERR_PEN_OVER_CAP" -> {
+            failedHop = PenHop.RELAY
+            provenHops = true
+            headline = "The relay is limiting connections to $host"
+            steps = listOf("Wait a minute. GOAT retries on its own.", "On the same network, add a direct address for $host.")
+            cause = reason
+        }
+        else -> {
+            failedHop = PenHop.SERVER
+            // A dropped or timed-out socket does not say which side lost it, so the text blames neither.
+            headline = "This device can't reach GOAT on $host"
+            steps = listOf(
+                "Check this device's internet connection.",
+                "Make sure GOAT is running on $host.",
+                "Retry. If it keeps failing, copy the diagnostics.",
+            )
+            cause = reason
+        }
+    }
+    val relayPath = routeKind == ConnectionRouteKind.PEN_RELAY || failedHop == PenHop.RELAY
+    val hops = PenHop.entries.filter { it != PenHop.RELAY || relayPath }.map { hop ->
+        ConnectionDiagnosisHop(
+            label = when (hop) {
+                PenHop.DEVICE -> "This device"
+                PenHop.RELAY -> "Pen relay"
+                PenHop.SERVER -> "GOAT on $host"
+            },
+            result = when {
+                hop == failedHop -> ConnectionHopResult.FAILED
+                hop < failedHop && provenHops -> ConnectionHopResult.OK
+                else -> ConnectionHopResult.UNCHECKED
+            },
+        )
+    }
+    val facts = buildList {
+        // A host may put a sentence in its refusal: only a plain code is shown as the cause.
+        add("Cause" to if (SAFE_CAUSE.matches(cause)) cause else "unknown")
+        failure?.attempts?.takeIf { it > 0 }?.let { add("Attempts" to it.toString()) }
+        failure?.retryAtMs?.let { add("Next retry" to utcIso(it)) }
+        add("Route" to if (relayPath) ConnectionRouteKind.PEN_RELAY.label else routeKind.label)
+        add("App version" to BuildConfig.VERSION_NAME)
+        dialFailure?.code?.let { add("Error" to it) }
+    }
+    return ConnectionDiagnosis(
+        headline = headline, hops = hops, steps = steps, facts = facts, moreInfoUrl = null,
+        copyText = (
+            listOf("GOAT connection to $host: $headline", "") + hops.map { "${it.label}: ${copyMark(it.result)}" } + "" +
+                facts.map { (label, value) -> "$label: $value" }
+            ).joinToString("\n"),
+    )
+}
+
+/** java.time needs API 26 and the app supports 24. */
+private fun utcIso(epochMs: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+    .apply { timeZone = TimeZone.getTimeZone("UTC") }
+    .format(Date(epochMs))
+
+private val SAFE_CAUSE = Regex("[A-Za-z0-9_-]{1,64}")
+
+private fun copyMark(result: ConnectionHopResult): String = when (result) {
+    ConnectionHopResult.OK -> "ok"
+    ConnectionHopResult.FAILED -> "FAILED"
+    ConnectionHopResult.UNCHECKED -> "not checked"
 }
