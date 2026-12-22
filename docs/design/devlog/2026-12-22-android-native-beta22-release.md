@@ -51,7 +51,8 @@ the pull request, #7048.
 - `LiveTF3AndroidGoatBotParityTest` failed in CI because it gave a background image decode only 0.3 seconds. It now waits up to 10
   seconds and stops as soon as the image shows. With an image that takes 1 second the old test fails and the new one passes.
 - A cold compile of the three debug variants ran out of memory at the 4 GB that `native-android.yml` gave the Kotlin compiler. It
-  passes at 6 GB, the value in `gradle.properties`. The job limit is now 45 minutes, because the terminal library is built there too.
+  passes at 6 GB, the value in `gradle.properties`. The job limit is now 75 minutes. The terminal library
+  is built there too, and all three test variants need more than 50 minutes on that runner.
 - The build picks the Rust bindings as soon as `generated/` holds them. `-PgoatPenRsBindingsDir` with a missing folder gives the
   build CI uses. Both have to pass.
 
@@ -70,8 +71,8 @@ the pull request, #7048.
 ## Release
 
 The release was published on 2026-12-22 16:14 UTC, before #7048 was merged and before its CI finished. The coordinator asked for this
-order because GitHub's shared runners were congested. The APKs are built from 2cb6ae97ca. Later commits in #7048 change only a test and
-this file.
+order because GitHub's shared runners were congested. The APKs are built from 2cb6ae97ca. Later commits in #7048 change only a test,
+the CI time limit and this file.
 
 - Version `0.1.0-beta.20261222.22`, version code 29965905, the same signing key as Beta .21.
 - The APKs pass `zipalign -c -P 16`, and every native library in them is aligned for 16 KB pages.
