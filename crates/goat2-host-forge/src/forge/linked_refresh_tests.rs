@@ -100,6 +100,7 @@ fn summary(number: u32, state: PullRequestState) -> PullRequestSummary {
         viewer_review_requested: None,
         merged_at: None,
         closed_at: None,
+        watching: None,
     }
 }
 

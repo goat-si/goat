@@ -1,6 +1,10 @@
 //! A thread's linked pull requests and polling PR surfaces.
 
 use super::*;
+use crate::forge::pr_watch::model::{Watch, WatchCardState, build_card_states};
+
+/// Host-core's watch store (`core/pr_watch.rs` `FILE`), replaced by rename on every change.
+const PR_WATCHES_FILE: &str = "pr-watches.json";
 
 impl ForgeHost {
     /// Read a thread's linked PR(s) (for the PR chip and multi-PR list), optionally discovering or
@@ -184,11 +188,12 @@ impl ForgeHost {
                 .rev()
                 .map(|(summary, _)| summary)
                 .collect();
-            return Ok(ThreadPullRequestStatus {
+            let status = ThreadPullRequestStatus {
                 pull_request: Some(primary_summary),
                 detail: primary_detail,
                 pull_requests: Some(pull_requests),
-            });
+            };
+            return Ok(self.with_watching(thread_id, status));
         }
         let linked = self.linked_thread_prs(thread_id);
         if linked.is_empty() {
@@ -204,11 +209,60 @@ impl ForgeHost {
             .clone();
         let pull_requests: Vec<PullRequestSummary> =
             linked.into_iter().rev().map(|l| l.summary).collect();
-        Ok(ThreadPullRequestStatus {
+        let status = ThreadPullRequestStatus {
             pull_request: Some(primary),
             detail: None,
             pull_requests: Some(pull_requests),
-        })
+        };
+        Ok(self.with_watching(thread_id, status))
+    }
+
+    /// Set `watching` on every summary of `status` from the watch store as it is now. The answer
+    /// alone carries it: the stored links never do.
+    fn with_watching(
+        &self,
+        thread_id: &ThreadId,
+        mut status: ThreadPullRequestStatus,
+    ) -> ThreadPullRequestStatus {
+        let watches = self.thread_watches(thread_id);
+        let summaries = status
+            .pull_request
+            .iter_mut()
+            .chain(status.detail.iter_mut().map(|detail| &mut detail.summary))
+            .chain(status.pull_requests.iter_mut().flatten());
+        for summary in summaries {
+            let key = pr_identity_key(&summary.host, &summary.repository, summary.number);
+            summary.watching = watches.as_ref().map(|watches| {
+                watches
+                    .iter()
+                    .any(|w| pr_identity_key(&w.host, &w.repository, w.number) == key)
+            });
+        }
+        status
+    }
+
+    /// The thread's active watches, or `None` when the watch store cannot be read. Read without
+    /// yielding, as host-core reads it: a yield here lets the refresh frame a watch command causes
+    /// overtake that command's reply.
+    fn thread_watches(&self, thread_id: &ThreadId) -> Option<Vec<WatchCardState>> {
+        let read = match std::fs::read(self.data_dir.join(PR_WATCHES_FILE)) {
+            Ok(bytes) => {
+                serde_json::from_slice::<Vec<Watch>>(&bytes).map_err(std::io::Error::other)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        };
+        match read {
+            Ok(watches) => Some(
+                build_card_states(&watches)
+                    .remove(thread_id)
+                    .unwrap_or_default(),
+            ),
+            Err(error) => {
+                tracing::warn!(thread_id = %thread_id, error = %error, "failed to read pull request watches");
+                None
+            }
+        }
     }
 
     /// Open a visibility lease on `request` for `subscribe_pull_request` (handles both scoped
@@ -244,5 +298,157 @@ impl ForgeHost {
             active_surfaces: self.active_surfaces.clone(),
             request,
         })
+    }
+}
+
+#[cfg(test)]
+mod watching_tests {
+    use super::*;
+    use crate::forge::{ForgeBackend, ForgeBackendError, protocol};
+    use serde_json::{Value, json};
+
+    fn summary(number: u32) -> PullRequestSummary {
+        serde_json::from_value(json!({
+            "host": "github.com", "repository": "Acme/Goat", "number": number,
+            "url": format!("https://github.com/Acme/Goat/pull/{number}"), "state": "open",
+            "title": format!("PR {number}"), "headBranch": format!("feat/{number}"),
+            "baseBranch": "main", "isDraft": false, "updatedAt": null,
+            "syncedAt": "2026-12-22T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    /// One pr-watches.json row as host-core's watch store writes it.
+    fn watch(thread: &str, number: u32) -> Value {
+        json!({
+            "generation": format!("g-{thread}-{number}"), "thread_id": thread, "cwd": "/tmp",
+            "pr": { "host": "GitHub.com", "repository": "acme/goat", "number": number },
+            "url": format!("https://github.com/acme/goat/pull/{number}"),
+            "cursor": {
+                "head": null, "checks": null, "remarks_through": "", "remark_ids": [],
+                "state": "open", "mergeability": null, "conflicting": false,
+            },
+            "pending": null, "failures": 0, "retry_at_ms": 0,
+        })
+    }
+
+    async fn read(forge: &ForgeHost, thread: &ThreadId) -> Value {
+        serde_json::to_value(
+            forge
+                .thread_pull_request(thread, None, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn thread_pull_request_reports_live_watching_per_linked_pull_request() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("pr-watches.json");
+        let forge = ForgeHost::open(
+            data.path().to_path_buf(),
+            Some(ForgeHostConfig::default()),
+            None,
+        );
+        let thread = ThreadId::new("th-watching");
+        for number in [1, 2] {
+            forge.link_thread_pr(thread.clone(), data.path().to_path_buf(), summary(number));
+        }
+
+        // No watch file yet: known not to be watched.
+        let status = read(&forge, &thread).await;
+        assert_eq!(status["pullRequest"]["watching"], json!(false));
+
+        // Another thread's watch on #1 does not count; the host and repository match in any case.
+        let rows = json!([watch("th-other", 1), watch("th-watching", 2)]);
+        std::fs::write(&file, rows.to_string()).unwrap();
+        let status = read(&forge, &thread).await;
+        assert_eq!(status["pullRequest"]["number"], json!(2));
+        assert_eq!(status["pullRequest"]["watching"], json!(true));
+        assert_eq!(status["pullRequests"][0]["watching"], json!(true));
+        assert_eq!(status["pullRequests"][1]["watching"], json!(false));
+
+        // Unwatching shows at the next read, and the overlay is never stored with the link.
+        std::fs::write(&file, "[]").unwrap();
+        let status = read(&forge, &thread).await;
+        assert_eq!(status["pullRequest"]["watching"], json!(false));
+        let links = serde_json::to_value(
+            forge
+                .linked_thread_prs(&thread)
+                .iter()
+                .map(|link| &link.summary)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(links[0].get("watching").is_none());
+
+        // An unreadable watch file is unknown, so the field is absent.
+        std::fs::write(&file, "not json").unwrap();
+        let status = read(&forge, &thread).await;
+        assert!(status["pullRequest"].get("watching").is_none());
+    }
+
+    struct FreshReads;
+
+    #[async_trait::async_trait]
+    impl ForgeBackend for FreshReads {
+        async fn read_pull_request(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Ok(PullRequestSummary {
+                title: "fresh".into(),
+                ..summary(request.number.get())
+            })
+        }
+
+        async fn read_detail(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<protocol::PullRequestDetail, ForgeBackendError> {
+            Ok(protocol::PullRequestDetail {
+                merge_queue: None,
+                merge_queue_removal: None,
+                closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
+                summary: self.read_pull_request(request).await?,
+                body: None,
+                head_sha: None,
+                reviewers: None,
+                checks: None,
+                merge_state_status: None,
+                behind_by: None,
+                merge_capabilities: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn thread_pull_request_reports_watching_on_summaries_read_from_the_forge() {
+        let data = tempfile::tempdir().unwrap();
+        let config = ForgeHostConfig {
+            service: Some(ForgeService::new(Arc::new(FreshReads))),
+            ..Default::default()
+        };
+        let forge = ForgeHost::open(data.path().to_path_buf(), Some(config), None);
+        let thread = ThreadId::new("th-watching");
+        for number in [1, 2] {
+            forge.link_thread_pr(thread.clone(), data.path().to_path_buf(), summary(number));
+        }
+        let rows = json!([watch("th-watching", 2)]);
+        std::fs::write(data.path().join("pr-watches.json"), rows.to_string()).unwrap();
+
+        let status = read(&forge, &thread).await;
+        assert_eq!(status["pullRequest"]["title"], json!("fresh"));
+        assert_eq!(status["pullRequest"]["watching"], json!(true));
+        assert_eq!(status["detail"]["summary"]["watching"], json!(true));
+        assert_eq!(status["pullRequests"][0]["watching"], json!(true));
+        assert_eq!(status["pullRequests"][1]["watching"], json!(false));
+        // The refreshed summaries were stored without it.
+        for link in forge.linked_thread_prs(&thread) {
+            assert_eq!(link.summary.watching, None);
+        }
     }
 }
