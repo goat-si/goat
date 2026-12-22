@@ -36,6 +36,15 @@ pub struct FileChangeInlineDiffResult {
     pub empty_note: Option<String>,
 }
 
+/// Sections of a multi-file patch chosen by [`extract_file_patch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePatchExtraction {
+    /// `true` only when a requested path matched a section, so `patch` holds the matching files.
+    pub matched: bool,
+    /// The matching sections, or the whole patch when `matched` is `false`.
+    pub patch: String,
+}
+
 /// Counts diff lines inside `@@` hunks (or total lines when no `@@` hunk header exists),
 /// mirroring RN `inlineDiffLineCount` (`packages/goat2-client/src/work-log/fileChangeDiff.ts:19-21`).
 pub fn inline_diff_line_count(patch: &str) -> u32 {
@@ -61,58 +70,52 @@ pub fn inline_diff_line_count(patch: &str) -> u32 {
     if saw_hunk { hunk_lines } else { total_lines }
 }
 
-/// Extracts matching one-file git diff section(s) for `target_paths` from a multi-file git patch,
-/// preserving trailing blank context lines (`" "`) and decoding git C-style quoted paths.
+/// Extracts the git diff section(s) of `target_paths` from a multi-file git patch in patch order,
+/// preserving trailing blank context lines (`" "`) and decoding git C-style quoted paths. A path
+/// with several sections (a git type change) yields all of them.
+///
+/// When nothing matches, or no path is requested, `patch` is the whole input and `matched` is
+/// `false`. That text is right only for a patch known to hold one edit's own files. A caller that
+/// searches a turn or checkpoint diff must drop it, or it shows another file's changes.
 pub fn extract_file_patch(
     patch: &str,
     target_paths: &[String],
     workspace_root: Option<&str>,
-) -> String {
+) -> FilePatchExtraction {
+    let unmatched = |patch: String| FilePatchExtraction {
+        matched: false,
+        patch,
+    };
     if patch.trim().is_empty() {
-        return String::new();
+        return unmatched(String::new());
     }
     let normalized = normalize_line_endings(patch);
     let sections = parse_git_sections(&normalized);
     if sections.is_empty() {
-        return strip_trailing_newlines(&normalized).to_owned();
-    }
-    let mut clean_targets: Vec<&str> = Vec::new();
-    for t in target_paths {
-        let trimmed = t.trim();
-        if !trimmed.is_empty() && !clean_targets.contains(&trimmed) {
-            clean_targets.push(trimmed);
-        }
-    }
-    if clean_targets.is_empty() {
-        return sections
-            .iter()
-            .map(|s| s.raw_section.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        return unmatched(strip_trailing_newlines(&normalized).to_owned());
     }
 
-    let mut matched_indices: Vec<usize> = Vec::new();
-    let mut seen: BTreeSet<usize> = BTreeSet::new();
-    for target in clean_targets {
-        if let Some(idx) = find_best_section_index(&sections, target, workspace_root)
-            && seen.insert(idx)
-        {
-            matched_indices.push(idx);
-        }
-    }
+    let matched_indices: BTreeSet<usize> = target_paths
+        .iter()
+        .map(|target| target.trim())
+        .filter(|target| !target.is_empty())
+        .flat_map(|target| matching_section_indices(&sections, target, workspace_root))
+        .collect();
+    let join = |chosen: Vec<&str>| chosen.join("\n");
     if matched_indices.is_empty() {
-        return sections
-            .iter()
-            .map(|s| s.raw_section.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        return unmatched(join(
+            sections.iter().map(|s| s.raw_section.as_str()).collect(),
+        ));
     }
-    matched_indices.sort_unstable();
-    matched_indices
-        .into_iter()
-        .filter_map(|i| sections.get(i).map(|s| s.raw_section.as_str()))
-        .collect::<Vec<_>>()
-        .join("\n")
+    FilePatchExtraction {
+        matched: true,
+        patch: join(
+            matched_indices
+                .into_iter()
+                .filter_map(|i| sections.get(i).map(|s| s.raw_section.as_str()))
+                .collect(),
+        ),
+    }
 }
 
 /// Parses a `file_change` wire item or `get_turn_item` reply and extracts a bounded (400-line
@@ -399,7 +402,8 @@ fn build_loaded_diff_result(
     additions: Option<u32>,
     deletions: Option<u32>,
 ) -> FileChangeInlineDiffResult {
-    let extracted = extract_file_patch(raw_patch, target_paths, workspace_root);
+    // An edit's own patch holds only its files, so the unmatched fallback is still this edit.
+    let extracted = extract_file_patch(raw_patch, target_paths, workspace_root).patch;
     let display_path = resolve_display_path(target_paths, fallback_display_path, workspace_root);
     if extracted.trim().is_empty() {
         return FileChangeInlineDiffResult {
@@ -716,14 +720,15 @@ fn unquote_git_path(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn find_best_section_index(
+/// Every section of the file that best matches `target_path`, in patch order.
+fn matching_section_indices(
     sections: &[ParsedPatchSection],
     target_path: &str,
     workspace_root: Option<&str>,
-) -> Option<usize> {
+) -> Vec<usize> {
     let target = normalize_diff_path(target_path);
     if target.is_empty() {
-        return None;
+        return Vec::new();
     }
     let root = workspace_root
         .map(normalize_diff_path)
@@ -748,9 +753,9 @@ fn find_best_section_index(
             }
     };
 
-    let mut best: Option<(usize, isize)> = None;
-    for (idx, sec) in sections.iter().enumerate() {
-        for raw in [sec.new_path.as_deref(), sec.old_path.as_deref()]
+    let mut best: Option<(String, isize)> = None;
+    for section in sections {
+        for raw in [section.new_path.as_deref(), section.old_path.as_deref()]
             .into_iter()
             .flatten()
         {
@@ -760,12 +765,29 @@ fn find_best_section_index(
             }
             let len_i = isize::try_from(cand.len()).unwrap_or(isize::MAX);
             let score = if relative.is_some() { -len_i } else { len_i };
-            if best.is_none_or(|(_, s)| score > s) {
-                best = Some((idx, score));
+            if best.as_ref().is_none_or(|(_, s)| score > *s) {
+                best = Some((cand, score));
             }
         }
     }
-    best.map(|(idx, _)| idx)
+    let Some((path, _)) = best else {
+        return Vec::new();
+    };
+    let sections_with = |side: fn(&ParsedPatchSection) -> Option<&str>| -> Vec<usize> {
+        sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| side(s).is_some_and(|raw| normalize_diff_path(raw) == path))
+            .map(|(idx, _)| idx)
+            .collect()
+    };
+    // The old path counts only when the patch holds the file under no other name (a rename).
+    let by_new_path = sections_with(|s| s.new_path.as_deref());
+    if by_new_path.is_empty() {
+        sections_with(|s| s.old_path.as_deref())
+    } else {
+        by_new_path
+    }
 }
 
 fn resolve_display_path(

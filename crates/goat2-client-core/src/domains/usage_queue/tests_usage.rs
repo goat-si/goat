@@ -1,5 +1,7 @@
 //! Red-first & regression unit tests for `MIG-15` usage/quota/fleet/widget projections.
 
+use serde_json::json;
+
 use super::*;
 
 #[test]
@@ -594,4 +596,107 @@ fn cgate_regression_duplicate_account_blank_name_fleet_clamp_and_widget_edge_cas
         project_widget_summary(&[paused], now_ms, "goat2://settings/usage", 6, true);
     let paused_providers = paused_widget.providers.expect("paused providers");
     assert_eq!(paused_providers[0].detail, "No limits available");
+}
+
+#[test]
+fn widget_reset_dates_use_the_offset_in_force_on_each_date() {
+    // New York moves from UTC-5 to UTC-4 at 2027-03-14T07:00:00Z.
+    let dst_start_ms = 1_805_007_600_000;
+    let now_ms = 1_805_000_400_000; // 2027-03-14T05:00:00Z
+    let env = project_usage_environment_ledger(
+        "env-1",
+        "Mac",
+        &json!({ "limits": [{
+            "accountKey": "a", "provider": "codex", "name": "Main", "status": "ready",
+            "checkedAt": "2027-03-14T04:59:00Z",
+            "windows": [
+                { "id": "5h", "label": "5-hour", "kind": "session", "usedPercent": 10.0,
+                  "resetsAt": "2027-03-14T06:30:00Z" },
+                { "id": "week", "label": "Weekly", "kind": "weekly", "usedPercent": 20.0,
+                  "resetsAt": "2027-03-18T16:00:00Z" }
+            ]
+        }] })
+        .to_string(),
+        "2027-03-14",
+        "2027-03-14",
+        now_ms,
+        None,
+    )
+    .expect("ledger");
+    let resets = |clock: WidgetClock<'_>| -> Vec<String> {
+        project_widget_summary_with_clock(
+            std::slice::from_ref(&env),
+            now_ms,
+            "goat2://settings/usage",
+            6,
+            false,
+            clock,
+        )
+        .providers
+        .expect("providers")
+        .into_iter()
+        .flat_map(|p| p.windows)
+        .map(|w| w.reset)
+        .collect()
+    };
+
+    // Spans may arrive in any order.
+    let new_york = ZoneOffsets::new(vec![
+        UtcOffsetSpan {
+            from_epoch_ms: dst_start_ms,
+            offset_seconds: -4 * 3_600,
+        },
+        UtcOffsetSpan {
+            from_epoch_ms: now_ms,
+            offset_seconds: -5 * 3_600,
+        },
+    ])
+    .expect("offsets");
+    assert_eq!(
+        resets(WidgetClock::Zone(&new_york)),
+        vec!["Next reset Mar 14, 1:30 AM", "Next reset Mar 18, 12:00 PM"]
+    );
+    // One offset for both dates is an hour off after the change.
+    assert_eq!(
+        resets(WidgetClock::FixedOffsetMinutes(-300))[1],
+        "Next reset Mar 18, 11:00 AM"
+    );
+
+    // The new offset starts exactly at the change, and the first span covers earlier instants.
+    assert_eq!(
+        new_york.format_widget_timestamp(dst_start_ms - 1),
+        "Mar 14, 1:59 AM"
+    );
+    assert_eq!(
+        new_york.format_widget_timestamp(dst_start_ms),
+        "Mar 14, 3:00 AM"
+    );
+    assert_eq!(new_york.format_widget_timestamp(0), "Dec 31, 7:00 PM");
+
+    let kathmandu = ZoneOffsets::new(vec![UtcOffsetSpan {
+        from_epoch_ms: 0,
+        offset_seconds: 20_700,
+    }])
+    .expect("offset with minutes");
+    assert_eq!(kathmandu.format_widget_timestamp(0), "Jan 1, 5:45 AM");
+}
+
+#[test]
+fn zone_offsets_refuse_unusable_input() {
+    let span = |from_epoch_ms, offset_seconds| UtcOffsetSpan {
+        from_epoch_ms,
+        offset_seconds,
+    };
+    for spans in [
+        vec![],
+        vec![span(5, 0), span(5, 3_600)],
+        vec![span(0, 18 * 3_600 + 1)],
+        vec![span(0, i32::MIN)],
+    ] {
+        assert!(matches!(
+            ZoneOffsets::new(spans),
+            Err(UsageQueueError::InvalidInput { .. })
+        ));
+    }
+    assert!(ZoneOffsets::new(vec![span(i64::MIN, -18 * 3_600), span(i64::MAX, 0)]).is_ok());
 }
