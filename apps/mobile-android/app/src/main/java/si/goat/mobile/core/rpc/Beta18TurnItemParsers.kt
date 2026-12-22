@@ -10,6 +10,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.ThreadHtmlRenderDetector
 import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
 import si.goat.mobile.features.threads.matchesInlineApp
 import si.goat.mobile.features.threads.toolResult
@@ -139,6 +140,7 @@ internal object Beta18TurnItemHelpers {
         val artifacts = listOfNotNull(resultArtifact, metaArtifact).distinctBy { it.artifactId }
         val hasInlineApp = result?.matchesInlineApp(toolName) == true ||
             (isCompleted && outputMeta?.matchesInlineApp(toolName) == true)
+        val screenRun = ScreenRunParser.parse(item, toolName)
         TurnItemRichMetadataStore.recordItemDetail(
             TurnItemDetailMeta(
                 itemId = id,
@@ -148,12 +150,18 @@ internal object Beta18TurnItemHelpers {
                 outputImages = outputImages,
                 outputLinks = outputLinks,
                 attachments = imageAttachments,
-                screenRun = ScreenRunParser.parse(item, toolName),
+                screenRun = screenRun,
                 viewsImage = viewedPaths.isNotEmpty() || namedImage != null || isImageViewer(toolName),
                 viewedImagePaths = viewedPaths,
                 namedImagePath = namedImage,
             ),
         )
+        // A screen step has words of its own (screenStepLabel): the site, the app or what it does there.
+        val toolLabel = if (screenRun != null) null else GoatToolNames.displayName(toolName, rawInput as? JSONObject)
+        FeedRowFactsStore.record(FeedRowFacts(id, toolLabel = toolLabel, innerCalls = FeedRowFactsParser.innerCalls(outputMeta)))
+        // The card of a rendered page is found by the raw tool name (ThreadHtmlRenderDetector), so that row keeps it here.
+        val keepsRawName = ThreadHtmlRenderDetector.isDirectHtmlRenderToolName(toolName) || outputMeta?.optJSONObject("htmlRender") != null ||
+            (ThreadHtmlRenderDetector.isWrapperToolName(toolName) && ThreadHtmlRenderDetector.isVerifiedHtmlRenderTurnItem(toolName, rawInput as? JSONObject))
         MediaGenItemParser.parse(item, id, toolName, outputImages.firstNotNullOfOrNull { it.attachmentId })
             ?.let(TurnItemRichMetadataStore::recordMediaGen)
         return ThreadFeedItem(
@@ -169,7 +177,7 @@ internal object Beta18TurnItemHelpers {
             toolCall = ToolCallPayload(
                 toolName = toolName,
                 commandOrPath = formattedInput,
-                summary = summary,
+                summary = toolLabel?.takeUnless { keepsRawName } ?: summary,
                 outputPreview = outputText,
                 status = status,
                 durationLabel = durationLabel,
