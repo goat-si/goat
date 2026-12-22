@@ -60,6 +60,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.media.MediaBinaryPayload
@@ -69,35 +70,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
-import si.goat.mobile.features.notes.NoteDestination
-import si.goat.mobile.features.notes.NoteDocumentItem
-import si.goat.mobile.features.notes.NoteEdit
-import si.goat.mobile.features.notes.NoteFileMintResult
-import si.goat.mobile.features.notes.NoteFormatCommand
-import si.goat.mobile.features.notes.NoteLiveStyle
-import si.goat.mobile.features.notes.NoteLiveTarget
-import si.goat.mobile.features.notes.NoteMarkdownBlock
-import si.goat.mobile.features.notes.NoteOutboxRow
-import si.goat.mobile.features.notes.NoteOutboxState
-import si.goat.mobile.features.notes.NoteStatus
-import si.goat.mobile.features.notes.NoteSavedSnapshot
-import si.goat.mobile.features.notes.NoteWriteOutcome
-import si.goat.mobile.features.notes.NoteWriteRequest
-import si.goat.mobile.features.notes.NotesEnvironmentAccess
-import si.goat.mobile.features.notes.NotesOutboxRegistry
-import si.goat.mobile.features.notes.NotesOutboxWorker
-import si.goat.mobile.features.notes.acknowledgeNote
-import si.goat.mobile.features.notes.adaptNoteLiveInput
-import si.goat.mobile.features.notes.applyNoteFormatCommand
-import si.goat.mobile.features.notes.buildNoteLivePresentation
-import si.goat.mobile.features.notes.conflictNote
-import si.goat.mobile.features.notes.enqueueNote
-import si.goat.mobile.features.notes.flushNotesOutbox
-import si.goat.mobile.features.notes.isNoteImageSource
-import si.goat.mobile.features.notes.markNoteInFlight
-import si.goat.mobile.features.notes.noteLiveRevealedLines
-import si.goat.mobile.features.notes.notesFlushTargets
-import si.goat.mobile.features.notes.parseNoteMarkdownBlocks
+import si.goat.mobile.features.notes.*
 import si.goat.mobile.features.richcontent.media.LocalMediaDecodeDispatcher
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -123,7 +96,6 @@ class Beta21NotesParityTest {
     }
 
     // --- P1-23: offline drafts flush by themselves ---
-
     @Test
     fun p123_pendingDraftFlushesWhenTheHostReconnectsWithoutManualRefresh() {
         val host = ScriptedNotesHost(online = false)
@@ -331,6 +303,7 @@ class Beta21NotesParityTest {
             """
             See ![A (1)](<a b.png> "Title") here
             - before ![In list](/.attachments/0123456789abcdef.png) after
+            - ![Icon](https://img.example/i.png) Label
             > quoted ![q](q.png)
             [![Badge](https://img.example/b.svg)](https://example.com)
             ![Clip](clip.mp4)
@@ -345,6 +318,8 @@ class Beta21NotesParityTest {
                 NoteMarkdownBlock.BulletItem("before"),
                 NoteMarkdownBlock.Image("In list", "/.attachments/0123456789abcdef.png"),
                 NoteMarkdownBlock.Paragraph("after"),
+                NoteMarkdownBlock.Image("Icon", "https://img.example/i.png"),
+                NoteMarkdownBlock.BulletItem("Label"),
                 NoteMarkdownBlock.Quote("quoted"),
                 NoteMarkdownBlock.Image("q", "q.png"),
                 NoteMarkdownBlock.Image("Badge", "https://img.example/b.svg"),
@@ -383,7 +358,6 @@ class Beta21NotesParityTest {
     }
 
     // --- P2-48: formatted live editing ---
-
     @Test
     fun p248_presentationHidesMarksOnlyAwayFromTheCursorAndNeverChangesTheSource() {
         val source = "# Title\n> quote\n- item\n- [x] done\n1. [ ] todo\nA **b _c_** ~~d~~ `e*f*` [g](https://h.i/j_k_l) \\*x\\*\n```\n**raw**\n```"
@@ -405,7 +379,7 @@ class Beta21NotesParityTest {
         val escaped = buildNoteLivePresentation("[g](https://h.i/a\\_b)", revealed = null)
         assertEquals("https://h.i/a_b", (escaped.targets.single() as NoteLiveTarget.Link).href)
         val replaced = buildNoteLivePresentation("# T\r\nSome **bold** x", null).withDisplayedText("T\r\nSome brave x".replace("\r", ""))
-        assertEquals("Accessibility edits keep the marks", "# T\r\nSome **brave** x", replaced.text)
+        assertEquals("Accessibility edits keep the marks", "# T\r\nSome **brave** x", replaced?.text)
     }
 
     @Test
@@ -545,8 +519,33 @@ class Beta21NotesParityTest {
         }
     }
 
-    // --- Harness ---
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // The legacy mode has no Region, which Compose finds visible nodes with.
+    @Config(qualifiers = "w412dp-h2400dp")
+    fun p248_aLongChecklistStillBuildsItsAccessibilityNode() {
+        val host = ScriptedNotesHost(online = true)
+        host.notes["plan.md"] = (1..40).joinToString("\n") { "- [ ] Task $it" }
+        withNoteScreen(host, "plan.md") { screen ->
+            screen.click("Edit markdown")
+            assertNotNull("Compose refuses 32 or more custom actions", screen.accessibilityNode(screen.editor()!!))
+            val labels = screen.editor()!!.config[SemanticsActions.CustomActions].map { it.label }
+            assertEquals("The cursor is at the end, so the last tasks are offered", (10..40).map { "Unchecked: Task $it" }, labels)
+        }
+    }
 
+    @Test
+    fun p248_accessibilityTextNeverDropsAnImage() {
+        val source = "See ![diagram](/.attachments/0123456789abcdef.png) now"
+        val live = buildNoteLivePresentation(source, revealed = null)
+        for (text in listOf("See Diagram now", "See diaXgram now", "See photo now", "See diag now", "Other")) {
+            assertNull("Refused: $text", live.withDisplayedText(text))
+        }
+        assertEquals(source.replace("See", "Look at"), live.withDisplayedText("Look at diagram now")?.text)
+        assertEquals("$source!", live.withDisplayedText("See diagram now!")?.text)
+        assertEquals("Clearing the field is deliberate", "", live.withDisplayedText("")?.text)
+    }
+
+    // --- Harness ---
     private class ScriptedNotesHost(
         online: Boolean,
         private val preview: PreviewGoatCoreClient = PreviewGoatCoreClient(),
@@ -699,6 +698,9 @@ class Beta21NotesParityTest {
         fun editor(): SemanticsNode? = nodes().firstOrNull { it.config.getOrNull(SemanticsActions.SetText) != null }
 
         fun editorText(): String? = editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text
+
+        fun accessibilityNode(node: SemanticsNode) = (roots(controller.get().window.decorView).first() as View)
+            .accessibilityNodeProvider.createAccessibilityNodeInfo(node.id)
 
         /** Taps the middle of one displayed character through real touch events. */
         fun tapEditorText(displayOffset: Int) {

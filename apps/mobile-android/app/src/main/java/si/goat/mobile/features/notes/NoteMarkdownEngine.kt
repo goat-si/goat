@@ -297,8 +297,8 @@ private fun parseNoteTableRow(line: String): List<String> =
 private val LINKED_IMAGE_TAIL_REGEX = Regex("^]\\([^)]*\\)")
 
 /**
- * Adds [text] as prose, with each image it contains as a block of its own between the text around it. Text after an
- * image uses [afterImage], so one list item does not turn into two.
+ * Adds [text] as prose, with each image it contains as a block of its own between the text around it. Only the first
+ * text uses [asBlock] and the rest [afterImage], so one list item does not turn into two.
  */
 private fun MutableList<NoteMarkdownBlock>.addProse(
     text: String,
@@ -311,11 +311,13 @@ private fun MutableList<NoteMarkdownBlock>.addProse(
         return
     }
     var cursor = 0
-    fun addText(part: String, block: (String) -> NoteMarkdownBlock) {
-        if (part.isNotBlank()) add(block(part.trim('\n', ' ')))
+    var block = asBlock
+    fun addText(part: String) {
+        if (part.isBlank()) return
+        add(block(part.trim('\n', ' ')))
+        block = afterImage
     }
     for (image in images) {
-        val block = if (cursor == 0) asBlock else afterImage
         var before = text.substring(cursor, image.range.first)
         cursor = image.range.last + 1
         // An image used as link text keeps the image; its link brackets would otherwise show as text.
@@ -324,7 +326,7 @@ private fun MutableList<NoteMarkdownBlock>.addProse(
             before = before.dropLast(1)
             cursor += tail.value.length
         }
-        addText(before, block)
+        addText(before)
         val media = playableMediaLabel(image.ref.source, image.ref.alt)
         add(
             if (media != null) {
@@ -334,7 +336,7 @@ private fun MutableList<NoteMarkdownBlock>.addProse(
             },
         )
     }
-    addText(text.substring(cursor), afterImage)
+    addText(text.substring(cursor))
 }
 
 /** Parses markdown into lightweight reader blocks while preserving exact checkbox offsets. */

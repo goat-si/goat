@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -65,17 +66,26 @@ internal class NoteLivePresentation(
     private val sourceToDisplay: IntArray,
     private val displayToSource: IntArray,
     private val displayToSourceEnd: IntArray,
+    private val images: List<TextRange>,
 ) : OffsetMapping {
     override fun originalToTransformed(offset: Int): Int = sourceToDisplay[offset.coerceIn(0, source.length)]
     override fun transformedToOriginal(offset: Int): Int = displayToSource[offset.coerceIn(0, display.length)]
 
-    /** The source after an accessibility service replaced the displayed text with [text]; other marks stay. */
-    fun withDisplayedText(text: String): TextFieldValue {
+    /**
+     * The source after an accessibility service replaced the displayed text with [text]; other marks stay. Null when
+     * the edit changes an image's label: the label stands for the whole image, which must not turn into plain text.
+     */
+    fun withDisplayedText(text: String): TextFieldValue? {
         val prefix = display.commonPrefixWith(text).length
         val kept = display.substring(prefix).commonSuffixWith(text.substring(prefix)).length
         val from = displayToSource[prefix]
         val end = display.length - kept
         val inserted = text.substring(prefix, text.length - kept)
+        val losesImage = images.any { image ->
+            val touched = if (prefix == end) prefix > image.min && prefix < image.max else prefix < image.max && end > image.min
+            touched && (inserted.isNotEmpty() || prefix > image.min || end < image.max)
+        }
+        if (losesImage) return null
         val updated = source.replaceRange(from, if (end > prefix) displayToSourceEnd[end - 1] else from, inserted)
         return TextFieldValue(updated, TextRange(from + inserted.length))
     }
@@ -127,6 +137,7 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
     private val replacements = HashMap<Int, Replacement>()
     private val styles = mutableListOf<NoteLiveSpan>()
     private val targets = mutableListOf<SourceTarget>()
+    private val images = mutableListOf<TextRange>()
 
     fun build(): NoteLivePresentation {
         for (index in 0 until source.length - 1) {
@@ -224,6 +235,7 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             if (!shown && label.isNotEmpty()) {
                 replacements[start] = Replacement(end, label)
                 targets += SourceTarget(start, end, image.ref.source, slot = null)
+                images += TextRange(start, end)
             }
             style(start, end, NoteLiveStyle.LINK)
             mask(image.range)
@@ -328,6 +340,7 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             sourceToDisplay = toDisplay,
             displayToSource = toSource.toIntArray(),
             displayToSourceEnd = toSourceEnd.toIntArray(),
+            images = images.map { TextRange(toDisplay[it.min], toDisplay[it.max]) },
         )
     }
 }
@@ -485,8 +498,15 @@ internal fun NoteLiveEditor(
     if ('\n' in value.text) (noteEditorSupport(value.text) as? NoteEditorSupport.Live)?.let { sessionBreak[0] = it.lineBreak }
     fun edit(next: TextFieldValue) = onValueChange(adaptNoteLiveInput(value.text, next, sessionBreak[0]))
     val context = LocalContext.current
-    val actions = remember(presentation, enabled) {
-        presentation?.targets.orEmpty().filter { enabled || it is NoteLiveTarget.Link }.map { target ->
+    val actionTargets = presentation?.let { shown ->
+        val cursor = shown.originalToTransformed(value.selection.end)
+        shown.targets.filter { enabled || it is NoteLiveTarget.Link }
+            .sortedBy { abs(it.start - cursor) }
+            .take(MAX_ACCESSIBILITY_ACTIONS)
+            .sortedBy { it.start }
+    }.orEmpty()
+    val actions = remember(presentation, actionTargets) {
+        actionTargets.map { target ->
             when (target) {
                 is NoteLiveTarget.Checkbox -> CustomAccessibilityAction(
                     label = context.getString(
@@ -510,7 +530,7 @@ internal fun NoteLiveEditor(
             .semantics {
                 customActions = actions
                 // The field reads as formatted text, so text set through accessibility is formatted text too.
-                if (presentation != null && enabled) setText { edit(presentation.withDisplayedText(it.text)).let { true } }
+                if (presentation != null && enabled) setText { presentation.withDisplayedText(it.text)?.let(::edit) != null }
             },
         // Headings are taller than the body, so each line takes the height its own text needs.
         textStyle = typography.bodyLarge.copy(lineHeight = TextUnit.Unspecified),
@@ -537,6 +557,9 @@ internal fun NoteLiveEditor(
         },
     )
 }
+
+/** Compose throws when one field has 32 or more custom actions; the ones nearest the cursor are offered. */
+private const val MAX_ACCESSIBILITY_ACTIONS = 31
 
 /** Extra width around a checkbox that still toggles it. */
 private val BOX_REACH = 12.dp
