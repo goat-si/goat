@@ -185,3 +185,7 @@ tests that assumed the old markup.
   Generate no longer shows the sparkle icon (removed from `icons.tsx`). N6 and N11 left as agreed.
 - Full `pnpm check:ratchets` exits 0 on the committed head (manual-memo-hooks 25/25, raw-resize-observer 0/0,
   react-effect-hooks-justified 395/395).
+- Fast CI on 85d7dad3d2 failed the web entry bundle check: `goat.media-studio` 23,544 B gzip against its 18,500 B
+  `chunkGzipMax` (17,545 B at the PR3 base). The providers panel now loads on demand (22,533 B), and the manifest cap is
+  23,000 B with the reason next to it. That raise is a choice the owner can reject. The other way down is to split
+  first-render options into lazy chunks.
