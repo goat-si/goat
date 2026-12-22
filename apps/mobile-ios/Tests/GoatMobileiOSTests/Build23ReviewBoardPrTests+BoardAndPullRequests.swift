@@ -248,23 +248,25 @@ extension Build23ReviewBoardPrTests {
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 390, height: 800), styleMask: [], backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        func settle() async throws {
-            for _ in 0..<10 {
-                host.layoutSubtreeIfNeeded()
-                host.displayIfNeeded()
-                try await Task.sleep(nanoseconds: 30_000_000)
-            }
+        func draw() {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
         }
         func layers(_ layer: CALayer?) -> Int { 1 + (layer?.sublayers ?? []).reduce(0) { $0 + layers($1) } }
         func scroll(in view: NSView) -> NSScrollView? {
             (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scroll(in: $0) }.first
         }
-        try await settle()
+        await waitUntilPolled("the first rows") {
+            draw()
+            return layers(host.layer) > 60
+        }
         XCTAssertLessThan(layers(host.layer), 3_000, "6,000 lines must not all be built")
         let scrollView = try XCTUnwrap(scroll(in: host))
         host.rootView = Jumping(model: model, anchor: PRInlineReviewDiffContent.lineAnchorID(path: "big.swift", lineIndex: 4_500))
-        try await settle()
-        XCTAssertGreaterThan(scrollView.contentView.bounds.minY, 40_000, "the jump reaches a row that was not built")
+        await waitUntilPolled("the jump to a row that was not built") {
+            draw()
+            return scrollView.contentView.bounds.minY > 40_000
+        }
     }
     #endif
 }
