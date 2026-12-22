@@ -34,7 +34,6 @@
     <string name="b21_channels_discord_intents">GOAT 대화에서 봇이 채널 목록, 멤버 조회, 채널과 스레드 읽기, 메시지 보내기를 할 수 있어요. 멤버 목록에는 Server Members Intent, 메시지 내용에는 Message Content Intent가 필요해요(Developer Portal &gt; Bot &gt; Privileged Gateway Intents). Discord에서 글을 쓰는 사람은 이 도구를 쓸 수 없어요.</string>
     <string name="b21_channels_connect">%1$s 연결</string>
     <string name="b21_channels_add_another">%1$s 연결 추가</string>
-    <string name="b21_channels_working">처리 중…</string>
     <string name="b21_channels_finish_browser">브라우저에서 %1$s 로그인을 마쳐 주세요. 컴퓨터가 확인하면 여기에 연결이 표시돼요.</string>
     <string name="b21_channels_cancel_sign_in">로그인 취소</string>
     <string name="b21_channels_opened_telegram">Telegram에서 @%1$s을(를) 열었어요. 시작을 누른 뒤 새로 고침하면 채팅이 보여요.</string>

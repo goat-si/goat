@@ -34,7 +34,6 @@
     <string name="b21_channels_discord_intents">From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent and message text needs Message Content Intent (Developer Portal &gt; Bot &gt; Privileged Gateway Intents). People writing in Discord cannot use these tools.</string>
     <string name="b21_channels_connect">Connect %1$s</string>
     <string name="b21_channels_add_another">Add another %1$s connection</string>
-    <string name="b21_channels_working">Working…</string>
     <string name="b21_channels_finish_browser">Finish signing in to %1$s in the browser. The connection shows here once the computer confirms it.</string>
     <string name="b21_channels_cancel_sign_in">Cancel sign-in</string>
     <string name="b21_channels_opened_telegram">Opened @%1$s in Telegram. Tap Start there, then refresh to see your chat.</string>
