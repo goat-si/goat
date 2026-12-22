@@ -15,19 +15,13 @@ use goat2_memory::EditRequest;
 
 use super::*;
 
+type ScriptedFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<AgenticDreamOutput, DreamSemanticError>> + Send>,
+>;
+type ScriptedHandler = Arc<dyn Fn(AgenticDreamRequest) -> ScriptedFuture + Send + Sync>;
+
 struct ScriptedRunner {
-    #[allow(clippy::type_complexity)]
-    handler: Arc<
-        dyn Fn(
-                AgenticDreamRequest,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<Output = Result<AgenticDreamOutput, DreamSemanticError>>
-                        + Send,
-                >,
-            > + Send
-            + Sync,
-    >,
+    handler: ScriptedHandler,
 }
 
 #[async_trait]
