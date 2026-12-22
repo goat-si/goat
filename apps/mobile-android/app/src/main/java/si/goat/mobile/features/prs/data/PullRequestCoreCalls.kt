@@ -345,6 +345,7 @@ internal object PullRequestPermissionSignals {
 /** What the live connection already knows about a host: the permissions of this pairing and its thread cards. */
 internal class PullRequestHostState(private val runtime: LiveGoatCoreClientRuntime) {
     private val scopes = PullRequestPairingScopes()
+    private val silent = ConcurrentHashMap.newKeySet<String>()
     private val permissionInputs = combine(scopes.byMachine, runtime.frames.botRoster.machines) { byMachine, roster ->
         byMachine to roster.mapValues { (_, machine) -> machine.operate to (machine.subscription != null) }
     }.distinctUntilChanged()
@@ -393,8 +394,10 @@ internal class PullRequestHostState(private val runtime: LiveGoatCoreClientRunti
 
     /** Waits, for a short time, until each of [environmentIds] said what this pairing may do. */
     suspend fun awaitPermissions(environmentIds: Collection<String>) {
-        fun settled() = environmentIds.all { permission(it, PullRequestPairingScopes.SOURCE_CONTROL_WRITE) != null }
-        if (!settled()) withTimeoutOrNull(HELLO_WAIT_MS) { permissionInputs.first { settled() } }
+        fun waiting() = environmentIds.filter { it !in silent && permission(it, PullRequestPairingScopes.SOURCE_CONTROL_WRITE) == null }
+        if (waiting().isEmpty()) return
+        // A host that stayed silent once is not waited for again; the permission signal still reports a late hello.
+        withTimeoutOrNull(HELLO_WAIT_MS) { permissionInputs.first { waiting().isEmpty() } } ?: silent.addAll(waiting())
     }
 
     /** The thread's live card as the host sent it, or null when this phone has not received it. */

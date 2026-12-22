@@ -301,6 +301,23 @@ class Beta21PullRequestsParityTest {
     }
 
     @Test
+    fun p1_70_aPromptThePersonEditedIsKeptWhole() = runTest {
+        val drafts = ThreadDraftStore(persistence = null)
+        val vm = PullRequestDetailViewModel(
+            linkedTarget, previewClientWithOfflineMachine(), drafts, ownScope(), StandardTestDispatcher(testScheduler),
+        )
+        advanceUntilIdle()
+        val key = "thread-review-6537"
+        vm.selectAgentEvent("explain")
+        val edited = drafts.get(key).draftText + " Except the generated files."
+        drafts.mutate(key) { it.copy(draftText = edited) }
+        vm.selectAgentEvent("explain")
+        val text = drafts.get(key).draftText
+        assertTrue(text, text.startsWith(edited))
+        assertTrue(text, text.endsWith("Do not change any code."))
+    }
+
+    @Test
     fun p1_70_anotherHelperReplacesTheEarlierPromptAndKeepsTypedText() = runTest {
         val drafts = ThreadDraftStore(persistence = null)
         val vm = PullRequestDetailViewModel(
@@ -453,6 +470,18 @@ class Beta21PullRequestsParityTest {
         assertTrue(client.environment().canWriteSourceControl)
         assertEquals("the open screen must follow the hello", true, detail.state.value.environment?.canWriteSourceControl)
         assertTrue(list.environmentsForTest().single { it.id == ENV }.canWriteSourceControl)
+    }
+
+    @Test
+    fun p2_85_aMachineThatNeverSaysHelloDelaysTheListOnlyOnce() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        openSocket(bridge)
+        client.environment()
+        val afterFirst = testScheduler.currentTime
+        assertTrue("the first read waits for the hello", afterFirst > 0)
+        assertFalse(client.environment().canWriteSourceControl)
+        assertEquals("the next read must not wait again", afterFirst, testScheduler.currentTime)
     }
 
     /** The list keeps its machines private; its row actions read them. */
