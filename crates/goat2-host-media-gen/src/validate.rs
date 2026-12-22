@@ -39,9 +39,15 @@ pub struct ValidatedImageRequest {
     pub reference_images: Vec<String>,
     pub mask_path: Option<String>,
     pub aspect_ratio: Option<String>,
+    /// Output tier or pixel size sent to the provider. For models with documented pixel sizes this
+    /// is the size mapped from `aspect_ratio` when the caller gave only a ratio.
     pub resolution: Option<String>,
+    /// Rendering effort, present only when the model lists it in `qualities`.
+    pub quality: Option<String>,
     pub transparent_background: bool,
     pub output_format: String,
+    /// `output_format` when the model offers a format choice (recorded on results and library items).
+    pub requested_output_format: Option<String>,
     pub output_path: Option<PathBuf>,
 }
 
@@ -83,6 +89,8 @@ impl ResolvedImageCandidate {
         }
     }
 
+    // discipline-allow: suppression-reason one predicate checks every caller-visible image option against the candidate's capability record
+    #[allow(clippy::too_many_arguments)]
     fn satisfies_auto_constraints(
         &self,
         transparent_background: bool,
@@ -90,6 +98,8 @@ impl ResolvedImageCandidate {
         ref_count: usize,
         aspect_ratio: Option<&str>,
         resolution: Option<&str>,
+        quality: Option<&str>,
+        output_format: Option<&str>,
     ) -> bool {
         if ref_count > usize::from(self.cap.max_reference_images) {
             return false;
@@ -120,7 +130,96 @@ impl ResolvedImageCandidate {
         {
             return false;
         }
+        if let Some(q) = quality
+            && !self
+                .cap
+                .qualities
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(q))
+        {
+            return false;
+        }
+        if let Some(format) = output_format
+            && !format_is_offered(&self.cap, format)
+        {
+            return false;
+        }
         true
+    }
+}
+
+/// Normalize an `output_format` argument (`jpg` reads as `jpeg`); empty reads as absent.
+fn normalize_output_format(raw: Option<&str>) -> Option<String> {
+    raw.map(|f| f.trim().to_ascii_lowercase())
+        .filter(|f| !f.is_empty())
+        .map(|f| if f == "jpg" { "jpeg".to_owned() } else { f })
+}
+
+/// True when the model can return `format`. A model without a format choice returns PNG-labelled
+/// output as before, so an explicit `png` stays accepted there.
+fn format_is_offered(cap: &MediaModelCapability, format: &str) -> bool {
+    if cap.output_formats.is_empty() {
+        return format.eq_ignore_ascii_case("png");
+    }
+    cap.output_formats
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(format))
+}
+
+/// `1536x1024` -> `(1536, 1024)`.
+fn parse_pixel_size(raw: &str) -> Option<(u32, u32)> {
+    let (w, h) = raw
+        .trim()
+        .to_ascii_lowercase()
+        .split_once('x')
+        .map(|(w, h)| (w.trim().parse::<u32>(), h.trim().parse::<u32>()))?;
+    Some((w.ok()?, h.ok()?))
+}
+
+/// Map the requested ratio to the model's documented pixel size, keeping explicit pixel sizes.
+///
+/// Applies only to models whose `outputSizes` are exact documented sizes and whose resolutions are
+/// pixel strings (OpenAI). A ratio alone becomes its documented size. A ratio plus the matching
+/// pixel size passes unchanged. A ratio plus a different pixel size is a request error, raised
+/// before any billable call.
+fn resolve_documented_size(
+    cap: &MediaModelCapability,
+    aspect_ratio: Option<&str>,
+    resolution: Option<&str>,
+) -> Result<Option<String>, MediaGenError> {
+    let resolution = resolution.map(str::trim).filter(|s| !s.is_empty());
+    let uses_pixel_sizes = !cap.output_sizes.is_empty()
+        && !cap.output_sizes_approximate
+        && cap
+            .resolutions
+            .iter()
+            .any(|r| parse_pixel_size(r).is_some());
+    let Some(ratio) = aspect_ratio.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(resolution.map(str::to_owned));
+    };
+    if !uses_pixel_sizes {
+        return Ok(resolution.map(str::to_owned));
+    }
+    let Some(size) = cap
+        .output_sizes
+        .iter()
+        .find(|size| size.aspect_ratio.eq_ignore_ascii_case(ratio))
+    else {
+        // The aspect ratio check reports ratios the model does not offer.
+        return Ok(resolution.map(str::to_owned));
+    };
+    let mapped = format!("{}x{}", size.width, size.height);
+    match resolution {
+        None => Ok(Some(mapped)),
+        Some(res) if res.eq_ignore_ascii_case("auto") => Ok(Some(mapped)),
+        Some(res) => match parse_pixel_size(res) {
+            Some((w, h)) if w == size.width && h == size.height => Ok(Some(mapped)),
+            Some(_) => Err(MediaGenError::ParamConflict(format!(
+                "Aspect ratio '{ratio}' maps to size {mapped} on '{}', but resolution '{res}' was requested. Send one of them, or a matching pair.",
+                cap.model_id
+            ))),
+            None => Ok(Some(res.to_owned())),
+        },
     }
 }
 
@@ -157,6 +256,8 @@ fn resolve_image_candidate(
     ref_count: usize,
     aspect_ratio: Option<&str>,
     resolution: Option<&str>,
+    quality: Option<&str>,
+    output_format: Option<&str>,
     has_secret: &impl Fn(&str) -> bool,
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
@@ -418,6 +519,8 @@ fn resolve_image_candidate(
 
     let trimmed_ar = aspect_ratio.map(str::trim).filter(|s| !s.is_empty());
     let trimmed_res = resolution.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_quality = quality.map(str::trim).filter(|s| !s.is_empty());
+    let normalized_format = normalize_output_format(output_format);
     if let Some(matched) = ready_candidates.into_iter().find(|c| {
         c.satisfies_auto_constraints(
             transparent_background,
@@ -425,13 +528,15 @@ fn resolve_image_candidate(
             ref_count,
             trimmed_ar,
             trimmed_res,
+            trimmed_quality,
+            normalized_format.as_deref(),
         )
     }) {
         return Ok(matched);
     }
 
     Err(MediaGenError::UnsupportedCapability(
-        "None of the currently enabled media providers support all requested image options (e.g. transparentBackground, mask, aspectRatio, resolution, or reference count)."
+        "None of the currently enabled media providers support all requested image options (e.g. transparentBackground, mask, aspectRatio, resolution, quality, outputFormat, or reference count)."
             .into(),
     ))
 }
@@ -640,6 +745,8 @@ pub fn validate_generate_image_live_with_circuit(
         args.reference_images.len(),
         args.aspect_ratio.as_deref(),
         args.resolution.as_deref(),
+        args.quality.as_deref(),
+        args.output_format.as_deref(),
         &has_secret,
         live,
         prefs,
@@ -653,6 +760,7 @@ pub fn validate_generate_image_live_with_circuit(
         None,
         args.aspect_ratio.as_deref(),
         args.resolution.as_deref(),
+        args.quality.as_deref(),
         transparent,
         args.output_format.as_deref(),
         args.output_path.as_deref(),
@@ -712,6 +820,8 @@ pub fn validate_edit_image_live_with_circuit(
         args.reference_images.len(),
         args.aspect_ratio.as_deref(),
         args.resolution.as_deref(),
+        args.quality.as_deref(),
+        args.output_format.as_deref(),
         &has_secret,
         live,
         prefs,
@@ -725,6 +835,7 @@ pub fn validate_edit_image_live_with_circuit(
         args.mask_path.as_deref(),
         args.aspect_ratio.as_deref(),
         args.resolution.as_deref(),
+        args.quality.as_deref(),
         transparent,
         args.output_format.as_deref(),
         args.output_path.as_deref(),
@@ -742,6 +853,7 @@ fn validate_image_common(
     mask_path: Option<&str>,
     aspect_ratio: Option<&str>,
     resolution: Option<&str>,
+    quality: Option<&str>,
     transparent_background: bool,
     output_format: Option<&str>,
     output_path: Option<&str>,
@@ -766,11 +878,9 @@ fn validate_image_common(
             cap.model_id
         )));
     }
-    let format = output_format
-        .map(|f| f.trim().to_ascii_lowercase())
-        .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| "png".to_owned());
-    if !matches!(format.as_str(), "png" | "webp" | "jpeg" | "jpg") {
+    let explicit_format = normalize_output_format(output_format);
+    let format = explicit_format.clone().unwrap_or_else(|| "png".to_owned());
+    if !matches!(format.as_str(), "png" | "webp" | "jpeg") {
         return Err(MediaGenError::InvalidRequest(format!(
             "Unsupported output_format '{format}'. Expected png, webp, or jpeg."
         )));
@@ -782,11 +892,49 @@ fn validate_image_common(
                 cap.model_id
             )));
         }
-        if matches!(format.as_str(), "jpeg" | "jpg") {
+        if format == "jpeg" {
             return Err(MediaGenError::ParamConflict(
                 "transparentBackground=true conflicts with JPEG output; use png or webp.".into(),
             ));
         }
+    }
+    if let Some(requested) = explicit_format.as_deref()
+        && !format_is_offered(cap, requested)
+    {
+        return Err(if cap.output_formats.is_empty() {
+            MediaGenError::UnsupportedCapability(format!(
+                "Model '{}' offers no output format choice; omit outputFormat (got '{requested}').",
+                cap.model_id
+            ))
+        } else {
+            MediaGenError::InvalidRequest(format!(
+                "Output format '{requested}' is not supported by '{}'. Allowed: {}.",
+                cap.model_id,
+                cap.output_formats.join(", ")
+            ))
+        });
+    }
+    let quality = quality
+        .map(|q| q.trim().to_ascii_lowercase())
+        .filter(|q| !q.is_empty());
+    if let Some(q) = quality.as_deref()
+        && !cap
+            .qualities
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(q))
+    {
+        return Err(if cap.qualities.is_empty() {
+            MediaGenError::UnsupportedCapability(format!(
+                "Model '{}' offers no quality choice; omit quality (got '{q}').",
+                cap.model_id
+            ))
+        } else {
+            MediaGenError::InvalidRequest(format!(
+                "Quality '{q}' is not supported by '{}'. Allowed: {}.",
+                cap.model_id,
+                cap.qualities.join(", ")
+            ))
+        });
     }
     if let Some(ar) = aspect_ratio.map(str::trim).filter(|s| !s.is_empty())
         && !cap.aspect_ratios.is_empty()
@@ -814,6 +962,12 @@ fn validate_image_common(
             cap.resolutions.join(", ")
         )));
     }
+    let sent_resolution = resolve_documented_size(cap, aspect_ratio, resolution)?;
+    let requested_output_format = if cap.output_formats.is_empty() {
+        None
+    } else {
+        Some(format.clone())
+    };
     let resolved_output = match output_path.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => Some(validate_output_path(p, policy)?),
         None => None,
@@ -830,15 +984,11 @@ fn validate_image_common(
         aspect_ratio: aspect_ratio
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
-        resolution: resolution
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty()),
+        resolution: sent_resolution,
+        quality,
         transparent_background,
-        output_format: if format == "jpg" {
-            "jpeg".to_owned()
-        } else {
-            format
-        },
+        output_format: format,
+        requested_output_format,
         output_path: resolved_output,
     })
 }

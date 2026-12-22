@@ -271,6 +271,8 @@ describe("Media Studio without a frame sidebar", () => {
     expect(q(view.container, "[data-media-sidebar]")).toBeNull();
     const chip = q(view.container, '[data-media-chip="options"]')!;
     expect(chip.getAttribute("aria-expanded")).toBe("false");
+    // Pinned before the scrolling chip row, so it never scrolls out of sight.
+    expect(chip.closest(".ms-capsule-chips")).toBeNull();
     await act(async () => chip.click());
     const sheet = q(view.container, "[data-media-options-sheet]")!;
     expect(sheet.getAttribute("role")).toBe("dialog");

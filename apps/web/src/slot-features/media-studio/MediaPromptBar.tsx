@@ -82,6 +82,7 @@ export function MediaPromptBar({
   const [menu, setMenu] = useState<Menu | null>(null);
   const [issue, setIssue] = useState<string | null>(null);
   const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [chipRow, setChipRow] = useState<HTMLDivElement | null>(null);
   const prompt = useRef<HTMLTextAreaElement | null>(null);
   const chips = useRef(new Map<Menu, HTMLElement>());
   const focusNonce = useMediaStudioFocusNonce();
@@ -113,7 +114,28 @@ export function MediaPromptBar({
     if (el) chips.current.set(m, el);
     else chips.current.delete(m);
   };
-  const toggle = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+  const toggle = (m: Menu) => {
+    // The chip that opens a menu scrolls fully into the chip row first, so the menu opens over it.
+    chips.current.get(m)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    setMenu((cur) => (cur === m ? null : m));
+  };
+  // ratchet-allow react-effect-hooks -- the chip row shows an edge fade on the side that has more chips to scroll to.
+  useEffect(() => {
+    const row = chipRow;
+    if (!row) return;
+    const update = () => {
+      row.setAttribute("data-overflow-start", row.scrollLeft > 1 ? "true" : "false");
+      row.setAttribute("data-overflow-end", row.scrollLeft + row.clientWidth < row.scrollWidth - 1 ? "true" : "false");
+    };
+    update();
+    row.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(row);
+    return () => {
+      row.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, [chipRow]);
   /** A click (or Enter) on a single-choice menu closes it; an arrow-key move keeps it open. */
   const picked = (keyboard: boolean) => {
     if (!keyboard) closeMenu(true);
@@ -208,8 +230,8 @@ export function MediaPromptBar({
         {issueKey ? <div className="ms-hint" role="alert" data-goat-view-enter="">{t(issueKey)}</div> : null}
         {notice ? <div className="ms-hint" role="status" data-media-switch-notice="" data-goat-view-enter="">{notice}</div> : null}
         <div className="ms-capsule-foot">
-          <div className="ms-capsule-chips">
-            {onOpenOptions ? (
+          {/* Options stays pinned before the scrolling chip row: at narrow widths it is the only way to the filters and More. */}
+          {onOpenOptions ? (
               <button
                 type="button"
                 ref={registerOptionsChip}
@@ -222,7 +244,8 @@ export function MediaPromptBar({
                 {t("mediaGen.studio.options")}
                 <ChevronDownIcon className="size-3 ms-chip-chevron" />
               </button>
-            ) : null}
+          ) : null}
+          <div className="ms-capsule-chips" ref={setChipRow}>
             <button type="button" ref={chipRef("mode")} className="ms-chip" aria-expanded={menu === "mode"} onClick={() => toggle("mode")} data-media-chip="mode">
               {t(modeLabelKey(draft.mode))}
               <ChevronDownIcon className="size-3 ms-chip-chevron" />

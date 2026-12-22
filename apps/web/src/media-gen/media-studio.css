@@ -786,6 +786,19 @@ html.dark .ms-capsule {
   display: none;
 }
 
+/* More chips past an edge: that edge fades, so the row reads as scrollable. */
+.ms-capsule-chips[data-overflow-end="true"] {
+  mask-image: linear-gradient(to right, currentcolor calc(100% - 24px), transparent);
+}
+
+.ms-capsule-chips[data-overflow-start="true"] {
+  mask-image: linear-gradient(to right, transparent, currentcolor 24px);
+}
+
+.ms-capsule-chips[data-overflow-start="true"][data-overflow-end="true"] {
+  mask-image: linear-gradient(to right, transparent, currentcolor 24px, currentcolor calc(100% - 24px), transparent);
+}
+
 .ms-chip-num {
   font-variant-numeric: tabular-nums;
 }
@@ -813,7 +826,7 @@ html.dark .ms-capsule {
   }
 
   .ms-capsule-chips {
-    flex-basis: 100%;
+    flex: 1 1 0%;
   }
 
   .ms-generate {
@@ -1083,6 +1096,7 @@ html.dark .ms-capsule {
   border-radius: var(--goat2-overlay-radius-popup, 12px);
   bottom: calc(100% + 8px);
   box-shadow: var(--goat2-overlay-shadow);
+  box-sizing: border-box;
   max-height: 320px;
   max-width: 100%;
   min-width: min(220px, 100%);
@@ -1298,10 +1312,14 @@ html.dark .ms-capsule {
   gap: 5px;
   height: 26px;
   justify-content: center;
-  min-width: 0;
-  overflow: hidden;
+  padding: 0 6px;
   transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
   white-space: nowrap;
+}
+
+/* A label too long for three equal segments (German): all three drop their icon together. */
+.ms-seg[data-compact="true"] .ms-seg-btn > svg {
+  display: none;
 }
 
 .ms-seg-btn:hover {
