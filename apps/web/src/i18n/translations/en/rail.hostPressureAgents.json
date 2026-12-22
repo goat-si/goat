@@ -1,0 +1,17 @@
+{
+  "rail.hostPressureAgents.actionFailed": "That did not work. Try again.",
+  "rail.hostPressureAgents.agentMetrics": "{cpu}% CPU · {memory}",
+  "rail.hostPressureAgents.forceStop": "Force stop",
+  "rail.hostPressureAgents.heaviestAgentsTitle": "Heaviest agents",
+  "rail.hostPressureAgents.keepHere": "Keep it here",
+  "rail.hostPressureAgents.moveHint": "Stops it here and continues it in a new thread on {name}.",
+  "rail.hostPressureAgents.moveToHost": "Move to {name}",
+  "rail.hostPressureAgents.movedToHost": "{title} continues on {name}",
+  "rail.hostPressureAgents.moving": "Moving…",
+  "rail.hostPressureAgents.noIdleHost": "No other machine has room for an agent right now.",
+  "rail.hostPressureAgents.notMoved": "{title} was not moved",
+  "rail.hostPressureAgents.stop": "Stop",
+  "rail.hostPressureAgents.stopping": "Stopping…",
+  "rail.hostPressureAgents.tryAgain": "Try again",
+  "rail.hostPressureAgents.unconfirmed": "{title} may be running on {name}"
+}

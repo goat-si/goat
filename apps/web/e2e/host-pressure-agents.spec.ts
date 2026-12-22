@@ -109,3 +109,24 @@ for (const theme of ["light", "dark"] as const) {
     await expect(question).not.toContainText("may be running on Mac mini");
   });
 }
+
+test("a list that did not load leaves the warning readable and loads on Try again", async ({ page }) => {
+  const chunk = /\/HostPressureAgents\.tsx/;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route(chunk, (route) => route.abort());
+  await openDemo(page);
+  await strain(page, "offload");
+  await page.locator("[data-host-pressure]").click();
+  await expect(page.getByText("Memory is slowing agents down")).toBeVisible();
+  const failed = page.locator("[data-deferred-load-failed]");
+  await expect(failed).toBeVisible();
+  await page.unroute(chunk);
+  await failed.getByRole("button").click();
+  await expect(page.locator("[data-host-pressure-agent]")).toHaveCount(3);
+  await expect(failed).toHaveCount(0);
+  // The warning grew while it was open: it moves up and stays inside the window.
+  await expect.poll(async () => {
+    const box = (await page.locator('[data-slot="popover-popup"]').boundingBox())!;
+    return box.y >= 0 && box.y + box.height <= 800;
+  }).toBe(true);
+});

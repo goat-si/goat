@@ -1,6 +1,6 @@
 // The rail's machine warning (upstream t3code 70709c4d4d #44713 SidebarHostPressureWarning.tsx, MIT, adapted: GOAT 2
 // shows it in the rail footer beside ProviderUpdatesAction and reads the fleet feed (hostLoad.ts)). Each machine lists
-// its heaviest agents with Stop and Move (HostPressureAgents.tsx). One notice however many machines are strained, so the
+// its heaviest agents with Stop and Move (HostPressureAgents.tsx, its own chunk). One notice however many machines are strained, so the
 // rail never fills with warnings.
 import { memo } from "react";
 
@@ -9,11 +9,19 @@ import { TriangleAlertIcon } from "./components/solar";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./components/ui/popover";
 import { formatBytes } from "./lib/formatBytes";
 import { HintTooltip } from "./HintTooltip.tsx";
-import { HostPressureAgents } from "./HostPressureAgents.tsx";
+import { DeferredLoadFailedNotice } from "./DeferredLoadFailed.tsx";
+import { deferredSurface } from "./deferredSurface.ts";
 import { railFooterButton, railFooterIconSize } from "./shell/railFooter.ts";
 import { type StrainKind, type StrainedMachine, strainedMachines, useFleetLoad } from "./hostLoad";
 
 type WebT = ReturnType<typeof useWebT>;
+
+// The first frame never shows the agents, so they load with the idle preload after it (surfaces.shell.ts). A chunk that
+// did not load says so in their place, and the warning around it stays.
+export const HostPressureAgents = deferredSurface<{ readonly machine: StrainedMachine }>(
+  () => import("./HostPressureAgents.tsx").then((m) => m.HostPressureAgents),
+  { failed: ({ machine, retry }) => (machine.topAgents.length === 0 ? null : <DeferredLoadFailedNotice retry={retry} />) },
+);
 
 export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
   const t = useWebT();
@@ -43,7 +51,7 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
           <span aria-hidden className="absolute top-0.5 right-0.5 size-1/5 rounded-full bg-[var(--goat2-status-warn)]" />
         </PopoverTrigger>
       </HintTooltip>
-      <PopoverPopup side="right" align="end" width="md">
+      <PopoverPopup side="right" align="end" width="md" contentGrows>
         {only === null ? (
           <MachinesDetails strained={strained} />
         ) : (

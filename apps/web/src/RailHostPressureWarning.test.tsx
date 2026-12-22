@@ -2,7 +2,7 @@
 // The rail's machine warning reads GOAT 2's web catalog: in Korean its title is Korean (cycle 2 S8).
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
 
@@ -34,7 +34,7 @@ vi.mock("./components/ui/toast.tsx", async (importOriginal) => ({
 }));
 
 import { keepAgent } from "./hostPressureActions.ts";
-import { RailHostPressureWarning } from "./RailHostPressureWarning.tsx";
+import { HostPressureAgents, RailHostPressureWarning } from "./RailHostPressureWarning.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,6 +63,9 @@ function machine(nodeId: string, name: string, memory: "critical" | "ok", disk: 
 }
 
 let root: Root | null = null;
+
+// As after the idle preload: the agents are there when the warning opens.
+beforeAll(() => HostPressureAgents.preload());
 
 async function warningTitle(machines: ReadonlyArray<ReturnType<typeof machine>>): Promise<string | null> {
   feed.snapshot = { machines } as unknown as FleetSnapshot;
@@ -259,11 +262,11 @@ describe("the heaviest agents", () => {
   });
 
   it("has every text in all nine languages", async () => {
-    const files = import.meta.glob<Record<string, string>>("./i18n/translations/*/rail.json", { eager: true, import: "default" });
+    const files = import.meta.glob<Record<string, string>>("./i18n/translations/*/rail.hostPressureAgents.json", { eager: true, import: "default" });
     const catalogs = Object.values(files);
     expect(catalogs).toHaveLength(9);
     const english = Object.entries(files).find(([path]) => path.includes("/en/"))![1];
-    const keys = Object.keys(english).filter((key) => key.startsWith("rail.hostPressure."));
+    const keys = Object.keys(english).filter((key) => key.startsWith("rail.hostPressureAgents."));
     const holes = (text: string) => [...text.matchAll(/\{\w+\}/g)].map((match) => match[0]).sort();
     for (const catalog of catalogs) {
       for (const key of keys) expect(holes(catalog[key] ?? ""), key).toEqual(holes(english[key]!));

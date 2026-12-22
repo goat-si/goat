@@ -1,0 +1,17 @@
+{
+  "rail.hostPressureAgents.actionFailed": "うまくいきませんでした。もう一度お試しください。",
+  "rail.hostPressureAgents.agentMetrics": "CPU {cpu}% · {memory}",
+  "rail.hostPressureAgents.forceStop": "強制停止",
+  "rail.hostPressureAgents.heaviestAgentsTitle": "負荷の高いエージェント",
+  "rail.hostPressureAgents.keepHere": "ここに残す",
+  "rail.hostPressureAgents.moveHint": "ここで停止し、{name}の新しいスレッドで続けます。",
+  "rail.hostPressureAgents.moveToHost": "{name}に移動",
+  "rail.hostPressureAgents.movedToHost": "{title}は{name}で続いています",
+  "rail.hostPressureAgents.moving": "移動しています…",
+  "rail.hostPressureAgents.noIdleHost": "今エージェントを受け入れられるマシンはほかにありません。",
+  "rail.hostPressureAgents.notMoved": "{title}を移動できませんでした",
+  "rail.hostPressureAgents.stop": "停止",
+  "rail.hostPressureAgents.stopping": "停止しています…",
+  "rail.hostPressureAgents.tryAgain": "もう一度試す",
+  "rail.hostPressureAgents.unconfirmed": "{title} は {name} で実行中の可能性があります"
+}

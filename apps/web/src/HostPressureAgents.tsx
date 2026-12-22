@@ -19,13 +19,13 @@ export function HostPressureAgents({ machine }: { readonly machine: StrainedMach
   const stays = machine.offloadPlan?.decision === "stay_local" && agents.some((agent) => agent.movable);
   return (
     <section className="mt-3" data-host-pressure-agents="">
-      <h3 className="text-xs font-medium">{t("rail.hostPressure.heaviestAgentsTitle")}</h3>
+      <h3 className="text-xs font-medium">{t("rail.hostPressureAgents.heaviestAgentsTitle")}</h3>
       <ul className="mt-2 max-h-72 space-y-3 overflow-y-auto">
         {agents.map((agent) => (
           <AgentRow key={agent.threadId} machine={machine} agent={agent} action={agentAction(actions, machine, agent.threadId)} />
         ))}
       </ul>
-      {stays ? <p className="mt-3 text-xs text-muted-foreground" data-host-pressure-stay="">{t("rail.hostPressure.noIdleHost")}</p> : null}
+      {stays ? <p className="mt-3 text-xs text-muted-foreground" data-host-pressure-stay="">{t("rail.hostPressureAgents.noIdleHost")}</p> : null}
     </section>
   );
 }
@@ -43,33 +43,33 @@ function AgentRow({ machine, agent, action }: {
   const target = plan?.decision === "offload" && agent.movable ? (plan.targetName ?? plan.targetNodeId ?? null) : null;
   const busy = action?.kind === "stopping" || action?.kind === "moving" || client === null;
   const status = statusText(t, action);
-  const stopLabel = t(machine.local ? "rail.hostPressure.forceStop" : "rail.hostPressure.stop");
+  const stopLabel = t(machine.local ? "rail.hostPressureAgents.forceStop" : "rail.hostPressureAgents.stop");
   return (
     <li data-host-pressure-agent={agent.threadId}>
       <div className="flex items-center gap-2 text-xs">
         <span className="inline-flex shrink-0" data-provider-icon={driver}><ProviderGlyph driver={driver} size={14} /></span>
         <span className="min-w-0 flex-1 truncate">{agent.title}</span>
         <span className="shrink-0 text-muted-foreground tabular-nums">
-          {t("rail.hostPressure.agentMetrics", { cpu: Math.round(agent.cpuPercent), memory: formatBytes(agent.memoryRssBytes) })}
+          {t("rail.hostPressureAgents.agentMetrics", { cpu: Math.round(agent.cpuPercent), memory: formatBytes(agent.memoryRssBytes) })}
         </span>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-1 ps-4">
         {action?.kind === "unsettled" ? (
           <>
-            <Button size="xs" variant="ghost" onClick={() => client && void moveAgent(client, t, machine, agent, plan)}>{t("rail.hostPressure.tryAgain")}</Button>
-            <Button size="xs" variant="ghost" onClick={() => client && void keepAgent(client, t, machine, agent)}>{t("rail.hostPressure.keepHere")}</Button>
+            <Button size="xs" variant="ghost" onClick={() => client && void moveAgent(client, t, machine, agent, plan)}>{t("rail.hostPressureAgents.tryAgain")}</Button>
+            <Button size="xs" variant="ghost" onClick={() => client && void keepAgent(client, t, machine, agent)}>{t("rail.hostPressureAgents.keepHere")}</Button>
           </>
         ) : (
           <>
             <Button size="xs" variant="ghost-destructive" disabled={busy} aria-label={stopLabel + ": " + agent.title} data-host-pressure-stop=""
               onClick={() => client && void stopAgent(client, t, machine, agent)}>
-              {action?.kind === "stopping" ? t("rail.hostPressure.stopping") : stopLabel}
+              {action?.kind === "stopping" ? t("rail.hostPressureAgents.stopping") : stopLabel}
             </Button>
             {target !== null || action?.kind === "moving" ? (
-              <HintTooltip label={target === null ? null : t("rail.hostPressure.moveHint", { name: target })} describe>
+              <HintTooltip label={target === null ? null : t("rail.hostPressureAgents.moveHint", { name: target })} describe>
                 <Button size="xs" variant="ghost" className="min-w-0 max-w-full" disabled={busy} data-host-pressure-move=""
                   onClick={() => client && void moveAgent(client, t, machine, agent, plan)}>
-                  <span className="truncate">{action?.kind === "moving" ? t("rail.hostPressure.moving") : t("rail.hostPressure.moveToHost", { name: target ?? "" })}</span>
+                  <span className="truncate">{action?.kind === "moving" ? t("rail.hostPressureAgents.moving") : t("rail.hostPressureAgents.moveToHost", { name: target ?? "" })}</span>
                 </Button>
               </HintTooltip>
             ) : null}
@@ -86,9 +86,9 @@ function AgentRow({ machine, agent, action }: {
 function statusText(t: ReturnType<typeof useWebT>, action: AgentAction | null): string {
   switch (action?.kind) {
     case "stopping":
-      return t("rail.hostPressure.stopping");
+      return t("rail.hostPressureAgents.stopping");
     case "moving":
-      return t("rail.hostPressure.moving");
+      return t("rail.hostPressureAgents.moving");
     case "failed":
     case "unsettled":
       return action.message;

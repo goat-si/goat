@@ -1,6 +1,7 @@
 // What the person asked of a heavy agent in the machine warning (RailHostPressureWarning.tsx): stopping it, or moving it
 // to a healthier machine. Kept outside the popover, since a move takes minutes and the popover closes: the outcome is
 // then a toast. The host owns the move and answers with its phase, so the same request is sent again until it ends.
+import "./i18n/groups/hostPressureAgents.ts";
 import type { HostAgentLoad, HostOffloadRecommendation, ThreadOffloadResult } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { toastManager } from "./components/ui/toast.tsx";
@@ -62,8 +63,8 @@ function askAbout(key: string, title: string, message: string, t: WebT, again: (
   closeQuestion(key);
   questions.set(key, toastManager.add({
     type: "warning", title, description: message, timeout: 0,
-    actionProps: { children: t("rail.hostPressure.tryAgain"), onClick: again },
-    data: { actionLayout: "stacked-end", secondaryActionProps: { children: t("rail.hostPressure.keepHere"), onClick: keep } },
+    actionProps: { children: t("rail.hostPressureAgents.tryAgain"), onClick: again },
+    data: { actionLayout: "stacked-end", secondaryActionProps: { children: t("rail.hostPressureAgents.keepHere"), onClick: keep } },
   }));
 }
 
@@ -84,10 +85,10 @@ export async function stopAgent(client: Client, t: WebT, machine: StrainedMachin
   const answer = machine.local
     ? await client.changeOrchestration({
         op: "force_stop",
-        input: { threadId: agent.threadId, reason: t("rail.hostPressure.forceStop"), ...(runId ? { runId } : {}) },
+        input: { threadId: agent.threadId, reason: t("rail.hostPressureAgents.forceStop"), ...(runId ? { runId } : {}) },
       })
     : await client.command({ type: "stop_thread", threadId: agent.threadId, ...machineOf(machine) });
-  set(key, answer.ok ? null : { kind: "failed", message: answer.error?.message || t("rail.hostPressure.actionFailed") });
+  set(key, answer.ok ? null : { kind: "failed", message: answer.error?.message || t("rail.hostPressureAgents.actionFailed") });
 }
 
 const open = (move: ThreadOffloadResult) => !["moved", "failed", "abandoned"].includes(move.phase);
@@ -101,9 +102,9 @@ export async function moveAgent(
   closeQuestion(key);
   set(key, { kind: "moving", agent, target });
   const failed = (message: string | undefined) => {
-    const text = message || t("rail.hostPressure.actionFailed");
+    const text = message || t("rail.hostPressureAgents.actionFailed");
     set(key, { kind: "failed", message: text });
-    toastManager.add({ type: "error", title: t("rail.hostPressure.notMoved", { title: agent.title }), description: text });
+    toastManager.add({ type: "error", title: t("rail.hostPressureAgents.notMoved", { title: agent.title }), description: text });
   };
   const requestId = crypto.randomUUID();
   let known = false;
@@ -119,11 +120,11 @@ export async function moveAgent(
     } else if (!open(move)) {
       if (move.phase !== "moved") return failed(move.message);
       set(key, null);
-      toastManager.add({ type: "success", title: t("rail.hostPressure.movedToHost", { title: agent.title, name: target || move.targetNodeId }) });
+      toastManager.add({ type: "success", title: t("rail.hostPressureAgents.movedToHost", { title: agent.title, name: target || move.targetNodeId }) });
       return;
     } else if (move.message) {
       set(key, { kind: "unsettled", agent, message: move.message });
-      askAbout(key, t("rail.hostPressure.unconfirmed", { title: agent.title, name: target || move.targetNodeId }), move.message, t,
+      askAbout(key, t("rail.hostPressureAgents.unconfirmed", { title: agent.title, name: target || move.targetNodeId }), move.message, t,
         () => void moveAgent(client, t, machine, agent, plan), () => void keepAgent(client, t, machine, agent));
       return;
     } else {
@@ -141,7 +142,7 @@ export async function keepAgent(client: Client, t: WebT, machine: StrainedMachin
   });
   if (!answer.ok) {
     // Still unsettled: the question and its two answers stay.
-    const message = answer.error?.message || t("rail.hostPressure.actionFailed");
+    const message = answer.error?.message || t("rail.hostPressureAgents.actionFailed");
     set(key, { kind: "unsettled", agent, message });
     toastManager.add({ type: "error", title: agent.title, description: message });
     return;

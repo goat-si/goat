@@ -1,0 +1,17 @@
+{
+  "rail.hostPressureAgents.actionFailed": "操作没有成功，请重试。",
+  "rail.hostPressureAgents.agentMetrics": "CPU {cpu}% · {memory}",
+  "rail.hostPressureAgents.forceStop": "强制停止",
+  "rail.hostPressureAgents.heaviestAgentsTitle": "占用最高的智能体",
+  "rail.hostPressureAgents.keepHere": "留在这里",
+  "rail.hostPressureAgents.moveHint": "在这里停止，并在 {name} 的新线程中继续。",
+  "rail.hostPressureAgents.moveToHost": "移到 {name}",
+  "rail.hostPressureAgents.movedToHost": "{title} 已在 {name} 上继续",
+  "rail.hostPressureAgents.moving": "正在移动…",
+  "rail.hostPressureAgents.noIdleHost": "目前没有其他设备有空间接收智能体。",
+  "rail.hostPressureAgents.notMoved": "未能移动 {title}",
+  "rail.hostPressureAgents.stop": "停止",
+  "rail.hostPressureAgents.stopping": "正在停止…",
+  "rail.hostPressureAgents.tryAgain": "重试",
+  "rail.hostPressureAgents.unconfirmed": "{title} 可能正在 {name} 上运行"
+}

@@ -1,0 +1,17 @@
+{
+  "rail.hostPressureAgents.actionFailed": "No ha funcionado. Inténtalo de nuevo.",
+  "rail.hostPressureAgents.agentMetrics": "{cpu} % de CPU · {memory}",
+  "rail.hostPressureAgents.forceStop": "Forzar detención",
+  "rail.hostPressureAgents.heaviestAgentsTitle": "Agentes que más consumen",
+  "rail.hostPressureAgents.keepHere": "Dejarlo aquí",
+  "rail.hostPressureAgents.moveHint": "Lo detiene aquí y continúa en un hilo nuevo en {name}.",
+  "rail.hostPressureAgents.moveToHost": "Mover a {name}",
+  "rail.hostPressureAgents.movedToHost": "{title} continúa en {name}",
+  "rail.hostPressureAgents.moving": "Moviendo…",
+  "rail.hostPressureAgents.noIdleHost": "Ahora mismo ningún otro equipo tiene espacio para un agente.",
+  "rail.hostPressureAgents.notMoved": "No se movió {title}",
+  "rail.hostPressureAgents.stop": "Detener",
+  "rail.hostPressureAgents.stopping": "Deteniendo…",
+  "rail.hostPressureAgents.tryAgain": "Reintentar",
+  "rail.hostPressureAgents.unconfirmed": "Es posible que {title} se esté ejecutando en {name}"
+}
