@@ -14,9 +14,12 @@ Branch `goat2_android_b22_a5_thread_steer_sync_branches`, based on `pr/android-n
 - **Long absence.** Thread subscriptions always carry `allowReplayGap`: the registered parameters are sent again with a newer cursor
   after every reconnect, and the host reads the flag only together with a cursor (`crates/goat2-host-ws/src/ws/replay.rs`). The
   app cannot reach `should_offer_allow_replay_gap` through a binding this lane owns. The skipped lines load through
-  `history_backfill` while the thread stays on screen.
+  `history_backfill` while the thread stays on screen. The Rust session issues those requests: it drops an answer whose request
+  id it does not know (`ThreadReplayGapFiller.kt`).
 - **Pull to refresh** (`ThreadRefresher.kt`) asks the host for an answer first. When none comes within 4 s it closes the
-  connection, dials at once and subscribes again. A restarted computer can leave a socket that still counts as open.
+  connection, dials at once and subscribes again. A restarted computer can leave a socket that still counts as open. It
+  closes through `teardownForRedial`, because `disconnectHost` is the person's own Disconnect and drops what other screens
+  subscribed to.
 - **"Syncing messages…"** has its own flag (`ThreadSyncStore.kt`). The header drew from a reduced copy of the state that left the
   flag out. The mounted test found that.
 - **"End computer use"** cannot revoke one app: the host refuses `revoke_computer_use_app` from phones
@@ -27,7 +30,19 @@ Branch `goat2_android_b22_a5_thread_steer_sync_branches`, based on `pr/android-n
 - **"Resume at reset" is gone** because the host refuses that setting from a phone.
 - **A long press on a link** opens the message actions, which list "Copy link" and "Copy path" for each link in the message.
 
+## Review
+
+Round 1 (one P1, five P2) found that a queued message names its sender in `source.kind`, so messages the person queued were taken
+for child reports and hidden; that a refresh used `disconnectHost`; that the refresh stopped waiting before the page load was
+counted; that the gap filler's answers were dropped by the Rust session; that three more delivery texts reached the person; and
+that a declined steer kept its badge. All are fixed with tests. The two transport tests drive the real `LiveGoatCoreClient`.
+
 ## Integration notes
+
+- `LiveGoatCoreClientActions.kt` (another lane) ignores the result of `cancelOutboxEntry`. A message that is being sent at that
+  moment is not cancelled, although the app reports it as cancelled. The edit guard on `SENDING` leaves only a short race.
+- An edited message always gets a new `clientRequestId`: it goes back to the composer and `sendMessageWithOptions` makes one per
+  send, so the retired id (`outbox_delivery/mutations.rs`) is never used again.
 
 - `GoatRoute.ThreadReview` now carries `turnRunId`, and the changed-files card passes it. `DevToolsDestinations.kt` belongs to
   another lane and still ignores it, so the review opens on its default range. It needs one `selectTurn(turnRunId)` call on the
@@ -36,7 +51,8 @@ Branch `goat2_android_b22_a5_thread_steer_sync_branches`, based on `pr/android-n
 
 ## Verification
 
-- `Beta22ThreadSteerSyncBranchesTest`: 26 tests pass. With 14 behaviours put back to their old form, 14 of them fail.
+- `Beta22ThreadSteerSyncBranchesTest`: 29 tests pass. With 14 behaviours put back to their old form 14 tests fail, and with the
+  review fixes taken out the tests for them fail.
 - `check-native-mobile-ratchets.ts` 0/0/0 and `check-discipline.ts` 0 findings.
 - Existing tests changed because the contract changed: the 500-message cap (`ThreadPerfE120HzTest`), "Resume at reset"
   (`Beta17DetailP0WorktreeAutoTest`), and a source scan that follows the composer to its new file (`Beta18LiveVoiceV2Test`).

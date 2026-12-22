@@ -35,6 +35,8 @@ internal data class ThreadLogFact(
 internal data class ThreadInputDelivery(
     val runId: String? = null,
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
+    /** The log says so outright. A checkpoint only lists a run's inputs, so it does not take a steer's intent away. */
+    val isExplicit: Boolean = true,
 )
 
 internal object ThreadLogFacts {
@@ -101,7 +103,7 @@ internal object ThreadLogFacts {
                 "checkpoint" -> {
                     activeRun = fact.activeRunId
                     if (activeRun != null) {
-                        fact.inputIds.forEach { result.putIfAbsent(it, ThreadInputDelivery(activeRun)) }
+                        fact.inputIds.forEach { result.putIfAbsent(it, ThreadInputDelivery(activeRun, isExplicit = false)) }
                         fact.steerInputIds.forEach { steer(it, activeRun) }
                     }
                 }
@@ -109,12 +111,12 @@ internal object ThreadLogFacts {
                     if (fact.mode != "steer") queuedFirst.add(id) else if (activeRun != null) steer(id, activeRun)
                 }
                 "input.changed" -> if (id != null && fact.mode.isNotEmpty()) {
-                    if (fact.mode != "steer") result.remove(id) else if (activeRun != null) steer(id, activeRun)
+                    if (fact.mode != "steer") result[id] = ThreadInputDelivery() else if (activeRun != null) steer(id, activeRun)
                 }
                 "input.steering" -> if (id != null) steer(id, fact.runId)
                 "input.delivered" -> if (id != null) when (fact.outcome) {
                     "accepted" -> if (fact.deliveredAs == "steer") steer(id, fact.runId) else result[id] = ThreadInputDelivery(fact.runId)
-                    "declined" -> result.remove(id)
+                    "declined" -> result[id] = ThreadInputDelivery()
                 }
                 "run.started" -> {
                     activeRun = fact.runId
@@ -218,8 +220,9 @@ internal object ThreadLogFactsStore {
 internal fun ThreadFeedItem.withDelivery(deliveries: Map<String, ThreadInputDelivery>): ThreadFeedItem {
     if (kind != ThreadMessageKind.USER) return this
     val delivery = deliveries[id] ?: return this
-    val nextRun = delivery.runId ?: runId
-    val nextIntent = if (delivery.intent.isSteer || !intent.isSteer) delivery.intent else intent
+    val nextIntent = if (delivery.isExplicit || delivery.intent.isSteer || !intent.isSteer) delivery.intent else intent
+    // A steer that goes back to the queue leaves the turn it was meant for and gets its own once that starts.
+    val nextRun = delivery.runId ?: runId.takeUnless { intent.isSteer && !nextIntent.isSteer }
     return if (nextRun == runId && nextIntent == intent) this else copy(runId = nextRun, intent = nextIntent)
 }
 

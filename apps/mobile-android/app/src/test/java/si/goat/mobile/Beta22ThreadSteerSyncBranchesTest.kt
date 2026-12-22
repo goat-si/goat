@@ -14,7 +14,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -27,12 +26,12 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,14 +43,27 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.RustHistoryBackfillApplyResult
+import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
+import si.goat.mobile.core.ffi.RustReplayGap
+import si.goat.mobile.core.ffi.RustThreadBackfillState
+import si.goat.mobile.core.ffi.RustThreadSessionBinding
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
-import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.storage.CutoverPairedMachineRecord
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -115,10 +127,12 @@ import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.ThreadWorktreeGap
 import si.goat.mobile.features.threads.detail.ThreadWorktreeProblem
 import si.goat.mobile.features.threads.detail.grantedApps
+import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.features.threads.detail.mergeLiveComposerSuggestions
 import si.goat.mobile.features.threads.detail.shouldRecoverFeedScrollAnchor
 import si.goat.mobile.features.threads.detail.steerIntentBadge
+import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.detail.withStartingRow
 import si.goat.mobile.features.threads.find.HistoryHitSource
 import si.goat.mobile.features.threads.find.HistorySearchHit
@@ -160,10 +174,10 @@ class Beta22ThreadSteerSyncBranchesTest {
     // ---- Steer ----
 
     private val steeredPage = """{"threadId":"t1","hasMore":false,"lines":[
-        {"seq":1,"type":"input.accepted","inputId":"in-1","text":"Build it","mode":"queue","by":{"kind":"user"}},
+        {"seq":1,"type":"input.accepted","inputId":"in-1","text":"Build it","mode":"followup","from":{"kind":"user"}},
         {"seq":2,"type":"run.started","runId":"r1","inputIds":["in-1"]},
         {"seq":3,"type":"item.completed","runId":"r1","item":{"id":"c1","type":"command_execution","status":"completed","command":"ls"}},
-        {"seq":4,"type":"input.accepted","inputId":"in-2","text":"Use Kotlin","mode":"steer","by":{"kind":"user"}},
+        {"seq":4,"type":"input.accepted","inputId":"in-2","text":"Use Kotlin","mode":"steer","from":{"kind":"user"}},
         {"seq":5,"type":"input.delivered","inputId":"in-2","runId":"r1","as":"steer","outcome":"accepted"},
         {"seq":6,"type":"item.completed","runId":"r1","item":{"id":"c2","type":"command_execution","status":"completed","command":"pwd"}}
     ]}"""
@@ -192,9 +206,12 @@ class Beta22ThreadSteerSyncBranchesTest {
         assertTrue(sent.getValue("in-2").intent.isSteer)
         // A steer the agent declined waits in the queue and is an ordinary message again.
         val declined = ThreadLogFactsStore.record("t2", listOf(line("""{"seq":3,"type":"input.delivered","inputId":"in-2","runId":"r1","outcome":"declined"}""")))
-        assertNull(declined["in-2"])
+        assertEquals(ThreadFeedInputIntent.NORMAL, declined.getValue("in-2").intent)
+        val shown = ThreadFeedItem("in-2", ThreadMessageKind.USER, "You", "Hi", "now", runId = "r1", intent = ThreadFeedInputIntent.STEER)
+        assertFalse("The badge stays on a declined steer", shown.withDelivery(declined).intent.isSteer)
+        assertNull("It waits for a turn of its own", shown.withDelivery(declined).runId)
         // One that was queued first and then promoted says so.
-        ThreadLogFactsStore.record("t2", listOf(line("""{"seq":4,"type":"input.accepted","inputId":"in-3","mode":"queue"}""")))
+        ThreadLogFactsStore.record("t2", listOf(line("""{"seq":4,"type":"input.accepted","inputId":"in-3","mode":"followup"}""")))
         val promoted = ThreadLogFactsStore.record("t2", listOf(line("""{"seq":5,"type":"input.steering","inputId":"in-3","runId":"r1"}""")))
         assertEquals(ThreadFeedInputIntent.PROMOTED_QUEUED_TO_STEER, promoted.getValue("in-3").intent)
     }
@@ -235,16 +252,28 @@ class Beta22ThreadSteerSyncBranchesTest {
         toolCall = ToolCallPayload(COMPACTION_ITEM_TYPE, "", "", "", status, "", itemType = COMPACTION_ITEM_TYPE),
     )
 
+    /** The fold of a page or a resume: QueuedInput with its sender in source.kind (crates/goat2-contracts/src/log.rs). */
+    private fun foldWith(vararg queued: String) = JSONObject("""{"queuedInputs":[${queued.joinToString(",")}]}""")
+
     @Test
     fun ts17_aQueuedChildReportIsNotSomethingThePersonWrote() {
-        ServerQueueAndHoldStore.applyLiveLine(key, JSONObject(
-            """{"seq":9,"type":"input.accepted","inputId":"inp_child","mode":"queue","by":{"kind":"agent"},"text":"[child thread thr_kid \"Fix tests\" finished: completed]\nAll green."}""",
+        ServerQueueAndHoldStore.recordFold(key, foldWith(
+            """{"inputId":"inp_mine","text":"Then run the tests","mode":"followup","source":{"kind":"user"},"createdBy":"user"}""",
+            """{"inputId":"inp_child","text":"All green.","mode":"followup","source":{"kind":"child","threadId":"thr_kid"}}""",
         ))
-        val queued = ServerQueueAndHoldStore.serverQueuedFor(key).single()
-        assertTrue(queued.isInternalDelivery)
-        val rows = ThreadFeedPresenter.rows(ThreadFeedSourceResolver.resolve(snapshot(outbox = listOf(queued))), ThreadFeedDisclosure())
-        assertTrue("A child report must not look like a waiting message", rows.none { it is ThreadFeedRow.PendingMessage })
-        assertEquals(ThreadMessageKind.SYSTEM, rows.filterIsInstance<ThreadFeedRow.Message>().single().message.item.kind)
+        val queued = ServerQueueAndHoldStore.serverQueuedFor(key)
+        assertEquals(listOf("inp_mine" to false, "inp_child" to true), queued.map { it.id to it.isInternalDelivery })
+        val rows = ThreadFeedPresenter.rows(ThreadFeedSourceResolver.resolve(snapshot(outbox = queued)), ThreadFeedDisclosure())
+        assertEquals("What the person queued must stay in sight", listOf("inp_mine"), rows.filterIsInstance<ThreadFeedRow.PendingMessage>().map { it.item.id })
+        val report = rows.filterIsInstance<ThreadFeedRow.Message>().single().message.item
+        assertEquals(ThreadMessageKind.SYSTEM, report.kind)
+        assertEquals("The card opens the child", "thr_kid", report.deliverySenderThreadId)
+
+        ServerQueueAndHoldStore.clearAllForTests()
+        for ((seq, id, from) in listOf(Triple(9, "inp_live", "user"), Triple(10, "inp_kid", "child"))) ServerQueueAndHoldStore.applyLiveLine(key, JSONObject(
+            """{"seq":$seq,"type":"input.accepted","inputId":"$id","mode":"followup","from":{"kind":"$from"},"text":"Live"}""",
+        ))
+        assertEquals(listOf(false, true), ServerQueueAndHoldStore.serverQueuedFor(key).map { it.isInternalDelivery })
     }
 
     @Test
@@ -257,7 +286,7 @@ class Beta22ThreadSteerSyncBranchesTest {
         assertEquals(ToolCallStatus.RUNNING, running.toolCall?.status)
 
         ServerQueueAndHoldStore.applyLiveLine(key, JSONObject(
-            """{"seq":3,"type":"input.accepted","inputId":"inp_1","mode":"queue","startsRun":true,"by":{"kind":"user"},"text":"Go"}""",
+            """{"seq":3,"type":"input.accepted","inputId":"inp_1","mode":"followup","startsRun":true,"from":{"kind":"user"},"text":"Go"}""",
         ))
         val model = ComposerModelOption("m1", "Model", "claude", emptyList(), emptyList(), providerInstanceId = "claude-1")
         val waiting = snapshot(models = listOf(model), selection = ComposerSelection(modelId = "m1", modelLabel = "Model", providerInstanceId = "claude-1"))
@@ -278,7 +307,7 @@ class Beta22ThreadSteerSyncBranchesTest {
     @Test
     fun ts10_theHeaderSaysSyncingOverSavedMessages() {
         val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined)
-        val loading = scope.launch(start = CoroutineStart.UNDISPATCHED) { ThreadSyncStore.track(key) { awaitCancellation() } }
+        val loading = ThreadSyncStore.launchTracked(scope, key) { awaitCancellation() }
         try {
             mounted(HostClient()) { assertNotNull("Syncing messages… never shows in ${shown()}", findContaining("Syncing messages…")) }
         } finally {
@@ -308,8 +337,46 @@ class Beta22ThreadSteerSyncBranchesTest {
     }
 
     @Test
+    fun ts11_aRefreshKeepsWhatOtherScreensSubscribedTo() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        assertTrue(client.runtime.subscribeOnHost("terminal:t1", HUB, "subscribe_terminal", JSONObject().put("terminalId", "t1")))
+        client.observeThread(HostScopedThreadId.format(HUB, "thr-1"))
+        val before = bridge.openedManagedSockets.count { it.first == HUB }
+
+        // The bridge records requests and never answers, like a computer that restarted under an open connection.
+        val refresher = ThreadRefresher(client, HostScopedThreadId.format(HUB, "thr-1"), answerTimeoutMs = 50, connectTimeoutMs = 50, syncTimeoutMs = 50)
+        assertTrue(refresher.refresh() is CoreActionResult.Unavailable)
+        assertEquals("A new connection must be dialled", before + 1, bridge.openedManagedSockets.count { it.first == HUB })
+
+        bridge.sentSubscriptions.clear()
+        connect(bridge, epoch = 2)
+        val scopes = bridge.sentSubscriptions.map { it.scopeId }
+        assertTrue("The terminal stayed dead: $scopes", "terminal:t1" in scopes)
+        assertTrue("The thread stayed dead: $scopes", scopes.any { it.endsWith("thr-1") })
+    }
+
+    @Test
+    fun ts11_aRefreshWaitsForTheMessages() = runTest(UnconfinedTestDispatcher()) {
+        // The load is counted before it starts, so waiting for the end cannot finish too early.
+        val gate = CompletableDeferred<Unit>()
+        ThreadSyncStore.launchTracked(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)), key) { gate.await() }
+        assertTrue(ThreadSyncStore.isSyncing(key))
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertFalse(ThreadSyncStore.isSyncing(key))
+    }
+
+    @Test
     fun ts12_anUnconfirmedMessageOffersCheckResendAndDiscard() {
-        val item = OutboxMessageItem("e1", key, "Hello there", errorReason = "socket reconnected before delivery ack", status = OutboxStatus.FAILED)
+        // Every reason outbox_delivery/dispatch.rs and snapshot.rs write when nobody knows whether the message arrived.
+        fun waiting(reason: String) = OutboxMessageItem("e1", key, "Hello there", errorReason = reason, status = OutboxStatus.FAILED)
+        for (reason in listOf(
+            "socket generation advanced before delivery ack", "in-flight delivery lease expired before ack", "process restarted before delivery ack",
+            "in-flight delivery cancelled before ack", "socket disconnected after max delivery attempts exhausted",
+        )) assertTrue(reason, isDeliveryUnconfirmed(waiting(reason)))
+        assertFalse(isDeliveryUnconfirmed(waiting("Attachment upload failed. Retry to send this message.")))
+        val item = waiting("socket reconnected before delivery ack")
         val client = HostClient(thread = snapshot(outbox = listOf(item)))
         mounted(client) {
             assertNull("Internal text must not reach the person", findContaining("before delivery ack"))
@@ -318,16 +385,53 @@ class Beta22ThreadSteerSyncBranchesTest {
     }
 
     @Test
-    fun ts13_aLongAbsenceFillsTheGapPageByPage() = runTest(UnconfinedTestDispatcher()) {
-        val gap = requireNotNull(ThreadReplayGap.of(JSONObject("""{"replayGap":{"fromSeq":11,"toSeq":500}}""")))
+    fun ts13_aLongAbsenceFillsTheGapThroughTheClientThatOwnsIt() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        val asked = mutableListOf<String>()
+        var parts = 2
+        // The Rust session: it issues the request ids, takes only answers to those, and closes the gap after two parts.
+        val session = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RustThreadSessionBinding::class.java)) { _, method, args ->
+            fun state(gap: Boolean) = RustThreadBackfillState(HUB, "thr-1", "e", 500L, if (gap) RustReplayGap(11L, 500L, 490L, "e", 500L) else null, null, null, gap)
+            when (method.name) {
+                "replayGapState", "applyThreadCaughtUpJson" -> state(gap = parts > 0)
+                "beginHistoryBackfill" -> (args[2] as String).let { id ->
+                    asked += id
+                    RustHistoryBackfillCommand(id, "thr-1", null, 11L, 500L, args[4] as Int, null, """{"type":"history_backfill","reqId":"$id"}""")
+                }
+                "applyHistoryBackfillJson" -> {
+                    val id = JSONObject(args[1] as String).optString("reqId")
+                    val applied = id in asked
+                    if (applied) parts -= 1
+                    RustHistoryBackfillApplyResult(applied, "thr-1", id, if (applied) 1 else 0, parts > 0, null, null, parts > 0)
+                }
+                "openThreadSession", "closeThreadSession", "failHistoryBackfill", "clearReplayGap" -> true
+                else -> null
+            }
+        } as RustThreadSessionBinding
+        client.runtime.frames.setThreadSessionForTests(session)
+        val filling = launch {
+            ThreadReplayGapFiller.fill(client.runtime, HostScopedThreadId.format(HUB, "thr-1"), ThreadReplayGap(11, 500))
+        }
+        for (seq in listOf(300, 11)) {
+            val socket = client.runtime.attachedSockets.getValue(HUB).socketId
+            assertTrue("Nothing asked for the next part", bridge.sentRawTextFrames.any { it.second.contains(asked.last()) })
+            client.runtime.frames.handleInboundFrame(HUB, socket, """{"type":"history_backfill","reqId":"${asked.last()}","threadId":"thr-1","hasMore":true,"lines":[
+                {"seq":$seq,"type":"input.accepted","inputId":"in-$seq","mode":"followup","from":{"kind":"user"},"text":"Missed $seq"}]}""")
+        }
+        filling.join()
+        assertEquals(0, parts)
+        val texts = client.observeThread(HostScopedThreadId.format(HUB, "thr-1")).value?.items.orEmpty().map { it.body }
+        assertTrue("The missed messages must show: $texts", texts.containsAll(listOf("Missed 300", "Missed 11")))
+    }
+
+    @Test
+    fun ts13_aFailedPartIsAskedForAgainAndThenLeftToLoadEarlier() = runTest(UnconfinedTestDispatcher()) {
         assertNull(ThreadReplayGap.of(JSONObject("{}")))
-        val asked = mutableListOf<Long>()
-        val pages = ArrayDeque(listOf(
-            ThreadReplayGapFiller.Page(300, true, 300), null, ThreadReplayGapFiller.Page(11, false, null),
-        ))
-        assertTrue(ThreadReplayGapFiller.fill(key, gap) { from, before -> assertEquals(11L, from); asked += before; pages.removeFirst() })
-        assertEquals("A failed page is asked for again", listOf(501L, 300L, 300L), asked)
-        assertFalse("A computer that keeps failing ends the loop", ThreadReplayGapFiller.fill(key, gap) { _, _ -> null })
+        assertEquals(ThreadReplayGap(11, 500), ThreadReplayGap.of(JSONObject("""{"replayGap":{"fromSeq":11,"toSeq":500}}""")))
+        val answers = ArrayDeque(listOf(true, false, true))
+        assertTrue(ThreadReplayGapFiller.fillOwned(key, isOpen = { answers.isNotEmpty() }) { answers.removeFirst() })
+        assertFalse(ThreadReplayGapFiller.fillOwned(key, isOpen = { true }) { false })
     }
 
     // ---- History, branches, settings ----
@@ -572,6 +676,32 @@ class Beta22ThreadSteerSyncBranchesTest {
         hasLoadedHistory = true,
     )
 
+    /** The real client over a bridge that records what it sends. */
+    private fun liveClient(bridge: FakeNativeClientBridge, dispatcher: kotlinx.coroutines.CoroutineDispatcher): LiveGoatCoreClient {
+        val store = object : SecureSecretStore {
+            private val data = HashMap<String, String>()
+            override fun getString(key: String) = data[key]
+            override fun putString(key: String, value: String): Boolean { data[key] = value; return true }
+            override fun remove(key: String) = data.remove(key) != null
+            override fun contains(key: String) = key in data
+        }
+        CutoverPairedMachineStore(store).savePairedMachines(listOf(CutoverPairedMachineRecord(
+            environmentId = HUB, label = "Mac Studio", nodeId = "pennode".padEnd(26, 'a'), remoteNoisePubB64 = "a".repeat(43), deviceId = "dev-hub",
+            relays = listOf("wss://relay.example.com"), direct = emptyList(), routeKind = ConnectionRouteKind.PEN_RELAY, phoneKeyRef = null,
+        )))
+        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, secretStore = store, ioDispatcher = dispatcher)
+        connect(bridge, epoch = 1)
+        return client
+    }
+
+    private fun connect(bridge: FakeNativeClientBridge, epoch: Long) {
+        val socket = bridge.openedManagedSockets.last { it.first == HUB }.second.socketId
+        bridge.emitChange(NativeClientChange(
+            revision = epoch * 10, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = HUB, socketId = socket, attachmentEpoch = epoch, connected = true,
+        ))
+        bridge.emitInboundFrame(HUB, socket, """{"type":"phone_hello","environmentId":"$HUB","label":"Mac Studio"}""")
+    }
+
     /** One computer whose connection and answers a test decides. [answer] gives the raw result, or null for a refusal. */
     private class HostClient(
         thread: ThreadDetailSnapshot? = null,
@@ -673,5 +803,9 @@ class Beta22ThreadSteerSyncBranchesTest {
             requireNotNull(node) { "'$text' is not clickable" }.config[SemanticsActions.OnClick].action?.invoke()
             idle()
         }
+    }
+
+    private companion object {
+        const val HUB = "env-hub"
     }
 }

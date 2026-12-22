@@ -21,11 +21,13 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 
 private val BottomPullDistance = 72.dp
@@ -101,7 +103,10 @@ internal data class ThreadFeedRefresh(val isRefreshing: Boolean, val onRefresh: 
 internal fun rememberThreadRefresh(coreClient: GoatCoreClient, threadKey: String, onProblem: (String) -> Unit): ThreadFeedRefresh {
     val scope = rememberCoroutineScope()
     var refreshing by remember(coreClient, threadKey) { mutableStateOf(false) }
-    val refresher = remember(coreClient, threadKey) { ThreadRefresher(coreClient, threadKey) }
+    val context by rememberUpdatedState(LocalContext.current)
+    val refresher = remember(coreClient, threadKey) {
+        ThreadRefresher(coreClient, threadKey, stillTrying = { context.getString(R.string.b22t_still_reaching, it) })
+    }
     val report by rememberUpdatedState(onProblem)
     return ThreadFeedRefresh(refreshing) {
         if (!refreshing) {

@@ -148,12 +148,16 @@ internal fun ThreadComposerSection(
             }
         }
     }
-    val sendAlternate: () -> Unit = remember(viewModel, wave11f, onOpenThread, refusesModel) {
-        { if (!refusesModel()) viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread) }
+    val sendAlternate: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, refusesModel) {
+        {
+            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+                viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
+            }
+        }
     }
     val attachLongPaste: (String) -> Boolean = remember(viewModel, context) {
         { text ->
-            val file = ThreadLongPaste.save(context, text, viewModel.uiState.value.attachments.map { it.name })
+            val file = if (!viewModel.uiState.value.hasSnapshot) null else ThreadLongPaste.save(context, text, viewModel.uiState.value.attachments.map { it.name })
             val attached = file != null && viewModel.addAttachments(listOf(file)) == 0
             if (attached) viewModel.showFeedback(context.getString(R.string.b22t_pasted_as_file))
             attached

@@ -579,7 +579,8 @@ internal object LiveGoatCoreClientItemParser {
         }
         if (checkLegacyFields) {
             val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
-            val legacySource = obj.optNonNullString("source").trim().lowercase()
+            // A queued input of the fold names its sender in `source.kind` (log.rs QueuedInput); older lines wrote a plain word.
+            val legacySource = (obj.optJSONObject("source")?.optNonNullString("kind") ?: obj.optNonNullString("source")).trim().lowercase()
             if (fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS) return false
             if (legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS && legacySource !in HUMAN_CREATION_SOURCES) return false
         } else if (inheritedHuman == false) return false

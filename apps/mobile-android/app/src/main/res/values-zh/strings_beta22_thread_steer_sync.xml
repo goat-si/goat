@@ -61,4 +61,8 @@
     <string name="b22t_compact_first">先压缩</string>
     <string name="b22t_keep_history">保留完整历史</string>
     <string name="b22t_computer_use_end_detail">这会停止此电脑上所有智能体的电脑操作。需要在该电脑上重新开启。</string>
+    <string name="b22t_version">版本 %1$d</string>
+    <string name="b22t_still_reaching">仍在尝试连接 %1$s。</string>
+    <string name="b22t_agent_stop_unsupported">此提供商无法单独停止一个智能体。请改为停止整个回合。</string>
+    <string name="b22t_agent_stop_failed">无法停止该智能体。</string>
 </resources>

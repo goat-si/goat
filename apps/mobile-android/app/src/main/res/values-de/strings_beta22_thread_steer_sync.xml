@@ -61,4 +61,8 @@
     <string name="b22t_compact_first">Zuerst komprimieren</string>
     <string name="b22t_keep_history">Ganzen Verlauf behalten</string>
     <string name="b22t_computer_use_end_detail">Das beendet die Computernutzung für alle Agenten auf diesem Computer. Wieder einschalten kannst du sie nur am Computer.</string>
+    <string name="b22t_version">Version %1$d</string>
+    <string name="b22t_still_reaching">%1$s ist noch nicht erreichbar, der Versuch läuft weiter.</string>
+    <string name="b22t_agent_stop_unsupported">Dieser Anbieter kann keinen einzelnen Agenten stoppen. Stoppe stattdessen den ganzen Durchgang.</string>
+    <string name="b22t_agent_stop_failed">Der Agent konnte nicht gestoppt werden.</string>
 </resources>

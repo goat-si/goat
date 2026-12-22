@@ -12,9 +12,11 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.OutboxMessageItem
 
-/** The connection dropped between sending a message and the computer's answer (`outbox_delivery/dispatch.rs`, `snapshot.rs`). */
+private val UNCONFIRMED_DELIVERY = Regex("before (delivery )?ack|after max delivery attempts exhausted", RegexOption.IGNORE_CASE)
+
+/** Nobody knows whether the message arrived. These are all the reasons `outbox_delivery/dispatch.rs` and `snapshot.rs` write for that. */
 internal fun isDeliveryUnconfirmed(item: OutboxMessageItem): Boolean =
-    item.errorReason?.contains("before delivery ack", ignoreCase = true) == true
+    item.errorReason?.let(UNCONFIRMED_DELIVERY::containsMatchIn) == true
 
 /** Request ids of the inputs hosts accepted. A message whose id is here arrived, whatever happened to the answer. */
 internal object AcceptedRequestIds {

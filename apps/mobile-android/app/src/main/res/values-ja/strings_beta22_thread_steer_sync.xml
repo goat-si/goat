@@ -61,4 +61,8 @@
     <string name="b22t_compact_first">先に圧縮</string>
     <string name="b22t_keep_history">履歴をすべて保持</string>
     <string name="b22t_computer_use_end_detail">このコンピューター上のすべてのエージェントのコンピューター操作を停止します。再開はそのコンピューターで行います。</string>
+    <string name="b22t_version">バージョン %1$d</string>
+    <string name="b22t_still_reaching">%1$s への接続を試みています。</string>
+    <string name="b22t_agent_stop_unsupported">このプロバイダーはエージェントを個別に停止できません。ターン全体を停止してください。</string>
+    <string name="b22t_agent_stop_failed">エージェントを停止できませんでした。</string>
 </resources>

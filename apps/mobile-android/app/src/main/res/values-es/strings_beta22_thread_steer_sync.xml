@@ -61,4 +61,8 @@
     <string name="b22t_compact_first">Compactar primero</string>
     <string name="b22t_keep_history">Conservar todo el historial</string>
     <string name="b22t_computer_use_end_detail">Esto detiene el uso del ordenador para todos los agentes de este equipo. Se vuelve a activar en el propio equipo.</string>
+    <string name="b22t_version">Versión %1$d</string>
+    <string name="b22t_still_reaching">Seguimos intentando conectar con %1$s.</string>
+    <string name="b22t_agent_stop_unsupported">Este proveedor no puede detener un solo agente. Detén el turno completo.</string>
+    <string name="b22t_agent_stop_failed">No se pudo detener el agente.</string>
 </resources>

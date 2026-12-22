@@ -543,6 +543,9 @@ internal object ServerQueueAndHoldStore {
     /** The feed item a queued child report or board wake becomes once it is delivered. */
     private fun queuedDelivery(input: JSONObject, id: String): ThreadFeedItem? {
         val line = JSONObject(input.toString()).put("type", "input.accepted").put("inputId", id)
+        val sender = input.optJSONObject("source") ?: input.optJSONObject("from")
+        val childId = sender?.takeIf { it.optNonNull("kind") == "child" }?.optNonNull("threadId").orEmpty()
+        if (childId.isNotEmpty() && line.optNonNull("senderThreadId").isEmpty()) line.put("senderThreadId", childId)
         return LiveGoatCoreClientFeedParser.parseLogLine(line, 0)?.copy(id = id)
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -159,6 +160,7 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                 metadata = metadata,
             )
         }
+        val resources = LocalContext.current.resources
         var stopError by remember(agentsRoute.ref) { mutableStateOf<String?>(null) }
         Column(modifier = Modifier.fillMaxWidth()) {
             ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
@@ -189,7 +191,7 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                     if (!canStopAgentSheetEntry(entry)) return@ThreadAgentsSheetContent
                     nativeStopTarget(entry)?.let { native ->
                         stopError = null
-                        scope.launch { stopError = stopNativeAgent(coreClient, key, native) }
+                        scope.launch { stopError = stopNativeAgent(coreClient, key, native)?.text(resources) }
                         return@ThreadAgentsSheetContent
                     }
                     val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent

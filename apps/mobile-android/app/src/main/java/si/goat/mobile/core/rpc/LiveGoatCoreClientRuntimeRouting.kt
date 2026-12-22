@@ -453,7 +453,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
     }
 
     private fun loadPageTracked(rt: LiveGoatCoreClientRuntime, scopedThreadId: String) {
-        rt.scope.launch { ThreadSyncStore.track(scopedThreadId) { rt.outboxSync.loadThreadPage(scopedThreadId) } }
+        ThreadSyncStore.launchTracked(rt.scope, scopedThreadId) { rt.outboxSync.loadThreadPage(scopedThreadId) }
     }
 
     fun unsubscribeThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String) {

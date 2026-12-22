@@ -7,8 +7,10 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /**
  * Pull to refresh for one thread. A computer that restarted can leave a connection that still looks open, so a refresh
@@ -21,14 +23,15 @@ internal class ThreadRefresher(
     private val answerTimeoutMs: Long = 4_000L,
     private val connectTimeoutMs: Long = 15_000L,
     private val syncTimeoutMs: Long = 10_000L,
+    private val stillTrying: (computer: String) -> String = { "Still trying to reach $it." },
 ) {
     /** Accepted once the thread was asked for again; anything else says why it could not be. */
     suspend fun refresh(): CoreActionResult {
         val scoped = HostScopedThreadId.parse(threadKey)
-        val (transport, machineRef) = ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, scoped.environmentId)
+        val (transport, _) = ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, scoped.environmentId)
         val hubId = transport ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
             ?: return coreClient.reconnectActiveHost()
-        if (!isOnline(hubId) || !answers(hubId, scoped.threadId, machineRef)) {
+        if (!isOnline(hubId) || !answers(hubId, scoped.threadId)) {
             reconnect(hubId)?.let { return it }
         }
         subscribeAgain(scoped)
@@ -39,18 +42,20 @@ internal class ThreadRefresher(
     private fun isOnline(hostId: String): Boolean =
         coreClient.workspace.value.hosts.firstOrNull { it.id == hostId }?.isOnline == true
 
-    /** Any answer, a refusal too, proves the connection works. Silence and a send that cannot leave do not. */
-    private suspend fun answers(hostId: String, rawThreadId: String, machineRef: JSONObject?): Boolean {
+    /**
+     * Any answer, a refusal too, proves the connection works. Silence and a send that cannot leave do not. The question names
+     * no other machine: one that is slow must not cost the working connection to the computer in between.
+     */
+    private suspend fun answers(hostId: String, rawThreadId: String): Boolean {
         val rpc = coreClient as? LiveViewHostRpc ?: return true
         val params = JSONObject().put("threadId", rawThreadId).put("before", MAX_WIRE_INTEGER).put("limit", 1)
-        machineRef?.let { params.put("machine", it) }
         val result = withTimeoutOrNull(answerTimeoutMs) { rpc.performLiveViewRpc(hostId, "read_page", params, null) } ?: return false
-        return !(result is CoreValueResult.Failure && result.isUnavailable && machineRef == null)
+        return !(result is CoreValueResult.Failure && result.isUnavailable)
     }
 
     private suspend fun reconnect(hostId: String): CoreActionResult? {
         // Closing first matters: a dial is skipped while the dead connection still counts as attached.
-        if (isOnline(hostId)) coreClient.disconnectHost(hostId)
+        if (isOnline(hostId)) closeDeadConnection(hostId)
         val dialled = coreClient.reconnectNewTaskEnvironment(hostId)
         if (dialled != CoreActionResult.Accepted) return dialled
         val connected = withTimeoutOrNull(connectTimeoutMs) {
@@ -58,7 +63,17 @@ internal class ThreadRefresher(
         }
         if (connected != null) return null
         val name = coreClient.workspace.value.hosts.firstOrNull { it.id == hostId }?.name ?: "the computer"
-        return CoreActionResult.Unavailable("Still trying to reach $name.")
+        return CoreActionResult.Unavailable(stillTrying(name))
+    }
+
+    /**
+     * Closes the connection the way a redial does, which keeps every screen's subscriptions for the next connection.
+     * `disconnectHost` is the person's own Disconnect: it drops them and stops reconnecting.
+     */
+    private suspend fun closeDeadConnection(hostId: String) {
+        val runtime = resolveLiveThreadRuntime(coreClient)
+        if (runtime == null) coreClient.disconnectHost(hostId)
+        else LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(runtime, hostId, "thread_refresh")
     }
 
     private fun subscribeAgain(scoped: HostScopedThreadId) {

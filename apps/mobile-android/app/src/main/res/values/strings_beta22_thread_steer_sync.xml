@@ -61,4 +61,8 @@
     <string name="b22t_compact_first">Compact first</string>
     <string name="b22t_keep_history">Keep the full history</string>
     <string name="b22t_computer_use_end_detail">This stops computer use for every agent on this computer. You turn it on again at the computer.</string>
+    <string name="b22t_version">Version %1$d</string>
+    <string name="b22t_still_reaching">Still trying to reach %1$s.</string>
+    <string name="b22t_agent_stop_unsupported">This provider can\'t stop a single agent. Stop the whole turn instead.</string>
+    <string name="b22t_agent_stop_failed">The agent could not be stopped.</string>
 </resources>

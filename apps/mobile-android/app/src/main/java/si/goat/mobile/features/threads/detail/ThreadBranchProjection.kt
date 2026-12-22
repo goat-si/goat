@@ -31,9 +31,9 @@ internal data class ThreadBranchProjection(
     }
 
     /** The versions of [runId] a person can switch to, oldest first. */
-    fun optionsFor(runId: String?): List<ThreadSiblingBranchOption> =
+    fun optionsFor(runId: String?, label: (number: Int) -> String = { "Version $it" }): List<ThreadSiblingBranchOption> =
         siblingsByRunId[runId]?.runIds.orEmpty().mapIndexed { index, target ->
-            ThreadSiblingBranchOption(targetRunId = target, label = "Version ${index + 1}", isActive = target == runId)
+            ThreadSiblingBranchOption(targetRunId = target, label = label(index + 1), isActive = target == runId)
         }
 
     companion object {

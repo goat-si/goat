@@ -61,4 +61,8 @@
     <string name="b22t_compact_first">Compacter d\'abord</string>
     <string name="b22t_keep_history">Garder tout l\'historique</string>
     <string name="b22t_computer_use_end_detail">Cela arrête l\'utilisation de l\'ordinateur pour tous les agents de cette machine. Elle se réactive sur l\'ordinateur.</string>
+    <string name="b22t_version">Version %1$d</string>
+    <string name="b22t_still_reaching">Tentative de connexion à %1$s en cours.</string>
+    <string name="b22t_agent_stop_unsupported">Ce fournisseur ne peut pas arrêter un seul agent. Arrêtez plutôt le tour entier.</string>
+    <string name="b22t_agent_stop_failed">Impossible d\'arrêter l\'agent.</string>
 </resources>

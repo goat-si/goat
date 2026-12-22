@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.MachineInterestLevel
 import si.goat.mobile.features.threads.ThreadsListClient
@@ -121,6 +122,8 @@ fun ThreadDetailScreen(
     val feedController = session.feedController
     LifecycleResumeEffect(viewModel) {
         viewModel.refreshPreferences()
+        // The kept session does not subscribe again by itself when the person comes back from another page.
+        coreClient.observeThread(threadKey)
         onPauseOrDispose {}
     }
     val controlCoordinator = remember(coreClient, threadKey, environmentId, vmScope, viewModel) {
@@ -280,7 +283,7 @@ fun ThreadDetailScreen(
             onEditAndResend = if (branchDispatcher.isAvailable) branchDispatcher::editAndResend else null,
             onSwitchBranch = if (branchDispatcher.isAvailable) branchDispatcher::switchBranch else null,
             onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
-            branchOptions = { runId -> ThreadLogFactsStore.branchesFor(rawId).optionsFor(runId) },
+            branchOptions = { runId -> ThreadLogFactsStore.branchesFor(rawId).optionsFor(runId) { resources.getString(R.string.b22t_version, it) } },
             pendingMessages = pendingMessages,
             controlCoordinator = controlCoordinator,
             onLoadOlder = feedController::loadOlderHistory,
