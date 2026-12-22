@@ -5,6 +5,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +68,7 @@ import si.goat.mobile.features.threads.detail.ThreadChildApprovalsController
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadOperationsController
+import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.dismissSavedNotice
 import si.goat.mobile.features.threads.detail.threadHeaderSource
 import si.goat.mobile.features.threads.newtask.NewTaskQueuedStart
@@ -505,6 +508,73 @@ class Beta23Perf20HostAndCoreTest {
 
     // ---- Fixtures ----
 
+    @Test
+    fun aThreadKeptUnderAnotherPageDoesNotCountAsTheList() = runTest {
+        val client = client(QueueBridge(), UnconfinedTestDispatcher(testScheduler))
+        val visibility = client.runtime.frames.cardsStore.listVisibility
+        val session = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        ThreadViewModel(threadId = thread, coreClient = client, scope = session)
+        val screen = launch { ThreadOperationsController(client, thread, GoatThreadRef(hub, "thr-1"), session, {}).run() }
+        runCurrent()
+        assertTrue("An open thread is not the list", visibility.isHidden)
+        screen.cancelAndJoin()
+        assertTrue("Nor is one that waits under another page", visibility.isHidden)
+        val list = launch { client.runtime.frames.threadsListMetadata.collect {} }
+        runCurrent()
+        assertFalse("The list beside it still counts", visibility.isHidden)
+        list.cancelAndJoin()
+        session.cancel()
+    }
+
+    @Test
+    fun changesOnlyInTheDetailsOfCardsWaitForTheHiddenListToo() = runTest {
+        val frames = cardFrames(this, MutableStateFlow(workspace()))
+        frames.handleInboundFrame(hub, "s", one(card("t-1", "Same")))
+        advanceTimeBy(300)
+        val seen = LinkedHashSet<Any?>()
+        repeat(40) {
+            frames.handleInboundFrame(hub, "s", one(card("t-1", "Same").put("workspace", JSONObject().put("branch", "branch-$it"))))
+            advanceTimeBy(100)
+            seen += frames.threadsListMetadata.value.values.single()
+        }
+        assertTrue("The details do change: ${seen.size}", seen.size >= 3)
+        assertTrue("${seen.size} versions in 4 s", seen.size <= 6)
+    }
+
+    private val studio = "env-studio"
+    private val studioNode = "studionode".padEnd(26, 'b')
+
+    private fun relayed(id: String, nodeId: String) = NativeOutboxEntryRecord(
+        "outbox-$id", "crq-$id", hub, "thr-$id",
+        """{"rpcMethod":"send_input","params":{"threadId":"thr-$id","text":"Hi","machine":{"nodeId":"$nodeId","name":"Studio"}}}""", OutboxStatus.QUEUED,
+    )
+
+    @Test
+    fun removingAComputerForgetsWhatWaitedForItUnderAHub() = runTest {
+        val bridge = QueueBridge()
+        val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
+        bridge.fake.outbox += listOf(relayed("studio", studioNode), relayed("third", "thirdnode"), relayed("own", studioNode).copy(entryId = "outbox-own", payloadJson = "{}"))
+
+        assertEquals(CoreActionResult.Accepted, client.removeHost(studio))
+
+        assertEquals(listOf("outbox-third", "outbox-own"), bridge.fake.outbox.map { it.entryId })
+    }
+
+    @Test
+    fun removingAHubKeepsMessagesForComputersThatAreStillPaired() = runTest {
+        val bridge = QueueBridge()
+        val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
+        bridge.fake.outbox += listOf(relayed("studio", studioNode), relayed("third", "thirdnode"))
+
+        assertEquals(CoreActionResult.Accepted, client.removeHost(hub))
+
+        val kept = bridge.fake.outbox.single()
+        assertEquals(listOf("outbox-studio", "crq-studio", studio, "thr-studio"), listOf(kept.entryId, kept.clientRequestId, kept.environmentId, kept.threadId))
+        val params = JSONObject(kept.payloadJson).getJSONObject("params")
+        assertEquals("Hi", params.getString("text"))
+        assertFalse("It goes straight to that computer now", params.has("machine"))
+    }
+
     /** Like the Rust outbox: one entry of a thread at a time, a failed one holds the rest, one on its way cannot be cancelled. */
     private class QueueBridge(val fake: FakeNativeClientBridge = FakeNativeClientBridge()) : NativeClientBridge by fake {
         var takeError: Throwable? = null
@@ -530,7 +600,7 @@ class Beta23Perf20HostAndCoreTest {
             fake.outbox.none { it.entryId == entryId && it.status == OutboxStatus.SENDING } && fake.cancelOutboxEntry(entryId, nowMs)
     }
 
-    private fun client(bridge: QueueBridge, dispatcher: kotlinx.coroutines.CoroutineDispatcher, app: android.content.Context? = null): LiveGoatCoreClient {
+    private fun client(bridge: QueueBridge, dispatcher: kotlinx.coroutines.CoroutineDispatcher, app: android.content.Context? = null, others: Map<String, String> = emptyMap()): LiveGoatCoreClient {
         val store = object : SecureSecretStore {
             private val data = HashMap<String, String>()
             override fun getString(key: String) = data[key]
@@ -538,10 +608,11 @@ class Beta23Perf20HostAndCoreTest {
             override fun remove(key: String) = data.remove(key) != null
             override fun contains(key: String) = key in data
         }
-        CutoverPairedMachineStore(store).savePairedMachines(listOf(CutoverPairedMachineRecord(
-            environmentId = hub, label = "Mac Studio", nodeId = "pennode".padEnd(26, 'a'), remoteNoisePubB64 = "a".repeat(43), deviceId = "dev-hub",
+        val machines = mapOf(hub to "pennode".padEnd(26, 'a')) + others
+        CutoverPairedMachineStore(store).savePairedMachines(machines.map { (environmentId, nodeId) -> CutoverPairedMachineRecord(
+            environmentId = environmentId, label = "Mac Studio", nodeId = nodeId, remoteNoisePubB64 = "a".repeat(43), deviceId = "dev-$environmentId",
             relays = listOf("wss://relay.example.com"), direct = emptyList(), routeKind = ConnectionRouteKind.PEN_RELAY, phoneKeyRef = null,
-        )))
+        ) })
         return LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, secretStore = store, ioDispatcher = dispatcher, applicationContext = app)
     }
 

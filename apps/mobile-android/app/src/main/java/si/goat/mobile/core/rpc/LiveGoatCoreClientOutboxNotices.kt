@@ -81,27 +81,27 @@ internal class LiveGoatCoreClientOutboxNotices {
 /** Sentences about saved messages, in the languages of the app. */
 internal object OutboxCopy {
     private val MESSAGE_SAVED = mapOf(
-        "ko" to "이 휴대폰에 저장했어요. 컴퓨터가 다시 연결되면 보낼게요.",
-        "ja" to "このスマートフォンに保存しました。コンピューターが再接続すると送信します。",
-        "zh" to "已保存在此手机上，电脑重新连接后会发送。",
-        "de" to "Auf diesem Telefon gespeichert. Die Nachricht wird gesendet, sobald der Computer wieder verbunden ist.",
-        "es" to "Guardado en este teléfono. Se enviará cuando el ordenador vuelva a conectarse.",
-        "fr" to "Enregistré sur ce téléphone. L'envoi se fera quand l'ordinateur sera reconnecté.",
-        "pt" to "Salvo neste telefone. Será enviado quando o computador se reconectar.",
-        "ru" to "Сохранено на этом телефоне. Сообщение отправится, когда компьютер снова подключится.",
+        "ko" to "이 휴대폰에 저장했어요. 컴퓨터가 응답하면 보낼게요.",
+        "ja" to "このスマートフォンに保存しました。コンピューターが応答すると送信します。",
+        "zh" to "已保存在此手机上，电脑响应后会发送。",
+        "de" to "Auf diesem Telefon gespeichert. Die Nachricht wird gesendet, sobald der Computer antwortet.",
+        "es" to "Guardado en este teléfono. Se enviará cuando el ordenador responda.",
+        "fr" to "Enregistré sur ce téléphone. L'envoi se fera quand l'ordinateur répondra.",
+        "pt" to "Salvo neste telefone. Será enviado quando o computador responder.",
+        "ru" to "Сохранено на этом телефоне. Сообщение отправится, когда компьютер ответит.",
     )
-    private const val MESSAGE_SAVED_EN = "Saved on this phone. It will be sent when the computer reconnects."
+    private const val MESSAGE_SAVED_EN = "Saved on this phone. It will be sent when the computer responds."
     private val ANSWER_SAVED = mapOf(
-        "ko" to "답변을 이 휴대폰에 저장했어요. 컴퓨터가 다시 연결되면 보낼게요.",
-        "ja" to "回答をこのスマートフォンに保存しました。コンピューターが再接続すると送信します。",
-        "zh" to "回答已保存在此手机上，电脑重新连接后会发送。",
-        "de" to "Antwort auf diesem Telefon gespeichert. Sie wird gesendet, sobald der Computer wieder verbunden ist.",
-        "es" to "Respuesta guardada en este teléfono. Se enviará cuando el ordenador vuelva a conectarse.",
-        "fr" to "Réponse enregistrée sur ce téléphone. L'envoi se fera quand l'ordinateur sera reconnecté.",
-        "pt" to "Resposta salva neste telefone. Será enviada quando o computador se reconectar.",
-        "ru" to "Ответ сохранён на этом телефоне. Он отправится, когда компьютер снова подключится.",
+        "ko" to "답변을 이 휴대폰에 저장했어요. 컴퓨터가 응답하면 보낼게요.",
+        "ja" to "回答をこのスマートフォンに保存しました。コンピューターが応答すると送信します。",
+        "zh" to "回答已保存在此手机上，电脑响应后会发送。",
+        "de" to "Antwort auf diesem Telefon gespeichert. Sie wird gesendet, sobald der Computer antwortet.",
+        "es" to "Respuesta guardada en este teléfono. Se enviará cuando el ordenador responda.",
+        "fr" to "Réponse enregistrée sur ce téléphone. L'envoi se fera quand l'ordinateur répondra.",
+        "pt" to "Resposta salva neste telefone. Será enviada quando o computador responder.",
+        "ru" to "Ответ сохранён на этом телефоне. Он отправится, когда компьютер ответит.",
     )
-    private const val ANSWER_SAVED_EN = "Your answer is saved on this phone. It will be sent when the computer reconnects."
+    private const val ANSWER_SAVED_EN = "Your answer is saved on this phone. It will be sent when the computer responds."
     private val ANSWER_REFUSED = mapOf(
         "ko" to "저장한 답변이 전달되지 않았어요. 요청이 아직 열려 있으면 다시 답해 주세요.",
         "ja" to "保存した回答は届きませんでした。リクエストがまだ開いている場合は、もう一度回答してください。",

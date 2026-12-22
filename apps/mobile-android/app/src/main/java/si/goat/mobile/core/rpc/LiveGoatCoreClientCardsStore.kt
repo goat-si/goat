@@ -725,7 +725,7 @@ internal class LiveGoatCoreClientCardsStore(
                 val newer = publishedAloneSince(snapshotGen)
                 val sorted = ordered?.let { list -> ThreadListOrder.place(list, newer.map { it.first }) }
                 allMeta = allMeta?.let { withMetadata(it, newer) }
-                if (sorted != null) lastPassAtMs = clockMs()
+                if (sorted != null || (allMeta != null && lastPassAtMs != NEVER)) lastPassAtMs = clockMs()
                 if (sorted != null && snapshotGen >= lastPublishedCardsGen) {
                     lastPublishedCardsGen = snapshotGen; catchupGuard.recordPublish(clockMs()); publishCardsCount.incrementAndGet()
                     val applyPage = doPagination && snapshotGen >= lastPublishedPaginationGen

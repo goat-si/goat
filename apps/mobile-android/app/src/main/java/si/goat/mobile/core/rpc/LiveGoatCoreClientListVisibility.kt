@@ -1,19 +1,25 @@
 package si.goat.mobile.core.rpc
 
+import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.ThreadSummary
 
 /**
- * Whether a screen shows the whole thread list. The list reads its metadata only while it is on screen, and so do parts
- * of an open thread; a thread that fills the window therefore says that it covers the list.
+ * Whether a screen shows the whole thread list. The list reads its metadata only while it is on screen. Two others read
+ * it too: the parts of an open thread, which says that it covers the list while it fills the window, and the thread's
+ * session, which goes on reading under other pages and in the background and is not counted.
  */
 internal class ThreadListVisibility(private val onShown: () -> Unit) {
     private val lock = Any()
-    private var readers = 0
+    private val readers = IdentityHashMap<Any, Job?>()
+    private val sessions = IdentityHashMap<Job, Unit>()
     private var covers = 0
 
     val isHidden: Boolean get() = synchronized(lock) { hiddenLocked() }
@@ -25,18 +31,29 @@ internal class ThreadListVisibility(private val onShown: () -> Unit) {
         return AutoCloseable { if (open.compareAndSet(true, false)) change { covers -= 1 } }
     }
 
+    /** Reads that belong to [session], a thread's, do not show the list. This holds until the session ends. */
+    fun doNotCount(session: Job) {
+        val added = synchronized(lock) { sessions.put(session, Unit) == null }
+        if (added) session.invokeOnCompletion { change { sessions.remove(session) } }
+    }
+
     /** [flow], counting its collectors as readers of the list. */
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     fun <T> counted(flow: StateFlow<T>): StateFlow<T> = object : StateFlow<T> {
         override val value: T get() = flow.value
         override val replayCache: List<T> get() = flow.replayCache
         override suspend fun collect(collector: FlowCollector<T>): Nothing {
-            change { readers += 1 }
-            try { flow.collect(collector) } finally { change { readers -= 1 } }
+            val reader = Any()
+            val job = currentCoroutineContext()[Job]
+            change { readers[reader] = job }
+            try { flow.collect(collector) } finally { change { readers.remove(reader) } }
         }
     }
 
-    private fun hiddenLocked() = readers == 0 || covers > 0
+    private fun hiddenLocked() = covers > 0 || readers.values.none(::countsLocked)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun countsLocked(reader: Job?): Boolean = sessions.isEmpty() || generateSequence(reader) { it.parent }.none(sessions::containsKey)
 
     private inline fun change(update: () -> Unit) {
         val shown = synchronized(lock) {

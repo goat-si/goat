@@ -251,6 +251,7 @@ internal class LiveGoatCoreClientHostConnector(
 
     suspend fun removeHost(hostId: String): CoreActionResult {
         disconnectHost(hostId)
+        val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot() // Without the computer its node id has no meaning any more.
         pushController.clearEnvironment(hostId)
         onPushStateSynced(pushController.pushRegistrationState.value.registered)
         val pairing = pairingControllerProvider()
@@ -263,7 +264,7 @@ internal class LiveGoatCoreClientHostConnector(
         botAvatarCache.clearEnvironment(hostId)
         runtime.frames.clearEnvironment(hostId)
         terminalsStore.clearEnvironment(hostId)
-        withContext(runtime.ioDispatcher) { cleanup.clear(hostId) }
+        withContext(runtime.ioDispatcher) { cleanup.clear(hostId, nodeIds) }
         if (runtime.activeEnvironmentId == hostId) {
             runtime.activeEnvironmentId = pairing.allHosts().firstOrNull()?.environmentId
         }

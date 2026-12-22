@@ -92,6 +92,8 @@ internal class ThreadOperationsController(
             try {
                 coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collect { runtime ->
                     route?.close()
+                    // The session outlives this screen and reads the list's metadata all the time.
+                    scope.coroutineContext[Job]?.let { runtime?.frames?.cardsStore?.listVisibility?.doNotCount(it) }
                     route = runtime?.let { live -> live.frames.cardRoutes.register(ref.threadId) { card -> acceptHostCard(live, card) } }
                 }
             } finally {
