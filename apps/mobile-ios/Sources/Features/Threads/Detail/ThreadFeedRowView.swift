@@ -155,7 +155,8 @@ public struct ThreadFeedRowView: View {
             )
         case .thinking(_, let label):
             ThreadThinkingRowView(
-                label: ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)
+                label: (label == "Thinking" ? viewModel.turnStatusLabel(locale: GoatL10n.activeLocale) : nil)
+                    ?? ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)
             )
         case .item(let item):
             ThreadFeedMcpItemRowView(item: item, viewModel: viewModel)
@@ -363,7 +364,7 @@ public struct ThreadFeedRowView: View {
               viewModel.canUseThreadOpsControl,
               !viewModel.isMachineOffline,
               !viewModel.isQueueMutating,
-              viewModel.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) else { return nil }
+              viewModel.hostQueuedInputs.contains(where: { $0.inputID == entry.id && viewModel.canSteerQueued($0) }) else { return nil }
         let vm = viewModel
         let entryID = entry.id
         return {
@@ -534,6 +535,7 @@ public struct ThreadFeedRowView: View {
                 }
                 .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: displayMessage, viewModel: viewModel))
                 .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: displayMessage))
+                .environment(\.threadMessageCheckDeliveryAction, viewModel.checkDeliveryAction(for: displayMessage))
                 .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: displayMessage))
                 .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: displayMessage))
                 .environment(\.threadMessageMoveQueuedDownAction, moveQueuedDownAction(for: displayMessage))

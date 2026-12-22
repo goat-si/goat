@@ -286,7 +286,7 @@ extension LiveGoatCoreClientFeedProjection {
                 kind: .dynamicTool, lifecycle: lifecycle, action: action,
                 label: hostTitle.isEmpty ? (screenCell?.inlinePrimary ?? name) : hostTitle,
                 callText: call,
-                detail: out,
+                detail: ThreadToolImageParser.projectedDetail(item: item, detail: out),
                 exitCode: exitCode,
                 indicatesFailure: failed,
                 isProminentItem: screenCell?.status == .running,
@@ -396,8 +396,8 @@ extension LiveGoatCoreClientFeedProjection {
             let summary = (item["summary"] as? String)?.feedTrimmedNonEmpty
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .compaction, lifecycle: .completed, action: .other,
-                label: hostTitle.isEmpty ? "Compacted conversation" : hostTitle,
+                kind: .compaction, lifecycle: isRunning ? .inProgress : .completed, action: .other,
+                label: isRunning ? "Compacting context" : hostTitle.isEmpty ? "Compacted conversation" : hostTitle,
                 detail: summary
             )))
 

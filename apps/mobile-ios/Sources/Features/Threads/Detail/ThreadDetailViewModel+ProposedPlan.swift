@@ -52,13 +52,14 @@ extension ThreadDetailViewModel {
         }
 
         do {
-            _ = try await client.dispatchMessage(
+            let result = try await client.dispatchMessage(
                 threadID: threadID,
                 text: "Proceed with the proposed plan.",
                 attachments: [],
                 configuration: nextConfig,
                 dispatchMode: .auto
             )
+            holdPlanAnswer(result.message, planID: plan.planID, status: .approved)
             settledProposedPlanStatusByID[plan.planID] = .approved
             patchProposedPlanStatus(planID: plan.planID, status: .approved)
             syncActionableProposedPlanBridge()
@@ -91,13 +92,14 @@ extension ThreadDetailViewModel {
         defer { inFlightDecisionIDs.remove(plan.planID) }
 
         do {
-            _ = try await client.dispatchMessage(
+            let result = try await client.dispatchMessage(
                 threadID: threadID,
                 text: "Please revise the proposed plan:\n\n\(trimmed)",
                 attachments: [],
                 configuration: composerConfig,
                 dispatchMode: .auto
             )
+            holdPlanAnswer(result.message, planID: plan.planID, status: .revised)
             settledProposedPlanStatusByID[plan.planID] = .revised
             patchProposedPlanStatus(planID: plan.planID, status: .revised)
             syncActionableProposedPlanBridge()

@@ -7,6 +7,7 @@ import SwiftUI
 /// - The Pen active scope: claimed while focused, released on blur (`ThreadPenFocusScope.tsx`).
 /// - The return landing: a return to a thread that changed lands at the newest message (`useThreadFeedReturnLanding.ts:173-178`).
 ///   RN keeps the covered screen live; native refreshes the uncovered thread in place, and that refresh is the catch-up.
+/// - A relayed thread's machine: held linked while the thread is shown (`useRelayedThreadMachineInterest.ts`).
 /// RN's `viewLiveThread` (`ThreadComposer.tsx:651-663`) moves an open voice call to the focused thread; the native app has no voice
 /// call, so there is nothing for it to move.
 @MainActor
@@ -17,12 +18,16 @@ final class ThreadScreenFocusState {
     private(set) var visit: ThreadVisitTracker?
     private var surfaceClaim: UUID?
     private var isFocused = false
+    private var isAppAway = false
     private var isDraftSession = false
     private var isCatchingUp = false
     private var refreshGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
     private var wakeTask: Task<Void, Never>?
     private var wakeTimer: ThreadFocusTimer?
+    private var interestKey: String?
+    private var interestTask: Task<Void, Never>?
+    private var interest: (client: LiveGoatCoreClient, token: UUID)?
 
     init(clock: any ThreadFocusClock = ThreadFocusSystemClock.shared, claims: ThreadFocusSurfaceClaims = .shared) {
         self.clock = clock
@@ -52,6 +57,7 @@ final class ThreadScreenFocusState {
             tracker.open()
         }
         guard !isDraft else { return }
+        holdMachineInterest(viewModel)
         if let surface = viewModel.client as? any ThreadFocusSurfaceClient {
             surfaceClaim = claims.claim(surface, threadID: viewModel.threadID, machineID: viewModel.machineID)
         }
@@ -71,6 +77,7 @@ final class ThreadScreenFocusState {
         guard isFocused else { return }
         isFocused = false
         cancelPendingFocusTasks()
+        releaseMachineInterest()
         returnLanding?.leave(.screen)
         if let surfaceClaim {
             claims.release(surfaceClaim)
@@ -80,11 +87,15 @@ final class ThreadScreenFocusState {
 
     func appLeft() {
         cancelPendingFocusTasks()
+        releaseMachineInterest()
         returnLanding?.leave(.app)
+        isAppAway = true
     }
     func appReturned(_ viewModel: ThreadDetailViewModel) {
+        isAppAway = false
         returnLanding?.returned(.app)
         guard isFocused else { return }
+        if !isDraftSession { holdMachineInterest(viewModel) }
         if viewModel.isDetailLoaded {
             refreshOnReturn(viewModel)
         }
@@ -92,7 +103,42 @@ final class ThreadScreenFocusState {
             scheduleWake(list: list, threadID: viewModel.threadID)
         }
     }
-    func shellChanged(_ viewModel: ThreadDetailViewModel) { visit?.shellChanged(Self.visitShell(viewModel)) }
+    func shellChanged(_ viewModel: ThreadDetailViewModel) {
+        visit?.shellChanged(Self.visitShell(viewModel))
+        // A thread found through the fleet is known to be relayed only once its detail loaded.
+        if isFocused, !isDraftSession { holdMachineInterest(viewModel) }
+    }
+
+    /// The same screen now shows another thread.
+    func threadChanged(_ viewModel: ThreadDetailViewModel) {
+        guard isFocused, !isDraftSession, interestKey != viewModel.loadTaskKey else { return }
+        releaseMachineInterest()
+        holdMachineInterest(viewModel)
+    }
+
+    /// Resolving the live client is asynchronous, so the hold is dropped if the screen left or changed meanwhile.
+    private func holdMachineInterest(_ viewModel: ThreadDetailViewModel) {
+        let key = viewModel.loadTaskKey
+        guard !isAppAway, interest == nil, interestTask == nil else { return }
+        interestKey = key
+        let threadID = viewModel.threadID, machineID = viewModel.machineID
+        let access = ThreadDetailLiveAccess.states.state(for: viewModel), client = viewModel.client
+        interestTask = Task { [weak self] in
+            let live = await access.resolve(client)
+            guard !Task.isCancelled, let self, self.interestKey == key else { return }
+            self.interestTask = nil
+            guard let live, let token = live.holdThreadMachineInterest(threadID: threadID, machineID: machineID) else { return }
+            self.interest = (live, token)
+        }
+    }
+
+    private func releaseMachineInterest() {
+        interestTask?.cancel()
+        interestTask = nil
+        interestKey = nil
+        if let interest { interest.client.releaseThreadMachineInterest(interest.token) }
+        interest = nil
+    }
     func tailChanged() { returnLanding?.tailChanged() }
     /// The reader scrolled or jumped to a find match: their own move wins over the return.
     func readerMoved() { returnLanding?.cancel() }
@@ -118,7 +164,7 @@ final class ThreadScreenFocusState {
         isCatchingUp = true
         returnLanding?.catchingUpChanged()
         refreshTask = Task { [weak self, weak viewModel] in
-            await viewModel?.refreshSilently(afterSave: false)
+            await viewModel?.refreshShowingSync()
             guard let self, !Task.isCancelled, self.refreshGeneration == gen else { return }
             self.refreshTask = nil
             self.isCatchingUp = false
@@ -229,6 +275,7 @@ struct ThreadScreenFocusEffects: ViewModifier {
                 viewModel.handleLiveWorkspaceDidChangeNotification()
             }
             .onChange(of: ThreadScreenFocusState.visitShell(viewModel)) { _, _ in focus.shellChanged(viewModel) }
+            .onChange(of: viewModel.loadTaskKey) { _, _ in focus.threadChanged(viewModel) }
             .onChange(of: ThreadFeedReturnTracker.tailSignature(viewModel)) { _, _ in focus.tailChanged() }
             .onChange(of: viewModel.scrollState.isUserDragging) { _, dragging in
                 if dragging { focus.readerMoved() }

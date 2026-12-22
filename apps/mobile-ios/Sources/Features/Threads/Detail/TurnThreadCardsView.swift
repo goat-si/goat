@@ -510,6 +510,7 @@ public final class ThreadWorkItemDetailCache {
     private var order: [String] = []
     private var inFlight: Set<String> = []
     private var resolvedTargets: [String: ThreadFeedTurnThreadTarget] = [:]
+    private var toolImagesByKey: [String: [ThreadToolImage]] = [:]
     private let maxEntries: Int
     #if canImport(UIKit) && !os(macOS)
     nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
@@ -540,12 +541,14 @@ public final class ThreadWorkItemDetailCache {
     }
 
     public func state(forKey key: String) -> ThreadWorkItemDetailFetchState? { states[key] }
+    /// Images of a loaded output, with the viewed files `ThreadWorkItemFetchedDetail` cannot carry.
+    func toolImages(forKey key: String) -> [ThreadToolImage] { toolImagesByKey[key] ?? [] }
     public func resolvedTurnThreadTarget(forKey key: String) -> ThreadFeedTurnThreadTarget? { resolvedTargets[key] }
     public func storeResolvedTurnThreadTarget(_ target: ThreadFeedTurnThreadTarget, forKey key: String) {
         if resolvedTargets.count >= maxEntries { resolvedTargets.removeAll() }
         resolvedTargets[key] = target
     }
-    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll(); resolvedTargets.removeAll() }
+    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll(); resolvedTargets.removeAll(); toolImagesByKey.removeAll() }
 
     @discardableResult
     public func load(
@@ -568,8 +571,10 @@ public final class ThreadWorkItemDetailCache {
             let raw = try await fetcher(activity.id, activity.runID)
             inFlight.remove(key)
             if Task.isCancelled { removeIfLoading(key); return .empty(message: "Cancelled.") }
-            let next: ThreadWorkItemDetailFetchState = ThreadWorkItemDetailParser.parse(rawJSON: raw, activity: activity)
+            let parsed = ThreadToolImageParser.fetchedDetail(rawJSON: raw, activity: activity)
+            let next: ThreadWorkItemDetailFetchState = parsed.detail
                 .map { .loaded($0) } ?? .empty(message: "Output is no longer available.")
+            toolImagesByKey[key] = parsed.images
             store(next, forKey: key); return next
         } catch {
             inFlight.remove(key)
@@ -598,81 +603,8 @@ public final class ThreadWorkItemDetailCache {
             guard let evictIdx = order.firstIndex(where: { !inFlight.contains($0) }) else { break }
             let evicted = order.remove(at: evictIdx)
             states.removeValue(forKey: evicted)
+            toolImagesByKey.removeValue(forKey: evicted)
         }
-    }
-}
-
-struct WorkItemImageThumbnail: View {
-    @Environment(\.goatPalette) private var palette
-    let image: ThreadWorkItemOutputImage
-    let loader: (any SentAttachmentLoading)?
-    let threadRef: GoatThreadRef?
-    let height: CGFloat
-    @State private var model = SentAttachmentImageModel()
-    @State private var retryNonce = 0
-
-    var body: some View {
-        Group {
-            switch image {
-            case .base64(_, _, let data):
-                decodedImageView(data)
-            case .attachment:
-                if loader == nil || threadRef == nil {
-                    placeholder("Unavailable", showRetry: false)
-                } else {
-                    switch model.state {
-                    case .loaded(let data): decodedImageView(data)
-                    case .failed: placeholder("Unavailable", showRetry: true)
-                    case .idle, .loading: placeholder(nil, showRetry: false)
-                    }
-                }
-            }
-        }
-        .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-        .task(id: "\(image.id)::\(retryNonce)") {
-            guard case .attachment(let ref) = image, let loader, let threadRef else { return }
-            let att = ThreadMessageAttachment(
-                id: ref.attachmentID, kind: .image, name: "screen.png",
-                mimeType: ref.mimeType, sizeBytes: ref.byteLen ?? 0
-            )
-            await model.load(loader: loader, thread: threadRef, attachment: att)
-        }
-    }
-
-    @ViewBuilder
-    private func decodedImageView(_ data: Data) -> some View {
-        #if canImport(UIKit)
-        if let uiImage = UIImage(data: data) { Image(uiImage: uiImage).resizable().scaledToFit() } else { placeholder("Unavailable", showRetry: false) }
-        #elseif canImport(AppKit)
-        if let nsImage = NSImage(data: data) { Image(nsImage: nsImage).resizable().scaledToFit() } else { placeholder("Unavailable", showRetry: false) }
-        #else
-        placeholder("Unavailable", showRetry: false)
-        #endif
-    }
-
-    private func placeholder(_ text: String?, showRetry: Bool) -> some View {
-        ZStack {
-            palette.groupedCard.color
-            if let text {
-                VStack(spacing: 4) {
-                    Text(text).font(.caption2).foregroundStyle(palette.foregroundMuted.color)
-                    if showRetry {
-                        Button("Retry") { retryNonce += 1 }
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(palette.foreground.color)
-                            .buttonStyle(.plain)
-                    }
-                }
-            } else {
-                ProgressView().controlSize(.mini)
-            }
-        }
-        .frame(minWidth: height * 1.35)
     }
 }
 
