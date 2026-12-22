@@ -428,6 +428,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
+    /// The machine sent its project list, which can be empty.
+    func hasProjectList(environmentID: String) -> Bool { lock.withLock { projectsByEnv[environmentID] != nil } }
+
     func liveProjects(environmentID: String? = nil) -> [LiveProjectDetail] {
         lock.withLock {
             if let env = environmentID { return projectsByEnv[env] ?? openedFleetProjectsByNodeID[env] ?? [] }

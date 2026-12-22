@@ -83,6 +83,12 @@ public final class NewTaskFlowStore {
     public internal(set) var draftNotices: [String: String] = [:]
     /// A prompt link waiting for the snapshot or a connecting machine (RN waitingForShells).
     public internal(set) var pendingPromptLink: Result<NewThreadLink, PromptLinkError>?
+    /// Keeps a link that arrived during launch until the first machine answered and sent its projects.
+    @ObservationIgnored var promptLinkWait: Task<Void, Never>?
+    /// The wait ended without an answer, so the link opens with what is known.
+    @ObservationIgnored var hasPromptLinkWaitExpired = false
+    @ObservationIgnored var promptLinkWaitLimit: Duration = .seconds(15)
+    @ObservationIgnored var promptLinkWaitInterval: Duration = .milliseconds(500)
     /// The machine Choose project lists when a fleet machine has no single copy of the draft's project (RN
     /// `NewTaskProject { machine }`, `NewTaskContextPickerScreens.tsx:323-334`). The draft keeps its machine until a
     /// project there is picked. The picker takes it once with `takeProjectPickerMachine()`.
@@ -152,6 +158,7 @@ public final class NewTaskFlowStore {
     }
 
     deinit {
+        promptLinkWait?.cancel()
         if let hydrationObserver { NotificationCenter.default.removeObserver(hydrationObserver) }
     }
 
@@ -456,9 +463,10 @@ public final class NewTaskFlowStore {
                 let known = Set(record.attachments.map(\.id))
                 record.attachments += staged.items.filter { !known.contains($0.id) }.map { ComposerDraftRecord.Attachment($0) }
             }
-            if !staged.unreadable.isEmpty {
-                self.setDraftNotice("Could not attach \(staged.unreadable.joined(separator: ", ")).", draftId: draftId)
-            }
+            // What was left out of the share, by the share sheet or the import, and what could not be read now.
+            var notices = share.warnings
+            if !staged.unreadable.isEmpty { notices.append("Could not attach \(staged.unreadable.joined(separator: ", ")).") }
+            if !notices.isEmpty { self.setDraftNotice(notices.joined(separator: "\n"), draftId: draftId) }
             // The share is done when the draft was discarded meanwhile, or when its own copies are on disk.
             let record = self.store.record(draftId)
             if let saved = record?.attachmentItems {

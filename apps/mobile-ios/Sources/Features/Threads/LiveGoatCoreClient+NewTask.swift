@@ -124,6 +124,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     public func loadNewTaskContext() async throws -> NewTaskContextSnapshot {
+        // Runs at every launch and after every connection change.
+        recoverInterruptedUploads()
         let (pairedEnvs, seenIDs, activeID) = lock.withLock { () -> ([NewTaskEnvironmentOption], Set<String>, String?) in
             var seen = Set<String>()
             let opts = machineOrder.enumerated().compactMap { idx, envID -> NewTaskEnvironmentOption? in
@@ -143,7 +145,22 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return NewTaskEnvironmentOption(id: p.nodeID, label: p.label, kind: Self.environmentKind(for: p.label), phase: phase, canOperate: phase == .connected, canWriteSourceControl: phase == .connected, isDefault: p.nodeID == activeID)
         }
         let envs = pairedEnvs + peers
-        return NewTaskContextSnapshot(environments: envs, projects: frames.catalog.liveProjects().map(Self.projectOption), modelsByEnvironment: frames.catalog.liveModelsByEnvironment(), supportsAttachmentImport: envs.contains(where: \.isConnected), maxAttachments: 10)
+        return NewTaskContextSnapshot(environments: envs, projects: frames.catalog.liveProjects().map(Self.projectOption), modelsByEnvironment: frames.catalog.liveModelsByEnvironment(), supportsAttachmentImport: envs.contains(where: \.isConnected), maxAttachments: 10, isAwaitingMachines: isAwaitingFirstMachineAnswer)
+    }
+
+    /// Launch is not over: the saved machines are not read yet, none of them was dialed yet, or a connected one did not send
+    /// its projects yet. Machines that are only offline do not count, and neither do fleet peers, which send no projects
+    /// until they are opened.
+    private var isAwaitingFirstMachineAnswer: Bool {
+        if hasPendingHydrationRetry { return true }
+        let disabled = machineStore.currentOverrides().disabledEnvironmentIDs
+        let (isUndialed, connected) = lock.withLock { () -> (Bool, [String]) in
+            let usable = machineOrder.filter { pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !disabled.contains($0) }
+            // The app dials one machine at launch and marks all of them offline before that.
+            let isDialed = usable.contains { (socketGenerationByEnv[$0] ?? 0) > 0 || socketIDByEnv[$0] != nil }
+            return (!usable.isEmpty && !isDialed, usable.filter { socketIDByEnv[$0] != nil })
+        }
+        return isUndialed || connected.contains { !frames.catalog.hasProjectList(environmentID: $0) }
     }
 
     public func openScratchLocation(environmentId: String) async throws -> NewTaskStartLocation {
@@ -382,12 +399,17 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         let wireText = edited["text"] as? String ?? ""
         let kept = (payload["contextRecords"] as? [[String: Any]] ?? []).filter { record in
             guard record["threadId"] == nil else { return false }
-            guard record["appBundleId"] != nil, let mention = record["mentionId"] as? String else { return true }
-            return wireText.contains("; ref=\(mention)]")
+            guard let bundleID = record["appBundleId"] as? String, let mention = record["mentionId"] as? String else { return true }
+            return wireText.contains("](\(ComposerContextWireSerializer.appLinkTarget(bundleID)))") || wireText.contains("; ref=\(mention)]")
         }
         let keptMentions = Set(kept.compactMap { $0["mentionId"] as? String })
         let added = (edited["contextRecords"] as? [[String: Any]] ?? []).filter { !keptMentions.contains($0["mentionId"] as? String ?? "") }
         edited["contextRecords"] = kept.isEmpty && added.isEmpty ? nil : kept + added
+        // The thread is named after what it starts with, by the rule `buildStartThreadParams` uses.
+        let files = (payload["attachments"] as? [[String: Any]] ?? []).map {
+            LiveThreadTitleSeed.AttachmentInput(type: $0["type"] as? String ?? "file", name: $0["name"] as? String ?? "")
+        }
+        edited["title"] = LiveThreadTitleSeed.derive(text: ComposerContextWireSerializer.plainTextForTitleSeed(text), attachments: files)
         return edited
     }
 
@@ -424,7 +446,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         } else if workspace.mode == .local {
             var s: [String: Any] = ["type": "root"]; if remoteMachine == nil, let b = workspace.branch?.name.trimmedNonEmpty { s["branch"] = b }; params["workspaceStrategy"] = s
         } else {
-            var s: [String: Any] = ["type": "worktree"]; if let b = workspace.branch?.name.trimmedNonEmpty { s["baseRef"] = b }; if workspace.startFromOrigin { s["startFromOrigin"] = true }; params["workspaceStrategy"] = s
+            // Always sent: the host starts from the remote when it is missing (`START_FROM_ORIGIN_DEFAULT`, prepare.rs:45).
+            var s: [String: Any] = ["type": "worktree", "startFromOrigin": workspace.startFromOrigin]; if let b = workspace.branch?.name.trimmedNonEmpty { s["baseRef"] = b }; params["workspaceStrategy"] = s
         }
         if !uploadedAttachments.isEmpty {
             params["attachments"] = try uploadedAttachments.map { att -> [String: Any] in

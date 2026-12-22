@@ -18,6 +18,8 @@ public final class ThreadTurnControlViewState {
     public internal(set) var actionError: String?
     /// The person chose to send without compacting first.
     public var keepsFullHistory = false
+    /// The message that waits for /compact. The saved draft still holds it, and the composer does not take it back.
+    @ObservationIgnored var heldDraft: (text: String, attachmentIDs: Set<String>)?
     @ObservationIgnored var syncRequest: UInt64 = 0
 
     public init() {}
@@ -205,16 +207,16 @@ extension ThreadDetailViewModel {
         do {
             switch action {
             case .retryProvider:
-                _ = try await ops.retryThread(threadID: threadID, skipSetup: nil, expectedRunID: state.control.providerWait?.runID)
-            case .pauseGoal: state.control.goal = try await ops.controlThreadGoal(threadID: threadID, action: .pause).goal
-            case .resumeGoal: state.control.goal = try await ops.controlThreadGoal(threadID: threadID, action: .resume).goal
-            case .clearGoal: state.control.goal = try await ops.controlThreadGoal(threadID: threadID, action: .clear).goal
+                _ = try await ops.retryThread(threadID: actionThreadID, skipSetup: nil, expectedRunID: state.control.providerWait?.runID)
+            case .pauseGoal: state.control.goal = try await ops.controlThreadGoal(threadID: actionThreadID, action: .pause).goal
+            case .resumeGoal: state.control.goal = try await ops.controlThreadGoal(threadID: actionThreadID, action: .resume).goal
+            case .clearGoal: state.control.goal = try await ops.controlThreadGoal(threadID: actionThreadID, action: .clear).goal
             case .pausePersistence:
                 guard let runID = activeRunIDForStop else { return }
-                _ = try await ops.controlThreadPersistence(threadID: threadID, action: .pause, expectedRunID: runID)
+                _ = try await ops.controlThreadPersistence(threadID: actionThreadID, action: .pause, expectedRunID: runID)
             case .resumePersistence:
                 guard let runID = state.control.persistencePausedRunID else { return }
-                _ = try await ops.controlThreadPersistence(threadID: threadID, action: .resume, expectedRunID: runID)
+                _ = try await ops.controlThreadPersistence(threadID: actionThreadID, action: .resume, expectedRunID: runID)
             }
             await refreshSilently(afterSave: false)
         } catch {

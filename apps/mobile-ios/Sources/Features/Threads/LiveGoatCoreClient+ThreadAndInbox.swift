@@ -7,6 +7,7 @@ extension LiveGoatCoreClient {
     // MARK: - Path 3 & 4: Thread Detail, Streaming Feed & Send-First Outbox
 
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
+        recoverInterruptedUploads()
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         let envID = target.transportEnvironmentID
         let logicalEnvID = target.logicalEnvironmentID
@@ -236,8 +237,24 @@ extension LiveGoatCoreClient {
 
         var uploadedWire: [[String: Any]] = []
         var optimisticAttachments: [ThreadMessageAttachment] = []
+        let journal = UploadingSendJournal.shared
+        defer { if !attachments.isEmpty { journal.finish(entryID) } }
         if !attachments.isEmpty {
             try Self.prevalidateAttachmentsForInput(attachments)
+            // On disk before the upload, which can take minutes. The text stays as written: the outbox prepares it for the
+            // host. Like any message that waited, it is sent as a follow-up, because the turn it was meant for may be over.
+            var waiting: [String: Any] = ["threadId": rawThreadID, "text": trimmed, "mode": "followup"]
+            if let machine = target.remoteMachineWire { waiting["machine"] = machine }
+            do {
+                try journal.begin(
+                    entryID: entryID, clientRequestID: clientRequestID, environmentID: envID, scopeID: rawThreadID,
+                    payload: waiting, attachments: attachments
+                )
+                // The composer was cleared. Saved now, so that a restart does not show the message there as well.
+                ComposerDraftStore.live.flushIfPending()
+            } catch {
+                GoatCoreLog.warning("Sending without a saved copy of the message: \(error)")
+            }
             uploadedWire.reserveCapacity(attachments.count)
             optimisticAttachments.reserveCapacity(attachments.count)
             let uploadThreadID: String? = target.remoteMachineWire == nil ? rawThreadID : nil
@@ -312,6 +329,7 @@ extension LiveGoatCoreClient {
             payloadJSON: payloadJSON,
             attachmentPaths: attachmentPaths
         )
+        if !attachments.isEmpty { journal.finish(entryID) }
         Self.recordLocalOutboxAttachmentPaths(attachmentPaths, for: entryID)
         lock.withLock {
             outboxEmptyConfirmedEnvs.remove(envID)

@@ -112,19 +112,23 @@ public struct NewTaskContextSnapshot: Sendable, Equatable {
     public var supportsAttachmentImport: Bool
     /// RN attachment count limit per provider; nil when the host gives none.
     public var maxAttachments: Int?
+    /// The first machine did not answer yet, or a connected one did not send its projects yet. Links wait for that.
+    public var isAwaitingMachines: Bool
 
     public init(
         environments: [NewTaskEnvironmentOption] = [],
         projects: [NewTaskProjectOption] = [],
         modelsByEnvironment: [String: NewTaskEnvironmentModels] = [:],
         supportsAttachmentImport: Bool = false,
-        maxAttachments: Int? = nil
+        maxAttachments: Int? = nil,
+        isAwaitingMachines: Bool = false
     ) {
         self.environments = environments
         self.projects = projects
         self.modelsByEnvironment = modelsByEnvironment
         self.supportsAttachmentImport = supportsAttachmentImport
         self.maxAttachments = maxAttachments
+        self.isAwaitingMachines = isAwaitingMachines
     }
 
     public func environment(_ id: String?) -> NewTaskEnvironmentOption? {
