@@ -99,6 +99,8 @@ extension ThreadDetailViewModel {
         stashedDraftBeforeQueuedEdit = nil
         if draftText == ThreadUserMessageText.draft(entry.text) {
             draftText = stashed ?? ""
+        } else {
+            addReviewComments(from: stashed ?? "")
         }
     }
 
@@ -237,11 +239,7 @@ extension ThreadDetailViewModel {
         defer { unpinDraftAttachments(attachmentsSnapshot) }
         isSending = true
         sendErrorMessage = nil
-        // While /compact goes first nothing else holds this message, so the saved draft keeps it until then.
-        isRestoringDraft = compactsFirst
-        draftText = ""
-        stagedAttachments = []
-        isRestoringDraft = false
+        clearDraft(keepingSavedCopy: compactsFirst)
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
@@ -263,7 +261,7 @@ extension ThreadDetailViewModel {
 
         do {
             if compactsFirst {
-                defer { persistDraft() }
+                defer { releaseHeldDraft() }
                 let compact = try await client.dispatchMessage(
                     threadID: actionThreadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
                 )

@@ -24,6 +24,21 @@ extension ThreadDetailViewModel {
         draftPersistenceError = draftStore.lastWriteError
     }
 
+    /// Empties the composer for a send. While /compact goes first nothing else holds the message, so its saved copy stays
+    /// until `releaseHeldDraft`.
+    func clearDraft(keepingSavedCopy: Bool) {
+        if keepingSavedCopy { turnControl.heldDraft = (draftText, Set(stagedAttachments.map(\.id))) }
+        isRestoringDraft = keepingSavedCopy
+        draftText = ""
+        stagedAttachments = []
+        isRestoringDraft = false
+    }
+
+    func releaseHeldDraft() {
+        turnControl.heldDraft = nil
+        persistDraft()
+    }
+
     /// Writes pending draft changes now (the app leaving the foreground, RN use-composer-drafts.ts:768-795).
     public func flushDraft() {
         draftStore?.flush()
@@ -75,18 +90,23 @@ extension ThreadDetailViewModel {
     private func mergeReviewComments(from written: String) {
         guard written.contains("<review_comment"), written != draftText else { return }
         // Nothing was typed or sent since: the stored draft is the open one plus the comment.
-        if editingQueuedEntry == nil, draftStore?.draft(for: draftKey)?.text == written {
+        if editingQueuedEntry == nil, turnControl.heldDraft == nil, draftStore?.draft(for: draftKey)?.text == written {
             draftText = written
             return
         }
-        // The composer holds a queued message that is being edited. The comment belongs to the draft that comes back after it.
-        let current = editingQueuedEntry == nil ? draftText : stashedDraftBeforeQueuedEdit ?? ""
-        let missing = Self.reviewComments(in: written).filter { !current.contains($0) && !draftText.contains($0) }
-        if !missing.isEmpty {
-            let merged = ([current].filter { !$0.isEmpty } + missing).joined(separator: "\n\n")
-            if editingQueuedEntry == nil { draftText = merged } else { stashedDraftBeforeQueuedEdit = merged }
-        }
+        addReviewComments(from: written)
         persistDraft()
+    }
+
+    /// Adds the comments of `text` that the draft does not have yet. While a queued message is edited they belong to the
+    /// draft that comes back after it.
+    func addReviewComments(from text: String) {
+        let current = editingQueuedEntry == nil ? draftText : stashedDraftBeforeQueuedEdit ?? ""
+        let known = [current, draftText, turnControl.heldDraft?.text ?? ""]
+        let missing = Self.reviewComments(in: text).filter { comment in !known.contains { $0.contains(comment) } }
+        guard !missing.isEmpty else { return }
+        let merged = ([current].filter { !$0.isEmpty } + missing).joined(separator: "\n\n")
+        if editingQueuedEntry == nil { draftText = merged } else { stashedDraftBeforeQueuedEdit = merged }
     }
 
     private static func reviewComments(in text: String) -> [String] {
@@ -97,7 +117,7 @@ extension ThreadDetailViewModel {
 
     private func syncExternalDraftAttachments() {
         guard let record = draftStore?.draft(for: draftKey) else { return }
-        let existingIDs = Set(stagedAttachments.map(\.id))
+        let existingIDs = Set(stagedAttachments.map(\.id)).union(turnControl.heldDraft?.attachmentIDs ?? [])
         let additions = record.attachmentItems.filter { item in
             guard !existingIDs.contains(item.id),
                   let url = URL(string: item.localURI), url.isFileURL else { return false }

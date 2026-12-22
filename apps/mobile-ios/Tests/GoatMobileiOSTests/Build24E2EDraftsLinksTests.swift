@@ -353,6 +353,31 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         XCTAssertEqual(vm.draftText, "Queued", "the message being edited stays as it is")
         vm.cancelEditingQueuedMessage()
         XCTAssertEqual(vm.draftText, "One two\n\n\(first)\n\n\(second)")
+
+        // The edit is changed and then given up: its text stays in the composer, and so do the comments.
+        vm.beginEditingQueuedMessage(OutboxMessageEntry(id: "outbox-2", threadID: raw, text: "Queued", attachments: [], createdAt: Date()))
+        vm.draftText = "Queued, changed"
+        vm.cancelEditingQueuedMessage()
+        XCTAssertEqual(vm.draftText, "Queued, changed\n\n\(first)\n\n\(second)")
+    }
+
+    /// /compact runs before the message: the saved draft holds the message until then, and only the comment comes back.
+    func testACommentAddedWhileCompactingBringsOnlyItselfBack() async throws {
+        let (client, _) = makeClient()
+        let raw = "thr-review-\(UUID().uuidString)", ref = GoatThreadRef(environmentId: Self.owner, threadId: raw)
+        defer { forgetLiveDraft(raw) }
+        let vm = ThreadDetailViewModel(threadID: raw, machineID: Self.owner, client: client, draftStore: .live)
+        let old = reviewComment("Old \(raw)"), new = reviewComment("New \(raw)")
+        vm.draftText = "Ship it\n\n\(old)"
+        vm.stagedAttachments = [try photo()]
+        vm.clearDraft(keepingSavedCopy: true)
+        XCTAssertEqual(ComposerDraftStore.live.draft(for: vm.draftKey)?.text, "Ship it\n\n\(old)", "a restart finds the message")
+        try await client.appendReviewCommentDraft(thread: ref, formattedComment: new)
+        guard await waitUntilPolled("the comment arrives", { !vm.draftText.isEmpty }) else { return }
+        XCTAssertEqual(vm.draftText, new)
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
+        vm.releaseHeldDraft()
+        XCTAssertEqual(ComposerDraftStore.live.draft(for: vm.draftKey)?.text, new)
     }
 
     func testDraftsSavedUnderAPlainThreadIDAreFoundAgain() throws {
@@ -371,8 +396,8 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         func text(_ environment: String?, _ thread: String) -> String? {
             store.draft(for: ComposerDraftStore.key(environmentID: environment, threadID: thread))?.text
         }
-        XCTAssertEqual(text("env-1", "thr-1"), "plain, newer")
-        XCTAssertEqual(text("env-1", "env-1::thr-1"), "plain, newer", "one draft per thread")
+        XCTAssertEqual(text("env-1", "thr-1"), "plain, newer\n\nscoped, older", "nothing that was written is dropped")
+        XCTAssertEqual(text("env-1", "env-1::thr-1"), text("env-1", "thr-1"), "one draft per thread")
         XCTAssertEqual(text("env-1", "thr-2"), "only plain")
         XCTAssertEqual(text(nil, "thr-3"), "no machine")
         XCTAssertTrue(ComposerDraftStore.key(environmentID: "env-1", threadID: "thr-1").hasPrefix("env-1::"))

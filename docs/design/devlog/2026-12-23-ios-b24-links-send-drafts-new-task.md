@@ -18,13 +18,22 @@ Base: `pr/ios-native-tf23-build23` at `40fefe7343`. Paths are relative to `apps/
 - The outbox entry is not written before the upload. A drain during a long upload would send the message a second time.
 - A recovered message goes out as a follow-up, like any message that waited. The turn it was meant to steer may be over.
 - Copies of files are deleted after 7 days, only when no queued message names them and every outbox could be read.
+- "New thread" from a branch in the thread list now starts from the local branch, as its switch shows. The host used to take the remote one because the field was missing.
 
 ## Proof
 
-- `Tests/GoatMobileiOSTests/Build24E2EDraftsLinksTests.swift`: 13 of the first 14 tests failed on the unchanged sources. The three tests for Start from remote and moved drafts failed with their fixes taken out. All 24 pass now.
+- `Tests/GoatMobileiOSTests/Build24E2EDraftsLinksTests.swift`: 13 of the first 14 tests failed on the unchanged sources. The three tests for Start from remote and moved drafts failed with their fixes taken out. All 25 pass now.
 - `swift build --build-tests -Xswiftc -warnings-as-errors` and the full `swift test` pass.
+- The `GOAT2Native` simulator build and a separate simulator build of `GOAT2NativeShareExtension` succeed.
 
 ## Open
 
+- After a failed upload the message goes back to the composer. If the app is killed within about 200 ms of that, before the draft is saved, it is lost.
+- The header menu and workspace media of a deep-linked thread still load with its plain ID (`ThreadChromeViewModel.swift:73`, `ThreadFeedScrollView.swift:286`).
+- No app embeds the share extension yet (`project.yml:61-71`, waiting for App IDs, the App Group and profiles). Until it does, nobody sees the notice in the share sheet.
 - NOT RUN: a real share sheet, a real kill during an upload and two real machines. The tests use a fake bridge, and the share extension's own code is checked by reading its source.
 - `ThreadWorkspaceRecoveryBanner.swift` still sends a plain thread ID when it reads or restores a worktree.
+
+## Review
+
+Independent review of `1dae0cc848`: VERDICT: PASS, no P0 or P1, 5 P2 and 6 P3. The follow-up commit fixes three of the P2: a comment added while /compact runs, two old drafts of one thread, and a comment added while a queued message is edited. That commit passed the full test run and was not reviewed again.

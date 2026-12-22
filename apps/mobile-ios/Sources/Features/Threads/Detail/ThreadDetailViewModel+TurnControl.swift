@@ -18,6 +18,8 @@ public final class ThreadTurnControlViewState {
     public internal(set) var actionError: String?
     /// The person chose to send without compacting first.
     public var keepsFullHistory = false
+    /// The message that waits for /compact. The saved draft still holds it, and the composer does not take it back.
+    @ObservationIgnored var heldDraft: (text: String, attachmentIDs: Set<String>)?
     @ObservationIgnored var syncRequest: UInt64 = 0
 
     public init() {}

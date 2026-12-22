@@ -70,7 +70,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     }
 
     /// Moves drafts that earlier builds saved under the plain ID. Their files stay where they are. When both keys hold a
-    /// draft, the newer one stays.
+    /// draft, they become one, the newer text first. The other one can hold review comments its thread never showed.
     private static func canonicalized(_ stored: [String: ComposerDraftRecord]) -> [String: ComposerDraftRecord] {
         var drafts: [String: ComposerDraftRecord] = [:]
         for (name, record) in stored {
@@ -78,8 +78,14 @@ public final class ComposerDraftStore: @unchecked Sendable {
             if let parts = HostScopedThreadID.parse(name), parts.environmentID != "default" {
                 name = key(environmentID: parts.environmentID, threadID: parts.threadID)
             }
-            if let other = drafts[name], other.updatedAt >= record.updatedAt { continue }
-            drafts[name] = record
+            guard let other = drafts[name] else { drafts[name] = record; continue }
+            let (newer, older) = other.updatedAt >= record.updatedAt ? (other, record) : (record, other)
+            let texts = [newer.text] + (newer.text.contains(older.text) ? [] : [older.text])
+            drafts[name] = ComposerDraftRecord(
+                text: texts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                attachments: newer.attachments + older.attachments.filter { file in !newer.attachments.contains { $0.id == file.id } },
+                updatedAt: newer.updatedAt
+            )
         }
         return drafts
     }
