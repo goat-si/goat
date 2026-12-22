@@ -298,6 +298,7 @@ public struct ThreadDetailView: View {
                 isSessionStatusSheetPresented: $isSessionStatusSheetPresented
             )
         )
+        .modifier(ThreadHistoryJumpModifier(viewModel: viewModel, chrome: chrome, scrolledMessageID: $scrolledMessageID, findBarHeight: findBarHeight))
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(
@@ -519,18 +520,20 @@ public struct ThreadDetailView: View {
     private func openHistoryHit(_ hit: HistorySearchHit, query: String) {
         let currentRaw = HostScopedThreadID.rawThreadID(from: viewModel.threadID)
         let hitRaw = HostScopedThreadID.rawThreadID(from: hit.threadId)
+        // `ThreadHistoryJumpModifier` on the hit's screen loads older history until the message is there.
+        let jump = { (threadID: String) in
+            if let messageID = hit.messageId { ThreadHistoryJump.shared.request(threadID: threadID, messageID: messageID, query: query) }
+        }
         if hit.threadId == viewModel.threadID || (!currentRaw.isEmpty && hitRaw == currentRaw) {
             chrome.openFind(messages: viewModel.branchVisibleMessages)
             chrome.findViewModel?.open(initialQuery: query, startEntryID: hit.messageId)
-            if let messageId = hit.messageId {
-                scrolledMessageID = messageId
-                viewModel.markFindReveal()
-            }
+            jump(viewModel.threadID)
             return
         }
         if let resolve = viewModel.resolveLinkedThread {
             switch resolve(hit.threadId, floatingThread.environmentId, viewModel.threadID) {
             case .resolved(let ref):
+                jump(ref.threadId)
                 resolvedDestinations.openThread?(ref.threadId, ref.environmentId)
             case .ambiguous:
                 chrome.alert = ThreadChromeAlert(
@@ -539,6 +542,7 @@ public struct ThreadDetailView: View {
                 )
             }
         } else {
+            jump(hit.threadId)
             resolvedDestinations.openThread?(hit.threadId, floatingThread.environmentId)
         }
     }

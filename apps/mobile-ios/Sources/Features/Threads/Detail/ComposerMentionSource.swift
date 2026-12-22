@@ -517,6 +517,10 @@ struct ComposerMentionMenu: View {
                 )
                 + skillCatalog.skills.filter(\.isMenuEligible).map { $0.triggerCandidate(locale: locale) }
                 + search.candidates
+                + ComposerModelMentions.candidates(
+                    query: trigger.query, models: viewModel.availableModels,
+                    accounts: viewModel.modelAvailability.environment
+                )
                 let rows = ComposerMentionSource.rows(trigger: trigger, candidates: allCandidates)
                 ComposerTriggerMenuView(
                     kind: trigger.kind,

@@ -269,10 +269,14 @@ struct ThreadMediaGenFeedItemView: View {
         ThreadMediaGenCardView(
             media: media,
             onReuse: studio.map { open in { open(.reuse) } },
-            onEdit: media.status == .completed && media.kind == .image ? studio.map { open in { open(.edit) } } : nil
+            onEdit: Self.offersEdit(media) ? studio.map { open in { open(.edit) } } : nil
         )
         .onDisappear { opening?.cancel() }
     }
+
+    /// RN `MobileMediaGenCard.tsx` offers Edit on every finished generation. A video opens the studio on its settings:
+    /// the host's image edit takes no video source.
+    static func offersEdit(_ media: ThreadMediaGenCardModel) -> Bool { media.status == .completed }
 
     /// Nil while Media Studio cannot open here, so the card shows no dead buttons.
     private var studioAction: ((ThreadMediaGenStudio.Intent) -> Void)? {

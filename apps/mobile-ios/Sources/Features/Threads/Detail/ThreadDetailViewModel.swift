@@ -16,6 +16,7 @@ public final class ThreadDetailViewModel {
     @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)?
     @ObservationIgnored public let resolveDeliveryThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)?
     public let streamingTail = ThreadStreamingTailStore()
+    public let modelAvailability = ComposerModelAvailability()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
     /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
@@ -385,7 +386,8 @@ public final class ThreadDetailViewModel {
     public var canSendDraft: Bool {
         isDetailLoaded
             && !awaitingQuestionAnswer
-            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
+            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty)
+            && !isSelectedModelUnavailable
             && !isSending
             && !isStagingAttachments
     }
