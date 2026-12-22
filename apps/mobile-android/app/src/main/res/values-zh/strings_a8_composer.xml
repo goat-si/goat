@@ -17,62 +17,61 @@
     <string name="a8_composer_camera_unavailable_message">此设备没有可用于拍照的相机。请改为从照片图库中选择。</string>
     <string name="a8_composer_open_settings">打开设置</string>
     <string name="a8_composer_cancel">取消</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
-    <string name="a8_composer_ok">OK</string>
+    <string name="a8_composer_ok">确定</string>
     <!-- RN untranslated (ComposerAttachmentButton.tsx:62,82) -->
-    <string name="a8_composer_add_attachment_a11y">Add attachment</string>
+    <string name="a8_composer_add_attachment_a11y">添加附件</string>
     <!-- RN untranslated (ComposerAttachmentStrip.tsx:443) -->
-    <string name="a8_composer_remove_attachment_a11y">Remove %1$s</string>
+    <string name="a8_composer_remove_attachment_a11y">移除 %1$s</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:75) -->
-    <string name="a8_composer_alert_title_attach_media">Could not attach photo or video</string>
+    <string name="a8_composer_alert_title_attach_media">无法附加照片或视频</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:86,95; QuestionAttachments.tsx:179,185) -->
-    <string name="a8_composer_alert_title_attach_file">Could not attach file</string>
+    <string name="a8_composer_alert_title_attach_file">无法附加文件</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:86) -->
-    <string name="a8_composer_err_server_unsupported_files">This server does not support file attachments.</string>
+    <string name="a8_composer_err_server_unsupported_files">此服务器不支持文件附件。</string>
     <!-- RN untranslated (QuestionAttachments.tsx:116,180) -->
-    <string name="a8_composer_question_too_many_attachments">Too many attachments.</string>
+    <string name="a8_composer_question_too_many_attachments">附件过多。</string>
     <!-- RN untranslated (QuestionAttachments.tsx:125,185; use-composer-attachment-actions.ts:122) -->
-    <string name="a8_composer_question_try_again">Try again.</string>
+    <string name="a8_composer_question_try_again">请重试。</string>
     <!-- RN untranslated (packages/contracts/src/chatAttachment.ts:212) -->
-    <string name="a8_composer_err_provider_max_files">You can attach up to %1$d files per message or question response.</string>
+    <string name="a8_composer_err_provider_max_files">每条消息或问题回复最多可附加 %1$d 个文件。</string>
     <!-- RN untranslated (packages/contracts/src/chatAttachment.ts:223) -->
-    <string name="a8_composer_err_provider_total_image_limit">Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.</string>
+    <string name="a8_composer_err_provider_total_image_limit">每条消息或问题回复中的图片总大小上限为 80 MiB。请使用更小的图片，或减少一次发送的数量。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:455,560) -->
-    <string name="a8_composer_err_max_files">You can attach up to %1$d files per message.</string>
+    <string name="a8_composer_err_max_files">每条消息最多可附加 %1$d 个文件。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:800,1042,1091; use-composer-attachment-actions.ts:56) -->
-    <string name="a8_composer_err_max_attachments">You can attach up to %1$d attachments per message.</string>
+    <string name="a8_composer_err_max_attachments">每条消息最多可添加 %1$d 个附件。</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:226) -->
-    <string name="a8_composer_err_file_too_large">\'%1$s\' exceeds the %2$s attachment limit.</string>
+    <string name="a8_composer_err_file_too_large">“%1$s”超过了 %2$s 的附件大小上限。</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:222) -->
     <string name="a8_composer_size_mb">%1$d MB</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:224) -->
     <string name="a8_composer_size_kb">%1$d KB</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:225) -->
-    <string name="a8_composer_size_byte_singular">%1$d byte</string>
+    <string name="a8_composer_size_byte_singular">%1$d 字节</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:225) -->
-    <string name="a8_composer_size_bytes_plural">%1$d bytes</string>
+    <string name="a8_composer_size_bytes_plural">%1$d 字节</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:1101) -->
-    <string name="a8_composer_err_video_unavailable">Video attachments are unavailable here.</string>
+    <string name="a8_composer_err_video_unavailable">此处无法添加视频附件。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:403) -->
-    <string name="a8_composer_err_empty_or_unreadable">\'%1$s\' is empty or could not be read.</string>
+    <string name="a8_composer_err_empty_or_unreadable">“%1$s”为空或无法读取。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:1125) -->
-    <string name="a8_composer_err_unsupported_file_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_composer_err_unsupported_file_type">不支持“%1$s”的文件类型。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:747,761,1171,1205) -->
-    <string name="a8_composer_err_failed_to_read">Failed to read \'%1$s\'.</string>
+    <string name="a8_composer_err_failed_to_read">无法读取“%1$s”。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:535,596,751,1176) -->
-    <string name="a8_composer_err_image_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_composer_err_image_too_large">“%1$s”超过了 10 MB 的附件大小上限。</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_camera">Could not open the camera.</string>
+    <string name="a8_composer_err_could_not_open_camera">无法打开相机。</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_photo_library">Could not open the photo library.</string>
+    <string name="a8_composer_err_could_not_open_photo_library">无法打开照片图库。</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_file_picker">Could not open the file picker.</string>
+    <string name="a8_composer_err_could_not_open_file_picker">无法打开文件选择器。</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card placeholder) -->
-    <string name="a8_composer_question_custom_answer">Custom answer</string>
+    <string name="a8_composer_question_custom_answer">自定义回答</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit button) -->
-    <string name="a8_composer_question_submit">Submit</string>
+    <string name="a8_composer_question_submit">提交</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit TalkBack label) -->
-    <string name="a8_composer_question_submit_a11y">Submit answer for %1$s</string>
+    <string name="a8_composer_question_submit_a11y">提交对 %1$s 的回答</string>
     <string name="a8_composer_answer_files_unsupported">暂时无法在回答中附加文件。请先不带文件回答，再将文件作为普通消息发送到此对话中。</string>
 </resources>

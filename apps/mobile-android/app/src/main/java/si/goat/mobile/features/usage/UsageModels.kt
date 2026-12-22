@@ -360,10 +360,12 @@ data class UsageFleetMachine(
     val subtitle: String? = null,
     val threads: List<UsageFleetThread> = emptyList(),
     val idleBillingOwner: String? = null,
+    /** Running threads the machine counts that this phone has no card for. */
+    val notLoadedCount: Int = 0,
 ) {
-    val runningCount: Int get() = threads.count { it.state == UsageFleetThreadState.RUNNING }
+    val runningCount: Int get() = threads.count { it.state == UsageFleetThreadState.RUNNING } + notLoadedCount
     val attentionCount: Int get() = threads.count { it.state == UsageFleetThreadState.ATTENTION }
-    val isBusy: Boolean get() = threads.isNotEmpty()
+    val isBusy: Boolean get() = threads.isNotEmpty() || notLoadedCount > 0
 }
 
 data class UsageHubAccessNotice(

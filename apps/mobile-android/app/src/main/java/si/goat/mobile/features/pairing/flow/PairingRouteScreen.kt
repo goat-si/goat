@@ -274,11 +274,11 @@ fun PairingRouteScreen(
                 onRetryIdentity = vm::onRetryPenIdentity,
             )
             state.diagnosis?.let { diagnosis ->
-                PairingDiagnosticsCard(diagnosis, state.errorMessage ?: "Failed to pair with the environment.")
+                PairingDiagnosticsCard(diagnosis, state.penError ?: state.errorMessage ?: "Failed to pair with the environment.")
             }
             state.errorMessage?.let { message ->
                 PairingCaption(
-                    text = message,
+                    text = localizedPairingFailure(message),
                     color = GoatTheme.colors.danger,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )

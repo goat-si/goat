@@ -29,6 +29,7 @@ import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ControlIds
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
+import si.goat.mobile.features.settings.memory.afterPermanentForget
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.notifications.SettingsNotificationPrivacyController
@@ -272,6 +273,13 @@ class SettingsSuiteViewModel(
     fun confirm(confirmation: SettingsConfirmation) {
         if (state.value.pendingConfirmation != confirmation) return
         state.update { it.copy(pendingConfirmation = null) }
+        if (confirmation is SettingsConfirmation.ForgetMemory && confirmation.permanent) {
+            runSnapshotOp(
+                call = { service.apply(SettingsMutation.RunConfirmed(confirmation)) },
+                onSuccess = { current, snapshot -> current.afterPermanentForget(confirmation, snapshot) },
+            )
+            return
+        }
         if (confirmation is SettingsConfirmation.ForgetMemory) {
             runMemoryUndoOp { start -> MemoryUndoRunner.forgetWithUndoTransform(service, start, confirmation.memoryId) }
             return
@@ -617,6 +625,7 @@ class SettingsSuiteViewModel(
                 memoryV2Editor = null,
                 memoryV2SearchHits = emptyList(),
                 memoryV2Searching = false,
+                memoryV2SearchedQuery = null,
                 memoryV2HistoryRuns = emptyList(),
                 memoryV2HistoryLoading = false,
             )
@@ -694,7 +703,7 @@ class SettingsSuiteViewModel(
         val clean = query.trim()
         val gen = ++memorySearchGeneration
         if (clean.isEmpty()) {
-            state.update { it.copy(memoryV2SearchHits = emptyList(), memoryV2Searching = false) }
+            state.update { it.copy(memoryV2SearchHits = emptyList(), memoryV2Searching = false, memoryV2SearchedQuery = null) }
             return
         }
         state.update { it.copy(memoryV2Searching = true) }
@@ -702,11 +711,11 @@ class SettingsSuiteViewModel(
             when (val res = service.searchMemory(environmentId, clean)) {
                 is M4CResult.Success -> {
                     if (gen != memorySearchGeneration) return@launch
-                    state.update { it.copy(memoryV2SearchHits = res.value, memoryV2Searching = false) }
+                    state.update { it.copy(memoryV2SearchHits = res.value, memoryV2Searching = false, memoryV2SearchedQuery = clean) }
                 }
                 is M4CResult.Failure -> {
                     if (gen != memorySearchGeneration) return@launch
-                    state.update { it.copy(memoryV2Searching = false, actionErrorMessage = res.error.message) }
+                    state.update { it.copy(memoryV2Searching = false, memoryV2SearchedQuery = null, actionErrorMessage = res.error.message) }
                 }
             }
         }

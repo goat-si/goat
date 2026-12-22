@@ -179,12 +179,14 @@ object SettingsGoatBotLogic {
 /** Pure helpers for Channels settings (RN SettingsChannelsRouteScreen.tsx:80-167, mobileBotChannels.ts:16-302). */
 object SettingsChannelsLogic {
     fun computerName(snapshot: SettingsSuiteSnapshot): String? =
-        SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.label
+        snapshot.goatBot.channelsHome?.label
+            ?: SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.label
             ?: snapshot.goatBot.homeComputer?.takeIf { it.isNotBlank() }
             ?: snapshot.environments.firstOrNull { it.connected }?.label
             ?: snapshot.environments.firstOrNull()?.label
 
     fun isComputerOnline(snapshot: SettingsSuiteSnapshot): Boolean {
+        snapshot.goatBot.channelsHome?.let { return it.direct }
         val home = SettingsGoatBotLogic.currentHomeEnvironment(snapshot)
         if (home != null) return home.connected
         if (snapshot.environments.isEmpty()) return !snapshot.goatBot.homeComputer.isNullOrBlank()
