@@ -46,8 +46,6 @@ pub struct ValidatedImageRequest {
     pub quality: Option<String>,
     pub transparent_background: bool,
     pub output_format: String,
-    /// `output_format` when the model offers a format choice (recorded on results and library items).
-    pub requested_output_format: Option<String>,
     pub output_path: Option<PathBuf>,
 }
 
@@ -155,11 +153,12 @@ fn normalize_output_format(raw: Option<&str>) -> Option<String> {
         .map(|f| if f == "jpg" { "jpeg".to_owned() } else { f })
 }
 
-/// True when the model can return `format`. A model without a format choice returns PNG-labelled
-/// output as before, so an explicit `png` stays accepted there.
+/// True when the model accepts `format`. A model without a format choice keeps accepting the
+/// png, webp and jpeg values agents always sent. Such routes may return another format, and the
+/// recorded format always comes from the file bytes.
 fn format_is_offered(cap: &MediaModelCapability, format: &str) -> bool {
     if cap.output_formats.is_empty() {
-        return format.eq_ignore_ascii_case("png");
+        return true;
     }
     cap.output_formats
         .iter()
@@ -901,18 +900,11 @@ fn validate_image_common(
     if let Some(requested) = explicit_format.as_deref()
         && !format_is_offered(cap, requested)
     {
-        return Err(if cap.output_formats.is_empty() {
-            MediaGenError::UnsupportedCapability(format!(
-                "Model '{}' offers no output format choice; omit outputFormat (got '{requested}').",
-                cap.model_id
-            ))
-        } else {
-            MediaGenError::InvalidRequest(format!(
-                "Output format '{requested}' is not supported by '{}'. Allowed: {}.",
-                cap.model_id,
-                cap.output_formats.join(", ")
-            ))
-        });
+        return Err(MediaGenError::InvalidRequest(format!(
+            "Output format '{requested}' is not supported by '{}'. Allowed: {}.",
+            cap.model_id,
+            cap.output_formats.join(", ")
+        )));
     }
     let quality = quality
         .map(|q| q.trim().to_ascii_lowercase())
@@ -962,11 +954,11 @@ fn validate_image_common(
             cap.resolutions.join(", ")
         )));
     }
-    let sent_resolution = resolve_documented_size(cap, aspect_ratio, resolution)?;
-    let requested_output_format = if cap.output_formats.is_empty() {
+    // A route without resolution tiers ignores the value, so it is neither sent nor recorded.
+    let sent_resolution = if cap.resolutions.is_empty() {
         None
     } else {
-        Some(format.clone())
+        resolve_documented_size(cap, aspect_ratio, resolution)?
     };
     let resolved_output = match output_path.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => Some(validate_output_path(p, policy)?),
@@ -988,7 +980,6 @@ fn validate_image_common(
         quality,
         transparent_background,
         output_format: format,
-        requested_output_format,
         output_path: resolved_output,
     })
 }

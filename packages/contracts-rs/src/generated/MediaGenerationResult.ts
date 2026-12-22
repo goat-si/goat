@@ -32,7 +32,7 @@ resolution?: string,
  */
 quality?: string,
 /**
- * Output file format (`png`, `jpeg`, `webp`) the request asked for, when the model offers one.
+ * Actual file format of the output, read from its bytes (`png`, `jpeg`, `webp`).
  */
 outputFormat?: string,
 /**
