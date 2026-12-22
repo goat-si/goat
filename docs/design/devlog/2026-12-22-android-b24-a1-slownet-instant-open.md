@@ -32,16 +32,35 @@ Context usage, the operational card and task steps wait for step 2.
   not offer "Decline with feedback" in that time.
 - A replay leaves out the starts and ends of turns the phone already knows. An old turn in the first batch would otherwise end
   the one that runs now.
+- The first subscription has no cursor, because the phone does not know the thread's epoch. The host then does not report what it left
+  out, so the phone compares the first replayed lines with the newest line it received (`LiveThreadCoverage.kt`) and reads what is
+  missing, up to 600 lines. After a longer absence the older rows go, and "Load earlier" continues from there.
+- An open belongs to one connection. When that is replaced, the page is asked for again over the new one.
 - Refresh keeps a connection on which any frame arrived since it asked.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Code head `de59f043c7`, JDK 17. Only this file changed after it.
+
+- Red first: 15 of the first 19 tests of `Beta24SlowNetThreadOpenTest` failed on `5fb707c076`. The other 4 guard what already worked.
+  All 14 tests for review findings failed before their fix.
+- `:app:testPreviewDebugUnitTest`, which includes the Compose tests: 4,469 tests, 0 failed, 14 skipped. The skipped ones need a render
+  folder or the native library.
+- One earlier full run failed in `Beta21BotsFullParityTest.p229`, a bot screen this change does not touch. It passed alone and in the
+  other three full runs.
+- Native Android ratchets 0/0. `check-discipline` against the base: 0 findings.
+- Headless renders of states 1, 2, 4, 5, 6 and 7 in Light and Dark, English and Korean, and state 5 at the largest text size.
+- Review (Sonnet 5.6, high, two rounds, both FAIL). Round 1 found six P1, round 2 one more. All are fixed with a test each. There was
+  no third round, so nobody but the author checked the last fix, `de59f043c7`.
 
 ## Left as it was
 
 - The log line says `zstd=offered`. The native client does not tell the app whether the host accepted compression, so that
   needs a change in the Rust client.
-- The composer's "Ask anything" and the feed's "Worked for" are English in a Korean app. Both are older than this change.
+- The feed's "Worked for" is English in a Korean app (`ThreadWorkLogModels.kt`), as before. The composer's "Ask anything" is English only
+  in the headless renders, which do not change the system locale.
+- "The connection dropped before the computer confirmed the message" should name the computer (blueprint 4.4). The text is drawn in
+  `ThreadFeedNotes.kt`, outside this lane.
+- `scripts/disk-preflight.sh` refused this machine for its missing kache and OpenSSL files, with 210 GB free. Only Gradle ran here.
 - NOT RUN: a real phone or emulator on a throttled network. The timings are proven with a virtual clock and a fake host.
 - NOT RUN: TalkBack itself. The order of announcements, labels and target sizes is tested.
