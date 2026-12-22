@@ -6,7 +6,7 @@
 // A bot made with New bot gets a one-click, undoable pin offer instead of being pinned silently.
 import { useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useHostContext } from "../host/HostProvider.tsx";
-import { ProactiveDot, useProactiveAttention } from "./proactiveAttention.tsx";
+import { ProactiveDot } from "./proactiveAttention.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import type { BotRowData } from "../host/store.ts";
 import { shortTime } from "../lib/format.ts";
@@ -44,6 +44,8 @@ export interface BotSidebarProps {
   readonly onSelectBot?: (() => void) | undefined;
   /** The Connect Hub, pinned under the roster (HostConnectHub in the app). */
   readonly connectHub: ReactNode;
+  /** The main bot has a proactive update this window has not shown yet (proactiveAttention.tsx). */
+  readonly proactiveUnread?: boolean | undefined;
 }
 
 function stateText(r: BotRowData, copy: BotSidebarCopy): string | null {
@@ -88,14 +90,13 @@ function ClearSearchIcon({ size = 12 }: { readonly size?: number }) {
   );
 }
 
-export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, connectHub }: BotSidebarProps) {
+export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, connectHub, proactiveUnread = false }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const { now } = useHostContext();
   const rosterTitleId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const proactiveAttention = useProactiveAttention();
   /** Proactive briefings belong to this computer's main bot. */
-  const hasProactive = (r: BotRowData) => proactiveAttention && r.role === "main" && !r.card?.machine;
+  const hasProactive = (r: BotRowData) => proactiveUnread && r.role === "main" && !r.card?.machine;
   const sidebarPrewarm = usePerceivedPerfPrewarmList("sidebar-thread", onPrewarm);
   const [searchQuery, setSearchQuery] = useState("");
   const [pinnedOpen, setPinnedOpen] = useState(false);

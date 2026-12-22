@@ -23,9 +23,8 @@ import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { useWebLocale } from "../i18n/index.ts";
 import { useFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
-import { ProactiveControlRow } from "./ProactiveControls.tsx";
 
-type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt" | "proactive";
+type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt";
 
 interface SlotEntry {
   readonly id: number;
@@ -149,7 +148,6 @@ function placeSlots(
   findQuery: string,
   /** Settings > Appearance "Fold long bot answers" (#4245): off shows every answer in full, with no Show more. */
   foldLong: boolean,
-  proactiveControls: boolean,
 ): SlotEntry[] {
   const out: SlotEntry[] = [];
   const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
@@ -206,14 +204,6 @@ function placeSlots(
         else metaRow.setAttribute("data-bot-v1-meta-row", "hidden");
       }
     }
-    let proactive = childSlot(body, "proactive");
-    if (proactiveControls && answer.proactive) {
-      proactive ??= makeSlot("proactive");
-      const before = childSlot(body, "fold") ?? markdown;
-      if (before && before.nextElementSibling !== proactive) before.after(proactive);
-      push("proactive", proactive, answer.key);
-    } else proactive?.remove();
-
     body.querySelector('[data-bot-slot="meta-actions"]')?.remove();
     const slot = childSlot(body, "actions") ?? makeSlot("actions");
     if (body.lastElementChild !== slot) body.append(slot);
@@ -306,7 +296,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   const [slots, setSlots] = useState<readonly SlotEntry[]>(NO_SLOTS);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const [foldOverrides, setFoldOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
-  const { threadId, answers, latestReadUserMessageId, dispatchUnread, proactiveControls } = polish;
+  const { threadId, answers, latestReadUserMessageId, dispatchUnread } = polish;
   const findQuery = useThreadFindQueryForId(threadId);
   const foldLong = useFoldLongBotAnswers();
   const dividerKey = polish.unread.dividerKey;
@@ -331,7 +321,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     // is measured (speaker gaps and bubble groups come from data: timeline/botChatRhythm.ts).
     const scan = (sync: boolean) => {
       if (disposed) return;
-      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong, proactiveControls);
+      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong);
       // The slots this pass placed are not new rows.
       observer.takeRecords();
       const nextScroller = root.querySelector<HTMLElement>(SCROLLER);
@@ -371,7 +361,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       root.removeEventListener("beforematch", onBeforeMatch, true);
       observer.disconnect();
     };
-  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong, proactiveControls]);
+  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong]);
 
   // ratchet-allow react-effect-hooks -- removes the slots and attributes this layer added to v1's DOM when the bot chat goes away
   useEffect(() => {
@@ -454,7 +444,6 @@ function SlotContent({
   if (slot.kind === "table") return slot.table ? <CopyTableButton table={slot.table} copy={copy} /> : null;
   if (slot.kind === "divider") return <UnreadDivider copy={copy} />;
   if (slot.kind === "read-receipt") return <ReadReceipt sentAt={polish.latestReadUserMessageSentAt} copy={copy} />;
-  if (slot.kind === "proactive") return <ProactiveControlRow />;
   const answer = polish.answers.find((a) => a.key === slot.answerKey);
   if (!answer) return null;
   if (slot.kind === "fold") {

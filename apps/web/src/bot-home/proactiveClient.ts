@@ -1,5 +1,5 @@
 // Everything apps/web shares about the Proactive Bot: the typed command runner, formatting helpers, and the one path
-// every control (chat footer, briefing card, inspector, settings card) saves HostSettings.proactiveBot through.
+// every control (briefing card, inspector, settings card) saves HostSettings.proactiveBot through.
 import { useState, useSyncExternalStore } from "react";
 import type {
   ProactiveAction,

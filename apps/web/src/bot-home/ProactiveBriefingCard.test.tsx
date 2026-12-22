@@ -170,6 +170,19 @@ describe("ProactiveBriefingCard, ProactiveDraftModal, and ProactiveInspectorSect
     expect(host.querySelector("[data-proactive-briefing-card]")).toBeNull();
   });
 
+  it("says Open PR for a pull request link and Open link for a release link", async () => {
+    const { host } = mountCard(true);
+    await flush();
+    act(() => {
+      host.querySelector<HTMLButtonElement>("[data-proactive-show-more]")?.click();
+    });
+    const links = [...host.querySelectorAll<HTMLAnchorElement>("[data-proactive-open-pr]")].map((link) => [link.getAttribute("href"), link.textContent]);
+    expect(links).toEqual([
+      ["https://github.com/goat-si/goat/pull/4812", "Open PR"],
+      ["https://github.com/goat-si/goat/releases/tag/v2.4.1", "Open link"],
+    ]);
+  });
+
   it("opens ProactiveDraftModal, prepares approvalNonce, and sends edited text with sha256 binding", async () => {
     const { fake, host } = mountCard(true);
     await flush();

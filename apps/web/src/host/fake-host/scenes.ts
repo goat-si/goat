@@ -11,6 +11,7 @@ import type { ComposerSkillEntry } from "../../composer/composerCatalogTypes.ts"
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame,HostSettings } from "../wire.ts";
 import { type FakeWorld } from "./types.ts";
+import { item } from "./helpers.ts";
 import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
@@ -116,6 +117,24 @@ export abstract class FakeHostScenes extends FakeHostState {
     if (!thread) return;
     this.append(thread, { type: "user.notified", runId: null, kind: "result", source: "proactive", text });
     this.touch(thread, {});
+  }
+
+  /** Tests and demo scenes: the person pauses proactive messages for four hours by telling the main bot. */
+  pauseProactiveByTalking(): void {
+    const bot = this.world.bots.find((b) => b.role === "main");
+    const thread = bot ? this.world.threads[bot.sessionThreadId] : undefined;
+    if (!thread) return;
+    const id = `proactive-pause-${thread.lines.length + 1}`;
+    const at = this.opts.now();
+    const reply = "Done. I'll stay quiet for the next 4 hours.";
+    this.append(thread, { type: "input.accepted", inputId: `in-${id}`, from: { kind: "user" }, mode: "followup", text: "Pause these for 4 hours.", clientRequestId: id });
+    this.append(thread, { type: "run.started", runId: `run-${id}`, inputIds: [`in-${id}`], generation: 1, engineRef: null });
+    this.settings = { ...this.settings, proactiveBot: { ...this.proactiveSettings(), paused: false, pausedUntilMs: this.proactiveNowMs() + 4 * 60 * 60_000 } };
+    for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+    this.emitProactiveChanged();
+    this.append(thread, { type: "item.completed", runId: `run-${id}`, engineLocator: null, item: item(thread.card.id, `run-${id}`, `it-${id}`, at, { type: "assistant_message", messageId: `m-${id}`, text: reply, streaming: false }) });
+    this.append(thread, { type: "run.finished", runId: `run-${id}`, outcome: "completed" });
+    this.touch(thread, { latestAnswerExcerpt: reply, latestRunCompletedAt: at, latestRunOutcome: "completed" });
   }
 
   /** The custom keybindings the fake host holds (tests). */

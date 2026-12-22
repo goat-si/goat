@@ -81,6 +81,29 @@ afterEach(() => {
 });
 
 describe("ProactiveBotCard", () => {
+  it("says near the top that the person can just tell the main bot", async () => {
+    const { host } = mountSettingsCard();
+    await flush();
+    const note = host.querySelector("[data-proactive-talk-note]");
+    expect(note?.textContent).toBe("You can also just tell your main bot, for example to pause for 4 hours or move the morning briefing to 9.");
+    expect(note!.compareDocumentPosition(host.querySelector("[data-proactive-status-header]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("explains the default briefing window only while the time is the default", async () => {
+    const { fake, client, host } = mountSettingsCard();
+    await flush();
+    const note = () => host.querySelector("[data-proactive-time-note]");
+    const input = host.querySelector<HTMLInputElement>("[data-proactive-time-input]")!;
+    expect(note()?.textContent).toBe("Sent between 08:30 and 08:45, at a different time each day.");
+    expect(input.getAttribute("aria-describedby")).toBe(note()?.id);
+    await act(async () => {
+      await client.updateSettings({ proactiveBot: { ...fake.settingsSnapshot().proactiveBot!, morningBriefingTime: "09:00" } });
+    });
+    await flush();
+    expect(note()).toBeNull();
+    expect(input.hasAttribute("aria-describedby")).toBe(false);
+  });
+
   it("toggles master switch, proactivity level, weekdays, pause/resume, and channel allowlists", async () => {
     const { fake, host } = mountSettingsCard();
     await flush();

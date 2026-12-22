@@ -29,8 +29,6 @@ export interface BotChatPolish {
   readonly dispatchUnread: (action: UnreadAction) => void;
   /** The message ids of the answer under the unread divider: a new bubble group starts there (V1ThreadTimeline botGroupBreakIds). */
   readonly groupBreakIds: ReadonlySet<string>;
-  /** The main bot chat: proactive messages get their Pause 4h, Turn off and Settings footer. */
-  readonly proactiveControls: boolean;
 }
 
 const breakSet = (key: string): ReadonlySet<string> => new Set(key === "" ? [] : key.split("\u0000"));
@@ -40,7 +38,7 @@ interface PolishView {
   readonly replyKey: string | null;
 }
 
-export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusComposer, proactiveControls = false }: {
+export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusComposer }: {
   readonly threadId: string | null;
   readonly lines: readonly LogLine[] | undefined;
   /** What the lines dropped by a thread_reset showed about delivered results (host/botNotifyDedup.ts). */
@@ -48,7 +46,6 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
   /** The thread view finished replaying its log; answers before that are history, never new. */
   readonly caughtUp: boolean;
   readonly focusComposer: () => void;
-  readonly proactiveControls?: boolean | undefined;
 }): BotChatPolish {
   const answers = botAnswers(lines, resultSeed);
   const readUserMessage = latestReadUserMessage(lines);
@@ -91,7 +88,6 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
     unread,
     dispatchUnread,
     groupBreakIds,
-    proactiveControls,
   };
 }
 

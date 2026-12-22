@@ -370,6 +370,11 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       id={PROACTIVE_SETTINGS_ANCHOR}
       busy={saving || runBusy || tokenBusy}
     >
+      {/* The chat is the main way to control this. The card below is the secondary place. */}
+      <span data-proactive-talk-note="" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "17px" }}>
+        {tr("settings.bot.proactive.talkNote")}
+      </span>
+
       <ProactiveStatusHeader settings={settings} status={effectiveStatus} quietHours={quietHours} nowMs={nowMs} />
 
       {/* Master switch */}
@@ -476,6 +481,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             id={ids + "-time"}
             type="time"
             data-proactive-time-input=""
+            aria-describedby={settings.morningBriefingTime === DEFAULT_PROACTIVE_BOT_SETTINGS.morningBriefingTime ? ids + "-time-note" : undefined}
             value={settings.morningBriefingTime}
             disabled={disabled}
             onChange={(e) => {
@@ -503,6 +509,13 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             style={{ ...inputStyle, width: 168 }}
           />
         </div>
+
+        {/* The host spreads the untouched default over 15 minutes; a time the person picked is kept. */}
+        {settings.morningBriefingTime === DEFAULT_PROACTIVE_BOT_SETTINGS.morningBriefingTime ? (
+          <span id={ids + "-time-note"} data-proactive-time-note="" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "17px" }}>
+            {tr("settings.bot.proactive.timeDefaultNote")}
+          </span>
+        ) : null}
 
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
           {WEEKDAYS.map((day) => {

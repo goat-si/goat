@@ -362,7 +362,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
   const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
   const railPrewarm = usePerceivedPerfPrewarmList<WorkspaceRailPrewarmId>("rail-destination", prewarmRailDestination);
-  const proactiveAttention = useProactiveAttention();
+  const proactiveAttention = useProactiveAttention(ui.mode === "bots" && !pendingChat && bot?.role === "main" && !bot.card?.machine);
   const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui });
   const explicitlyHiddenScheduled = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
@@ -555,6 +555,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         <BotSidebar
           rows={rows}
           ui={ui}
+          proactiveUnread={mainProactive}
           setUi={setUi}
           connection={connection}
           onNewBot={() => {

@@ -30,6 +30,10 @@ function isSafeHttpUrl(url: string | undefined): url is string {
   return typeof url === "string" && /^https?:\/\//iu.test(url.trim());
 }
 
+function isPullRequestUrl(url: string): boolean {
+  return /\/(?:pull|merge_requests|pull-requests)\/\d+/iu.test(url);
+}
+
 export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardProps): ReactNode {
   const tr = useWebT();
   const client = useClient();
@@ -476,7 +480,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                         textDecoration: "none",
                       }}
                     >
-                      {tr("botHome.proactive.openPr")}
+                      {tr(isPullRequestUrl(item.externalUrl) ? "botHome.proactive.openPr" : "botHome.proactive.openLink")}
                     </a>
                   ) : null}
 

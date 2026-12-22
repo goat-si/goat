@@ -1,9 +1,8 @@
-// The quiet "Pause 4h · Turn off · Settings" line shared by the chat message footer and the briefing card.
+// The quiet "Pause 4h · Turn off · Settings" line at the foot of the briefing card.
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { useProactiveControls } from "./proactiveClient.ts";
 
-/** The quiet "Pause 4h · Turn off · Settings" line under a proactive message and on the briefing card. */
 export function ProactiveControlRow(): ReactNode {
   const tr = useWebT();
   const controls = useProactiveControls();

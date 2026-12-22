@@ -21,10 +21,19 @@ async function openProactiveChat(page: Page, scheme: "dark" | "light") {
 for (const scheme of ["dark", "light"] as const) {
   test(`proactive briefing card, draft modal and conversational message (${scheme})`, async ({ page }) => {
     await openProactiveChat(page, scheme);
+    const dot = page.locator("[data-bot-sidebar] [data-proactive-attention-dot]");
 
-    // The sidebar and rail mark the main bot while a briefing is unread or a draft waits.
-    await expect(page.locator("[data-bot-sidebar] [data-proactive-attention-dot]")).toBeVisible();
+    // With the chat on screen there is no dot. A reload on another bot, with the briefing still unread, marks GOAT.
+    await expect(page.locator("[data-proactive-briefing-card]")).toBeVisible();
+    await expect(dot).toHaveCount(0);
+    await page.getByRole("button", { name: /^CI Watch\b/ }).first().click();
+    await page.reload();
+    await expect(dot).toBeVisible();
     await expect(page.getByRole("button", { name: /^GOAT, .*New proactive update/ }).first()).toBeVisible();
+    await saveShot(page, `web-proactive-unread-dot-${scheme}`);
+    await page.getByRole("list", { name: "Pinned bots" }).getByRole("button", { name: /^GOAT\b/ }).click();
+    await expect(dot).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /New proactive update/ })).toHaveCount(0);
 
     // The structured card: reasons on every item, three items, then Show 1 more.
     const card = page.locator("[data-proactive-briefing-card]");
@@ -37,6 +46,29 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(page.getByText("Want me to look into the failing check?")).toBeVisible();
     await expect(page.locator('[data-inspector-section="proactive"]')).toBeVisible();
     await saveShot(page, `web-proactive-card-collapsed-${scheme}`);
+    // Each of the card's controls shows keyboard focus.
+    await expect(card.locator("[data-proactive-controls]")).toHaveText("Pause 4h·Turn off·Settings");
+    await card.locator("[data-proactive-show-more]").focus();
+    for (const name of ["Pause 4h", "Turn off", "Settings"]) {
+      await page.keyboard.press("Tab");
+      const control = card.locator("[data-proactive-controls]").getByRole("button", { name });
+      await expect(control).toBeFocused();
+      await expect(control).toHaveCSS("outline-style", "solid");
+      await expect(control).toHaveCSS("outline-width", "2px");
+    }
+    await saveShot(page, `web-proactive-card-focus-${scheme}`);
+    await card.locator("[data-proactive-controls] button").last().blur();
+
+    // Turn off from the card, then Undo from the toast.
+    const turnOff = card.locator("[data-proactive-controls]").getByRole("button", { name: "Turn off" });
+    await turnOff.click();
+    await expect(page.getByText("Proactive updates turned off")).toBeVisible();
+    await expect(turnOff).toBeDisabled();
+    await expect(card.locator("[data-proactive-controls]").getByRole("button", { name: "Pause 4h" })).toBeDisabled();
+    await saveShot(page, `web-proactive-turned-off-${scheme}`);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(turnOff).toBeEnabled();
+    await expect(page.getByText("Proactive updates turned off")).toHaveCount(0);
 
     const showMore = card.getByRole("button", { name: "Show 1 more" });
     await showMore.click();
@@ -55,54 +87,53 @@ for (const scheme of ["dark", "light"] as const) {
     await modal.locator("[data-proactive-draft-send]").click();
     await expect(modal).toHaveCount(0);
 
-    // The conversational messages: ordinary bot bubbles with links, each with its quiet controls.
+    // The conversational messages are ordinary bot bubbles with links and nothing under them.
     await card.locator("[data-proactive-dismiss]").click();
     await expect(card).toHaveCount(0);
     const prLink = page.locator('[data-timeline-row-kind="message"] a[href="https://github.com/goat-si/goat/pull/4812"]');
     await expect(prLink).toBeVisible();
     await expect(page.locator('a[href="https://github.com/goat-si/goat/actions/runs/9021"]')).toBeVisible();
-    const footers = page.locator('[data-bot-slot="proactive"]');
-    await expect(footers).toHaveCount(2);
-    await expect(footers.last()).toHaveText("Pause 4h·Turn off·Settings");
+    const answers = page.locator('[data-timeline-row-kind="message"][data-message-role="assistant"]');
+    for (const words of ["Want me to look into the failing check?", "Hold off on testing"]) {
+      const bubble = answers.filter({ hasText: words });
+      await expect(bubble).toHaveCount(1);
+      // The only buttons are the hover actions every bot message has.
+      await expect(bubble.locator('button:visible:not([data-bot-slot="actions"] button)')).toHaveCount(0);
+      await expect(bubble.locator("[data-proactive-controls]")).toHaveCount(0);
+    }
     // With the briefing dismissed and the draft sent, the inspector is one line.
     const compact = page.locator("[data-proactive-inspector-compact]");
     await expect(compact).toContainText("Proactive · ");
     await expect.poll(async () => (await compact.boundingBox())?.height ?? 0).toBeLessThan(40);
     await expect(compact.getByRole("button", { name: "Pause 4h" })).toBeVisible();
     await expect(compact.getByRole("button", { name: "Proactive settings" })).toBeVisible();
+
+    // The person controls it by talking: four hours of quiet, confirmed in one line, and the panel follows.
+    await page.evaluate(() => (window as unknown as { __goat2Fake: { pauseProactiveByTalking(): void } }).__goat2Fake.pauseProactiveByTalking());
+    await expect(page.getByText("Pause these for 4 hours.")).toBeVisible();
+    await expect(answers.filter({ hasText: "Done. I'll stay quiet for the next 4 hours." })).toBeVisible();
+    await expect(compact).toContainText("Paused until");
     await saveShot(page, `web-proactive-chat-${scheme}`);
 
     // Quote and reply work on a proactive message like on any answer.
-    const lastRow = page.locator('[data-timeline-row-kind="message"][data-message-role="assistant"]').last();
-    await lastRow.hover();
-    await lastRow.locator("[data-bot-reply]").click();
+    const proactiveRow = answers.filter({ hasText: "Hold off on testing" });
+    await proactiveRow.hover();
+    await proactiveRow.locator("[data-bot-reply]").click();
     await expect(page.locator("[data-bot-reply-chip]")).toContainText("Hold off on testing");
-
-    // Turn off, then Undo from the toast.
-    const turnOff = footers.last().getByRole("button", { name: "Turn off" });
-    await turnOff.click();
-    await expect(page.getByText("Proactive updates turned off")).toBeVisible();
-    await expect(turnOff).toBeDisabled();
-    // Every footer follows the saved setting, not only the one that was clicked.
-    for (const footer of await footers.all()) {
-      await expect(footer.getByRole("button", { name: "Turn off" })).toBeDisabled();
-      await expect(footer.getByRole("button", { name: "Pause 4h" })).toBeDisabled();
-    }
-    await saveShot(page, `web-proactive-turned-off-${scheme}`);
-    await page.getByRole("button", { name: "Undo" }).click();
-    await expect(turnOff).toBeEnabled();
   });
 
-  test(`proactive settings on and off, reached from a message (${scheme})`, async ({ page }) => {
+  test(`proactive settings on and off, reached from the briefing card (${scheme})`, async ({ page }) => {
     await openProactiveChat(page, scheme);
-    await page.locator('[data-bot-slot="proactive"]').last().getByRole("button", { name: "Settings" }).click();
+    await page.locator("[data-proactive-briefing-card] [data-proactive-controls]").getByRole("button", { name: "Settings" }).click();
 
     const settings = page.locator('[data-bot-card="proactive"]');
     // The link itself brings the card to the top of the page.
     await expect(settings.getByRole("heading", { name: "Proactive activity and briefings" })).toBeInViewport();
+    await expect(settings.locator("[data-proactive-talk-note]")).toBeInViewport();
     await expect(settings.locator("[data-proactive-status-header]")).toHaveAttribute("data-proactive-status-header", "active");
     await expect(settings.locator("[data-proactive-next-briefing]")).toBeVisible();
     await expect(settings.locator("[data-proactive-token-usage]")).toContainText("of 50,000");
+    await expect(settings.locator("[data-proactive-time-note]")).toHaveText("Sent between 08:30 and 08:45, at a different time each day.");
     await expect(settings.locator("[data-proactive-discord-token-input]")).toHaveAttribute("type", "password");
     await saveShot(page, `web-proactive-settings-on-${scheme}`);
 

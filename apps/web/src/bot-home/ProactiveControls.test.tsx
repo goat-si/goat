@@ -12,10 +12,10 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../npm-shims/tanstack-react-router.tsx";
-import { botAnswers } from "./botChatText.ts";
 import { ProactiveBriefingCard } from "./ProactiveBriefingCard.tsx";
 import { ProactiveControlRow } from "./ProactiveControls.tsx";
 import { ProactiveDraftModal } from "./ProactiveDraftModal.tsx";
+import { ProactiveInspectorSection } from "../slot-features/bot-inspector/ProactiveInspectorSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,22 +120,24 @@ describe("proactive controls", () => {
     expect(fake.settingsSnapshot().proactiveBot?.nudgeCooldownMinutes).toBe(45);
   });
 
-  it("keeps every row in step, through Turn off and Undo", async () => {
+  it("keeps the card's controls and the inspector in step, through Turn off and Undo", async () => {
     const add = vi.spyOn(toastManager, "add");
     const { host } = mount(
       <>
         <ProactiveControlRow />
-        <ProactiveControlRow />
+        <ProactiveInspectorSection />
       </>,
     );
     await flush();
-    const disabled = () => [...host.querySelectorAll<HTMLButtonElement>("[data-proactive-turn-off]")].map((b) => b.disabled);
-    await click(host.querySelectorAll("[data-proactive-turn-off]")[1]);
-    expect(disabled()).toEqual([true, true]);
+    const inspectorPause = () => host.querySelector("[data-proactive-inspector-pause]");
+    expect(inspectorPause()).not.toBeNull();
+    await click(host.querySelector("[data-proactive-turn-off]"));
+    expect(inspectorPause()).toBeNull();
     const toast = add.mock.calls.at(-1)?.[0] as { actionProps: { onClick: () => void } };
     act(() => toast.actionProps.onClick());
     await flush();
-    expect(disabled()).toEqual([false, false]);
+    expect(inspectorPause()).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>("[data-proactive-turn-off]")?.disabled).toBe(false);
   });
 
   it("shows an error and shows no success toast when saving fails", async () => {
@@ -165,6 +167,13 @@ describe("proactive controls", () => {
 });
 
 describe("briefing card", () => {
+  it("offers Pause 4h, Turn off and Settings", async () => {
+    const { host } = mount(<ProactiveBriefingCard onOpenThread={() => {}} />);
+    await flush();
+    const labels = [...host.querySelectorAll("[data-proactive-controls] button")].map((button) => button.textContent);
+    expect(labels).toEqual(["Pause 4h", "Turn off", "Settings"]);
+  });
+
   it("folds past three items and marks the briefing read when an item is opened, keeping the card", async () => {
     const onOpenThread = vi.fn();
     const { fake, host } = mount(<ProactiveBriefingCard onOpenThread={onOpenThread} />);
@@ -236,21 +245,5 @@ describe("draft approval", () => {
     await click(send());
     expect(sent).toHaveLength(2);
     expect(sent[1]).not.toBe(sent[0]);
-  });
-});
-
-describe("conversational proactive messages", () => {
-  it("shows two messages that have no run, each marked proactive", async () => {
-    const { fake, client } = mount(<div />);
-    await flush();
-    fake.postProactiveMessage("Same words.");
-    fake.postProactiveMessage("Same words.");
-    const thread = Object.values(client.getSnapshot().state.bots).find((bot) => bot.role === "main")?.sessionThreadId ?? "";
-    client.watchThread?.(thread);
-    await flush();
-    const lines = client.getSnapshot().state.threads[thread]?.lines;
-    const same = botAnswers(lines).filter((answer) => answer.text === "Same words.");
-    expect(same).toHaveLength(2);
-    expect(same.every((answer) => answer.proactive === true)).toBe(true);
   });
 });
