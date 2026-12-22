@@ -54,6 +54,46 @@ pub struct ProjectedToolOutputMeta {
     pub inner_calls_count: u32,
 }
 
+/// One parsed step of a read-only shell command (contract `CommandAction`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedCommandAction {
+    /// `read`, `list`, `search`, or a future tag.
+    pub action: String,
+    pub path: Option<String>,
+    pub query: Option<String>,
+}
+
+/// One changed file of a file change item (contract `FileChangeDetail`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedFileChangeDetail {
+    pub operation: String,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub file_type: Option<String>,
+    pub mime_type: Option<String>,
+}
+
+/// One web search hit (contract `WebSearchResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedWebSearchResult {
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub snippet: Option<String>,
+}
+
+/// One file search hit (contract `FileSearchResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedFileSearchResult {
+    pub file_name: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub preview: Option<String>,
+}
+
 /// Exhaustive projection of ALL 21 `TurnItemBody` variants (`crates/goat2-contracts/src/turn_item/body.rs`),
 /// plus `Unknown` for forward compatibility (NEVER silently dropped!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +155,14 @@ pub enum ProjectedTurnItem {
         deletions: Option<u32>,
         patch_omitted: bool,
         change_count: u32,
+        /// The engine's own diff text, or the error of a failed edit. Kept when the patch is omitted.
+        #[serde(default)]
+        diff_str: Option<String>,
+        /// `None` when `patch_omitted` is set.
+        #[serde(default)]
+        patch: Option<String>,
+        #[serde(default)]
+        changes: Vec<ProjectedFileChangeDetail>,
     },
     CommandExecution {
         input: String,
@@ -122,14 +170,20 @@ pub enum ProjectedTurnItem {
         output_omitted: bool,
         output_indicates_failure: bool,
         exit_code: Option<i32>,
+        #[serde(default)]
+        command_actions: Vec<ProjectedCommandAction>,
     },
     WebSearch {
         patterns: Vec<String>,
         result_count: u32,
+        #[serde(default)]
+        results: Vec<ProjectedWebSearchResult>,
     },
     FileSearch {
         pattern: Option<String>,
         result_count: u32,
+        #[serde(default)]
+        results: Vec<ProjectedFileSearchResult>,
     },
     Checkpoint {
         checkpoint_id: String,
@@ -149,8 +203,15 @@ pub enum ProjectedTurnItem {
         tool_name: Option<String>,
         tool_summary: Option<String>,
         output_omitted: bool,
+        /// `true` when the line carries an output, also an explicit `null`.
         has_inline_output: bool,
         output_meta: Option<ProjectedToolOutputMeta>,
+        /// The call's arguments as sent. `None` when absent or `null`.
+        #[serde(default)]
+        input: Option<Box<Value>>,
+        /// The call's inline output. `None` when absent, `null` or omitted from the log line.
+        #[serde(default)]
+        output: Option<Box<Value>>,
     },
     Compaction {
         driver: Option<String>,
@@ -281,6 +342,36 @@ fn req_str_or_empty(obj: &serde_json::Map<String, Value>, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+fn flag(o: &serde_json::Map<String, Value>, key: &str) -> bool {
+    o.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn opt_u32(o: &serde_json::Map<String, Value>, key: &str) -> Option<u32> {
+    o.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+}
+
+/// The first of `keys` that holds a value; `null` counts as absent.
+fn first_value(o: &serde_json::Map<String, Value>, keys: [&str; 2]) -> Option<Box<Value>> {
+    keys.iter()
+        .find_map(|key| o.get(*key).filter(|v| !v.is_null()))
+        .map(|v| Box::new(v.clone()))
+}
+
+/// Projects every object of a JSON array; entries that are malformed are left out.
+fn project_objects<T>(
+    val: Option<&Value>,
+    project: impl Fn(&serde_json::Map<String, Value>) -> Option<T>,
+) -> Vec<T> {
+    val.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter_map(project)
+        .collect()
 }
 
 fn parse_tool_output_meta(val: Option<&Value>) -> Option<ProjectedToolOutputMeta> {
@@ -462,6 +553,21 @@ pub(crate) fn project_turn_item(
                 .and_then(Value::as_array)
                 .map(|a| a.len() as u32)
                 .unwrap_or(0),
+            diff_str: opt_str(o, "diffStr"),
+            patch: if flag(o, "patchOmitted") {
+                None
+            } else {
+                opt_str(o, "patch")
+            },
+            changes: project_objects(o.get("changes"), |c| {
+                Some(ProjectedFileChangeDetail {
+                    operation: req_str_or_empty(c, "operation"),
+                    path: opt_str(c, "path")?,
+                    old_path: opt_str(c, "oldPath"),
+                    file_type: opt_str(c, "fileType"),
+                    mime_type: opt_str(c, "mimeType"),
+                })
+            }),
         },
         "command_execution" => ProjectedTurnItem::CommandExecution {
             input: req_str_or_empty(o, "input"),
@@ -478,6 +584,13 @@ pub(crate) fn project_turn_item(
                 .get("exitCode")
                 .and_then(Value::as_i64)
                 .and_then(|v| i32::try_from(v).ok()),
+            command_actions: project_objects(o.get("commandActions"), |a| {
+                Some(ProjectedCommandAction {
+                    action: opt_str(a, "type")?,
+                    path: opt_str(a, "path"),
+                    query: opt_str(a, "query"),
+                })
+            }),
         },
         "web_search" => ProjectedTurnItem::WebSearch {
             patterns: o
@@ -495,6 +608,13 @@ pub(crate) fn project_turn_item(
                 .and_then(Value::as_array)
                 .map(|a| a.len() as u32)
                 .unwrap_or(0),
+            results: project_objects(o.get("results"), |r| {
+                Some(ProjectedWebSearchResult {
+                    title: opt_str(r, "title"),
+                    url: opt_str(r, "url"),
+                    snippet: opt_str(r, "snippet"),
+                })
+            }),
         },
         "file_search" => ProjectedTurnItem::FileSearch {
             pattern: opt_str(o, "pattern"),
@@ -503,6 +623,14 @@ pub(crate) fn project_turn_item(
                 .and_then(Value::as_array)
                 .map(|a| a.len() as u32)
                 .unwrap_or(0),
+            results: project_objects(o.get("results"), |r| {
+                Some(ProjectedFileSearchResult {
+                    file_name: opt_str(r, "fileName")?,
+                    line: opt_u32(r, "line"),
+                    column: opt_u32(r, "column"),
+                    preview: opt_str(r, "preview"),
+                })
+            }),
         },
         "checkpoint" => ProjectedTurnItem::Checkpoint {
             checkpoint_id: req_str_or_empty(o, "checkpointId"),
@@ -532,8 +660,14 @@ pub(crate) fn project_turn_item(
                 .get("outputOmitted")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            has_inline_output: o.contains_key("output"),
+            has_inline_output: o.contains_key("output") || o.contains_key("result"),
             output_meta: parse_tool_output_meta(o.get("outputMeta")),
+            input: first_value(o, ["input", "arguments"]),
+            output: if flag(o, "outputOmitted") {
+                None
+            } else {
+                first_value(o, ["output", "result"])
+            },
         },
         "compaction" => ProjectedTurnItem::Compaction {
             driver: opt_str(o, "driver"),
