@@ -131,6 +131,44 @@ final class Build23SizeOptMathL10nTests: XCTestCase {
         XCTAssertGreaterThan(try Self.baseline("c", box), try Self.baseline("a", box) + 15)
     }
 
+    /// Only a length after a row end is spacing. "[A]" opens the next row, a concentration or an interval.
+    func testABracketAfterARowEndIsKept() throws {
+        let rate = try Self.texts(#"\begin{aligned} \frac{d[A]}{dt} &= -k[A] \\ [A] &= [A]_0 \end{aligned}"#)
+        XCTAssertEqual(rate.filter { $0 == "[" }.count, 4)
+        XCTAssertEqual(try Self.texts(#"\begin{pmatrix} 1 \\ [n] \end{pmatrix}"#), ["1", "[", "n", "]"])
+        XCTAssertEqual(try Self.texts(#"a \\ [x+y] z"#).filter { $0 == "[" || $0 == "]" }.count, 2)
+        for spacing in ["[4pt]", "[-0.5em]", "[ 2 mm ]", "[.5ex]"] {
+            XCTAssertEqual(try Self.texts(#"a \\"# + spacing + " b"), ["a", "b"], spacing)
+        }
+    }
+
+    func testANamedOperatorIsOneUprightWord() throws {
+        XCTAssertEqual(try Self.texts(#"\operatorname{rank} A"#), ["rank", "A"])
+        XCTAssertEqual(try Self.texts(#"\operatorname*{argmax}_{x} f"#), ["argmax", "x", "f"])
+        let box = try Self.layout(#"\operatorname*{argmax}_{x} f"#)
+        XCTAssertGreaterThan(try Self.baseline("x", box), 10, "the star puts its limit underneath")
+        XCTAssertLessThan(try Self.x("x", box), try Self.x("f", box) - 30)
+        XCTAssertEqual(try Self.size("argmax", box), 20)
+    }
+
+    /// Without braces an argument is one token, as in TeX.
+    func testAnArgumentWithoutBracesIsOneToken() throws {
+        let power = try Self.layout("x^12")
+        XCTAssertLessThan(try Self.baseline("1", power), 0)
+        XCTAssertEqual(try Self.baseline("2", power), 0)
+        XCTAssertEqual(try Self.texts(#"\frac12"#).sorted(), ["1", "2"])
+        XCTAssertEqual(try Self.texts(#"\sqrt12"#), ["1", "2"])
+        XCTAssertEqual(try Self.texts(#"\mathbb R"#), ["\u{211D}"])
+        let nested = String(repeating: #"\frac{1}{"#, count: 14) + "x" + String(repeating: "}", count: 14)
+        XCTAssertNotNil(NativeMathFormula.make(nested, size: 18), "14 levels are within the limit of 16")
+    }
+
+    /// Glyphs of a canvas this wide were drawn on top of each other, so the source is shown.
+    func testAVeryWideFormulaShowsItsSource() {
+        XCTAssertNil(NativeMathFormula.make(#"\text{"# + String(repeating: "Wx", count: 1_500) + "}", size: 18))
+        XCTAssertNotNil(NativeMathFormula.make(#"\text{"# + String(repeating: "Wx", count: 200) + "}", size: 18))
+    }
+
     func testAMinusIsSpacedOnlyBetweenTerms() throws {
         let unary = try Self.layout("-x"), binary = try Self.layout("a-x")
         XCTAssertEqual(try Self.x("x", unary), 10, accuracy: 0.01)
@@ -313,6 +351,11 @@ final class Build23SizeOptMathL10nTests: XCTestCase {
         try XCTUnwrap(box.drawings.compactMap {
             if case .text(text, _, let size, let x, let baseline) = $0 { (size, x, baseline) } else { nil }
         }.first, text)
+    }
+
+    /// The runs of a formula in drawing order.
+    private static func texts(_ tex: String) throws -> [String] {
+        try layout(tex).drawings.compactMap { if case .text(let text, _, _, _, _) = $0 { text } else { nil } }
     }
 
     private static func size(_ text: String, _ box: NativeMathBox) throws -> CGFloat { try run(text, box).size }

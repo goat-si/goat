@@ -92,7 +92,7 @@ struct NativeMathLayout {
 
     private func run(_ text: String, _ style: NativeMathTextStyle, _ role: NativeMathNode.Role, size: CGFloat) -> NativeMathBox {
         let scale: CGFloat = switch role {
-        case .big where text.count == 1: 1.35
+        case .big: 1.35
         case .integral: 1.7
         default: 1
         }
@@ -160,8 +160,7 @@ struct NativeMathLayout {
     /// Sums, integrals and named functions, with or without scripts, keep a thin space before what they act on.
     private static func isOperatorName(_ node: NativeMathNode) -> Bool {
         switch node {
-        case .run(_, _, .big), .run(_, _, .integral): true
-        case .run(let text, _, _): NativeMathSymbols.functions.contains(text)
+        case .run(_, _, .big), .run(_, _, .integral), .run(_, _, .function), .run(_, _, .limitFunction): true
         case .script(let base, _, _, _): isOperatorName(base)
         default: false
         }

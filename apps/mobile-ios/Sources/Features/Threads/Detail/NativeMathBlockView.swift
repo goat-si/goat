@@ -68,11 +68,14 @@ final class NativeMathFormula: Sendable {
         self.box = box
     }
 
-    /// Nil when the formula is outside the supported LaTeX.
+    /// Wider than this, a canvas draws its glyphs on top of each other.
+    static let maximumWidth: CGFloat = 16_000
+
+    /// Nil when the formula is outside the supported LaTeX or too wide to draw.
     static func make(_ latex: String, size: CGFloat) -> NativeMathFormula? {
         guard let node = try? NativeMathParser.parse(latex) else { return nil }
         let box = NativeMathLayout.layout(node, size: size)
-        guard box.width > 0, box.height > 0, !box.drawings.isEmpty else { return nil }
+        guard box.width > 0, box.width <= maximumWidth, box.height > 0, !box.drawings.isEmpty else { return nil }
         return NativeMathFormula(source: latex.trimmingCharacters(in: .whitespacesAndNewlines), box: box)
     }
 

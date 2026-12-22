@@ -93,7 +93,7 @@ enum NativeMathSymbols {
     ]
 
     static let fontCommands: [String: NativeMathTextStyle] = [
-        "mathrm": .upright, "operatorname": .upright, "mathbf": .boldUpright, "boldsymbol": .boldUpright,
+        "mathrm": .upright, "mathbf": .boldUpright, "boldsymbol": .boldUpright,
         "mathit": .italic, "mathsf": .sans, "mathtt": .mono,
     ]
 

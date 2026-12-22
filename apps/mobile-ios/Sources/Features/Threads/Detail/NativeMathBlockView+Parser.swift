@@ -63,6 +63,10 @@ indirect enum NativeMathNode: Equatable, Sendable {
         case big
         /// Integrals, drawn tall with their limits at the side.
         case integral
+        /// "sin" and other names, which keep a thin space before what they act on.
+        case function
+        /// "lim" and other names that take their scripts above and below.
+        case limitFunction
     }
 
     case row([NativeMathNode])
@@ -149,7 +153,10 @@ struct NativeMathParser {
 
     private mutating func parseAtomWithScripts(_ style: NativeMathTextStyle?) throws -> NativeMathNode {
         let base = try parseAtom(style)
-        var stacked = if case .run(_, _, .big) = base { true } else { false }
+        var stacked = switch base {
+        case .run(_, _, .big), .run(_, _, .limitFunction): true
+        default: false
+        }
         var sub: NativeMathNode?
         var sup: NativeMathNode?
         scripts: while true {
@@ -189,10 +196,19 @@ struct NativeMathParser {
         return .script(base: base, sub: sub, sup: sup, stacked: stacked)
     }
 
-    /// One braced group or one atom.
+    /// One braced group or, as in TeX, one token: "x^12" raises only the 1.
     private mutating func parseArgument(_ style: NativeMathTextStyle?) throws -> NativeMathNode {
         skipBlanks()
-        guard peek != nil else { throw NativeMathUnsupported("Missing argument") }
+        guard let next = peek else { throw NativeMathUnsupported("Missing argument") }
+        if next == "{" {
+            position += 1
+            return try parseSequence(until: .brace, style)
+        }
+        if isDigit(next) {
+            position += 1
+            try countNode()
+            return .run(String(next), .upright(under: style), .ordinary)
+        }
         return try parseAtom(style)
     }
 
@@ -292,9 +308,22 @@ struct NativeMathParser {
         case "textit":
             return try textRun(.italic)
         case "mathbb":
-            let letters = try readTextGroup().map { NativeMathSymbols.blackboardBold[$0] ?? String($0) }.joined()
+            skipBlanks()
+            var letters = ""
+            if let letter = peek, isLetter(letter) {
+                letters = String(letter)
+                position += 1
+            } else {
+                letters = try readTextGroup()
+            }
             try countNode()
-            return .run(letters, .upright, .ordinary)
+            return .run(letters.map { NativeMathSymbols.blackboardBold[$0] ?? String($0) }.joined(), .upright, .ordinary)
+        case "operatorname":
+            let isStarred = peek == "*"
+            if isStarred { position += 1 }
+            let operatorName = try readTextGroup()
+            try countNode()
+            return .run(operatorName, upright, isStarred ? .limitFunction : .function)
         case "left":
             let left = try parseDelimiter()
             let body = try nested { try $0.parseSequence(until: .right, style) }
@@ -327,12 +356,14 @@ struct NativeMathParser {
             return .run(glyph, greekStyle, .ordinary)
         }
         if let glyph = NativeMathSymbols.operators[name] { return .run(glyph, upright, .spaced) }
-        if let glyph = NativeMathSymbols.bigOperators[name] { return .run(glyph, upright, .big) }
+        if let glyph = NativeMathSymbols.bigOperators[name] {
+            return .run(glyph, upright, glyph.count == 1 ? .big : .limitFunction)
+        }
         if let glyph = NativeMathSymbols.integrals[name] { return .run(glyph, upright, .integral) }
         if let glyph = NativeMathSymbols.uppercaseGreek[name] ?? NativeMathSymbols.symbols[name] {
             return .run(glyph, upright, .ordinary)
         }
-        if NativeMathSymbols.functions.contains(name) { return .run(name, upright, .ordinary) }
+        if NativeMathSymbols.functions.contains(name) { return .run(name, upright, .function) }
         throw NativeMathUnsupported("Unsupported command \\\(name)")
     }
 
@@ -353,10 +384,11 @@ struct NativeMathParser {
             position += 1
             switch next {
             case "\\":
-                guard let escaped = peek, "{}$%&_# ".contains(escaped) else {
+                guard let escaped = peek, "{}$%&_# ,".contains(escaped) else {
                     throw NativeMathUnsupported("Unsupported escape in text")
                 }
-                text.append(escaped)
+                // "arg\,max" has a thin space.
+                text.append(escaped == "," ? "\u{2009}" : escaped)
                 position += 1
                 continue
             case "{":
@@ -456,17 +488,22 @@ struct NativeMathParser {
 
     private var startsLineBreak: Bool { peek == "\\" && peek(1) == "\\" }
 
-    /// A row end and its optional extra space, as in "\\[4pt]".
+    /// A row end and its optional extra space, as in "\\[4pt]". Any other bracket opens the next row, as in "\\ [A] = 1".
     private mutating func consumeLineBreak() throws {
         position += 2
         skipBlanks()
-        guard peek == "[" else { return }
-        // A bracket that is not a length starts the next row.
-        if let close = (1...16).first(where: { peek($0) == "]" }),
-           source[(position + 1)..<(position + close)].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-+. ".contains($0)) }),
-           source[position + close - 1].isLetter {
-            position += close + 1
-        }
+        guard peek == "[", let close = (1...16).first(where: { peek($0) == "]" }),
+              Self.isLength(String(source[(position + 1)..<(position + close)]))
+        else { return }
+        position += close + 1
+    }
+
+    /// A number and a TeX unit.
+    private static func isLength(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard ["pt", "em", "ex", "mu", "mm", "cm", "in", "bp", "pc", "dd", "cc", "sp"].contains(trimmed.suffix(2)) else { return false }
+        let number = trimmed.dropLast(2).trimmingCharacters(in: .whitespaces)
+        return number.allSatisfy { $0.isASCII && ($0.isNumber || "+-.".contains($0)) } && Double(number) != nil
     }
 
     private mutating func skipBlanks() {

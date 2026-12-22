@@ -53866,7 +53866,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Na fila"
+            "value" : "Enfileirar"
           }
         },
         "ru" : {
@@ -57472,7 +57472,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Откройте ветку, чтобы увидеть, как поступают обновления в реальном времени."
+            "value" : "Откройте тред, чтобы увидеть, как поступают обновления в реальном времени."
           }
         },
         "zh" : {
@@ -59728,7 +59728,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Conversation"
+            "value" : "Fil"
           }
         },
         "ja" : {
@@ -59746,7 +59746,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tópico"
+            "value" : "Thread"
           }
         },
         "ru" : {
@@ -59758,7 +59758,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "对话"
+            "value" : "线程"
           }
         }
       }
@@ -59872,13 +59872,13 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Открыть ветку"
+            "value" : "Открыть тред"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开对话"
+            "value" : "打开线程"
           }
         }
       }
