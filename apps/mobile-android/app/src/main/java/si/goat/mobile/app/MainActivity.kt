@@ -60,6 +60,7 @@ import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatShellViewModel
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
@@ -183,7 +184,7 @@ class MainActivity : FragmentActivity() {
                             navigation = shell.navigation,
                         )
                         // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
-                        LiveVoiceCallHost()
+                        LiveVoiceCallHost(onOpenThread = ::openThreadFromCall)
                     }
                 }
             }
@@ -362,6 +363,10 @@ class MainActivity : FragmentActivity() {
         }
         shell.navigation.deliverLink(normalized)
     }
+
+    /** A live call's own computer names the thread, whichever machine the lists show. */
+    private fun openThreadFromCall(environmentId: String, threadId: String): Boolean =
+        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))))
 
     internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)
 

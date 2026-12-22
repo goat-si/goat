@@ -298,8 +298,9 @@ private fun WorkspaceContent(
                         modifier = if (menuOpen) Modifier.clearAndSetSemantics { } else Modifier,
                     )
                 }
+                // Inside, so a running dictation keeps its pill above the open menu.
+                WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, coreClient, hooks)
             }
-            WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, coreClient, hooks)
         }
         // Lane A12's save, restore, delete and share notices over the whole stack (RN Stack.tsx:587, pass-8 N9-303).
         ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
