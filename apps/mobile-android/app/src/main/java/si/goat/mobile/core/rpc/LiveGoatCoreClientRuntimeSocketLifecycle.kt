@@ -48,6 +48,18 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     private val stateByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, RuntimeState>()
     private fun stateFor(rt: LiveGoatCoreClientRuntime): RuntimeState = stateByRuntime.getOrPut(rt) { RuntimeState() }
 
+    /**
+     * A paired computer says in its own host_status whether it passes rewinds and version switches on to other computers
+     * (PR #7061). Until it does, and after a disconnect, MobileWireFfi refuses them.
+     */
+    private val branchingStatusListener: (String, JSONObject) -> Unit = { envId, frame ->
+        if (frame.opt("type") == "host_status" && frame.isNull("machine")) {
+            val flags = MobileWireFfi.branchingGateFlags(isAnnounced = frame.opt("remoteConversationBranching") == true)
+            synchronized(stateLock) { stateByRuntime.keys.filter { it.attachedSockets.containsKey(envId) } }
+                .forEach { it.rpc.setHostGateFlags(envId, flags) }
+        }
+    }
+
     internal fun markExplicitDemand(rt: LiveGoatCoreClientRuntime, environmentId: String) {
         val clean = environmentId.trim()
         if (clean.isNotEmpty()) synchronized(stateLock) { stateFor(rt).explicitDemand.add(clean) }
@@ -166,6 +178,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
 
         val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
         rt.attachedSockets[envId] = attached
+        synchronized(stateLock) { stateFor(rt) }
+        HostLiveFeatureFrameBus.register(branchingStatusListener) // The bus keeps one copy.
         if (existing != null && existing.socketId != socketId) runCatching { rt.bridge.closePenSocket(existing.socketId, 1000, "replaced") }
         rt.lastInboundFrameMsByEnv[envId] = nowMs
         if (rt.activeEnvironmentId == null) rt.activeEnvironmentId = envId
@@ -303,6 +317,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         if (isUnlisted) {
             rt.reconnect.markRevoked(envId)
             rt.reconnect.syncHubFailoverCandidates(nowMs = nowMs)
+            rt.scope.launch { LiveGoatCoreClientHostConnector.clearRevokedHostForRuntime(rt, envId) }
             val envName = rt.hostLookup(envId)?.label ?: envId
             rt.pairingFlow.value = PairingState.AuthExpired(envName, "Host revoked this device. Pair again.")
             if (rt.activeEnvironmentId == envId) {

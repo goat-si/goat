@@ -18,7 +18,7 @@ interface PairingHost {
     /** RN `mobileCloudSession` snapshot (MobileAccountSignInCard.tsx:153). */
     val accountSession: StateFlow<AccountSessionSnapshot> get() = SIGNED_OUT
 
-    // Address and code (GOAT 1 hub) pairing
+    // A scanned or pasted hub link
 
     /** RN `onConnectPress(pairingUrl, routeFor, preferRoute)` (ConnectionsNewRouteScreen.tsx:712-716). */
     suspend fun connectHub(pairingUrl: String, routeFor: String?, preferRoute: Boolean): HubConnectResult =

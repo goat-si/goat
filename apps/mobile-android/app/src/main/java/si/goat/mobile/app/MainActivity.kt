@@ -377,8 +377,17 @@ class MainActivity : FragmentActivity() {
 
     internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)
 
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        applyOrientation()
+    }
+
+    /**
+     * The manifest keeps this activity through rotation, folding, resizing, dark mode and text size, as RN does, so typed
+     * text stays. Compose reads the new configuration itself. Only a new smallest width can change the orientation rule.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
         applyOrientation()
     }
 
@@ -413,7 +422,9 @@ class MainActivity : FragmentActivity() {
             }.getOrNull() ?: return base
             val locale = Locale.forLanguageTag(storedCode)
             Locale.setDefault(locale)
-            val config = Configuration(base.resources.configuration)
+            // Only the language: a copy of the whole configuration would keep the size, dark mode and text size of now.
+            val config = Configuration()
+            config.fontScale = 0f // Unset. The default is 1, which would override the person's text size.
             config.setLocale(locale)
             return base.createConfigurationContext(config)
         }
