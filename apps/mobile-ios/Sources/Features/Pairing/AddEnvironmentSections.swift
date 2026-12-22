@@ -69,14 +69,18 @@ struct PairedMachinesSection: View {
 /// Confirm before an OS-camera invite dials (RN IncomingPenLinkCard.tsx:33-54).
 struct IncomingPenLinkCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
 
     var body: some View {
         if let state = viewModel.incomingLink {
             VStack(alignment: .leading, spacing: 12) {
-                Text(state == .invalid ? "Invalid pairing link. Scan the QR code again." : "Pair with this machine?")
+                Text(state == .invalid
+                    ? PairingCopy.incomingInvalid(viewModel.incomingLinkProblem, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                    : "Pair with this machine?")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if case .ready(let machine) = state {
                     Text("Unverified machine · \(machine)")

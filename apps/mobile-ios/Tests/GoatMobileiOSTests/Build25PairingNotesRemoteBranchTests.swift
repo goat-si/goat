@@ -167,6 +167,29 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         XCTAssertNoThrow(try LiveGoatCoreClientPairing.parsePairingLink("goat2://pair?pen=\(Self.penPayload())"))
     }
 
+    /// An invite opened with the iOS Camera is read before anything dials, on its own path.
+    func testAnInviteFromTheCameraSaysWhyItCannotBeUsed() async {
+        let cases: [(payload: String, reason: PairingFailureReason?)] = [
+            (Self.penPayload(expires: 1_700_000_000), .codeExpired),
+            (Self.penPayload(relay: "https://relay.elsewhere.example"), .relayNotAllowed),
+            (Self.penPayload(version: 3), .appOutdated),
+            (Self.penPayload(), nil),
+        ]
+        for (payload, reason) in cases {
+            let client = PreviewGoatCoreClient()
+            let model = PairingViewModel(client: client, identity: .preview, route: AddEnvironmentRoute(penDeepLink: payload))
+            await model.load()
+            XCTAssertEqual(model.incomingLink == .invalid, reason != nil, "\(String(describing: model.incomingLink))")
+            XCTAssertEqual(model.incomingLinkProblem, reason)
+            guard let reason else { continue }
+            let shown = PairingCopy.incomingInvalid(model.incomingLinkProblem, locale: Self.ko)
+            XCTAssertEqual(shown, reason.message(locale: Self.ko))
+            XCTAssertNotEqual(shown, reason.message(locale: Self.en))
+        }
+        XCTAssertEqual(PairingCopy.incomingInvalid(nil, locale: Self.en), "Invalid pairing link. Scan the QR code again.")
+        XCTAssertEqual(PairingCopy.incomingInvalid(nil, locale: Self.ko), "페어링 링크가 올바르지 않습니다. QR 코드를 다시 스캔하세요.")
+    }
+
     func testASentenceForPeopleIsKept() async throws {
         let sentence = "Unlock your iPhone to complete Keychain cutover before pairing machine."
         do {

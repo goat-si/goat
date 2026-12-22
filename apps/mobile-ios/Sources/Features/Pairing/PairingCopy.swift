@@ -157,6 +157,10 @@ public enum PairingCopy {
         text("pairing_hub_link_unsupported", "This link is for a GOAT 1 hub, which this app can't pair. Show a pairing QR code in GOAT 2 on your computer and scan it.", locale)
     }
 
+    static func incomingInvalid(_ problem: PairingFailureReason?, locale: Locale? = nil) -> String {
+        problem?.message(locale: locale) ?? text("pairing_incoming_invalid", "Invalid pairing link. Scan the QR code again.", locale)
+    }
+
     static func notificationsTitle(locale: Locale? = nil) -> String {
         text("pairing_notifications_title", "Get alerts on this phone", locale)
     }

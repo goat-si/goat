@@ -54,10 +54,16 @@ Round 1 (Sonnet 5.6, high) found three P1s, all fixed: the shipping services nev
 never showed. The purge left saved artifacts. Expired, newer and disallowed-relay invites all read as damaged. Each has a
 test now. Removing a computer by hand also deletes its saved artifacts.
 
+Round 2, on `35ee8c5309`, confirmed those fixes and found one more P1: an expired, newer or disallowed-relay invite opened with
+the iOS Camera still said only "Invalid pairing link", in English. It now gives the same reasons as a scan, with a test. That
+last fix has had no review of its own, since two rounds is the limit.
+
 ## Verification
 
 - The new suite on the base's sources, with the new names standing for the old behaviour: 12 of its first 15 tests fail. The
   3 that pass guard behaviour that must stay.
-- `swift build --build-tests`: no warnings. `swift test`: 5161 XCTests (85 skipped) and 867 Swift Testing tests, 0 failures.
+- `swift build --build-tests`: no warnings. `swift test`: 5162 XCTests (85 skipped) and 867 Swift Testing tests, 0 failures.
 - `GOAT2Native` Debug for the simulator builds with the core from before #7061.
+- Linked on macOS with the real core of `origin/goat2` at `e0a494577d`, which has #7061: the routing, branching and lane suites
+  pass, and the core reports the branching flag.
 - Headless renders of the pairing page in Light and Dark, English and Korean.

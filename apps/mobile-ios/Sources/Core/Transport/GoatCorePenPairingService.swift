@@ -284,9 +284,13 @@ public final class GoatCorePenPairingService: PenPairingService {
     public func recoverMachineIdentities() async throws {}
 
     public func inspectInvite(payload: String) async throws -> String {
-        guard case .penQR(let qr) = PairingLinkParser.tryParse(payload) else {
-            throw PenPairingFailure.decode(.link)
+        let parsed: ParsedPairingInput
+        do {
+            parsed = try PairingLinkParser.parse(payload)
+        } catch {
+            throw PairingFailureReason.classify(error, direct: [], inviteVersion: PairingFailureReason.inviteVersion(in: payload)) ?? .codeDamaged
         }
+        guard case .penQR(let qr) = parsed else { throw PenPairingFailure.decode(.link) }
         if let firstDirect = qr.direct.first, let host = URL(string: firstDirect)?.host, !host.isEmpty {
             return host
         }

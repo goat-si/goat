@@ -97,6 +97,8 @@ public final class PairingViewModel: Identifiable {
     public internal(set) var retryingIdentity = false
     public internal(set) var pendingNodeIds: [String] = []
     public internal(set) var incomingLink: IncomingPenLinkState?
+    /// Why an invite from the iOS Camera cannot be used, when the parser can tell.
+    var incomingLinkProblem: PairingFailureReason?
     public internal(set) var hubRemovalPrompt: HubRemovalPrompt?
     public internal(set) var feedback: (event: PairingFeedback, count: Int) = (.success, 0)
     public internal(set) var activePenTask: Task<Void, Never>?
