@@ -58,7 +58,7 @@ struct Net {
 /// After two refusals in a row Pen refuses further dials to the machine itself for this long after
 /// the last one it really made, even if the machine is already back. Pen forgets this when the
 /// machine opens a session itself, which here is its announced return.
-const PEN_HOLD: Duration = Duration::from_secs(2);
+const PEN_HOLD: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Refusals {
@@ -540,11 +540,11 @@ async fn elects(
 
 /// Elections over twelve phases of the heartbeat without the gate, with it, and with it over a Pen
 /// that remembers. Returns the cases in which only the gate has one.
-async fn compare(timings: ControlTimings, restart: Restart, pen: bool) -> Vec<(Duration, bool)> {
+async fn compare(timings: ControlTimings, restart: Restart) -> Vec<(Duration, bool)> {
     let (mut off, mut on, mut worse) = (0, [0, 0], Vec::new());
     // A path that only hangs refuses nothing, so there is nothing to remember.
     let pens = [false, true];
-    let pens = &pens[..=usize::from(pen && !restart.refuses.is_zero())];
+    let pens = &pens[..=usize::from(!restart.refuses.is_zero())];
     for phase in 0..12 {
         let phase = Duration::from_millis(timings.heartbeat_ms * phase / 12);
         let without = elects((false, false), timings, phase, restart).await;
@@ -572,14 +572,14 @@ async fn compare(timings: ControlTimings, restart: Restart, pen: bool) -> Vec<(D
 
 /// Outages this long cause no election without the gate, whatever the phase. A little longer and
 /// they do now and then, with or without it: election timeouts are random.
-async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: &[u64], pen: bool) {
+async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: &[u64]) {
     for &down in outages {
         for hangs in hangs.iter().map(|&ms| ms.min(down)).chain([down]) {
             let restart = Restart {
                 refuses: Duration::from_millis(down - hangs),
                 hangs: Duration::from_millis(hangs),
             };
-            let worse = compare(timings, restart, pen).await;
+            let worse = compare(timings, restart).await;
             assert!(
                 worse.is_empty(),
                 "{restart:?}, phase and Pen memory {worse:?}"
@@ -591,16 +591,14 @@ async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: 
 #[tokio::test(start_paused = true)]
 async fn a_relay_restart_elects_nobody_the_base_would_not() {
     let outages = [3_000, 4_500, 6_500];
-    gate_adds_no_election(ControlTimings::relay(), &outages, &[100, 1_000], true).await;
+    gate_adds_no_election(ControlTimings::relay(), &outages, &[100, 1_000]).await;
 }
 
-/// Without Pen's memory, which is about relays: Pen dials direct addresses every time. Somebody who
-/// sets direct timings by hand for machines behind a relay does get elections from it. Its 2 s on
-/// top of such an outage are longer than the 2.8 s a follower waits, with the gate or without.
+/// With Pen's memory too, for direct timings set by hand on machines behind a relay.
 #[tokio::test(start_paused = true)]
 async fn a_restart_on_direct_paths_elects_nobody_the_base_would_not() {
     let outages = [700, 1_500, 2_200];
-    gate_adds_no_election(ControlTimings::direct(), &outages, &[50, 300], false).await;
+    gate_adds_no_election(ControlTimings::direct(), &outages, &[50, 300]).await;
 }
 
 /// A learner removed after a long outage and added again catches up inside the 20 s its admission

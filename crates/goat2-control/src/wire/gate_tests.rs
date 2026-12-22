@@ -146,15 +146,6 @@ async fn pass(d: Duration) {
 
 type Call = tokio::task::JoinHandle<Option<Result<RaftResponse, TransportError>>>;
 
-/// Of the calls [`Rig::silence`] makes to a voter: each takes 2 s to fail and the next follows
-/// 500 ms later.
-fn every_call_dialled(at: &[&Duration]) -> bool {
-    at.len() >= 7
-        && at
-            .windows(2)
-            .all(|w| *w[1] - *w[0] <= Duration::from_millis(2_500))
-}
-
 impl Rig {
     /// Sends with an append's deadline. `None` when that passed.
     async fn send(&self, request: RaftRequest) -> Call {
@@ -167,26 +158,7 @@ impl Rig {
         call
     }
 
-    /// The call fails. One to a voter dials again first, and is refused again.
-    async fn fails(&self, call: Call) {
-        settle().await;
-        while !call.is_finished() {
-            pass(Duration::from_millis(100)).await;
-            let again = self.script.waiting.lock().unwrap().pop_front();
-            if let Some(dial) = again {
-                dial.send(refused()).unwrap();
-            }
-            settle().await;
-        }
-        let failed = call.await.unwrap().expect("no deadline");
-        assert!(
-            matches!(failed, Err(TransportError::Unreachable(_))),
-            "{failed:?}"
-        );
-        settle().await;
-    }
-
-    /// One append whose dials are refused, if it dials at all.
+    /// One append whose dial is refused, if it dials at all.
     async fn failing_append(&self, term: u64) -> bool {
         let before = self.script.dials();
         let call = self.send(append(term)).await;
@@ -194,7 +166,12 @@ impl Rig {
         if dialled {
             self.script.next().send(refused()).unwrap();
         }
-        self.fails(call).await;
+        let failed = call.await.unwrap().expect("no deadline");
+        assert!(
+            matches!(failed, Err(TransportError::Unreachable(_))),
+            "{failed:?}"
+        );
+        settle().await;
         dialled
     }
 
@@ -250,8 +227,8 @@ async fn a_voter_is_not_paced_before_its_silence_outlasts_any_failover() {
         }
         let at = rig.silence(1, Duration::from_secs(60)).await;
         let leaderless = Duration::from_millis(RELAY.leaderless_ms());
-        let early: Vec<_> = at.iter().filter(|t| **t <= leaderless).collect();
-        assert!(every_call_dialled(&early), "for the first 18 s: {at:?}");
+        let early = at.iter().filter(|t| **t <= leaderless).count();
+        assert_eq!(early, 37, "every call dials for the first 18 s: {at:?}");
         let late: Vec<_> = at.iter().filter(|t| **t > leaderless).collect();
         let cap = Duration::from_millis(RELAY.election_min_ms + 500);
         assert!(late.windows(2).all(|w| *w[1] - *w[0] <= cap), "{late:?}");
@@ -453,7 +430,7 @@ async fn a_promoted_learner_is_dialled_at_once_and_then_as_a_voter() {
     // The joint configuration: the old voters and the new ones.
     rig.transport.set_peers(&voter());
     let at = rig.silence(1, Duration::from_secs(18)).await;
-    assert!(every_call_dialled(&at.iter().collect::<Vec<_>>()), "{at:?}");
+    assert_eq!(at.len(), 36, "{at:?}");
 }
 
 /// The id moved to another machine while a dial to the first one was on its way.
@@ -697,7 +674,7 @@ async fn an_outage_soon_after_a_reported_one_is_reported_once_it_is_no_blip() {
         kinds(&rig),
         [PeerReportKind::Unreachable, PeerReportKind::Recovered]
     );
-    rig.silence(1, Duration::from_secs(25)).await;
+    rig.silence(1, Duration::from_secs(20)).await;
     assert_eq!(kinds(&rig)[2..], [PeerReportKind::Unreachable]);
     let last = rig.reports.lock().unwrap()[2].clone();
     assert_eq!(last.unreported_outages, 2, "{last:?}");
@@ -742,7 +719,7 @@ async fn a_dead_peer_is_not_also_reported_for_its_replication() {
             if rig.script.dials() > before {
                 rig.script.next().send(refused()).unwrap();
             }
-            rig.fails(call).await;
+            assert!(call.await.unwrap().unwrap().is_err());
         }
         pass(Duration::from_secs(3)).await;
     }
@@ -890,7 +867,7 @@ async fn an_outage_ends_with_its_last_failure_when_nobody_calls_any_more() {
         for _ in 0..2 {
             let call = rig.send(request.clone()).await;
             rig.script.next().send(refused()).unwrap();
-            rig.fails(call).await;
+            assert!(call.await.unwrap().unwrap().is_err());
             pass(Duration::from_secs(7_200)).await;
         }
         assert!(kinds(&rig).is_empty(), "{:?}", rig.reports.lock().unwrap());
@@ -935,16 +912,12 @@ async fn a_panicking_dial_fails_its_callers_and_frees_its_slot() {
                 calls.iter().for_each(tokio::task::JoinHandle::abort);
             }
             settle().await;
-            // An append dials a voter twice more, a second apart.
-            for _ in 0..3 {
-                pass(Duration::from_secs(1)).await;
-            }
             for call in calls {
                 assert!(call.is_finished(), "a caller spins on a dead dial");
                 let ended = call.await;
                 assert!(given_up || ended.unwrap().is_err());
             }
-            assert!(dialer.dials.load(SeqCst) <= 6);
+            assert!(dialer.dials.load(SeqCst) <= 2);
             dialer.works.store(true, SeqCst);
             let next = call(request.clone());
             settle().await;
@@ -952,64 +925,4 @@ async fn a_panicking_dial_fails_its_callers_and_frees_its_slot() {
             assert!(next.await.unwrap().is_ok());
         }
     }
-}
-
-/// A heartbeat to a voter that refuses dials it again within the same call, twice at most: Pen can
-/// refuse a little longer than the voter is away. Nobody else dials again.
-#[tokio::test(start_paused = true)]
-async fn an_append_dials_a_refusing_voter_again_after_a_second() {
-    for (roles, dials) in [(voter(), 3), (learner(), 1)] {
-        let rig = rig();
-        rig.transport.set_peers(&roles);
-        let call = rig.send(append(1)).await;
-        for dial in 1..=dials {
-            assert_eq!(rig.script.dials(), dial);
-            rig.script.next().send(refused()).unwrap();
-            settle().await;
-            pass(Duration::from_millis(990)).await;
-            assert_eq!(rig.script.dials(), dial, "not sooner than a second");
-            pass(Duration::from_millis(10)).await;
-        }
-        assert_eq!(rig.script.dials(), dials);
-        assert!(call.await.unwrap().unwrap().is_err());
-    }
-    // The one that gets through carries the call.
-    let rig = rig();
-    rig.transport.set_peers(&voter());
-    let call = rig.send(append(1)).await;
-    rig.script.next().send(refused()).unwrap();
-    settle().await;
-    pass(Duration::from_secs(1)).await;
-    rig.script.next().send(Ok(healthy())).unwrap();
-    assert!(call.await.unwrap().unwrap().is_ok());
-    // A voter silent for longer than any failover is dialled once per call.
-    let rig = self::rig();
-    rig.transport.set_peers(&voter());
-    rig.silence(1, Duration::from_secs(60)).await;
-    pass(Duration::from_secs(5)).await;
-    let before = rig.script.dials();
-    let call = rig.send(append(1)).await;
-    rig.script.next().send(refused()).unwrap();
-    settle().await;
-    assert!(call.is_finished());
-    assert_eq!(rig.script.dials(), before + 1);
-}
-
-/// After a refusal a dial that takes longer than a second hangs: the last dial of one heartbeat,
-/// made while the relay came back, does not hold up the next heartbeat.
-#[tokio::test(start_paused = true)]
-async fn an_append_does_not_rely_on_a_dial_that_hangs_after_a_refusal() {
-    let rig = rig();
-    rig.transport.set_peers(&voter());
-    let first = rig.send(append(1)).await;
-    rig.script.next().send(refused()).unwrap();
-    settle().await;
-    pass(Duration::from_secs(1)).await;
-    let _hung = rig.script.next();
-    first.abort();
-    pass(Duration::from_millis(1_100)).await;
-    let next = rig.send(append(1)).await;
-    assert_eq!(rig.script.dials(), 3, "it waits for the hung dial");
-    rig.script.next().send(Ok(healthy())).unwrap();
-    assert!(next.await.unwrap().unwrap().is_ok());
 }
