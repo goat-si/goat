@@ -1,6 +1,9 @@
 #[cfg(test)]
 mod auto_review_tests;
 mod background;
+mod boundary;
+#[cfg(test)]
+mod steer_boundary_tests;
 mod updates;
 
 pub use updates::{content_text, unfinished_stop_message, user_message_text};
@@ -95,6 +98,13 @@ pub struct TurnProjector {
     /// cleared by a newly projected tool call. A model step that ends (ACP `usage_update`) with
     /// this set ended on its reply.
     reply_ends_in_text: bool,
+    /// The model step that wrote the open text has ended (a `usage_update` on a flavor that ends
+    /// steps with it, and no text since).
+    step_ended: bool,
+    /// A prompt boundary left the open segment open because the agent was still writing it.
+    boundary_pending: bool,
+    /// The echo guard holds back the end of the open reply.
+    text_withheld: bool,
     hooks: Option<Hooks>,
     launch_env: Vec<(String, String)>,
     /// v1 `toolCallIdsByBackgroundTaskId`.
@@ -147,6 +157,9 @@ impl TurnProjector {
             answer: String::new(),
             assistant_text_seq: 0,
             reply_ends_in_text: false,
+            step_ended: false,
+            boundary_pending: false,
+            text_withheld: false,
             hooks: None,
             launch_env: Vec::new(),
             background_tasks: Vec::new(),
@@ -380,6 +393,8 @@ impl TurnProjector {
         out: &mut Vec<EngineEvent>,
     ) {
         if let Some(mut segment) = self.assistant.take() {
+            self.boundary_pending = false;
+            self.text_withheld = false;
             // Text held back while it could still start an echo is reply text after all.
             let held = segment.echo.flush();
             segment.text.push_str(&held);
@@ -412,25 +427,6 @@ impl TurnProjector {
         }
     }
 
-    /// Close open segments at a prompt boundary (before dispatching a mid-turn steer or when a
-    /// superseded prompt ends cleanly). Pre-tool commentary closed earlier stays unphased; an open
-    /// completed reply with no running tools and no unfinished markdown construct is stamped
-    /// `FinalAnswer` so timeline folding keeps it visible above the steer.
-    pub fn close_segments_for_prompt_boundary(
-        &mut self,
-        ignored_tools: &HashSet<String>,
-        out: &mut Vec<EngineEvent>,
-    ) {
-        self.close_reasoning(out);
-        let final_answer = self.assistant.as_ref().is_some_and(|segment| {
-            segment.held.is_none()
-                && !segment.scan.unfinished()
-                && !self.has_running_tools_except(ignored_tools)
-        });
-        let phase = final_answer.then_some(AssistantMessagePhase::FinalAnswer);
-        self.close_assistant_with_phase(phase, out);
-    }
-
     /// The open assistant reply is finished: not held across a tool, not inside an unfinished
     /// markdown construct, and no tool other than `ignored_tools` (turn-holding timers) runs.
     fn open_reply_finished(&self, ignored_tools: &HashSet<String>) -> bool {
@@ -458,24 +454,9 @@ impl TurnProjector {
         self.close_assistant_with_phase(phase, out);
     }
 
-    /// At the end of a model step (ACP `usage_update`) in a steered turn: when the step ended on
-    /// its reply (assistant text after its last tool call) and that reply is finished, close it as
-    /// `FinalAnswer` so the next step (the answer to a steer, a wakeup tool) cannot merge into it
-    /// or close it unphased.
-    pub fn close_reply_at_step_end(
-        &mut self,
-        ignored_tools: &HashSet<String>,
-        out: &mut Vec<EngineEvent>,
-    ) {
-        if !self.reply_ends_in_text || !self.open_reply_finished(ignored_tools) {
-            return;
-        }
-        self.close_reasoning(out);
-        self.close_assistant_with_phase(Some(AssistantMessagePhase::FinalAnswer), out);
-    }
-
     pub(super) fn close_reasoning(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some(segment) = self.reasoning.take() {
+            self.boundary_pending = false;
             if segment.text.trim().is_empty() {
                 return;
             }
@@ -531,7 +512,8 @@ impl TurnProjector {
     /// v1 appendText (adapter.ts:1509-1537) for the assistant or reasoning segment: another
     /// `messageId` closes the open one once intervening work happened (or for reasoning), while
     /// consecutive assistant `messageId`s with no intervening tool coalesce into one seamless
-    /// reply so multi-step ACP responses are never split and folded. Returns the segment's item
+    /// reply so multi-step ACP responses are never split and folded (a prompt boundary in between
+    /// splits them: the new message answers the steer). Returns the segment's item
     /// id, the live delta text to broadcast (omitted while only leading whitespace has arrived so
     /// whitespace-only segments never leak an orphaned live stream), and whether a held segment
     /// (owner decision G19) is now to close.
@@ -552,6 +534,7 @@ impl TurnProjector {
         );
         let split_on_switch = switches
             && (reasoning
+                || self.boundary_pending
                 || self
                     .assistant
                     .as_ref()
@@ -597,11 +580,13 @@ impl TurnProjector {
         } else {
             text
         };
+        self.step_ended = false;
         // An echoed prompt-template turn never becomes reply text (echo_guard.rs).
         let unechoed;
         let effective_text = match self.assistant.as_mut() {
             Some(segment) if !reasoning => {
                 unechoed = segment.echo.push(&segment.text, effective_text);
+                self.text_withheld = !unechoed.ends_with(|c| effective_text.ends_with(c));
                 unechoed.as_str()
             }
             _ => effective_text,

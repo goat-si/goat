@@ -120,6 +120,7 @@ impl TurnProjector {
                     .unwrap_or_else(|| PlanId::new(format!("{}:plan", self.turn_id)));
                 self.plan = Some((plan_id, steps));
             }
+            "usage_update" => self.note_usage_update(),
             // v1 acpNoticeContent (noticeProjection.ts:14-24): title, then the description after a
             // blank line; severities other than info keep the warning treatment.
             "notice" => {
