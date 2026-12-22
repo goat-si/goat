@@ -35,8 +35,13 @@ pub(super) fn record_cold_tick(
         report.consecutive_stalls = 0;
     } else if report.remaining > 0 {
         report.consecutive_stalls = report.consecutive_stalls.saturating_add(1);
+        report.last_stall_at = report.last_pass_at;
     } else {
-        report.consecutive_stalls = 0;
+        // A thread that failed is left alone for a day: an empty tick in between says nothing.
+        let since = report.last_pass_at.zip(report.last_stall_at);
+        if since.is_none_or(|(now, stall)| now.saturating_sub(stall) > 2 * 24 * 60 * 60) {
+            report.consecutive_stalls = 0;
+        }
     }
 }
 

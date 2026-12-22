@@ -10,6 +10,7 @@ use super::{Area, AreaReport, Context, MAX_HELD, Pass, Reclaimer, StopOnDrop, lo
 const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
 /// An area whose last pass finished its work is due again after this.
 const DUE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+/// Also for an area above its high mark whose entries are all too new or in use.
 const LOW_DISK_DUE_AFTER: Duration = Duration::from_secs(60 * 60);
 const BUDGET: Duration = Duration::from_secs(120);
 
@@ -32,10 +33,10 @@ pub(super) fn is_due(report: Option<&AreaReport>, disk_low: bool, now: SystemTim
     };
     // A clock set back must not stop the cleanup.
     let since = unix(now).checked_sub(last);
-    let work = report.remaining > 0 || report.over_high_mark;
+    let work = report.remaining > 0;
     // Work that several passes could not do waits for the normal turn.
     let soon = work && report.consecutive_stalls < super::STALLED_AFTER;
-    let wait = if disk_low {
+    let wait = if disk_low || report.over_high_mark {
         LOW_DISK_DUE_AFTER
     } else {
         DUE_AFTER

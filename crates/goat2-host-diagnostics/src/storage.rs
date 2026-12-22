@@ -496,7 +496,7 @@ impl StorageConsentGuard {
             item.partial = budget.exhausted;
             items.push(item);
         }
-        self.add_reclaimable(now, &mut items);
+        self.add_reclaimable(now, &mut items, &mut notes);
 
         if cards_stats.file_count > 0 {
             items.push(build_item(
@@ -565,7 +565,12 @@ impl StorageConsentGuard {
     }
 
     /// One item per area for what nothing used for its limit. Never part of the default selection.
-    fn add_reclaimable(&self, now: DateTime<Utc>, items: &mut Vec<StorageUsageItem>) {
+    fn add_reclaimable(
+        &self,
+        now: DateTime<Utc>,
+        items: &mut Vec<StorageUsageItem>,
+        notes: &mut Vec<String>,
+    ) {
         if !cfg!(unix) {
             return;
         }
@@ -596,9 +601,17 @@ impl StorageConsentGuard {
                  conversation or a log still names is kept, so less may be freed.",
             ),
         ] {
+            let deadline = Instant::now() + MAX_AREA_TIME;
+            let late = || Instant::now() >= deadline;
             let offer = kind
                 .area()
-                .and_then(|area| self.inner.reclaimer.offer(area, now.into()));
+                .and_then(|area| self.inner.reclaimer.offer(area, now.into(), &late));
+            if offer.is_none() && late() {
+                notes.push(format!(
+                    "{label}: not listed, the look took over {} s; the automatic cleanup has no such limit",
+                    MAX_AREA_TIME.as_secs()
+                ));
+            }
             let Some(offer) = offer else { continue };
             items.push(StorageUsageItem {
                 id: format!("{}:{folder}", kind.as_str()),
@@ -1090,6 +1103,8 @@ fn resolve_selections(
     }
 }
 
+/// How long a scan looks at one area of the storage cleanup.
+const MAX_AREA_TIME: Duration = Duration::from_secs(30);
 /// Removed worktrees inside `trash/`.
 const TRASHED_WORKTREES: &str = "worktrees";
 const TRASH_ID: &str = "trash:worktrees/";

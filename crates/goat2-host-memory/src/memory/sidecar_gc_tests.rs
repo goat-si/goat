@@ -194,6 +194,7 @@ async fn a_session_write_waits_for_the_sweep() {
         ThreadId::new("t"),
         state(Some("shared")),
     );
+    // discipline-allow: test-fixed-sleep proves absence: a write that ignored the lock would land in this time
     std::thread::sleep(Duration::from_millis(100));
     assert!(!path.exists());
     drop(sweeping);
@@ -201,6 +202,7 @@ async fn a_session_write_waits_for_the_sweep() {
         if path.exists() {
             return;
         }
+        // discipline-allow: test-fixed-sleep poll step of a wait bounded at 10 s
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the write never landed");

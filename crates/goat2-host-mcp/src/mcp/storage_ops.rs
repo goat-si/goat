@@ -123,12 +123,19 @@ fn approval_plan(items: &[StorageUsageItem], bytes: u64) -> String {
         (false, true) => "item, deleted for good",
         (false, false) => "items, deleted for good",
     };
-    let mut lines = vec![format!("{} {what} ({bytes} bytes):", items.len())];
+    // A size the scan could not finish is a lower bound.
+    let at_least = |partial: bool| if partial { "at least " } else { "" };
+    let least = at_least(items.iter().any(|item| item.partial));
+    let mut lines = vec![format!("{} {what} ({least}{bytes} bytes):", items.len())];
     lines.extend(items.iter().map(|item| {
         if only_logs {
             format!("{} ({} bytes)", item.path, item.bytes)
         } else {
-            format!("{}: {} ({} bytes)", item.label, item.path, item.bytes)
+            let least = at_least(item.partial);
+            format!(
+                "{}: {} ({least}{} bytes)",
+                item.label, item.path, item.bytes
+            )
         }
     }));
     lines.join("; ")

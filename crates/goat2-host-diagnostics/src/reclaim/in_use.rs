@@ -56,6 +56,13 @@ pub(super) fn open_paths() -> OpenPaths {
             );
         }
     }
+    // A folder something is mounted on is in use, also when it is the same file system again.
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    for line in mounts.lines() {
+        if let Some(at) = line.split(' ').nth(4) {
+            open.insert(PathBuf::from(at.replace("\\040", " ")));
+        }
+    }
     saw_self.then_some(open)
 }
 
@@ -115,12 +122,35 @@ pub(super) fn parse_lsof(out: &str, own_pid: u32) -> OpenPaths {
     let mut open = BTreeSet::new();
     for line in out.lines() {
         if let Some(path) = line.strip_prefix('n').filter(|p| p.starts_with('/')) {
-            open.insert(PathBuf::from(path));
+            open.insert(PathBuf::from(unescape(path)));
         } else {
             saw_self |= line == own;
         }
     }
     saw_self.then_some(open)
+}
+
+/// `lsof` writes a backslash and control characters of a name as escapes.
+#[cfg(any(target_os = "macos", test))]
+fn unescape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        out.push(match chars.next() {
+            Some('b') => '\u{8}',
+            Some('f') => '\u{c}',
+            Some('n') => '\n',
+            Some('r') => '\r',
+            Some('t') => '\t',
+            Some(other) => other,
+            None => '\\',
+        });
+    }
+    out
 }
 
 /// Windows refuses to rename a folder with an open file in it, which the removal does first.

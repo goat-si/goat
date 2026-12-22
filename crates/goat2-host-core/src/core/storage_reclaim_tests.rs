@@ -71,6 +71,9 @@ fn compaction_that_makes_no_progress_is_counted() {
     assert_eq!(report.consecutive_skips, 0);
     assert_eq!(report.consecutive_stalls, STALLED_AFTER);
     assert_eq!(report.last_progress_at, None);
+    // The failed thread is left alone for a day; the empty ticks until then change nothing.
+    record_cold_tick(&mut report, &ran(0, 0));
+    assert_eq!(report.consecutive_stalls, STALLED_AFTER);
     record_cold_tick(&mut report, &ran(2, 1));
     assert_eq!(report.consecutive_stalls, 0);
     assert_eq!(report.last_progress_at, Some(7));

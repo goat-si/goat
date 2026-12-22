@@ -213,7 +213,7 @@ fn an_entry_used_after_the_check_goes_back_untouched() {
     fs::write(&file, "after").unwrap();
     used_at(&file, SystemTime::now() + Duration::from_secs(5));
     assert_eq!(
-        tree::set_aside(&path, &root, &checked, Reads::Count),
+        tree::set_aside(&path, &tree::aside_name(&root), &checked, Reads::Count),
         Err(NotRemoved::Changed)
     );
     assert_eq!(fs::read(&file).unwrap(), b"after");
@@ -223,7 +223,7 @@ fn an_entry_used_after_the_check_goes_back_untouched() {
     fs::rename(&path, home.path("elsewhere")).unwrap();
     fs::create_dir(&path).unwrap();
     assert_eq!(
-        tree::set_aside(&path, &root, &checked, Reads::Count),
+        tree::set_aside(&path, &tree::aside_name(&root), &checked, Reads::Count),
         Err(NotRemoved::Changed)
     );
     assert!(path.exists());
@@ -373,7 +373,15 @@ fn an_area_is_due_at_first_with_work_left_and_after_some_hours() {
     assert!(schedule::is_due(None, false, now));
     assert!(!due(&report(|_| {}), false));
     assert!(due(&report(|r| r.remaining = 1), false));
-    assert!(due(&report(|r| r.over_high_mark = true), false));
+    // Above the mark with nothing old enough: every hour.
+    assert!(!due(&report(|r| r.over_high_mark = true), false));
+    assert!(due(
+        &report(|r| {
+            r.over_high_mark = true;
+            r.last_pass_at = r.last_pass_at.map(|at| at - 3600);
+        }),
+        false
+    ));
     // Work nothing can do yet does not run every few minutes.
     assert!(!due(
         &report(|r| {
@@ -493,7 +501,15 @@ fn a_conversation_goes_only_when_nothing_names_it() {
     for place in [
         format!("{PROFILE}/brain/{LIVE}/.system_generated/subagents/a.json"),
         format!("{PROFILE}/conversations/{LIVE}.db"),
-        format!("{PROFILE}/conversation_summaries.db"),
+        format!("{PROFILE}/notes.pbtxt"),
+        format!("provider-homes/antigravity-2/antigravity-acp/conversations/{LIVE}.db"),
+        // Deleted, but a person can still take the thread back.
+        "deleted-threads/r1/goat.jsonl".to_owned(),
+        "channels/c1.json".to_owned(),
+        "memory/.sessions/t.json".to_owned(),
+        "remote-dispatch/d.json".to_owned(),
+        "control/c.json".to_owned(),
+        "a-folder-of-a-later-version/x".to_owned(),
         "threads/thr_1/goat.jsonl".to_owned(),
         "threads/thr_1/goat.1-9.jsonl.zst".to_owned(),
         "cards.sqlite".to_owned(),
@@ -519,6 +535,87 @@ fn a_conversation_goes_only_when_nothing_names_it() {
             assert_eq!((db.exists(), brain.exists()), (kept, kept), "{place} {id}");
         }
     }
+}
+
+/// The provider lists every conversation it ever had; that alone kept all of them for good.
+#[test]
+fn the_providers_own_list_keeps_nothing() {
+    let home = Home::new();
+    home.conversation(LOST, "db");
+    for list in [
+        "conversation_summaries.db",
+        "conversation_summaries.db-wal",
+        "jetbox_summaries_proto.pb",
+    ] {
+        home.put(&format!("{PROFILE}/{list}"), LOST);
+    }
+    assert_eq!(week_later(&home, &Context::default()).removed, 1);
+}
+
+/// A conversation and the agents it started name each other. They stay together while anything
+/// names one of them, and go together after that.
+#[test]
+fn conversations_that_only_name_each_other_go_together() {
+    let family = |named: bool| {
+        let home = Home::new();
+        home.conversation(LOST, CHILD);
+        home.conversation(CHILD, LOST);
+        // The record a parent keeps of an agent carries the agent's id as its name.
+        home.put(
+            &format!("{PROFILE}/brain/{ONCE}/.system_generated/subagents/{LIVE}.json"),
+            "{}",
+        );
+        home.conversation(ONCE, "db");
+        home.conversation(LIVE, "db");
+        home.put(
+            "cards.sqlite",
+            if named {
+                format!("{LOST} {ONCE}")
+            } else {
+                String::new()
+            },
+        );
+        home
+    };
+    let home = family(true);
+    let report = week_later(&home, &Context::default());
+    assert_eq!(
+        (report.removed, report.skipped.get("still_named")),
+        (0, Some(&4)),
+        "{report:?}"
+    );
+    let report = week_later(&family(false), &Context::default());
+    assert_eq!((report.removed, report.warning), (4, None));
+}
+
+/// What an open conversation names stays with it.
+#[test]
+fn an_open_conversation_keeps_the_agents_it_started() {
+    let home = Home::new();
+    home.conversation(LOST, CHILD);
+    home.conversation(CHILD, "db");
+    // Any of its files counts, not only the first.
+    home.hold_open(&home.path(&format!("{PROFILE}/conversations/{LOST}.db")));
+    let report = week_later(&home, &Context::default());
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert_eq!(report.skipped.get("in_use"), Some(&1));
+}
+
+/// Added accounts keep their provider folder in a home of their own.
+#[test]
+fn added_accounts_are_cleaned_as_well() {
+    const ADDED: &str = "provider-homes/antigravity-2/antigravity-acp";
+    let home = Home::new();
+    home.put(&format!("{ADDED}/tmp/old"), "x");
+    home.put(&format!("{ADDED}/log/old.log"), "x");
+    home.put(&format!("{ADDED}/conversations/{ONCE}.db"), "x");
+    home.put(&format!("{ADDED}/{ONE_OFF_DIR}/{ONCE}"), "");
+    let token = home.put(&format!("{ADDED}/antigravity-oauth-token"), "secret");
+    for area in [Area::AgentTemp, Area::AgentLogs, Area::AgentConversations] {
+        let report = run(&home.start(), area, &Context::default(), days(9));
+        assert_eq!(report.removed, 1, "{area:?}: {report:?}");
+    }
+    assert!(token.exists());
 }
 
 /// Half an id counts: a database can store one across two pages.
@@ -549,6 +646,195 @@ fn conversations_stay_when_not_everything_could_be_read() {
     fs::remove_file(&log).unwrap();
     home.put("threads/thr_1/goat.1-2.jsonl.zst", "not zstd");
     assert_eq!(week_later(&home, &Context::default()).removed, 0);
+}
+
+/// A scan that cannot succeed is a warning, and runs once a day instead of on every pass.
+#[test]
+fn a_scan_that_keeps_failing_becomes_a_warning() {
+    let home = Home::new();
+    let large = "x".repeat(REFERENCE_SCAN_MIN_BYTES as usize + 1);
+    home.conversation(LOST, &large);
+    home.put("threads/thr_1/goat.1-2.jsonl.zst", "not zstd");
+    let pass = |now| {
+        run(
+            &home.start(),
+            Area::AgentConversations,
+            &Context::default(),
+            now,
+        )
+    };
+    let first = pass(days(9));
+    assert!(
+        first.reference_scan_failed && first.remaining == 1,
+        "{first:?}"
+    );
+    let minutes = |n: u32| days(9) + Duration::from_secs(600) * n;
+    let second = pass(minutes(1));
+    assert_eq!(second.last_reference_scan_at, first.last_reference_scan_at);
+    let third = pass(minutes(2));
+    assert!(third.warning.unwrap().contains(UNREADABLE));
+    // Repaired: the next day it goes. After a scan that worked the next one waits a week.
+    home.put(
+        "threads/thr_1/goat.1-2.jsonl.zst",
+        zstd::encode_all(&b"{}"[..], 1).unwrap(),
+    );
+    let done = pass(days(11));
+    assert_eq!((done.removed, done.warning), (1, None));
+    home.conversation(CHILD, &large);
+    let early = pass(days(12));
+    assert_eq!((early.removed, early.remaining), (0, 0), "{early:?}");
+    // A clock set back does not put it off.
+    home.start().update("agent_conversations", |report| {
+        report.last_reference_scan_at = Some(unix(days(400)));
+    });
+    assert_eq!(pass(days(12)).removed, 1);
+}
+
+/// The host stops during the scan: nothing is known, so nothing goes.
+#[test]
+fn a_scan_cut_short_removes_nothing() {
+    let home = Home::new();
+    home.conversation(LOST, "db");
+    let profiles = areas::profiles(home.dir.path());
+    let ids = HashSet::from([LOST.to_owned()]);
+    assert!(refs::mentioned(home.dir.path(), &profiles, &ids, &|| true).is_err());
+    let found = refs::mentioned(home.dir.path(), &profiles, &ids, &|| false).unwrap();
+    assert!(found.is_empty());
+}
+
+/// Used again, or locked by the provider: neither age nor missing names matter.
+#[test]
+fn a_locked_conversation_stays() {
+    let home = Home::new();
+    home.conversation(LOST, "db");
+    let lock_file = home.put(&format!("{PROFILE}/presence/{LOST}.lock"), "");
+    let file = fs::File::open(&lock_file).unwrap();
+    // SAFETY: the descriptor is open.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let report = week_later(&home, &Context::default());
+    assert_eq!(report.removed, 0);
+    assert_eq!(report.skipped.get("active_session"), Some(&1));
+    drop(file);
+    assert_eq!(week_later(&home, &Context::default()).removed, 1);
+}
+
+/// One part was used after the check: every part is back under its name, with its contents.
+#[test]
+fn a_conversation_used_meanwhile_gets_all_its_files_back() {
+    let home = Home::new();
+    home.conversation(LOST, "db");
+    let before = contents(home.dir.path());
+    let reclaimer = home.start();
+    let ctx = Context::default();
+    let (mut found, _) = reclaimer.find(
+        Area::AgentConversations,
+        &ctx,
+        &mut BTreeMap::new(),
+        &|| false,
+    );
+    let mut entry = found.remove(0);
+    assert_eq!(entry.trees.len(), 2);
+    let last = entry.trees.last_mut().unwrap();
+    last.last_used = SystemTime::UNIX_EPOCH;
+    let moves = Moves(home.path(MOVES_FILE));
+    let result = remove_all(&entry, Reads::Ignore, &moves);
+    assert_eq!(result, Err("used_meanwhile"));
+    assert_eq!(contents(home.dir.path()), before);
+}
+
+/// The host stopped while an entry was aside to be checked: it was never cleared for deletion.
+#[test]
+fn an_unfinished_check_is_undone() {
+    let home = Home::new();
+    let aside = home.put(&format!("{TEMP}/.goat-reclaim-1/file"), "x");
+    let aside = aside.parent().unwrap();
+    let path = home.path(&format!("{TEMP}/entry"));
+    let gone = home.path(&format!("{TEMP}/.goat-reclaim-2"));
+    Moves(home.path(MOVES_FILE))
+        .write(&[
+            (aside.to_path_buf(), path.clone()),
+            (gone, home.path("never")),
+        ])
+        .unwrap();
+    run(&home.start(), Area::AgentTemp, &Context::default(), days(0));
+    assert_eq!(fs::read(path.join("file")).unwrap(), b"x");
+    assert!(!aside.exists() && !home.path(MOVES_FILE).exists());
+}
+
+/// What took the name meanwhile is not replaced, and the entry is found again later.
+#[test]
+fn going_back_replaces_nothing() {
+    let home = Home::new();
+    let folder = format!("{PROFILE}/conversations");
+    let path = home.put(&format!("{folder}/{LOST}.db"), "new");
+    let aside = home.put(&format!("{folder}/.goat-reclaim-1"), "old");
+    tree::put_back(&aside, &path);
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(!aside.exists());
+    assert_eq!(fs::read_dir(home.path(&folder)).unwrap().count(), 2);
+    assert_eq!(week_later(&home, &Context::default()).removed, 1);
+    assert_eq!(fs::read_dir(home.path(&folder)).unwrap().count(), 0);
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_completely_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let inner = home.path(&format!("{TEMP}/entry/inner"));
+    fs::create_dir_all(&inner).unwrap();
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&inner).is_ok() {
+        return; // Root reads everything.
+    }
+    let report = run(&home.start(), Area::AgentTemp, &Context::default(), days(9));
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(report.removed, 0);
+    assert_eq!(report.skipped.get("unreadable"), Some(&1));
+}
+
+/// Another entry took the name between the look and the move.
+#[test]
+fn trash_is_recognised_again_after_it_was_moved() {
+    let home = Home::new();
+    let file = home.put("trash/worktrees/lane/file", "x");
+    let root = home.path("trash/worktrees");
+    let lane = root.join("lane");
+    let looks = AtomicU64::new(0);
+    let same = |_: &Path| looks.fetch_add(1, Ordering::SeqCst) == 0;
+    assert_eq!(remove_chosen(&lane, &root, same), Err("changed".to_owned()));
+    assert_eq!(fs::read(file).unwrap(), b"x");
+}
+
+/// Young entries above the mark are no stall. An area that stays above it for a week is one.
+#[test]
+fn above_the_mark_is_a_warning_only_after_a_week() {
+    let home = Home::new();
+    for n in 0..10 {
+        home.put(&format!("{TEMP}/e{n}"), vec![1u8; 64 * 1024]);
+    }
+    let pass = |now| {
+        run(
+            &home.start_with(small),
+            Area::AgentTemp,
+            &Context::default(),
+            now,
+        )
+    };
+    for _ in 0..=STALLED_AFTER {
+        let report = pass(days(1));
+        assert!(
+            report.over_high_mark && report.warning.is_none(),
+            "{report:?}"
+        );
+    }
+    for n in 0..10 {
+        used_at(&home.path(&format!("{TEMP}/e{n}")), days(8));
+    }
+    let warning = pass(days(8)).warning.unwrap();
+    assert!(
+        warning.contains("above the high mark for 7 days"),
+        "{warning}"
+    );
 }
 
 /// A conversation the host made for one answer is its own to remove, after a day. The scan of
@@ -656,11 +942,14 @@ fn an_approval_covers_exactly_what_was_offered() {
     let young = home.put(&format!("{TEMP}/young"), vec![1u8; 512 * 1024]);
     used_at(&young, now - DAY * 5);
     let reclaimer = home.start_with(small);
-    let offer = reclaimer.offer(Area::AgentTemp, now).unwrap();
+    let offer = reclaimer.offer(Area::AgentTemp, now, &|| false).unwrap();
     assert_eq!(offer.entries, 1);
     let later = now + Duration::from_secs(60);
     assert_eq!(
-        reclaimer.offer(Area::AgentTemp, later).unwrap().token,
+        reclaimer
+            .offer(Area::AgentTemp, later, &|| false)
+            .unwrap()
+            .token,
         offer.token
     );
     assert!(
@@ -671,10 +960,14 @@ fn an_approval_covers_exactly_what_was_offered() {
     let report = reclaimer.remove_offered(Area::AgentTemp, &offer.token, later);
     assert_eq!(report.unwrap().removed, 1);
     assert!(young.exists() && !home.path(&format!("{TEMP}/old")).exists());
-    assert!(reclaimer.offer(Area::AgentTemp, now).is_none());
+    assert!(reclaimer.offer(Area::AgentTemp, now, &|| false).is_none());
     // Conversations and caches need the host to say what its threads use.
     home.conversation(LOST, "db");
-    assert!(reclaimer.offer(Area::AgentConversations, now).is_none());
+    assert!(
+        reclaimer
+            .offer(Area::AgentConversations, now, &|| false)
+            .is_none()
+    );
 }
 
 #[test]
@@ -701,6 +994,9 @@ fn the_system_tells_which_files_are_open() {
     let listed = in_use::parse_lsof("p7\nfcwd\nn/a b/c\nnpipe\n", 7).unwrap();
     assert!(in_use::holds(&listed, Path::new("/a b")));
     assert_eq!(in_use::parse_lsof("p8\nn/a\n", 7), None);
+    let odd = in_use::parse_lsof("p7\nn/tab\\there/back\\\\slash\n", 7).unwrap();
+    assert!(in_use::holds(&odd, Path::new("/tab\there")));
+    assert!(in_use::holds(&odd, Path::new("/tab\there/back\\slash")));
 }
 
 /// Passes of two requests never overlap.

@@ -10,6 +10,8 @@ use goat2_host_kit::safe_delete::safe_remove_dir_all;
 
 /// Entries this module moved aside start with this; one left by a crash was checked already.
 pub(super) const ASIDE_PREFIX: &str = ".goat-reclaim-";
+/// In the name of an entry whose own name was taken when it was to go back.
+pub(super) const KEPT_MARK: &str = ".goat-kept-";
 const MAX_ENTRIES: u64 = 2_000_000;
 const MAX_DEPTH: usize = 150;
 
@@ -193,40 +195,87 @@ pub(super) enum NotRemoved {
     Failed(String),
 }
 
-/// Moves `path`, an entry somewhere below `root` that was `checked` before, to a private name directly
-/// in `root`, where nothing can open it by its old name any more, and reads it again. It stays aside
+/// A private name directly in `root`.
+pub(super) fn aside_name(root: &Path) -> PathBuf {
+    root.join(format!("{ASIDE_PREFIX}{}", uuid::Uuid::new_v4().simple()))
+}
+
+/// Moves `path`, an entry that was `checked` before, to its private name `aside`, where nothing can open it by its old name any more, and reads it again. It stays aside
 /// only when it is the same entry and nothing in it was used since; otherwise it goes back.
 pub(super) fn set_aside(
     path: &Path,
-    root: &Path,
+    aside: &Path,
     checked: &Tree,
     reads: Reads,
-) -> Result<PathBuf, NotRemoved> {
-    let aside = root.join(format!("{ASIDE_PREFIX}{}", uuid::Uuid::new_v4().simple()));
-    match fs::rename(path, &aside) {
+) -> Result<(), NotRemoved> {
+    match fs::rename(path, aside) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(NotRemoved::Changed),
         Err(e) => return Err(NotRemoved::Failed(e.to_string())),
     }
-    let same = inspect(&aside, true, reads).is_ok_and(|now| {
+    let same = inspect(aside, true, reads).is_ok_and(|now| {
         now.id == checked.id && now.keep.is_none() && now.last_used <= checked.last_used
     });
     if !same {
-        put_back(&aside, path);
+        put_back(aside, path);
         return Err(NotRemoved::Changed);
     }
-    Ok(aside)
+    Ok(())
+}
+
+/// A rename that never replaces what has the new name.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let old = CString::new(from.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    let new = CString::new(to.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: both names are NUL-terminated and live for the call.
+    #[cfg(target_os = "macos")]
+    let failed = unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_EXCL) } != 0;
+    // SAFETY: as above; the raw call works with every C library.
+    #[cfg(target_os = "linux")]
+    let failed = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            old.as_ptr(),
+            libc::AT_FDCWD,
+            new.as_ptr(),
+            1 as libc::c_uint, // RENAME_NOREPLACE
+        )
+    } != 0;
+    if !failed {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // A file system without such a rename.
+        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) => rename_if_free(from, to),
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename_if_free(from, to)
+}
+
+fn rename_if_free(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
 }
 
 /// Never over something that took the name meanwhile: then the entry stays beside it, under a name
 /// no later pass treats as checked.
 pub(super) fn put_back(aside: &Path, path: &Path) {
-    let free = fs::symlink_metadata(path).is_err();
-    if free && fs::rename(aside, path).is_ok() {
+    if rename_new(aside, path).is_ok() {
         return;
     }
     let mut kept = path.as_os_str().to_owned();
-    kept.push(format!(".goat-kept-{}", uuid::Uuid::new_v4().simple()));
+    kept.push(format!("{KEPT_MARK}{}", uuid::Uuid::new_v4().simple()));
     if let Err(error) = fs::rename(aside, &kept) {
         tracing::warn!(%error, "an entry moved aside for cleanup could not be put back");
     }

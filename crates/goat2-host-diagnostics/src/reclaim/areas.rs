@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use goat2_engine_api::ONE_OFF_SESSIONS_DIR as ONE_OFF_DIR;
 
-use super::tree::ASIDE_PREFIX;
+use super::tree::{ASIDE_PREFIX, KEPT_MARK};
 use super::{Area, Context};
 
 /// The first bytes of a `CACHEDIR.TAG` (bford.info/cachedir): the tool that made the folder
@@ -61,11 +61,13 @@ pub(super) fn is_conversation_id(name: &str) -> bool {
         })
 }
 
-/// The provider folders of every Antigravity instance of this data folder.
+/// The provider folders of every Antigravity instance of this data folder: the first one's profile and
+/// the homes of added accounts.
 pub(super) fn profiles(data_dir: &Path) -> Vec<PathBuf> {
     dirs(&data_dir.join("providers").join("antigravity"))
         .into_iter()
         .filter(|(name, _)| is_hex(name, 64))
+        .chain(dirs(&data_dir.join("provider-homes")))
         .map(|(_, path)| path.join("antigravity-acp"))
         .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
         .collect()
@@ -203,7 +205,13 @@ pub(super) fn left_aside(area: Area, data_dir: &Path) -> Vec<(PathBuf, PathBuf)>
         .collect()
 }
 
-pub(super) fn candidates(area: Area, data_dir: &Path, ctx: &Context) -> Vec<Candidate> {
+/// The list is cut short when `stop` says so; the caller asks it again.
+pub(super) fn candidates(
+    area: Area,
+    data_dir: &Path,
+    ctx: &Context,
+    stop: &dyn Fn() -> bool,
+) -> Vec<Candidate> {
     match area {
         Area::AgentTemp => temp_roots(data_dir)
             .iter()
@@ -237,6 +245,9 @@ pub(super) fn candidates(area: Area, data_dir: &Path, ctx: &Context) -> Vec<Cand
             let mut out = Vec::new();
             for profile in profiles(data_dir) {
                 for (id, brain) in dirs(&profile.join("brain")) {
+                    if stop() {
+                        return out;
+                    }
                     let scratch = brain.join("scratch");
                     let mut found = Vec::new();
                     if is_conversation_id(&id) {
@@ -275,8 +286,10 @@ fn conversations(profile: &Path, ctx: &Context) -> Vec<Candidate> {
             let Some(id) = name.get(..36).filter(|id| is_conversation_id(id)) else {
                 continue;
             };
+            // Also one that could not go back under its name ([super::tree::put_back]).
+            let kind = name[36..].split(KEPT_MARK).next().unwrap_or_default();
             let known = matches!(
-                &name[36..],
+                kind,
                 "" | ".db" | ".db-wal" | ".db-shm" | ".db-journal" | ".pbtxt" | ".pb"
             );
             if known {

@@ -113,6 +113,13 @@ impl ColdLog {
         read(done.get_or_insert_with(|| Self::read(&root.join(COLD_LOG_FILE))))
     }
 
+    /// A thread that comes back under this id at the same head is another one.
+    pub(super) fn deleted(&self, root: &Path, id: &ThreadId) {
+        if self.with(root, |done| done.contains_key(id.as_str())) {
+            self.finished(root, id, u64::MAX);
+        }
+    }
+
     fn finished(&self, root: &Path, id: &ThreadId, seq: u64) {
         use std::io::Write;
         self.with(root, |done| {
@@ -142,6 +149,10 @@ impl Store {
     /// head ([ColdLog]): those with tool output and no pack yet first, then the rest, each oldest
     /// change first.
     pub fn cold_candidates(&self, policy: &ColdPolicy) -> Vec<ThreadId> {
+        // A read-only store compacts nothing.
+        if self.read_only.is_some() {
+            return Vec::new();
+        }
         let now = time::OffsetDateTime::now_utc();
         let mut ids: Vec<(String, ThreadId)> = lock(&self.shared)
             .cards

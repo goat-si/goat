@@ -78,16 +78,20 @@ The diagnostics storage walk stops after 20 s and then reports partial totals
 - **Two triggers.** 7 days without use, or above the high mark (temp 4 GiB, caches 8 GiB, logs 100 MiB) or on a
   low disk: oldest first down to the low mark, never within 24 hours (temp: 3 days). Unnamed conversations
   always get their full 7 days.
-- **Kept whatever its age:** an active run, a live session, a held `presence/<id>.lock`, anything a process has
-  open or works in, a Git checkout, a socket, another file system, and any tree not read completely. If the open
+- **Kept whatever its age:** an active run, a live session, a held `presence/<id>.lock` (the measured profile has
+  no such folder, so there the open files protect), anything a process has open or works in, a Git checkout, a socket, another file system, and any tree not read completely. If the open
   files cannot be listed, nothing is removed.
-- **Unnamed means searched for.** A first scan showed 728 conversations without a card or log, but other
-  conversations name 305 of them (started agents). So the cleanup reads every thread, database and
-  conversation for the id, or either half of it. A read error keeps all of them.
-- **Removal:** move aside, check again, delete. An entry used in between goes back.
+- **Unnamed means searched for.** The cleanup reads every folder of the data dir except a list of those that
+  say nothing about use (checkouts, caches, logs, credentials), so `deleted-threads/` protects a thread that can
+  still be restored, and so does a folder added later. A conversation stays when something that stays names it;
+  old conversations that only name each other go together. The provider's own lists of all conversations do
+  not count. A read error keeps everything, is retried daily and becomes a warning.
+- **Removal:** note where the parts were, move them aside, check them again, drop the note, delete. An entry used
+  in between goes back, and a host that stops during the check leaves the note, so the next pass puts them back.
 - **It cannot stall silently.** `storage-reclaim.json` holds, for each area and for thread compaction, bytes before
   and after, why entries stayed, passes held back in a row and the last progress. Three passes with work left
-  and nothing removed become a `warning` in `host.diagnostics` (`storageReclaim`).
+  and nothing removed, or a week above the high mark, become a `warning` in `host.diagnostics`
+  (`storageReclaim`).
 - Automatic removal runs on macOS and Linux only; Windows has no check for files in use yet.
 
 ## 4. Not changed, and why
@@ -98,7 +102,7 @@ The diagnostics storage walk stops after 20 s and then reports partial totals
   `steps/*/output.txt` 96 times and `tasks/task-*.log` 64 times by path, and those paths would no longer exist.
 - **No use of the provider's own clean and compact commands.** The clean command needs a filter, cannot tell which
   conversations are unnamed, and works on the person's own profile by default. The compact command changed
-  stored `executor_metadata` on copies (7 to 47% smaller), so it is not proven lossless.
+  stored records on copies (7 to 47% smaller), so it is not proven lossless.
 - **`conversation_summaries.db`** belongs to the running provider program; GOAT does not write to it.
 - **`usage-ledger-cursor.json`** is the rollback checkpoint older builds read, rewritten on purpose
   (`usage_ledger/ledger_db_import.rs:3`).
@@ -109,14 +113,40 @@ The diagnostics storage walk stops after 20 s and then reports partial totals
 ## 5. Expected effect on the measured machine
 
 Estimates from read-only measurements, not results: agent temp about 4.45 GiB at 7 days, build caches about
-6.9 GiB, provider logs up to 0.4 GiB, unnamed conversations below 3.4 GiB, thread packs about 0.2 GiB, search
+6.9 GiB, provider logs up to 0.4 GiB, unnamed conversations 0.23 GiB now (see below), thread packs about 0.2 GiB, search
 about 75 MB, memory sidecars 25 to 30 MB.
 
 ## 6. Verification
+
+The name search was repeated on the measured profile with a separate script that only reads. Of 4,324
+conversations, 923 are idle for 7 days without a thread card; 427 of them are still named and stay, and 496 can
+go. Those are small (0.23 GiB). The 3.4 GiB of section 1 also counts conversations younger than 7 days. One search
+read 35.9 GB, which is why it runs at most weekly.
 
 Red first, on the base code:
 
 - S1: 31 candidates, 25 finished threads used the limit, 0 blobs packed, 4 files still loose.
 - S4: 124 bytes of duplicate terms in the fixture.
 
-RESULTS_PENDING
+Independent review of `f996390365`: 1 P0, 4 P1, all reproduced by the reviewer and all fixed with a test.
+
+| Finding | Fix |
+|---|---|
+| P0: the search did not read `deleted-threads/`, so a thread restored within its 7 days could have lost its conversation | Every folder is read unless it is on the skip list |
+| P1: the provider's list names every conversation, so none could ever go | Those lists do not count |
+| P1: a parent and its agents kept each other for good | Names count only from what stays |
+| P1: a scan that always fails was silent | Counted as work left; daily retry; warning after three passes |
+| P1: added accounts were never cleaned | `provider-homes/` is covered |
+
+Green, macOS:
+
+- Full suites of `goat2-thread-store`, `goat2-host-store`, `goat2-host-memory`, `goat2-host-search`,
+  `goat2-engine-api` and `goat2-engine-acp`: 0 failed. `goat2-host-diagnostics`: 129 passed.
+- `goat2-host-core` (storage tests), `goat2-host-mcp` (storage tests) and `goat2-host --test storage_mcp`: 0 failed.
+- Clippy with warnings as errors on the changed crates, format, layers, ratchets and discipline.
+
+Known local failures outside this change: 10 `goat2-host-mcp` tests. Seven use a GNU-only `sed` pattern in their
+mock server and three read `/tmp/x`, which holds an unrelated file on the test machine.
+
+- NOT RUN: Windows and Linux locally; a real provider resume; a cleanup pass on a live data folder; a real crash
+  in the middle of a removal (the state it leaves is tested).
