@@ -108,6 +108,9 @@ command-line tool is not installed on this machine, so the phases are recorded h
   every case.
 - Selected text keeps its color only where that reaches 4.5:1, so most of the 16 ANSI colors become the theme's text
   color while they are selected.
+- The dialog, its texts and the preview are their own chunk (`TerminalPasteConfirm.tsx`), fetched with the first question.
+  With them the first frame with a terminal drawer was 1,316 B over its 2,960,000 B gzip budget. Now it is 755 B under,
+  and the budget is unchanged. If the chunk does not load, a toast offers a retry and dismissing it cancels the paste.
 - Two React Native parity entries are `na:`. The phone app has its own link watchdog and never offers `client-ping/1`.
 - `react-effect-hooks` went one over its ceiling during the work. The effect was removed and the ceiling is unchanged.
 
@@ -155,4 +158,4 @@ NOT RUN: 4 WebGL tests in `engine.browser.test.ts`. The build machine has no Web
 only covered by the shared Canvas painter and by reading.
 NOT RUN: iOS build and tests, Android library build, simulator or emulator screenshots (no Mac, NDK or device here).
 NOT RUN: a real laptop sleep and wake, and a real distant host. Both are simulated in tests.
-NOT RUN: the full web suite, `check:entry-bundle`, CI, and any run on macOS.
+NOT RUN: the full web suite and any run on macOS.

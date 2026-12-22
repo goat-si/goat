@@ -66,7 +66,7 @@ import { type TerminalContextSelection } from "~/lib/terminalContext";
 import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
 import { registerTerminalSurface } from "~/terminal/terminalSurfaces";
 import { useTerminalPasteConfirm } from "~/terminal/useTerminalPasteConfirm";
-import { TerminalPasteConfirmModal } from "~/terminal/TerminalPasteConfirmModal";
+import { TerminalPasteConfirm } from "~/terminal/TerminalPasteConfirm";
 import { useOptionalHostRtt } from "../host/HostProvider";
 import { terminalScrollbackSuspendDue } from "~/terminal/terminalIdleSuspend";
 import { registerIdleReclaimer } from "~/lib/idleMemoryReclaim";
@@ -1101,7 +1101,7 @@ function TerminalSessionViewport({
         tabIndex={-1}
         className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
       />
-      <TerminalPasteConfirmModal report={pasteConfirm.report} onChoice={pasteConfirm.answer} />
+      <TerminalPasteConfirm report={pasteConfirm.report} onChoice={pasteConfirm.answer} />
     </>
   );
 }

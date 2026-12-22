@@ -1,6 +1,6 @@
 // Asks before a hazardous paste goes to a terminal: why it is risky, and the start of the text with its control
 // characters made visible. Cancel has the focus, so Enter or Space right after the paste sends nothing.
-import type { PasteHazardKind, PasteHazardReport } from "@goat2/client";
+import { terminalPastePreview, type PasteHazardKind, type PasteHazardReport } from "@goat2/client";
 import { useRef, useState } from "react";
 import {
   AlertDialog,
@@ -40,6 +40,7 @@ export function TerminalPasteConfirmModal({
   const [shown, setShown] = useState(report);
   if (report !== null && report !== shown) setShown(report);
   if (shown === null) return null;
+  const preview = terminalPastePreview(shown.text);
   return (
     <AlertDialog
       open={report !== null}
@@ -74,7 +75,7 @@ export function TerminalPasteConfirmModal({
             role="region"
             tabIndex={0}
           >
-            {shown.preview.map((part, index) =>
+            {preview.parts.map((part, index) =>
               part.control ? (
                 <span key={index} className="font-semibold text-sm text-warning-foreground leading-none">
                   {part.text}
@@ -84,7 +85,7 @@ export function TerminalPasteConfirmModal({
               ),
             )}
           </pre>
-          {shown.previewTruncated ? (
+          {preview.truncated ? (
             <p className="text-muted-foreground text-xs">{t("terminalPaste.previewCut")}</p>
           ) : null}
         </AlertDialogHeader>

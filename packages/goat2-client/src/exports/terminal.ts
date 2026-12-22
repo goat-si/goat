@@ -97,3 +97,4 @@ export {
   type PasteHazardKind,
   type PasteHazardReport,
 } from "../terminalPasteHazard.ts";
+export { terminalPastePreview } from "../terminalPastePreview.ts";

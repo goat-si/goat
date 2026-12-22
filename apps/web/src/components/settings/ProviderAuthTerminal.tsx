@@ -4,7 +4,7 @@ import { useWebT, webT } from "../../i18n/index.ts";
 import type { ProviderAuthResponse } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
-import { TerminalPasteConfirmModal } from "../../terminal/TerminalPasteConfirmModal";
+import { TerminalPasteConfirm } from "../../terminal/TerminalPasteConfirm";
 import { useTerminalPasteConfirm } from "../../terminal/useTerminalPasteConfirm";
 import { ensureLocalApi } from "../../localApi";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -81,7 +81,7 @@ export default function ProviderAuthTerminal({
         aria-label={t("terminal.providerSignIn")}
         className="relative h-64 overflow-hidden rounded-md border border-border"
       />
-      <TerminalPasteConfirmModal report={report} onChoice={answerPaste} />
+      <TerminalPasteConfirm report={report} onChoice={answerPaste} />
       {error ? (
         <p role="alert" className="text-destructive">
           <HostErrorText message={error} />

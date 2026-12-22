@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { classifyTerminalPaste, LARGE_PASTE_BYTES, sanitizeTerminalPaste } from "./terminalPasteHazard.ts";
+import { terminalPastePreview } from "./terminalPastePreview.ts";
 
-const shown = (text: string, bracketed: boolean) => classifyTerminalPaste(text, bracketed).preview.map((part) => part.text).join("");
+const shown = (text: string) => terminalPastePreview(text).parts.map((part) => part.text).join("");
 const hazards = (text: string, bracketed = true) => classifyTerminalPaste(text, bracketed).hazards;
 
 describe("classifyTerminalPaste", () => {
@@ -37,18 +38,20 @@ describe("classifyTerminalPaste", () => {
 
   it("shows every control character in the preview", () => {
     const report = classifyTerminalPaste("a\0b\x1b[201~c\x1b[31m\x7f\x85\nd\te", true);
-    expect(report.preview.filter((part) => part.control).map((part) => part.text)).toEqual(["\u2400", "<ESC[201~>", "\u241b", "\u2421", "<0x85>", "\u21b5"]);
-    expect(report.preview.map((part) => part.text).join("")).toBe("a\u2400b<ESC[201~>c\u241b[31m\u2421<0x85>\u21b5\nd\te");
-    expect(report).toMatchObject({ lineCount: 2, previewTruncated: false });
+    expect(terminalPastePreview(report.text).parts.filter((part) => part.control).map((part) => part.text)).toEqual(["\u2400", "<ESC[201~>", "\u241b", "\u2421", "<0x85>", "\u21b5"]);
+    expect(shown(report.text)).toBe("a\u2400b<ESC[201~>c\u241b[31m\u2421<0x85>\u21b5\nd\te");
+    expect(report).toMatchObject({ lineCount: 2 });
+    expect(terminalPastePreview(report.text).truncated).toBe(false);
   });
 
   it("bounds the preview by characters and by lines", () => {
-    const long = classifyTerminalPaste("x".repeat(511) + "🚀" + "y".repeat(LARGE_PASTE_BYTES), true);
-    expect(long.preview.map((part) => part.text).join("")).toBe("x".repeat(511));
-    expect(long.previewTruncated).toBe(true);
-    const tall = classifyTerminalPaste("l\n".repeat(40), false);
-    expect(shown("l\n".repeat(40), false).split("\n")).toHaveLength(12);
-    expect(tall).toMatchObject({ lineCount: 41, previewTruncated: true });
+    const long = terminalPastePreview("x".repeat(511) + "🚀" + "y".repeat(LARGE_PASTE_BYTES));
+    expect(long.parts).toEqual([{ text: "x".repeat(511), control: false }]);
+    expect(long.truncated).toBe(true);
+    const tall = "l\n".repeat(40);
+    expect(shown(tall).split("\n")).toHaveLength(12);
+    expect(terminalPastePreview(tall).truncated).toBe(true);
+    expect(classifyTerminalPaste(tall, false).lineCount).toBe(41);
   });
 
   it("offers to strip only when that leaves a safe paste", () => {
