@@ -280,6 +280,30 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
     }
 
     @Test
+    fun steerOrder_aFollowUpQueuedAfterASteerStaysBelowIt() {
+        fun shown(vararg later: String): List<String> {
+            ThreadLogFactsStore.clearAllForTests()
+            val lines = listOf(
+                """{"seq":1,"type":"input.accepted","inputId":"first","text":"First","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:00Z"}""",
+                """{"seq":2,"type":"run.started","runId":"r1","inputIds":["first"],"at":"2026-12-20T09:00:00Z"}""",
+                """{"seq":3,"type":"input.accepted","inputId":"steer","text":"Steer","mode":"steer","from":{"kind":"user"},"at":"2026-12-20T09:00:20Z"}""",
+                """{"seq":4,"type":"input.accepted","inputId":"next","text":"Next","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:30Z"}""",
+                """{"seq":5,"type":"item.completed","runId":"r1","item":{"id":"command","type":"command_execution","status":"completed","command":"ls","startedAt":"2026-12-20T09:00:10Z"}}""",
+            ) + later
+            val page = LiveGoatCoreClientFeedParser.parseThreadPage("""{"threadId":"$rawThread","hasMore":false,"lines":[${lines.joinToString()}]}""")
+            return ThreadLogFactsStore.arrangeSteers(rawThread, page.items, "r1").asReversed().map { it.id }
+        }
+        assertEquals(listOf("first", "command", "steer", "next"), shown())
+        assertEquals(
+            "It stays there once it has a turn of its own", listOf("first", "command", "steer", "next"),
+            shown(
+                """{"seq":6,"type":"run.finished","runId":"r1","at":"2026-12-20T09:01:00Z"}""",
+                """{"seq":7,"type":"run.started","runId":"r2","inputIds":["next"],"at":"2026-12-20T09:01:01Z"}""",
+            ),
+        )
+    }
+
+    @Test
     fun steerOrder_aSteerStaysWhereItWasSent() = runTest(UnconfinedTestDispatcher()) {
         val client = liveClient(FakeNativeClientBridge(), UnconfinedTestDispatcher(testScheduler))
         val thread = HostScopedThreadId.format(HUB, rawThread)

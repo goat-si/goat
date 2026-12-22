@@ -12,7 +12,8 @@ internal data class ThreadItemStart(val startedAtMs: Long? = null, val shownAfte
  * Where a steer sits among the rows of its turn (port of `packages/contracts-rs/src/steerOrder.ts`). The log writes an item
  * when it finishes, so an answer or a command that was already on screen when the steer was sent is logged after it. Within
  * the steer's turn, everything that began before it stays above it and everything that began after it goes below. The steer
- * itself moves down past the rows that began before it, so nothing crosses a row of another turn on its way up.
+ * itself moves down past the rows that began before it, so nothing crosses a row of another turn on its way up. A message
+ * of no turn yet, or of another one, stays below the steer when it was logged after it.
  *
  * The host's own times decide when both are known, so an order does not change when the thread is opened again. What the
  * phone saw first decides for an item without a start time.
@@ -71,7 +72,11 @@ internal object ThreadSteerOrder {
             val below = ArrayList<ThreadFeedItem>()
             for (index in 0..end) {
                 val row = rows[index]
-                val goesBelow = row.runId == runId && if (index < at) before[index] == false else before[index] != true
+                val goesBelow = when {
+                    row.runId != runId -> (row.seq ?: 0L) > place.seq
+                    index < at -> before[index] == false
+                    else -> before[index] != true
+                }
                 if (index != at) (if (goesBelow) below else above).add(row)
             }
             if (end == at && below.isEmpty()) continue
