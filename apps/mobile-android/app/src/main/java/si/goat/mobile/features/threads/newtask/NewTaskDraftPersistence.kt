@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.newtask
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -75,7 +76,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         put("startFromOrigin", draft.startFromOrigin)
         putOpt("pullRequestReference", draft.pullRequestReference)
         draft.selection?.let {
-            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode))
+            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode).putOpt("providerInstanceId", it.providerInstanceId))
         }
         put("text", draft.text)
         put("runtimeMode", draft.runtimeMode.wire)
@@ -103,6 +104,14 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                     .putOpt("pullRequest", it.pullRequestUnavailable).put("modelUnavailable", it.modelUnavailable),
             )
         }
+        putOpt("deliveryError", draft.deliveryError)
+        draft.queued?.let {
+            put(
+                "queued",
+                JSONObject().put("at", it.queuedAtMs).put("modelId", it.modelId).put("failedUploads", it.failedUploads)
+                    .put("contextRecords", NewTaskContextWireCodec.encodeContextRecordsJson(it.contextRecords)),
+            )
+        }
         (draft.startResult as? NewTaskStartOutcome.Started)?.let {
             put("started", JSONObject().put("environmentId", it.thread.environmentId).put("threadId", it.thread.threadId))
         }
@@ -123,7 +132,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             startFromOrigin = json.getBoolean("startFromOrigin"),
             pullRequestReference = json.optText("pullRequestReference"),
             selection = json.optJSONObject("selection")?.let {
-                ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"))
+                ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"), providerInstanceId = it.optText("providerInstanceId"))
             },
             text = json.getString("text"),
             runtimeMode = NewTaskRuntimeMode.fromWire(json.optText("runtimeMode")),
@@ -150,6 +159,15 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                     model = it.optText("model"),
                     pullRequestUnavailable = if (it.has("pullRequest")) it.getInt("pullRequest") else null,
                     modelUnavailable = it.getBoolean("modelUnavailable"),
+                )
+            },
+            deliveryError = json.optText("deliveryError"),
+            queued = json.optJSONObject("queued")?.let {
+                NewTaskQueuedStart(
+                    queuedAtMs = it.getLong("at"),
+                    modelId = it.getString("modelId"),
+                    failedUploads = it.optInt("failedUploads", 0),
+                    contextRecords = NewTaskContextWireCodec.decodeContextRecordsJson(it.optJSONArray("contextRecords")),
                 )
             },
             startResult = json.optJSONObject("started")?.let {

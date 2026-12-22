@@ -78,6 +78,8 @@ internal class LiveNewTaskAndHistoryCalls(
     private val lastProjectFlow = MutableStateFlow<NewTaskProjectRef?>(null)
     private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
     private val inFlightOlderHistoryThreads = ConcurrentHashMap.newKeySet<String>()
+    /** A retried start must repeat its arguments exactly, so it reuses the files its first attempt uploaded. */
+    private val uploadedByRequest = ConcurrentHashMap<Pair<String, String>, JSONObject>()
     private val fleetProjectsVersion = MutableStateFlow(0L)
     private val fleetProjectsByEnv = ConcurrentHashMap<String, List<NewTaskProject>>()
     private val fleetModelsByEnv = ConcurrentHashMap<String, List<ComposerModelOption>>()
@@ -239,12 +241,14 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     private suspend fun uploadOrEncodeAttachments(
-        transportEnvironmentId: String?, attachments: List<ComposerAttachment>,
+        transportEnvironmentId: String?, attachments: List<ComposerAttachment>, requestId: String,
     ): CoreValueResult<List<JSONObject>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
         val wireObjects = ArrayList<JSONObject>(attachments.size)
         for (attachment in attachments) {
             if (attachment.uriString != null) {
+                val uploadKey = requestId to attachment.id
+                uploadedByRequest[uploadKey]?.let { wireObjects.add(it); continue }
                 val socket = runtime.resolveAttachedSocket(transportEnvironmentId)
                     ?: return CoreValueResult.Failure("Connect this computer before sending attachments.", isUnavailable = true)
                 val uploadFactory = uploader ?: return CoreValueResult.Failure("Attachment upload is unavailable.", isUnavailable = true)
@@ -253,8 +257,9 @@ internal class LiveNewTaskAndHistoryCalls(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    return CoreValueResult.Failure("Attachment upload failed. Try again.", isUnavailable = false)
+                    return CoreValueResult.Failure("Attachment upload failed. Try again.", errorCode = NEW_TASK_UPLOAD_FAILED)
                 }
+                uploadedByRequest[uploadKey] = uploaded
                 wireObjects.add(uploaded)
             } else {
                 wireObjects.add(
@@ -305,7 +310,7 @@ internal class LiveNewTaskAndHistoryCalls(
         val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
             request.requestId, request.text, request.pullRequestReference, request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
         )
-        val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments)) {
+        val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments, request.requestId)) {
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
         }
@@ -319,7 +324,9 @@ internal class LiveNewTaskAndHistoryCalls(
             resolveNewTaskInteractionMode(request.interactionMode).wire, workspace.workspaceMode, workspace.branch,
             workspace.startFromOrigin, request.selection, contextRecords,
         )
-        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
+        val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)
+        if (res !is CoreValueResult.Failure || !res.isUnavailable) uploadedByRequest.keys.removeAll { it.first == request.requestId }
+        return when (res) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val tid = runCatching { JSONObject(res.value).optNonNullString("threadId") }.getOrDefault("")
@@ -384,7 +391,7 @@ internal class LiveNewTaskAndHistoryCalls(
         transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<NewTaskUploadedAttachment>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
-        return when (val uploaded = uploadOrEncodeAttachments(transportEnvironmentId, attachments)) {
+        return when (val uploaded = uploadOrEncodeAttachments(transportEnvironmentId, attachments, requestId)) {
             is CoreValueResult.Failure -> uploaded
             is CoreValueResult.Success -> {
                 val mapped = uploaded.value.mapNotNull { wire ->
@@ -756,6 +763,9 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 }
+
+/** [CoreValueResult.Failure.errorCode] of an attachment that did not upload; sending again may work. */
+internal const val NEW_TASK_UPLOAD_FAILED = "attachment_upload_failed"
 
 /** A pull request checkout may fetch from the forge first. */
 private const val PULL_REQUEST_CHECKOUT_TIMEOUT_MS = 120_000L

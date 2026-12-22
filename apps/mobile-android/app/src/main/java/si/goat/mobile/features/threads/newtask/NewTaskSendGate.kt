@@ -34,6 +34,14 @@ internal fun NewTaskDraftState.resolveEffectiveSelection(projectRef: NewTaskProj
 fun isNewTaskDeliveryDeferred(isFleetTarget: Boolean, connected: Boolean): Boolean =
     !isFleetTarget && !connected
 
+/**
+ * The model a send uses. An offline machine may have no model list yet; the draft's own model is then kept for the
+ * queued message and checked against the machine's list before it starts.
+ */
+internal fun NewTaskDraftState.resolveSendSelection(projectRef: NewTaskProjectRef, deferred: Boolean): ComposerSelection? =
+    resolveEffectiveSelection(projectRef)
+        ?: selection?.takeIf { deferred && it.modelId.isNotBlank() && models !is NewTaskLoad.Loading && availableModels.isEmpty() }
+
 fun newTaskSendGate(state: NewTaskDraftState, project: NewTaskProject, catalog: NewTaskCatalog): NewTaskSendGate {
     val setupReason = newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch.takeIf { project.isGitRepo }, project.isGitRepo)
     val environment = catalog.environment(project.environmentId)
@@ -50,7 +58,7 @@ fun newTaskSendGate(state: NewTaskDraftState, project: NewTaskProject, catalog: 
     // RN: (canOperateThread || not connected); an offline local draft still queues, whereas a fleet draft never defers.
     val mayOperate = if (isFleet) connected && connection?.canOperate != false else !connected || connection?.canOperate != false
     // RN start needs a model resolved against the current project's loaded models.
-    val selection = state.resolveEffectiveSelection(project.ref)
+    val selection = state.resolveSendSelection(project.ref, deferred = connection != null && isNewTaskDeliveryDeferred(isFleet, connected))
     // RN modelUnavailable: a connected machine that cannot run or turned off the selected model.
     val modelUnavailable = connected && selection != null &&
         (selection.modelId in state.unavailableModelIds || selection.modelId in state.turnedOffModelIds)

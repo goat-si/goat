@@ -16,6 +16,21 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ShareIntentIntake
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.navigation.GoatThreadRef
+import kotlinx.coroutines.test.advanceTimeBy
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
+import si.goat.mobile.features.threads.newtask.defaultSelection
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineDispatcher
@@ -215,7 +230,139 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         assertEquals("shot.png", shared().name)
     }
 
+    private class OutboxClient(connected: Boolean) : GoatCoreClient by PreviewGoatCoreClient() {
+        val catalog = MutableStateFlow(catalog(connected))
+        val starts = mutableListOf<NewTaskStartRequest>()
+        val answers = ArrayDeque<CoreValueResult<NewTaskStarted>>()
+        override val newTaskCatalog = catalog
+        override suspend fun loadNewTaskModels(environmentId: String, projectId: String) =
+            CoreValueResult.Success(NewTaskModelCatalog(listOf(MODEL), MODEL.defaultSelection()))
+
+        override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
+            starts += request
+            return answers.removeFirstOrNull() ?: CoreValueResult.Success(NewTaskStarted(ENV, "thr-queued"))
+        }
+
+        fun connect(connected: Boolean) {
+            catalog.value = catalog(connected)
+        }
+
+        private fun catalog(connected: Boolean) = NewTaskCatalog(
+            attached = true, hasConnections = true, hasLoadedProjects = true, projects = listOf(PROJECT),
+            environments = listOf(
+                NewTaskEnvironment(ENV, "Studio", if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE),
+            ),
+        )
+    }
+
+    private fun draftOn(holder: NewTaskFlowHolder, id: String = "draft-1") = holder.store.update(id) {
+        it.copy(
+            project = PROJECT.ref, text = "Fix the build", models = NewTaskLoad.Loaded(listOf(MODEL)),
+            modelsFor = PROJECT.ref, selection = MODEL.defaultSelection(),
+        )
+    }
+
+    private fun newHolder() = NewTaskFlowHolder(ApplicationProvider.getApplicationContext())
+
+    @Test
+    fun p155_anOfflineTaskWaitsAndStartsOnceWhenTheMachineReturns() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false)
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        runCurrent()
+        assertEquals("nothing is sent offline", 0, client.starts.size)
+        assertEquals("Fix the build", holder.store.pendingDrafts().single().text)
+        client.connect(true)
+        runCurrent()
+        assertEquals(listOf("draft-1"), client.starts.map { it.requestId })
+        assertTrue("a started draft leaves the list", holder.store.pendingDrafts().isEmpty())
+        client.connect(false)
+        client.connect(true)
+        runCurrent()
+        assertEquals("never sent twice", 1, client.starts.size)
+    }
+
+    @Test
+    fun p155_aDroppedConnectionRetriesTheSameRequest() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false)
+        client.answers += CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        client.connect(true)
+        runCurrent()
+        assertEquals(1, client.starts.size)
+        advanceTimeBy(120_000)
+        assertEquals(listOf("draft-1", "draft-1"), client.starts.map { it.requestId })
+    }
+
+    @Test
+    fun p155_aRefusedTaskReturnsToTheDraft() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false)
+        client.answers += CoreValueResult.Failure("Project was removed.")
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        client.connect(true)
+        advanceTimeBy(600_000)
+        assertEquals("a refusal is not retried", 1, client.starts.size)
+        assertEquals("Fix the build", holder.store.pendingDrafts().single().text)
+    }
+
+    @Test
+    fun p155_aQueuedTaskSurvivesAnAppRestart() = runTest(mainDispatcher) {
+        val before = newHolder()
+        val offline = before.controller(OutboxClient(connected = false))
+        draftOn(before)
+        offline.send("draft-1", PROJECT)
+        runCurrent()
+        val client = OutboxClient(connected = true)
+        newHolder().controller(client)
+        runCurrent()
+        assertEquals(listOf("draft-1"), client.starts.map { it.requestId })
+        assertEquals("Fix the build", client.starts.single().text)
+    }
+
+    @Test
+    fun p155_anOpenOrEditedDraftIsNotSentBehindThePersonsBack() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false)
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        holder.store.activeRequestId = "draft-1"
+        client.connect(true)
+        runCurrent()
+        assertEquals("open on screen", 0, client.starts.size)
+        controller.setText("draft-1", "Fix the build and")
+        holder.store.activeRequestId = null
+        advanceTimeBy(120_000)
+        assertEquals("edited but not sent again", 0, client.starts.size)
+        assertEquals("Fix the build and", holder.store.pendingDrafts().single().text)
+    }
+
+    @Test
+    fun p180_newTaskFilesAreCopiedIntoTheApp() = runTest(mainDispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val uri = Uri.parse("content://com.example.photos/new-task.png")
+        shadowOf(context.contentResolver).registerInputStream(uri, ByteArrayInputStream(byteArrayOf(1, 2, 3)))
+        val holder = newHolder()
+        val controller = holder.controller(OutboxClient(connected = false))
+        draftOn(holder)
+        controller.addAttachments("draft-1", listOf(ComposerAttachment(id = "a1", name = "new-task.png", kind = AttachmentKind.IMAGE, sizeLabel = "3 B", uriString = uri.toString(), mimeType = "image/png", sizeBytes = 3L)))
+        val deadline = System.nanoTime() + 10_000_000_000L
+        fun current() = holder.store.get("draft-1").attachments.single().uriString.orEmpty()
+        while (!current().startsWith("file:") && System.nanoTime() < deadline) Thread.sleep(10)
+        assertArrayEquals(byteArrayOf(1, 2, 3), File(Uri.parse(current()).path!!).readBytes())
+    }
+
     private companion object {
+        val PROJECT = NewTaskProject(ENV, "proj-goat", "goat", "/work/goat")
+        val MODEL = ComposerModelOption("m1", "Model One", "Codex", listOf("High"), listOf("Code"))
         const val ENV = "env-hub-1"
         const val SOCKET = "pen-env-hub-1-1"
         val NOW_MS: Long = Instant.parse("2026-12-22T09:00:00Z").toEpochMilli()

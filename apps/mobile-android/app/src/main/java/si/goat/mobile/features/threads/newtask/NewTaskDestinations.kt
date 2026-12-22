@@ -74,8 +74,15 @@ class NewTaskFlowHolder(application: Application) : AndroidViewModel(application
     )
     private val controllers = HashMap<GoatCoreClient, NewTaskDraftController>()
 
+    init {
+        NewTaskAttachmentCopies(application, store, viewModelScope).start()
+    }
+
     fun controller(coreClient: GoatCoreClient): NewTaskDraftController =
-        controllers.getOrPut(coreClient) { NewTaskDraftController(coreClient, store, viewModelScope) }
+        controllers.getOrPut(coreClient) {
+            NewTaskDraftController(coreClient, store, viewModelScope)
+                .also { NewTaskOutbox(coreClient, store, it, viewModelScope).start() }
+        }
 
     private companion object {
         const val DRAFTS_FILE = "goat_new_task_drafts"

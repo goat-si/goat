@@ -134,6 +134,11 @@ fun NewTaskDraftScreen(
                 alert = NewTaskAlert(outcome.title, outcome.message)
                 controller.consumeStartResult(requestId)
             }
+            NewTaskStartOutcome.Queued -> {
+                // The waiting task is listed with the drafts in Threads.
+                controller.consumeStartResult(requestId)
+                navigator.goBack()
+            }
             NewTaskStartOutcome.Ignored, null -> Unit
         }
     }
@@ -290,6 +295,9 @@ fun NewTaskDraftScreen(
         // RN disables Send while a guard blocks the start and says why (review finding 8, pass 6 N7-201).
         val sendGate = newTaskSendGate(state, project, catalog)
         sendGate.reason?.let { reason ->
+            Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+        }
+        state.deliveryError?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val canSend = (state.text.isNotBlank() || state.attachments.isNotEmpty()) &&
