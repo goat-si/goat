@@ -308,7 +308,7 @@ The reply items carry `is_result`, so a result that is the end of a streamed tex
 - One scenario table for Slack, run once per mode against a fake Slack, with equal visible calls: status, plan, Stop, stream, answer, clean-up.
 - One-click end to end through the real runtime and a local Slack Web API: status text, stream, no second post, Stop by a new and an old bridge frame, sweep after a restart.
 - The personal-bot tests in `goat2-host-bot` and `goat2-host-slack` keep passing. Only the order of the status fallbacks changes in them.
-- The boundary test covers `hop.rs` and every `hop_*.rs`, each at most 150 lines.
+- The boundary test covers `hop.rs` (at most 150 lines) and every `hop_*.rs` (at most 120 each).
 
 ### Plan audit
 
@@ -337,7 +337,7 @@ The audit also asked to drop the click without an id altogether. It stays, becau
 | Branch | Scope | Tip |
 |---|---|---|
 | `feat/unified-channel-live-progress` | This design and PR 1 | merged as `041eafec55` |
-| `feat/slack-live-progress` | PR 2 | based on `e90f030138` |
+| `feat/slack-live-progress` | PR 2 | based on `04f0236463` |
 
 ## Verification proofs
 
@@ -362,7 +362,7 @@ PR 2, on Linux:
 
 | Check | Result |
 |---|---|
-| `cargo test --locked -p goat2-host-channels -p goat2-host-slack -p goat2-host-bot` | 445, 46 and 501 unit tests and 4 integration tests passed, on base `e90f030138` |
+| `cargo test --locked -p goat2-host-channels -p goat2-host-slack -p goat2-host-bot` | 473, 46 and 501 unit tests and 4 integration tests passed, on base `04f0236463` |
 | `cargo test -p goat2-host-core --lib -- bot_channel_sink_tests` | 7 passed |
 | `slack_tests.rs` | One turn with status, plan, stream, answer and clean-up, and one Stop, each in both modes with equal visible calls |
 | `managed_slack_live_tests.rs` | One-click through the real runtime and a local Slack Web API: streamed answer never posted again, rest of a broken stream posted once, Stop by the new and the deployed bridge frame, clean-up after a restart and on disabling |
@@ -374,7 +374,8 @@ PR 2, on Linux:
 - Independent diff review, round 1: one P1 (an unclear click on the button of a run that just ended could stop another run) and six P2. All are fixed, or listed under open gaps.
 - Round 2 on `d9b3b22059`: PASS, no P0 or P1. Of its three P2, two were fixed after it (a click that arrives when its message is already gone, a mark whose call never answers) with tests, and one is open gap 10.
 - After the last rebase one existing test failed once: `bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resent`. The outbox marks a row and then records the connection error, and the test read between the two. This PR does not change that code. The test now waits for the error. With a 300 ms gap put between the two writes the old test fails and the new one passes, and it passed 50 of 50 runs without the gap (no added CPU load).
-- The review round 2 did not cover the two fixes after it, that test change, or the rebase.
+- Joined with PR 3 (Discord, #7074), which landed first. Both changed when a message counts as active. PR 3's rule stays: a message on its way out keeps what it was. `the_button_of_a_leaving_message_does_not_stop_the_next_run` holds it for Slack and fails without it.
+- Review round 2 did not cover the two fixes after it, the repaired test, or the join with PR 3.
 - NOT RUN: calls to the real Slack or the deployed bridge.
 - NOT RUN: macOS and Windows builds, and the workspace test suite. CI covers the changed crates.
 
