@@ -287,6 +287,9 @@ pub struct RoutineRunRecord {
     pub completed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_text: Option<String>,
+    /// Why this run failed. `reply_text` repeats it when the run has no reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Projected routine row for GoatBotFull Home/Routines.
@@ -313,6 +316,9 @@ pub struct BotRoutineProjection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_at: Option<String>,
     pub last_run_status: String,
+    /// Why the last run failed. The host clears it when the next run starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<RoutineRunRecord>,
     pub recent_runs: Vec<RoutineRunRecord>,

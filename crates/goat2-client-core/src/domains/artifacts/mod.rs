@@ -4,20 +4,31 @@
 //! Disjoint lane ownership: `Wave-Arch-Rust-Artifacts` owns
 //! `crates/goat2-client-core/src/domains/artifacts/**`.
 
+mod cache_rows;
 mod export_and_validate;
+mod persistent;
 mod projection;
 mod store;
 mod types;
 mod wire;
 
 #[cfg(test)]
+mod persistent_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use cache_rows::{
+    ARTIFACT_CACHE_KEY_PREFIX, ARTIFACT_CACHE_NAMESPACE, ARTIFACT_CACHE_TTL_MS, ArtifactCacheBatch,
+    ArtifactCacheKv, ArtifactCachePut,
+};
 pub use export_and_validate::{
     ArtifactTextPage, resolve_export_descriptor, slice_artifact_text_page, validate_artifact_id,
     validate_artifact_title, validate_artifact_wire_frame, validate_client_request_id,
+};
+pub use persistent::{
+    ArtifactCacheRead, ArtifactCacheStatus, ArtifactCacheTier, PersistentArtifactStore,
 };
 pub use projection::{
     artifact_language, artifact_line_numbers, group_artifacts, has_pinned_version, pin_toggle,
