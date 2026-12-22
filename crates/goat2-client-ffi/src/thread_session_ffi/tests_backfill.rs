@@ -173,3 +173,10 @@ fn thread_session_handle_exposes_latest_first_replay_gap_and_backfill_without_bl
         None
     );
 }
+
+#[test]
+fn replay_gap_is_offered_only_when_resuming_from_a_cursor() {
+    use crate::thread_session_ffi::should_offer_allow_replay_gap;
+    assert!(should_offer_allow_replay_gap(true));
+    assert!(!should_offer_allow_replay_gap(false));
+}

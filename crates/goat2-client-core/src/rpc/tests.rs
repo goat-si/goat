@@ -686,3 +686,56 @@ fn replay_subscriptions_rolls_back_atomically_on_partial_failure_and_redacts_hos
     assert!(!dbg.contains("SECRET_CODE"));
     assert!(!dbg.contains("SECRET_REASON"));
 }
+
+#[test]
+fn history_backfill_reply_resolves_its_pending_request() {
+    let mut mux = RpcMultiplexer::with_defaults();
+    let att = mux.attach_socket("env-1", "sock-1").unwrap();
+    let begin = |mux: &mut RpcMultiplexer| {
+        mux.begin_request(
+            &req(
+                "env-1",
+                "history_backfill",
+                r#"{"threadId":"t-1","fromSeq":1,"beforeSeq":9,"limit":50}"#,
+                None,
+            ),
+            "sock-1",
+            att.attachment_epoch,
+            None,
+            1_000,
+        )
+        .unwrap()
+        .request_id
+        .expect("request id")
+    };
+
+    let id = begin(&mut mux);
+    let reply = format!(
+        r#"{{"type":"history_backfill","reqId":"{id}","threadId":"t-1","lines":[],"hasMore":true,"nextBeforeSeq":5}}"#
+    );
+    match mux
+        .handle_ingress_frame("env-1", "sock-1", att.attachment_epoch, &reply)
+        .expect("host reply is accepted")
+    {
+        RpcInboundEvent::Response {
+            method, envelope, ..
+        } => {
+            assert_eq!(method, "history_backfill");
+            assert_eq!(envelope.request_id, id);
+            assert!(envelope.error.is_none());
+            let result: Value =
+                serde_json::from_str(envelope.result_json.as_deref().expect("result")).unwrap();
+            assert_eq!(result["nextBeforeSeq"], 5);
+        }
+        other => panic!("expected response, got {other:?}"),
+    }
+
+    // Another read's reply type is still refused for this method.
+    let id = begin(&mut mux);
+    let wrong =
+        format!(r#"{{"type":"page","reqId":"{id}","threadId":"t-1","lines":[],"hasMore":false}}"#);
+    assert!(matches!(
+        mux.handle_ingress_frame("env-1", "sock-1", att.attachment_epoch, &wrong),
+        Err(RpcError::MalformedFrame { .. })
+    ));
+}

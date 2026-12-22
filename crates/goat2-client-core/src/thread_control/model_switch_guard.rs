@@ -3,51 +3,18 @@
 
 use std::collections::BTreeMap;
 
-use goat2_contracts::ModelSelection;
 use serde::{Deserialize, Serialize};
 
-use super::model_switch::{ModelSwitchKind, model_selections_match};
-use super::{
-    MAX_GUARDED_THREADS, MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size,
-    trim_non_empty,
-};
+use super::composer_config::ComposerConfig;
+use super::model_switch::ModelSwitchKind;
+use super::{MAX_GUARDED_THREADS, ThreadControlError, trim_non_empty};
 
 /// Default timeout before an `InFlight` switch guard expires and yields to incoming host snapshots.
 pub const DEFAULT_IN_FLIGHT_TIMEOUT_MS: i64 = 60_000;
 /// Default timeout before an `AwaitingEcho` switch guard expires and yields to incoming host snapshots.
 pub const DEFAULT_ECHO_TIMEOUT_MS: i64 = 15_000;
-
-fn parse_model_selection_json(
-    raw: &str,
-    field: &str,
-) -> Result<ModelSelection, ThreadControlError> {
-    check_json_size(raw, MAX_MODEL_SWITCH_JSON_BYTES)?;
-    let parsed: ModelSelection =
-        serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
-            field: field.to_owned(),
-            reason: err.to_string(),
-        })?;
-    if trim_non_empty(parsed.instance_id.as_str()).is_none() {
-        return Err(ThreadControlError::InvalidInput {
-            field: field.to_owned(),
-            reason: "instanceId must be non-empty".to_owned(),
-        });
-    }
-    if trim_non_empty(&parsed.model).is_none() {
-        return Err(ThreadControlError::InvalidInput {
-            field: field.to_owned(),
-            reason: "model must be non-empty".to_owned(),
-        });
-    }
-    Ok(parsed)
-}
-
-fn serialize_model_selection(selection: &ModelSelection) -> Result<String, ThreadControlError> {
-    serde_json::to_string(selection).map_err(|err| ThreadControlError::InvalidJson {
-        field: "model_selection".to_owned(),
-        reason: err.to_string(),
-    })
-}
+/// Replaced switch targets remembered per thread (LivePendingComposerConfigStore.swift).
+pub const MAX_REMEMBERED_SWITCH_TARGETS: usize = 8;
 
 /// Lifecycle phase of a pending model switch in [`ModelSwitchGuard`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,6 +34,8 @@ pub struct PendingModelSwitch {
     pub phase: PendingSwitchPhase,
     pub switch_kind: ModelSwitchKind,
     pub target_selection_json: String,
+    pub target_runtime_mode: Option<String>,
+    pub target_interaction_mode: Option<String>,
     pub baseline_selection_json: Option<String>,
     pub started_at_ms: i64,
     pub confirmed_at_ms: Option<i64>,
@@ -134,6 +103,8 @@ pub enum ModelSwitchReconcileAction {
     HoldPendingInFlight,
     SupersededByExternalSnapshot,
     ExpiredAdoptSnapshot,
+    /// The snapshot carries the target of a switch that the pending one replaced.
+    HoldPendingSupersededTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,8 +112,20 @@ pub enum ModelSwitchReconcileAction {
 pub struct ModelSwitchReconcileResult {
     pub action: ModelSwitchReconcileAction,
     pub effective_selection_json: String,
+    pub effective_runtime_mode: Option<String>,
+    pub effective_interaction_mode: Option<String>,
     pub snapped_back_prevented: bool,
     pub pending: Option<PendingModelSwitch>,
+}
+
+/// Model selection and modes the composer should show for a thread. A mode the host never
+/// reported is None.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveComposerConfig {
+    pub selection_json: String,
+    pub runtime_mode: Option<String>,
+    pub interaction_mode: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,21 +134,62 @@ struct PendingEntry {
     request_id: String,
     phase: PendingSwitchPhase,
     switch_kind: ModelSwitchKind,
-    target: ModelSelection,
-    baseline: Option<ModelSelection>,
+    target: ComposerConfig,
+    baseline: Option<ComposerConfig>,
+    /// Host config seen while the request was in flight. It predates the write, so it is as stale
+    /// as the baseline once the request is confirmed.
+    in_flight_host: Option<ComposerConfig>,
     started_at_ms: i64,
     confirmed_at_ms: Option<i64>,
     min_confirm_seq: Option<u64>,
+    /// Newest host seq known when the switch began.
+    pre_write_seq: Option<u64>,
+    failed: bool,
+}
+
+impl PendingEntry {
+    fn timed_out(&self, config: ModelSwitchGuardConfig, now_ms: i64) -> bool {
+        match self.phase {
+            PendingSwitchPhase::InFlight => {
+                now_ms.saturating_sub(self.started_at_ms) >= config.in_flight_timeout_ms
+            }
+            PendingSwitchPhase::AwaitingEcho => {
+                let anchor = self.confirmed_at_ms.unwrap_or(self.started_at_ms);
+                now_ms.saturating_sub(anchor) >= config.echo_timeout_ms
+            }
+        }
+    }
+
+    /// True when host still shows the state from before this switch, or half of its commit.
+    fn is_pre_commit(&self, host: &ComposerConfig) -> bool {
+        [&self.baseline, &self.in_flight_host]
+            .into_iter()
+            .flatten()
+            .any(|before| host.matches(before) || host.is_partial_commit(before, &self.target))
+    }
+
+    fn returns_to_baseline(&self) -> bool {
+        self.baseline
+            .as_ref()
+            .is_some_and(|baseline| baseline.matches(&self.target))
+    }
+
+    /// True when seq is from after this switch began.
+    fn is_after_begin(&self, seq: Option<u64>) -> bool {
+        seq.is_some_and(|seq| self.pre_write_seq.is_none_or(|before| seq > before))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 struct ThreadSwitchSlot {
     next_generation: u64,
-    confirmed: Option<ModelSelection>,
+    confirmed: Option<ComposerConfig>,
     confirmed_seq: Option<u64>,
-    latest_host_snapshot: Option<ModelSelection>,
+    latest_host_snapshot: Option<ComposerConfig>,
     latest_host_seq: Option<u64>,
     pending: Option<PendingEntry>,
+    /// Switches that a later one replaced before the host echoed them, oldest first.
+    replaced: Vec<PendingEntry>,
 }
 
 impl ThreadSwitchSlot {
@@ -182,11 +206,13 @@ impl ThreadSwitchSlot {
             request_id: p.request_id.clone(),
             phase: p.phase,
             switch_kind: p.switch_kind,
-            target_selection_json: serialize_model_selection(&p.target)?,
+            target_selection_json: p.target.selection_json()?,
+            target_runtime_mode: p.target.runtime_mode.clone(),
+            target_interaction_mode: p.target.interaction_mode.clone(),
             baseline_selection_json: p
                 .baseline
                 .as_ref()
-                .map(serialize_model_selection)
+                .map(ComposerConfig::selection_json)
                 .transpose()?,
             started_at_ms: p.started_at_ms,
             confirmed_at_ms: p.confirmed_at_ms,
@@ -194,17 +220,95 @@ impl ThreadSwitchSlot {
         }))
     }
 
-    fn effective_selection(&self) -> Option<&ModelSelection> {
+    /// Newest config the host reported.
+    fn host_config(&self) -> Option<&ComposerConfig> {
+        self.latest_host_snapshot
+            .as_ref()
+            .or(self.confirmed.as_ref())
+            .or_else(|| self.pending.as_ref().and_then(|p| p.baseline.as_ref()))
+    }
+
+    /// Config the composer should show. Modes nobody chose come from the host.
+    fn effective_config(&self) -> Option<ComposerConfig> {
         self.pending
             .as_ref()
             .map(|p| &p.target)
             .or(self.confirmed.as_ref())
             .or(self.latest_host_snapshot.as_ref())
+            .map(|config| config.clone().with_modes_from(self.host_config()))
+    }
+
+    fn effective_selection_json(&self) -> Result<Option<String>, ThreadControlError> {
+        self.effective_config()
+            .map(|config| config.selection_json())
+            .transpose()
+    }
+
+    /// Ends the pending switch, if any, with config as the settled state.
+    fn settle(&mut self, config: ComposerConfig, seq: Option<u64>) {
+        self.pending = None;
+        self.replaced.clear();
+        self.confirmed = Some(config);
+        self.confirmed_seq = self.confirmed_seq.max(seq);
+    }
+
+    /// A -> B -> A: until a snapshot from after the last switch arrives, a card of A can be the
+    /// state from before B, and B can still be published.
+    fn needs_newer_echo(&self, pending: &PendingEntry) -> bool {
+        pending.returns_to_baseline() && self.replaced.iter().any(|r| !r.failed)
+    }
+
+    /// True when host proves that the pending switch landed.
+    fn is_echo(&self, pending: &PendingEntry, host: &ComposerConfig, seq: Option<u64>) -> bool {
+        if !host.matches(&pending.target) {
+            return false;
+        }
+        if pending.returns_to_baseline() {
+            return !self.needs_newer_echo(pending) || pending.is_after_begin(seq);
+        }
+        // A card that leaves out the changed mode matches the baseline too and proves nothing.
+        !pending
+            .baseline
+            .as_ref()
+            .is_some_and(|baseline| host.matches(baseline))
+    }
+
+    fn reconcile_result(
+        &self,
+        thread_key: &str,
+        action: ModelSwitchReconcileAction,
+        snapped_back_prevented: bool,
+    ) -> Result<ModelSwitchReconcileResult, ThreadControlError> {
+        let effective =
+            self.effective_config()
+                .ok_or_else(|| ThreadControlError::InvalidInput {
+                    field: "thread_key".to_owned(),
+                    reason: "no model is known for this thread".to_owned(),
+                })?;
+        Ok(ModelSwitchReconcileResult {
+            action,
+            effective_selection_json: effective.selection_json()?,
+            effective_runtime_mode: effective.runtime_mode,
+            effective_interaction_mode: effective.interaction_mode,
+            snapped_back_prevented,
+            pending: self.pending_view(thread_key)?,
+        })
     }
 }
 
-/// Deterministic pending-switch write-fence state machine preventing stale `card_updated` and
-/// `checkpoint` snapshots from snapping the UI back to an older model.
+fn required<'a>(value: &'a str, field: &str) -> Result<&'a str, ThreadControlError> {
+    trim_non_empty(value).ok_or_else(|| ThreadControlError::InvalidInput {
+        field: field.to_owned(),
+        reason: "must be non-empty".to_owned(),
+    })
+}
+
+/// Deterministic pending-switch write-fence state machine preventing stale card_updated and
+/// checkpoint snapshots from snapping the UI back to an older model or mode.
+///
+/// Every *_selection_json argument takes a ModelSelection, optionally with runtimeMode and
+/// interactionMode, or the ThreadCard.engine shape. A snapshot may also carry only modes. A mode
+/// that is left out is not compared.
 #[derive(Debug, Clone)]
 pub struct ModelSwitchGuard {
     config: ModelSwitchGuardConfig,
@@ -228,14 +332,12 @@ impl ModelSwitchGuard {
         }
     }
 
-    fn ensure_slot(
-        &mut self,
-        thread_key: &str,
-    ) -> Result<&mut ThreadSwitchSlot, ThreadControlError> {
-        let key = trim_non_empty(thread_key).ok_or_else(|| ThreadControlError::InvalidInput {
-            field: "thread_key".to_owned(),
-            reason: "must be non-empty".to_owned(),
-        })?;
+    fn slot(&self, thread_key: &str) -> Option<(&str, &ThreadSwitchSlot)> {
+        let (key, slot) = self.slots.get_key_value(trim_non_empty(thread_key)?)?;
+        Some((key.as_str(), slot))
+    }
+
+    fn ensure_slot(&mut self, key: &str) -> Result<&mut ThreadSwitchSlot, ThreadControlError> {
         if !self.slots.contains_key(key) && self.slots.len() >= MAX_GUARDED_THREADS {
             return Err(ThreadControlError::LimitExceeded {
                 field: "thread_key".to_owned(),
@@ -245,7 +347,8 @@ impl ModelSwitchGuard {
         Ok(self.slots.entry(key.to_owned()).or_default())
     }
 
-    /// Starts a guarded model switch for `thread_key`.
+    /// Starts a guarded switch for thread_key. A switch that is still pending is remembered (up to
+    /// [MAX_REMEMBERED_SWITCH_TARGETS]), so its late cards cannot replace the new target.
     pub fn begin_switch(
         &mut self,
         thread_key: &str,
@@ -255,76 +358,89 @@ impl ModelSwitchGuard {
         baseline_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<PendingModelSwitch, ThreadControlError> {
-        let req_id = trim_non_empty(request_id)
-            .ok_or_else(|| ThreadControlError::InvalidInput {
-                field: "request_id".to_owned(),
-                reason: "must be non-empty".to_owned(),
-            })?
-            .to_owned();
-        let target = parse_model_selection_json(target_selection_json, "target_selection_json")?;
-        if target.instance_id.as_str().eq_ignore_ascii_case("default") {
-            return Err(ThreadControlError::MissingProviderInstanceId);
-        }
+        let key = required(thread_key, "thread_key")?;
+        let request_id = required(request_id, "request_id")?.to_owned();
         let explicit_baseline = baseline_selection_json
             .and_then(trim_non_empty)
             .filter(|s| *s != "null")
-            .map(|s| parse_model_selection_json(s, "baseline_selection_json"))
+            .map(|s| ComposerConfig::parse(s, "baseline_selection_json", None))
             .transpose()?;
+        let known = self
+            .slot(key)
+            .and_then(|(_, slot)| slot.effective_config())
+            .or_else(|| explicit_baseline.clone());
+        let target = ComposerConfig::parse(
+            target_selection_json,
+            "target_selection_json",
+            known.as_ref(),
+        )?;
+        if target
+            .selection
+            .instance_id
+            .as_str()
+            .eq_ignore_ascii_case("default")
+        {
+            return Err(ThreadControlError::MissingProviderInstanceId);
+        }
 
-        let key = trim_non_empty(thread_key)
-            .ok_or_else(|| ThreadControlError::InvalidInput {
-                field: "thread_key".to_owned(),
-                reason: "must be non-empty".to_owned(),
-            })?
-            .to_owned();
-        let slot = self.ensure_slot(&key)?;
+        let slot = self.ensure_slot(key)?;
         slot.next_generation = slot.next_generation.saturating_add(1);
-        let generation = slot.next_generation;
-
+        let previous = slot.pending.take();
         // Preserve authoritative host baseline across rapid consecutive switches A -> B -> C.
         let baseline = slot
             .latest_host_snapshot
             .clone()
             .or_else(|| slot.confirmed.clone())
-            .or_else(|| slot.pending.as_ref().and_then(|p| p.baseline.clone()))
+            .or_else(|| previous.as_ref().and_then(|p| p.baseline.clone()))
             .or(explicit_baseline);
-
         let switch_kind = match baseline.as_ref() {
             None => ModelSwitchKind::Initial,
-            Some(base) if base.instance_id == target.instance_id => ModelSwitchKind::SameProvider,
+            Some(base) if base.selection.instance_id == target.selection.instance_id => {
+                ModelSwitchKind::SameProvider
+            }
             Some(_) => ModelSwitchKind::CrossProvider,
         };
-
-        let min_confirm_seq = [
+        let pre_write_seq = [
             baseline_seq,
             slot.latest_host_seq,
             slot.confirmed_seq,
-            slot.pending.as_ref().and_then(|p| p.min_confirm_seq),
+            previous.as_ref().and_then(|p| p.min_confirm_seq),
         ]
         .into_iter()
         .flatten()
         .max();
 
         slot.pending = Some(PendingEntry {
-            generation,
-            request_id: req_id,
+            generation: slot.next_generation,
+            request_id,
             phase: PendingSwitchPhase::InFlight,
             switch_kind,
-            target,
+            // Modes chosen in a switch that is still pending stay chosen.
+            target: target.with_modes_from(previous.as_ref().map(|p| &p.target)),
             baseline,
+            in_flight_host: None,
             started_at_ms: now_ms,
             confirmed_at_ms: None,
-            min_confirm_seq,
+            min_confirm_seq: pre_write_seq,
+            pre_write_seq,
+            failed: false,
         });
+        if let Some(previous) = previous {
+            if slot.replaced.len() >= MAX_REMEMBERED_SWITCH_TARGETS {
+                slot.replaced.remove(0);
+            }
+            slot.replaced.push(previous);
+        }
 
-        slot.pending_view(&key)?
+        slot.pending_view(key)?
             .ok_or_else(|| ThreadControlError::InvalidInput {
                 field: "pending".to_owned(),
                 reason: "pending entry was not stored".to_owned(),
             })
     }
 
-    /// Confirms the RPC succeeded for `request_id`.
+    /// Confirms the RPC succeeded for request_id. For a replaced switch the outcome is
+    /// StaleRequestIgnored, and the guard notes that it can still land.
     pub fn confirm_switch(
         &mut self,
         thread_key: &str,
@@ -332,15 +448,8 @@ impl ModelSwitchGuard {
         confirmed_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<SwitchConfirmResult, ThreadControlError> {
-        let key = trim_non_empty(thread_key).ok_or_else(|| ThreadControlError::InvalidInput {
-            field: "thread_key".to_owned(),
-            reason: "must be non-empty".to_owned(),
-        })?;
-        let req_id =
-            trim_non_empty(request_id).ok_or_else(|| ThreadControlError::InvalidInput {
-                field: "request_id".to_owned(),
-                reason: "must be non-empty".to_owned(),
-            })?;
+        let key = required(thread_key, "thread_key")?;
+        let request_id = required(request_id, "request_id")?;
         let Some(slot) = self.slots.get_mut(key) else {
             return Ok(SwitchConfirmResult {
                 outcome: SwitchConfirmOutcome::StaleRequestIgnored,
@@ -348,74 +457,69 @@ impl ModelSwitchGuard {
                 pending: None,
             });
         };
-        if slot.pending.as_ref().is_none_or(|p| p.request_id != req_id) {
-            return Ok(SwitchConfirmResult {
-                outcome: SwitchConfirmOutcome::StaleRequestIgnored,
-                effective_selection_json: slot
-                    .effective_selection()
-                    .map(serialize_model_selection)
-                    .transpose()?,
-                pending: slot.pending_view(key)?,
+        let is_current = slot
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id);
+        let host = slot.latest_host_snapshot.clone();
+        let host_seq = slot.latest_host_seq;
+
+        let already_echoed = is_current
+            && slot.pending.as_ref().is_some_and(|p| {
+                host.as_ref()
+                    .is_some_and(|host| slot.is_echo(p, host, host_seq))
+                    && confirmed_seq.is_none_or(|min| host_seq.is_some_and(|seq| seq >= min))
             });
-        }
-
-        let already_echoed = slot.pending.as_ref().is_some_and(|p| {
-            slot.latest_host_snapshot
-                .as_ref()
-                .is_some_and(|snap| model_selections_match(snap, &p.target))
-                && confirmed_seq
-                    .is_none_or(|min_seq| slot.latest_host_seq.is_some_and(|s| s >= min_seq))
-        });
-
-        if already_echoed {
-            if let Some(pending) = slot.pending.take() {
-                slot.confirmed = Some(pending.target);
-                slot.confirmed_seq = confirmed_seq.or(slot.latest_host_seq);
+        let outcome = if already_echoed {
+            if let Some(target) = slot.pending.as_ref().map(|p| p.target.clone()) {
+                slot.settle(target, confirmed_seq.or(host_seq));
             }
-            return Ok(SwitchConfirmResult {
-                outcome: SwitchConfirmOutcome::AlreadyEchoed,
-                effective_selection_json: slot
-                    .effective_selection()
-                    .map(serialize_model_selection)
-                    .transpose()?,
-                pending: None,
-            });
-        }
-
-        if let Some(pending) = slot.pending.as_mut() {
-            pending.phase = PendingSwitchPhase::AwaitingEcho;
-            pending.confirmed_at_ms = Some(now_ms);
-            if let Some(seq) = confirmed_seq {
-                pending.min_confirm_seq = Some(pending.min_confirm_seq.map_or(seq, |p| p.max(seq)));
+            SwitchConfirmOutcome::AlreadyEchoed
+        } else {
+            let entry = if is_current {
+                slot.pending.as_mut()
+            } else {
+                slot.replaced
+                    .iter_mut()
+                    .rev()
+                    .find(|r| r.request_id == request_id)
+            };
+            if let Some(entry) = entry {
+                entry.phase = PendingSwitchPhase::AwaitingEcho;
+                entry.confirmed_at_ms = Some(now_ms);
+                entry.min_confirm_seq = entry.min_confirm_seq.max(confirmed_seq);
+                // Unless the host config is known to be newer than this write, it predates it.
+                let host_is_newer =
+                    confirmed_seq.is_some_and(|seq| host_seq.is_some_and(|host| host >= seq));
+                if is_current && !host_is_newer {
+                    entry.in_flight_host = host.filter(|host| !host.matches(&entry.target));
+                }
             }
-        }
+            if is_current {
+                SwitchConfirmOutcome::AwaitingHostEcho
+            } else {
+                SwitchConfirmOutcome::StaleRequestIgnored
+            }
+        };
 
         Ok(SwitchConfirmResult {
-            outcome: SwitchConfirmOutcome::AwaitingHostEcho,
-            effective_selection_json: slot
-                .effective_selection()
-                .map(serialize_model_selection)
-                .transpose()?,
+            outcome,
+            effective_selection_json: slot.effective_selection_json()?,
             pending: slot.pending_view(key)?,
         })
     }
 
-    /// Fails the pending switch for `request_id` and rolls back to the freshest host snapshot.
+    /// Fails the switch for request_id. The newest switch rolls back to the freshest host config,
+    /// or to the switch it replaced when that one has not failed and the host has not moved on
+    /// (pending is then that earlier switch).
     pub fn fail_switch(
         &mut self,
         thread_key: &str,
         request_id: &str,
         error_message: Option<&str>,
     ) -> Result<SwitchFailResult, ThreadControlError> {
-        let key = trim_non_empty(thread_key).ok_or_else(|| ThreadControlError::InvalidInput {
-            field: "thread_key".to_owned(),
-            reason: "must be non-empty".to_owned(),
-        })?;
-        let req_id =
-            trim_non_empty(request_id).ok_or_else(|| ThreadControlError::InvalidInput {
-                field: "request_id".to_owned(),
-                reason: "must be non-empty".to_owned(),
-            })?;
+        let key = required(thread_key, "thread_key")?;
+        let request_id = required(request_id, "request_id")?;
         let Some(slot) = self.slots.get_mut(key) else {
             return Ok(SwitchFailResult {
                 outcome: SwitchFailOutcome::StaleRequestIgnored,
@@ -424,47 +528,58 @@ impl ModelSwitchGuard {
                 pending: None,
             });
         };
-        if slot.pending.as_ref().is_none_or(|p| p.request_id != req_id) {
+        let Some(failed) = slot.pending.take_if(|p| p.request_id == request_id) else {
+            if let Some(replaced) = slot
+                .replaced
+                .iter_mut()
+                .rev()
+                .find(|r| r.request_id == request_id)
+            {
+                replaced.failed = true;
+            }
             return Ok(SwitchFailResult {
                 outcome: SwitchFailOutcome::StaleRequestIgnored,
-                effective_selection_json: slot
-                    .effective_selection()
-                    .map(serialize_model_selection)
-                    .transpose()?,
+                effective_selection_json: slot.effective_selection_json()?,
                 error_message: None,
                 pending: slot.pending_view(key)?,
             });
-        }
+        };
 
-        let failed = slot.pending.take();
-        if let Some(latest) = slot.latest_host_snapshot.clone() {
-            let latest_not_older = match (slot.latest_host_seq, slot.confirmed_seq) {
-                (Some(latest_seq), Some(conf_seq)) => latest_seq >= conf_seq,
-                _ => true,
-            };
-            if slot.confirmed.is_none() || latest_not_older {
-                slot.confirmed = Some(latest);
-                if let Some(seq) = slot.latest_host_seq {
-                    slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
+        let restorable = slot.replaced.iter().rposition(|r| {
+            !r.failed
+                && slot
+                    .latest_host_snapshot
+                    .as_ref()
+                    .is_none_or(|host| r.is_pre_commit(host))
+        });
+        if let Some(index) = restorable {
+            slot.replaced.truncate(index + 1);
+            slot.pending = slot.replaced.pop();
+        } else {
+            slot.replaced.clear();
+            if let Some(latest) = slot.latest_host_snapshot.clone() {
+                let latest_not_older = match (slot.latest_host_seq, slot.confirmed_seq) {
+                    (Some(latest_seq), Some(conf_seq)) => latest_seq >= conf_seq,
+                    _ => true,
+                };
+                if slot.confirmed.is_none() || latest_not_older {
+                    slot.settle(latest, slot.latest_host_seq);
                 }
+            } else if slot.confirmed.is_none() {
+                slot.confirmed = failed.baseline;
             }
-        } else if slot.confirmed.is_none() {
-            slot.confirmed = failed.and_then(|p| p.baseline);
         }
 
         Ok(SwitchFailResult {
             outcome: SwitchFailOutcome::RolledBack,
-            effective_selection_json: slot
-                .effective_selection()
-                .map(serialize_model_selection)
-                .transpose()?,
+            effective_selection_json: slot.effective_selection_json()?,
             error_message: error_message.and_then(trim_non_empty).map(str::to_owned),
-            pending: None,
+            pending: slot.pending_view(key)?,
         })
     }
 
-    /// Reconciles an incoming host `card_updated` / `checkpoint` snapshot against the pending
-    /// switch guard, preventing stale snapshots from snapping the UI back to an older model.
+    /// Reconciles an incoming host card_updated / checkpoint snapshot against the pending
+    /// switch guard, preventing stale snapshots from snapping the UI back to an older config.
     pub fn reconcile_snapshot(
         &mut self,
         thread_key: &str,
@@ -472,177 +587,205 @@ impl ModelSwitchGuard {
         snapshot_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<ModelSwitchReconcileResult, ThreadControlError> {
-        let key = trim_non_empty(thread_key)
-            .ok_or_else(|| ThreadControlError::InvalidInput {
-                field: "thread_key".to_owned(),
-                reason: "must be non-empty".to_owned(),
-            })?
-            .to_owned();
-        let snapshot =
-            parse_model_selection_json(snapshot_selection_json, "snapshot_selection_json")?;
+        let key = required(thread_key, "thread_key")?;
+        let known = self
+            .slot(key)
+            .and_then(|(_, slot)| slot.host_config())
+            .cloned();
+        let reported = ComposerConfig::parse(
+            snapshot_selection_json,
+            "snapshot_selection_json",
+            known.as_ref(),
+        )?;
+        let snapshot = reported.clone().with_modes_from(known.as_ref());
         let config = self.config;
-        let slot = self.ensure_slot(&key)?;
+        let slot = self.ensure_slot(key)?;
 
         // Never overwrite a sequenced host snapshot with an unsequenced or older snapshot.
-        match (snapshot_seq, slot.latest_host_seq) {
-            (Some(incoming), Some(prev)) if incoming >= prev => {
-                slot.latest_host_snapshot = Some(snapshot.clone());
-                slot.latest_host_seq = Some(incoming);
-            }
-            (Some(incoming), None) => {
-                slot.latest_host_snapshot = Some(snapshot.clone());
-                slot.latest_host_seq = Some(incoming);
-            }
-            (None, None) => {
-                slot.latest_host_snapshot = Some(snapshot.clone());
-            }
-            (Some(_), Some(_)) | (None, Some(_)) => {}
+        let is_latest = match (snapshot_seq, slot.latest_host_seq) {
+            (Some(incoming), Some(prev)) => incoming >= prev,
+            (None, Some(_)) => false,
+            (_, None) => true,
+        };
+        if is_latest {
+            slot.latest_host_snapshot = Some(snapshot.clone());
+            slot.latest_host_seq = snapshot_seq;
         }
 
         let Some(pending) = slot.pending.clone() else {
             if let (Some(incoming), Some(confirmed_seq)) = (snapshot_seq, slot.confirmed_seq)
                 && incoming < confirmed_seq
-                && let Some(confirmed) = &slot.confirmed
+                && slot.confirmed.is_some()
             {
-                return Ok(ModelSwitchReconcileResult {
-                    action: ModelSwitchReconcileAction::HoldPendingStaleSeq,
-                    effective_selection_json: serialize_model_selection(confirmed)?,
-                    snapped_back_prevented: true,
-                    pending: None,
-                });
+                return slot.reconcile_result(
+                    key,
+                    ModelSwitchReconcileAction::HoldPendingStaleSeq,
+                    true,
+                );
             }
-            slot.confirmed = Some(snapshot.clone());
-            if let Some(seq) = snapshot_seq {
-                slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
-            }
-            return Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::AdoptSnapshot,
-                effective_selection_json: serialize_model_selection(&snapshot)?,
-                snapped_back_prevented: false,
-                pending: None,
-            });
+            slot.settle(snapshot, snapshot_seq);
+            return slot.reconcile_result(key, ModelSwitchReconcileAction::AdoptSnapshot, false);
         };
 
         // 1. Stale sequence number must be rejected BEFORE target match or timeout adoption so
         // an out-of-order snapshot (e.g. A->B->A race) can never prematurely confirm or regress seq.
-        let min_seq_floor = pending
-            .min_confirm_seq
-            .into_iter()
-            .chain(slot.confirmed_seq)
-            .max();
+        let min_seq_floor = pending.min_confirm_seq.max(slot.confirmed_seq);
         if let (Some(incoming), Some(floor)) = (snapshot_seq, min_seq_floor)
             && incoming < floor
         {
-            return Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::HoldPendingStaleSeq,
-                effective_selection_json: serialize_model_selection(&pending.target)?,
-                snapped_back_prevented: true,
-                pending: slot.pending_view(&key)?,
-            });
+            return slot.reconcile_result(
+                key,
+                ModelSwitchReconcileAction::HoldPendingStaleSeq,
+                true,
+            );
         }
 
         // 2. Snapshot matches pending target (and is not stale-seq) -> host echoed our switch.
-        if model_selections_match(&snapshot, &pending.target) {
-            slot.pending = None;
-            slot.confirmed = Some(snapshot.clone());
-            if let Some(seq) = snapshot_seq {
-                slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
+        if slot.is_echo(&pending, &reported, snapshot_seq) {
+            let echoed = reported.with_modes_from(Some(&pending.target));
+            if is_latest {
+                slot.latest_host_snapshot = Some(echoed.clone());
             }
-            return Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::ConfirmedBySnapshot,
-                effective_selection_json: serialize_model_selection(&snapshot)?,
-                snapped_back_prevented: false,
-                pending: None,
-            });
+            slot.settle(echoed, snapshot_seq);
+            return slot.reconcile_result(
+                key,
+                ModelSwitchReconcileAction::ConfirmedBySnapshot,
+                false,
+            );
         }
 
         // 3. Timeout check so UI can never stay wedged indefinitely.
-        let timed_out = match pending.phase {
-            PendingSwitchPhase::InFlight => {
-                now_ms.saturating_sub(pending.started_at_ms) >= config.in_flight_timeout_ms
-            }
-            PendingSwitchPhase::AwaitingEcho => {
-                let anchor = pending.confirmed_at_ms.unwrap_or(pending.started_at_ms);
-                now_ms.saturating_sub(anchor) >= config.echo_timeout_ms
-            }
-        };
-        if timed_out {
-            slot.pending = None;
-            slot.confirmed = Some(snapshot.clone());
-            if let Some(seq) = snapshot_seq {
-                slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
-            }
-            return Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::ExpiredAdoptSnapshot,
-                effective_selection_json: serialize_model_selection(&snapshot)?,
-                snapped_back_prevented: false,
-                pending: None,
-            });
+        if pending.timed_out(config, now_ms) {
+            slot.settle(snapshot, snapshot_seq);
+            return slot.reconcile_result(
+                key,
+                ModelSwitchReconcileAction::ExpiredAdoptSnapshot,
+                false,
+            );
         }
 
-        // 4. Snapshot still carries pre-switch baseline -> reject snap-back.
-        if pending
-            .baseline
-            .as_ref()
-            .is_some_and(|base| model_selections_match(&snapshot, base))
+        // 4. Snapshot still carries the state from before the switch, or its first half.
+        if pending.is_pre_commit(&snapshot) {
+            return slot.reconcile_result(
+                key,
+                ModelSwitchReconcileAction::HoldPendingStaleBaseline,
+                true,
+            );
+        }
+
+        // 5. Snapshot carries the target of a switch that this one replaced.
+        if slot.replaced.iter().any(|r| reported.matches(&r.target)) {
+            return slot.reconcile_result(
+                key,
+                ModelSwitchReconcileAction::HoldPendingSupersededTarget,
+                true,
+            );
+        }
+
+        // 6. Unknown config. With no baseline, a snapshot from before the write becomes it.
+        let in_flight = pending.phase == PendingSwitchPhase::InFlight;
+        let predates_write = snapshot_seq.is_some() && !pending.is_after_begin(snapshot_seq);
+        if pending.baseline.is_none()
+            && (in_flight || predates_write)
+            && let Some(pending) = slot.pending.as_mut()
         {
-            return Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::HoldPendingStaleBaseline,
-                effective_selection_json: serialize_model_selection(&pending.target)?,
-                snapped_back_prevented: true,
-                pending: slot.pending_view(&key)?,
-            });
-        }
-
-        // 5. Third selection (neither baseline nor target).
-        match pending.phase {
-            PendingSwitchPhase::InFlight => Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::HoldPendingInFlight,
-                effective_selection_json: serialize_model_selection(&pending.target)?,
-                snapped_back_prevented: true,
-                pending: slot.pending_view(&key)?,
-            }),
-            PendingSwitchPhase::AwaitingEcho => {
-                slot.pending = None;
-                slot.confirmed = Some(snapshot.clone());
-                if let Some(seq) = snapshot_seq {
-                    slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
-                }
-                Ok(ModelSwitchReconcileResult {
-                    action: ModelSwitchReconcileAction::SupersededByExternalSnapshot,
-                    effective_selection_json: serialize_model_selection(&snapshot)?,
-                    snapped_back_prevented: false,
-                    pending: None,
-                })
+            pending.baseline = Some(snapshot.clone());
+            if !in_flight {
+                return slot.reconcile_result(
+                    key,
+                    ModelSwitchReconcileAction::HoldPendingStaleBaseline,
+                    true,
+                );
             }
         }
+        if in_flight {
+            return slot.reconcile_result(
+                key,
+                ModelSwitchReconcileAction::HoldPendingInFlight,
+                true,
+            );
+        }
+        slot.settle(snapshot, snapshot_seq);
+        slot.reconcile_result(
+            key,
+            ModelSwitchReconcileAction::SupersededByExternalSnapshot,
+            false,
+        )
+    }
+
+    /// Ends a switch whose timeout passed without a further snapshot, so a held external change
+    /// cannot stay hidden. Returns None while nothing has expired.
+    ///
+    /// The newest host config wins. The one exception is a confirmed switch after which the host
+    /// reported nothing newer: its target stays.
+    pub fn expire_switch(
+        &mut self,
+        thread_key: &str,
+        now_ms: i64,
+    ) -> Result<Option<ModelSwitchReconcileResult>, ThreadControlError> {
+        let key = required(thread_key, "thread_key")?;
+        let config = self.config;
+        let Some(slot) = self.slots.get_mut(key) else {
+            return Ok(None);
+        };
+        let Some(pending) = slot.pending.clone().filter(|p| p.timed_out(config, now_ms)) else {
+            return Ok(None);
+        };
+        let host_seq = slot.latest_host_seq;
+        let host = slot
+            .latest_host_snapshot
+            .clone()
+            .or_else(|| slot.confirmed.clone())
+            .or_else(|| pending.baseline.clone());
+        let keeps_target = pending.phase == PendingSwitchPhase::AwaitingEcho
+            && host.as_ref().is_none_or(|host| match host_seq {
+                Some(_) => !pending.is_after_begin(host_seq),
+                None => pending.is_pre_commit(host),
+            });
+        let settled = if keeps_target {
+            pending.target.clone().with_modes_from(host.as_ref())
+        } else {
+            host.unwrap_or(pending.target)
+        };
+        slot.settle(settled, host_seq);
+        slot.reconcile_result(key, ModelSwitchReconcileAction::ExpiredAdoptSnapshot, false)
+            .map(Some)
     }
 
     pub fn pending_switch(
         &self,
         thread_key: &str,
     ) -> Result<Option<PendingModelSwitch>, ThreadControlError> {
-        let Some(key) = trim_non_empty(thread_key) else {
-            return Ok(None);
-        };
-        let Some(slot) = self.slots.get(key) else {
-            return Ok(None);
-        };
-        slot.pending_view(key)
+        match self.slot(thread_key) {
+            Some((key, slot)) => slot.pending_view(key),
+            None => Ok(None),
+        }
     }
 
     pub fn effective_selection_json(
         &self,
         thread_key: &str,
     ) -> Result<Option<String>, ThreadControlError> {
-        let Some(key) = trim_non_empty(thread_key) else {
-            return Ok(None);
-        };
-        let Some(slot) = self.slots.get(key) else {
-            return Ok(None);
-        };
-        slot.effective_selection()
-            .map(serialize_model_selection)
+        match self.slot(thread_key) {
+            Some((_, slot)) => slot.effective_selection_json(),
+            None => Ok(None),
+        }
+    }
+
+    /// Model selection and modes the composer should show.
+    pub fn effective_config(
+        &self,
+        thread_key: &str,
+    ) -> Result<Option<EffectiveComposerConfig>, ThreadControlError> {
+        self.slot(thread_key)
+            .and_then(|(_, slot)| slot.effective_config())
+            .map(|config| {
+                Ok(EffectiveComposerConfig {
+                    selection_json: config.selection_json()?,
+                    runtime_mode: config.runtime_mode,
+                    interaction_mode: config.interaction_mode,
+                })
+            })
             .transpose()
     }
 
