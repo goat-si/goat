@@ -484,9 +484,7 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
 
     private static let editPatch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +10,3 @@\n k\n-old\n+new\n l\n"
 
-    private static func reviewResponder(
-        staged: String?, stagedList: String? = nil, applyError: String? = nil
-    ) -> @Sendable (String, String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) {
+    private static func reviewResponder(staged: String?, stagedList: String? = nil, applyError: String? = nil) -> Responder {
         { method, params in
             let isStaged = params.contains("\"staged\"") || params.contains("\"INDEX\"")
             switch method {
@@ -518,9 +516,7 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
     ) async throws -> (model: ThreadReviewViewModel, bridge: FakeNativeClientBridge, file: ReviewRenderableFile) {
         let (client, bridge, socketID) = try await Self.makeClient()
         await Self.emitCard(bridge, client: client, socketID: socketID, threadID: "thr-1", root: "/work/repo")
-        bridge.rpcStructuredResponder = Self.reviewResponder(
-            staged: staged, stagedList: stagedList, applyError: applyError
-        )
+        bridge.rpcStructuredResponder = Self.reviewResponder(staged: staged, stagedList: stagedList, applyError: applyError)
         let model = Self.makeReviewModel(client: await Self.gated(client))
         await model.load()
         XCTAssertNil(model.errorMessage)
@@ -608,10 +604,7 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         }
         // The older refresh gets its file list, and then its patch request stays open.
         let base = Self.reviewResponder(staged: nil)
-        bridge.rpcStructuredResponder = { [weak bridge] method, params in
-            if method == "vcs_diff" { bridge?.rpcStructuredResponder = nil }
-            return base(method, params)
-        }
+        Self.leaveUnanswered(bridge, after: "vcs_diff", base)
         let before = bridge.recordedRPCs.count
         let older = Task { await model.refresh() }
         await waitUntilPolled("the older patch request") {
@@ -633,14 +626,26 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         await model.refresh()
         XCTAssertEqual(model.sections.first?.diff?.contains("+newer"), true)
 
-        bridge.triggerWake(with: NativeChangeBatch(
-            changes: [.rpcResponseReceived(
-                environmentID: "env-1", requestID: heldID, ok: true, resultJSON: answers("+older"), errorCode: nil, errorMessage: nil
-            )],
-            hasMore: false
-        ))
+        Self.answer(bridge, heldID, answers("+older"))
         await older.value
         XCTAssertEqual(model.sections.first?.diff?.contains("+newer"), true)
+    }
+
+    private typealias Responder = @Sendable (String, String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?)
+
+    /// Answers up to and including the given method. The next request stays open until answer.
+    private static func leaveUnanswered(_ bridge: FakeNativeClientBridge, after method: String, _ base: @escaping Responder) {
+        bridge.rpcStructuredResponder = { [weak bridge] sent, params in
+            if sent == method { bridge?.rpcStructuredResponder = nil }
+            return base(sent, params)
+        }
+    }
+
+    private static func answer(_ bridge: FakeNativeClientBridge, _ requestID: String, _ json: String?) {
+        let reply = NativeClientChange.rpcResponseReceived(
+            environmentID: "env-1", requestID: requestID, ok: true, resultJSON: json, errorCode: nil, errorMessage: nil
+        )
+        bridge.triggerWake(with: NativeChangeBatch(changes: [reply], hasMore: false))
     }
 
     private static func requests(_ bridge: FakeNativeClientBridge, _ method: String, _ text: String) -> Int {
@@ -653,48 +658,25 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         let (model, bridge, file) = try await makeLoadedReview(staged: nil)
         let stage = try XCTUnwrap(model.hunkRequests(for: file).values.first?.first)
         let base = Self.reviewResponder(staged: nil)
-        func hold(after method: String) {
-            bridge.rpcStructuredResponder = { [weak bridge] sent, params in
-                if sent == method { bridge?.rpcStructuredResponder = nil }
-                return base(sent, params)
-            }
-        }
-        func answer(_ id: String, _ scope: String) {
-            bridge.triggerWake(with: NativeChangeBatch(
-                changes: [.rpcResponseReceived(
-                    environmentID: "env-1", requestID: id, ok: true,
-                    resultJSON: base("vcs_diff", "{\"scope\":\"\(scope)\"}").resultJSON, errorCode: nil, errorMessage: nil
-                )],
-                hasMore: false
-            ))
+        /// Runs the change while a refresh waits for its list of that scope, which answers after the change.
+        func change(whileReading scope: String, after method: String, _ action: @escaping @MainActor () async -> Void) async {
+            let (lists, applied) = (Self.requests(bridge, "vcs_diff", scope), Self.applied(bridge).count)
+            Self.leaveUnanswered(bridge, after: method, base)
+            let refresh = Task { await model.refresh() }
+            await waitUntilPolled("the open \(scope) list") { Self.requests(bridge, "vcs_diff", scope) == lists + 1 }
+            let held = "req-\(bridge.recordedRPCs.count)"
+            bridge.rpcStructuredResponder = base
+            let running = Task { await action() }
+            await waitUntilPolled("the change beside \(scope)") { Self.applied(bridge).count == applied + 1 }
+            Self.answer(bridge, held, base("vcs_diff", scope).resultJSON)
+            await running.value
+            await refresh.value
         }
 
-        // A refresh waits for its staged list while the hunk is staged.
-        let stagedBefore = Self.requests(bridge, "vcs_diff", "\"staged\"")
-        hold(after: "vcs_patch")
-        let first = Task { await model.refresh() }
-        await waitUntilPolled("the held staged read") { Self.requests(bridge, "vcs_diff", "\"staged\"") == stagedBefore + 1 }
-        let heldStaged = "req-\(bridge.recordedRPCs.count)"
-        bridge.rpcStructuredResponder = base
-        let staging = Task { await model.chooseHunkAction(stage) }
-        await waitUntilPolled("the hunk to be staged") { Self.applied(bridge).count == 1 }
-        answer(heldStaged, "staged")
-        await staging.value
-        await first.value
-
-        // A refresh waits for its file list while the hunk is unstaged again.
-        let listsBefore = Self.requests(bridge, "vcs_diff", "\"uncommitted\"")
-        hold(after: "git_status")
-        let second = Task { await model.refresh() }
-        await waitUntilPolled("the held file list") { Self.requests(bridge, "vcs_diff", "\"uncommitted\"") == listsBefore + 1 }
-        let heldList = "req-\(bridge.recordedRPCs.count)"
-        bridge.rpcStructuredResponder = base
-        let undoing = Task { await model.undoHunkAction() }
-        await waitUntilPolled("the undo") { Self.applied(bridge).count == 2 }
-        answer(heldList, "uncommitted")
-        await undoing.value
-        await second.value
-        XCTAssertEqual(Self.requests(bridge, "vcs_diff", "\"uncommitted\""), listsBefore + 2, "read again after the change")
+        await change(whileReading: "\"staged\"", after: "vcs_patch") { await model.chooseHunkAction(stage) }
+        let before = Self.requests(bridge, "vcs_diff", "\"uncommitted\"")
+        await change(whileReading: "\"uncommitted\"", after: "git_status") { await model.undoHunkAction() }
+        XCTAssertEqual(Self.requests(bridge, "vcs_diff", "\"uncommitted\""), before + 2, "read again after the change")
     }
 
     @MainActor
