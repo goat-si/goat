@@ -21,6 +21,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/mdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/state"
@@ -390,6 +391,9 @@ type Daemon struct {
 	dash       *dashboard
 	dashClosed bool
 
+	// offline remembers which relays just answered that a member is offline, for op service.dial (offline_dial.go).
+	offline *pathrace.OfflineMemory
+
 	// presence paces the syncs a polled dashboard starts so its online column stays true.
 	presenceMu      sync.Mutex
 	presenceAt      time.Time
@@ -584,6 +588,7 @@ func New(opt Options) (*Daemon, error) {
 		d.sshUser = opt.SSHUser
 	}
 	d.accept = make(chan relay.Conn, relay.MaxSessions)
+	d.offline = pathrace.NewOfflineMemory(d.now)
 	d.traffic = newTrafficWindow(d.now)
 	d.revocations = NewRevocationCache(opt.RevocationMaxEntries, opt.RevocationDefaultTTL, d.now)
 	d.ownerGuard = NewOwnerLineageGuard(d.now)
@@ -1106,6 +1111,7 @@ func (d *Daemon) stopUplinks(why string) {
 
 func (d *Daemon) onUplink(sl *uplinkSlot, up bool) {
 	if up {
+		d.offline.Reset()
 		d.setUplinkState(sl, "up")
 		d.spawn(func() { d.pushAll(d.runCtx) })
 	} else if sl.get() == "up" {
@@ -1309,6 +1315,7 @@ func (d *Daemon) viewChanged() {
 	}
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
+	d.offline.Reset()
 	for _, l := range doomed {
 		l.sec.Close(4401)
 		if l.abort != nil {

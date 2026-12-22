@@ -18,6 +18,7 @@ import (
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
@@ -175,7 +176,10 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		sec, used, winner, err = openServiceRelaysOnly(relay.WithEntitlement(dctx, tok), []string{primaryRelay}, d.id, m, req.Name)
 	default:
 		plan := d.relayPlan()
-		sec, used, winner, err = openServicePathFallback(relay.WithEntitlement(dctx, tok), plan.mesh(), plan.fallback, d.id, m, req.Name)
+		off := d.startOfflineDial(m, req.Name, tok, plan)
+		rctx := pathrace.WithOfflineDial(relay.WithEntitlement(dctx, tok), off)
+		sec, used, winner, err = openServicePathFallback(rctx, plan.mesh(), plan.fallback, d.id, m, req.Name)
+		off.End()
 	}
 	// The dial is over: stop the reader now (a read still waiting is interrupted), so the bytes it kept go to the frame
 	// reader at once and it does not wait for one more byte.
