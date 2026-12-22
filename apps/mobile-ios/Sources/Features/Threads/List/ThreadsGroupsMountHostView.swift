@@ -21,7 +21,11 @@ struct ThreadsGroupsMountHostView: View {
                 sections: sections,
                 onSelectThread: onOpenThread,
                 onRenameGroup: { store.promptToRename($0) },
-                onDeleteGroup: { store.groupPrompt = .delete($0) }
+                onDeleteGroup: { store.groupPrompt = .delete($0) },
+                onOpenBoard: { store.boardGroup = $0 },
+                onMoveGroup: { group, direction in
+                    Task { await store.moveGroup(group, direction, in: sections.map(\.group), client: workspace.client) }
+                }
             )
         }
     }
@@ -67,6 +71,11 @@ struct ThreadsOrganizeMount: ViewModifier {
                     }
                 )
                 .environment(\.goatPalette, palette)
+            }
+            .sheet(item: $store.boardGroup) { group in
+                ThreadGroupBoardSheet(viewModel: viewModel, workspace: workspace, group: group, threads: threads, refresh: refresh,
+                                      onClose: { store.boardGroup = nil })
+                    .environment(\.goatPalette, palette)
             }
             .sheet(isPresented: $store.isArrangePresented) {
                 ArrangeThreadsSheetView(viewModel: viewModel, workspace: workspace, refresh: refresh,

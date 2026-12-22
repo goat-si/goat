@@ -2,19 +2,12 @@ import Foundation
 
 /// Pure Terminals-roster rules for the native Threads tab.
 ///
-/// RN (`apps/mobile/src/features/workspace/threadsTerminalsModel.ts` and
-/// `ThreadsTerminalsView.tsx`) reads client fields `TerminalSessionItem` does not have.
-/// Until the terminal snapshot grows, those gaps are:
-/// - Needs you is never classified. RN uses `needsYou == true` or `programState.state == "blocked"`.
-/// - A running row is badged "Ready", not "Running". RN shows "Running" only for
-///   `programState.state == "working"` or `hasRunningSubprocess`. Native has neither,
-///   so `.starting`, `.running`, and `.reconnecting` all stay "Ready".
-/// - The headline is the thread title, falling back to "Thread". RN prefers `programState.title`.
-///   `TerminalMetadata.title` is the terminal title, not program state, and is not the headline.
-/// - The detail line is the folder basename only. RN appends `programState.message` when set.
-/// - Like RN (`threadsTerminalsModel.ts:24-28`), only status `exited` and `error` are exited; `.closed`
-///   stays in the running class with a "Ready" badge. RN's third exit case, `programState.state == "error"`,
-///   has no native data.
+/// Port of RN `apps/mobile/src/features/workspace/threadsTerminalsModel.ts` and `ThreadsTerminalsView.tsx`.
+/// - The program's own report (`TerminalSessionItem.programState`) decides Needs you and Running. The host sends it only
+///   to a terminal's subscribers, so a terminal this phone has not opened reads as Ready.
+/// - RN also reads `hasRunningSubprocess`, which a GOAT 2 host does not send.
+/// - Like RN (`threadsTerminalsModel.ts:24-28`), only status `exited` and `error` and a program error are exited;
+///   `.closed` stays in the running class with a "Ready" badge.
 public struct ThreadsTerminalsModel: Sendable {
     public static let screenTitle = "Terminals"
     public static let newTerminalTitle = "New terminal"
@@ -25,6 +18,7 @@ public struct ThreadsTerminalsModel: Sendable {
     public static let showAllTerminalsTitle = "Show all terminals"
     public static let fallbackThreadTitle = "Thread"
     public static let readyBadge = "Ready"
+    public static let runningBadge = "Running"
     public static let exitedBadge = "Exited"
     public static let errorBadge = "Error"
 
@@ -32,9 +26,10 @@ public struct ThreadsTerminalsModel: Sendable {
 
     private init() {}
 
-    /// Classified row kind. `.needsYou` is part of the RN filter but is not produced:
-    /// native sessions have no `needsYou` flag and no blocked program state.
+    /// RN `classifyTerminalStatus`.
     public static func classify(_ session: TerminalSessionItem) -> ThreadsTerminalRowKind {
+        if session.programState?.kind == .blocked { return .needsYou }
+        if session.programState?.kind == .error { return .exited }
         switch session.status {
         case .exited, .error:
             return .exited
@@ -74,8 +69,7 @@ public struct ThreadsTerminalsModel: Sendable {
         }
     }
 
-    /// Badge kind follows `classify`. "Running" is not used: that RN label needs program state
-    /// `working` or `hasRunningSubprocess`, which this client does not send.
+    /// RN `terminalRowStatusBadge`: Running only while the program reports work.
     public static func badge(
         for session: TerminalSessionItem
     ) -> (kind: ThreadsTerminalRowKind, label: String) {
@@ -86,7 +80,7 @@ public struct ThreadsTerminalsModel: Sendable {
         case .exited:
             return (kind, session.status == .error ? errorBadge : exitedBadge)
         case .running:
-            return (kind, readyBadge)
+            return (kind, session.programState?.kind == .working ? runningBadge : readyBadge)
         }
     }
 
@@ -125,17 +119,18 @@ public struct ThreadsTerminalsModel: Sendable {
         }
     }
 
-    /// Thread title for `threadID`, or "Thread". Does not read `metadata.title`.
+    /// The program's title, else the thread's, else "Thread". Does not read `metadata.title`.
     public static func headline(
         for session: TerminalSessionItem,
         threadTitles: [String: String]
     ) -> String {
-        threadTitles[session.threadID] ?? fallbackThreadTitle
+        session.programState?.title ?? threadTitles[session.threadID] ?? fallbackThreadTitle
     }
 
-    /// Folder basename of `cwd`, using the RN `basename` rules. No program-state message.
+    /// Folder basename of `cwd`, using the RN `basename` rules, then the program's message.
     public static func detail(for session: TerminalSessionItem) -> String {
-        folderName(cwd: session.cwd)
+        let folder = folderName(cwd: session.cwd)
+        return session.programState?.message.map { "\(folder) · \($0)" } ?? folder
     }
 
     /// RN `basename`: Windows drive and UNC paths split on `/` or `\`; every other path

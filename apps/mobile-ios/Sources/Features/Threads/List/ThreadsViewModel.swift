@@ -13,15 +13,18 @@ public struct ThreadsAlert: Identifiable, Equatable, Sendable {
     }
 }
 
-/// RN `thread-undo-notice.ts`: "Settled thread", "Snoozed thread" or "Unpinned thread" with Undo for 5 seconds.
+/// RN `thread-undo-notice.ts`: "Settled thread", "Snoozed thread" or "Unpinned thread" with Undo for 5 seconds, and
+/// Web's Undo after a delete.
 public struct ThreadsUndoNotice: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case settled = "Settled", snoozed = "Snoozed", unpinned = "Unpinned" }
+    public enum Kind: String, Sendable { case settled = "Settled", snoozed = "Snoozed", unpinned = "Unpinned", deleted = "Deleted" }
 
     public let id = UUID()
     public let kind: Kind
     public let threadID: String
     let restorePin: Bool
     let restoreSnooze: Date?
+    /// The computer that keeps the deleted thread's receipt.
+    var receiptEnvironmentID: String?
 
     public var message: String { "\(kind.rawValue) thread" }
 
@@ -582,7 +585,7 @@ public final class ThreadsViewModel {
                 let life = lifecycle.lifecycle(for: id)
                 let rank = effectiveUnheldRank(for: id, thread: thread, life: life)
                 guard rank == 2 else { continue }
-                let ownUnread = thread.unreadCount > 0 || life.isWoke
+                let ownUnread = thread.unreadCount > 0 || life.isWoke || life.isMarkedUnread
                 let foldedUnseen = (currentLayout.foldedUnseenByParentID[id] ?? []).filter {
                     lifecycle.lifecycle(for: $0).canOperate
                 }
@@ -622,7 +625,7 @@ public final class ThreadsViewModel {
         for id in currentLayout.priorityThreadIDs {
             guard let thread = threadsByID[id] else { continue }
             let life = lifecycle.lifecycle(for: id)
-            let ownUnread = life.canOperate && (thread.unreadCount > 0 || life.isWoke)
+            let ownUnread = life.canOperate && (thread.unreadCount > 0 || life.isWoke || life.isMarkedUnread)
             let foldedUnseen = (currentLayout.foldedUnseenByParentID[id] ?? []).filter {
                 lifecycle.lifecycle(for: $0).canOperate
             }
@@ -743,7 +746,7 @@ public final class ThreadsViewModel {
         do {
             let snapshot = try await client.loadTerminalSnapshot(threadID: nil)
             guard generation == terminalGeneration else { return }
-            terminalSessions = snapshot.sessions
+            terminalSessions = Self.withProgramStates(snapshot.sessions, client: client)
         } catch {
             guard generation == terminalGeneration else { return }
             terminalSessions = []

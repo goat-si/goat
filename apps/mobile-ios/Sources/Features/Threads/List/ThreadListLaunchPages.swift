@@ -403,7 +403,8 @@ extension ThreadsViewModel {
         do {
             let context = try await client.loadNewTaskContext()
             guard generation == projectCatalogGeneration else { return }
-            setProjectRepositoryCatalog(ThreadProjectRepositoryCatalog(projects: context.projects))
+            let roots = (client as? any ThreadListRoutingClient)?.listFacts?.repositoryRoots() ?? [:]
+            setProjectRepositoryCatalog(ThreadProjectRepositoryCatalog(projects: context.projects, repositoryRoots: roots))
         } catch {
             guard generation == projectCatalogGeneration else { return }
         }

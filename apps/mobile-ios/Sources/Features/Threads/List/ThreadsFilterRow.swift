@@ -196,6 +196,8 @@ struct ThreadsSearchField: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Binding var text: String
+    /// Nil reads "Search threads".
+    var placeholder: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -204,7 +206,7 @@ struct ThreadsSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            TextField(GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $text)
+            TextField(placeholder ?? GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $text)
                 .focused($focused)
                 .submitLabel(.search)
                 .onSubmit { focused = false }

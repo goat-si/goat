@@ -204,8 +204,31 @@ extension ThreadsViewModel {
         deleteTarget = nil
         guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
         defer { inFlightActionThreadIDs.remove(thread.id) }
-        _ = beginAction(on: thread.id, .archive)
-        await run("Could not delete thread", refresh) { try await list.deleteThread(threadID: thread.id) }
+        let generation = beginAction(on: thread.id, .archive)
+        let sequence = lastActionSequence
+        // Another machine's thread can only be restored there, and a host without receipts deletes for good.
+        let isRestorable = !lifecycle.lifecycle(for: thread.id).isRemote && lifecycle.softDeleteReceipts[thread.machineID] == true
+            && client is any GoatGroupsAttentionAndExtendedRpcsProtocol
+        let isDeleted = await run("Could not delete thread", refresh) { try await list.deleteThread(threadID: thread.id) }
+        guard isDeleted, isRestorable else { return }
+        var notice = ThreadsUndoNotice(kind: .deleted, threadID: thread.id, restorePin: false, restoreSnooze: nil)
+        notice.receiptEnvironmentID = thread.machineID
+        showUndo(notice, generation: generation, sequence: sequence)
+    }
+
+    /// Restores the thread's newest delete receipt (Web `showThreadDeletedUndoToast`).
+    private func restoreDeleted(_ notice: ThreadsUndoNotice, client: any GoatCoreClientProtocol) async throws {
+        guard let host = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else { return }
+        let rawID = HostScopedThreadID.rawThreadID(from: notice.threadID)
+        let receipt = try await host.listDeleteReceipts(environmentID: notice.receiptEnvironmentID)
+            .filter { HostScopedThreadID.rawThreadID(from: $0.threadID) == rawID && $0.restoredAt == nil }
+            .max { $0.deletedAt < $1.deletedAt }
+        guard let receipt else {
+            throw GoatCoreError.rpcFailure(message: ThreadOrganizeCopy.text(
+                "This thread is no longer in Recently deleted.", "이 스레드가 최근 삭제된 항목에 없습니다."
+            ))
+        }
+        _ = try await host.restoreDeletedThread(environmentID: notice.receiptEnvironmentID, receiptID: receipt.receiptID)
     }
 
     /// Undo restores what the action changed (RN `planThreadUndo`): un-settle, then pin and snooze again.
@@ -227,6 +250,8 @@ extension ThreadsViewModel {
                 try await list.unsnoozeThread(threadID: notice.threadID)
             case .unpinned:
                 _ = try await client.setThreadPinned(threadID: notice.threadID, isPinned: true)
+            case .deleted:
+                try await restoreDeleted(notice, client: client)
             }
         }
     }
