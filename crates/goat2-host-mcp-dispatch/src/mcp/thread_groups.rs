@@ -734,7 +734,7 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
         .map(str::trim)
         .filter(|h| !h.is_empty() && *h != "local" && *h != owner_machine(host))
     {
-        return goat2_host_core::mcp::remote_dispatch::stop_remote(
+        return crate::mcp::remote_dispatch::stop_remote(
             host,
             caller,
             peer_host,

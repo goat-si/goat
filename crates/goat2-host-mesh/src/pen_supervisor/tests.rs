@@ -346,7 +346,10 @@ async fn supervisor_manages_and_reaps_real_child_process() {
     assert_eq!(rx.borrow().pid, None);
 
     // Verify the OS process is actually gone (reaped, not a zombie).
-    assert_eq!(crate::server::process_gone(child_pid), Some(true));
+    assert_eq!(
+        goat2_host_service::host_process::process_gone(child_pid),
+        Some(true)
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -717,7 +720,10 @@ async fn supervisor_terminates_reaps_and_restarts_wedged_real_child_process() {
     probe.set(ProbeMode::Healthy);
 
     // Verify the wedged OS child was actually terminated and reaped (not left alive or zombie).
-    assert_eq!(crate::server::process_gone(old_pid), Some(true));
+    assert_eq!(
+        goat2_host_service::host_process::process_gone(old_pid),
+        Some(true)
+    );
     let exit = replacement
         .last_exit
         .as_ref()
@@ -759,7 +765,10 @@ async fn supervisor_terminates_reaps_and_restarts_wedged_real_child_process() {
         .expect("supervisor stop completes within deadline");
     assert_eq!(rx.borrow().state, PenHealthState::Stopped);
     assert_eq!(rx.borrow().pid, None);
-    assert_eq!(crate::server::process_gone(new_pid), Some(true));
+    assert_eq!(
+        goat2_host_service::host_process::process_gone(new_pid),
+        Some(true)
+    );
 }
 
 #[tokio::test]

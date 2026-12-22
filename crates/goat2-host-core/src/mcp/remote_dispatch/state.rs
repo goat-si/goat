@@ -15,7 +15,7 @@ pub use goat2_host_peer::framing::{
 /// arguments (other paths, or none) is a mismatch, and a finished launch answers again before its
 /// files are read, so a file changed or gone since does not matter. The owner checks the bytes it
 /// staged against its own receipt.
-pub(super) struct SentLaunch {
+pub struct SentLaunch {
     pub(super) key: String,
     pub(super) fingerprint: String,
     pub(super) _guard: crate::mcp::agent_attachments::KeyGuard,
@@ -24,7 +24,7 @@ pub(super) struct SentLaunch {
 impl SentLaunch {
     /// `Ok(None)` without a key; `Err` is the answer: a mismatch, a busy key or the first answer.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(super) fn check(
+    pub fn check(
         host: &Host,
         caller: &Caller,
         client_request_id: Option<&str>,
@@ -36,7 +36,7 @@ impl SentLaunch {
     /// [SentLaunch::check] for another keyed call of this machine to another (`namespace` keeps
     /// their keys apart: `pull`, `push` for artifacts).
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(crate) fn check_in(
+    pub fn check_in(
         host: &Host,
         namespace: &str,
         caller: &Caller,
@@ -80,7 +80,7 @@ impl SentLaunch {
     }
 
     /// An earlier attempt's reservation (its answer was lost): a retry finishes it as it was sent.
-    pub(super) fn pending(&self, host: &Host) -> bool {
+    pub fn pending(&self, host: &Host) -> bool {
         let receipts = &host.inner.mesh.remote_dispatch().state;
         let state = receipts.lock().unwrap_or_else(|p| p.into_inner());
         state.persisted.launch_receipts.contains_key(&self.key)
@@ -89,7 +89,7 @@ impl SentLaunch {
     /// Reserved on disk before anything leaves for the peer; storage that cannot be written
     /// refuses the call.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(super) fn reserve(&self, host: &Host) -> Result<(), SurfaceResult> {
+    pub fn reserve(&self, host: &Host) -> Result<(), SurfaceResult> {
         let mut state = host
             .inner
             .mesh
@@ -128,7 +128,7 @@ impl SentLaunch {
 
     /// A launch that went through is final; any other answer leaves the reservation, so only the
     /// same arguments may try again.
-    pub(super) fn record(&self, host: &Host, result: &SurfaceResult) {
+    pub fn record(&self, host: &Host, result: &SurfaceResult) {
         let SurfaceResult::Ok { value, .. } = result else {
             return;
         };
@@ -164,7 +164,7 @@ impl SentLaunch {
     /// The selection a keyed launch sends (P4-F review r1, r2): the first attempt's is pinned on disk
     /// with the reservation and every retry resends it; one that cannot be written sends nothing.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(super) fn pinned(
+    pub fn pinned(
         sent: Option<&Self>,
         host: &Host,
         selection: Option<goat2_contracts::ModelSelection>,
@@ -173,7 +173,7 @@ impl SentLaunch {
     }
 
     /// Returns any `workspaceStrategy` already pinned on this pending keyed launch reservation.
-    pub(super) fn pinned_workspace_strategy(&self, host: &Host) -> Option<WorkspaceStrategy> {
+    pub fn pinned_workspace_strategy(&self, host: &Host) -> Option<WorkspaceStrategy> {
         let state = host
             .inner
             .mesh
@@ -194,7 +194,7 @@ impl SentLaunch {
     /// so retries with the same `clientRequestId` replay identical arguments even if the caller's
     /// local branch or remotes change.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(super) fn pin_workspace_strategy(
+    pub fn pin_workspace_strategy(
         sent: Option<&Self>,
         host: &Host,
         strategy: Option<WorkspaceStrategy>,
@@ -243,7 +243,7 @@ impl SentLaunch {
     /// digest is kept with the reservation, and a retry of the key whose file now holds other bytes
     /// is refused rather than moving them.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(crate) fn pin_digest(&self, host: &Host, digest: &str) -> Result<(), SurfaceResult> {
+    pub fn pin_digest(&self, host: &Host, digest: &str) -> Result<(), SurfaceResult> {
         let mut state = host
             .inner
             .mesh

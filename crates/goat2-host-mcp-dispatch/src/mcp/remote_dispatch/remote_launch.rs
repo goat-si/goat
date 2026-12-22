@@ -34,7 +34,7 @@ pub(super) async fn launch_on_remote_peer(
         return e;
     }
 
-    let dispatch = host.inner.mesh.remote_dispatch();
+    let dispatch = host.mesh_state().remote_dispatch();
     let correlation_id = new_id("corr");
     let local_placer = WsHost::this_machine(host)
         .map(|m| m.node_id)
@@ -48,8 +48,7 @@ pub(super) async fn launch_on_remote_peer(
         return refused;
     }
     let resolved_device_id = host
-        .inner
-        .mesh
+        .mesh_state()
         .with_pen_links(|links| links.and_then(|links| links.resolve_host_target(peer_host).ok()))
         .map(|(_, device_id)| device_id);
     if let Some(ref device_id) = resolved_device_id
@@ -110,7 +109,7 @@ pub(super) async fn launch_on_remote_peer(
         };
         // An outside MCP client has no calling thread whose modes could change.
         let current = match caller_card {
-            Some(_) => match host.inner.store.card(&caller.thread_id) {
+            Some(_) => match host.store().card(&caller.thread_id) {
                 Some(card) => Some(card),
                 None => {
                     return SurfaceResult::err(
@@ -284,14 +283,13 @@ pub(super) async fn launch_on_remote_peer(
     let may_vouch =
         client.supports_personal_origin && !requires_session_caps && caller_card.is_some();
     let capability_fence = if may_vouch {
-        Some(host.inner.secrets.memory().send_fence_read().await)
+        Some(host.secrets_state().memory().send_fence_read().await)
     } else {
         None
     };
     let personal_origin = may_vouch
         && host
-            .inner
-            .store
+            .store()
             .card(&caller.thread_id)
             .is_some_and(|live| !requires_remote_session_capabilities(host, Some(&live), None));
     // Tests hold a launch here: its vouch is decided and its frame not yet written.
@@ -379,7 +377,7 @@ pub(super) async fn launch_on_remote_peer(
     }
 
     // Where the launcher's log stands now: a wait of an unwatched dispatch is settled there.
-    let settled_seq = host.inner.store.last_seq(&caller.thread_id).unwrap_or(0);
+    let settled_seq = host.store().last_seq(&caller.thread_id).unwrap_or(0);
     {
         let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
         if final_correlation_id != correlation_id {
@@ -461,8 +459,7 @@ pub(super) async fn launch_on_remote_peer(
         && let Some(target_tid) = remote_thread_id.as_ref()
     {
         let full_peer = host
-            .inner
-            .secrets
+            .secrets_state()
             .memory()
             .peer_access()
             .is_some_and(|a| a.peer_may(&peer_node_id, PeerCapability::ControlThreads));

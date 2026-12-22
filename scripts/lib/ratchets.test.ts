@@ -292,7 +292,7 @@ test('pre_exec hooks count in production Rust outside the allowlist cap, never i
   assert.deepEqual(hooks('crates/a/src/lib.rs', text), [1, 5]);
   assert.deepEqual(hooks('crates/a/tests/spawn.rs', text), []);
   assert.deepEqual(hooks('crates/goat2-engine-acp/src/sign_in.rs', text), [5]);
-  assert.deepEqual(hooks('crates/goat2-host/src/shell_environment.rs', 'c.pre_exec(f);\n'), []);
+  assert.deepEqual(hooks('crates/goat2-host-kit/src/shell_environment.rs', 'c.pre_exec(f);\n'), []);
   assert.deepEqual(hooks('crates/a/src/lib.rs', 'std::os::unix::process::CommandExt::pre_exec(&mut c, f);\n'), [1]);
   assert.deepEqual(hooks('crates/a/src/lib.rs', '#[cfg(all(test, unix))]\nmod t { c.pre_exec(f); }\n#[cfg(all(unix, not(test)))]\nfn p() { c.pre_exec(f); }\n'), [4]);
 });
@@ -306,7 +306,7 @@ test('fork-only Command options count like pre_exec hooks; metadata getters and 
 });
 test('a PRE_EXEC_ALLOWLIST entry with fewer hooks than its cap, or a missing file, is a finding', () => {
   const files: Record<string, string> = {
-    'crates/goat2-host/src/shell_environment.rs': 'c.pre_exec(f);\n',
+    'crates/goat2-host-kit/src/shell_environment.rs': 'c.pre_exec(f);\n',
     'crates/goat2-engine-acp/src/sign_in.rs': '// c.pre_exec(f)\n#[cfg(test)]\nmod t { fn x() { c.pre_exec(f); } }\n',
     'crates/goat2-engine-claude/src/auth/pty_unix.rs': 'c.pre_exec(f);\n',
   };

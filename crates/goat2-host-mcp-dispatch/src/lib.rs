@@ -2,7 +2,7 @@
 //! (`docs/design/adr-host-core-upward-mcp-bot-split.md`, slice S2): `impl McpHost` and the methods behind
 //! it (`core::mcp_ops`), and the host halves of the split dispatch files (`mcp::artifacts`,
 //! `control_extended`, `device_dispatch`, `docs`, `environment`, `extra_dispatch`, `host_status`,
-//! `part5_ops`, `ssh_connect`). [McpSurface] wraps a [goat2_host_core::core::Host] and implements
+//! `part5_ops`, `ssh_connect`), and the caller side of `mcp::remote_dispatch`. [McpSurface] wraps a [goat2_host_core::core::Host] and implements
 //! [goat2_host_ports::api::McpHost] (the orphan rule keeps that impl off `Host` in this crate); goat2-host
 //! serves it to the MCP router and installs [McpDispatch] as the host's
 //! [goat2_host_core::core::PeerToolSurface].

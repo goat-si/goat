@@ -2813,6 +2813,7 @@ dependencies = [
  "goat2-host-peer",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-testkit",
  "goat2-mesh",
  "goat2-secret-redaction",

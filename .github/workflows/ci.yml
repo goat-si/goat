@@ -79,11 +79,12 @@ jobs:
   # dedicated to CI lane=full, release, and heavy opt-in lanes.
   # "Prepare the lidge slot" (self-hosted only, before checkout): a slot keeps _work between jobs (GOAT 1 dev checkouts
   # with .repos/ included) and checkout cannot always switch such a tree (CI run 47241826743), so the workspace is
-  # emptied. The box's 32 cores serve up to 14 jobs, so each job is sized like a large hosted runner (CARGO_BUILD_JOBS,
-  # RUST_TEST_THREADS, VITEST_MAX_WORKERS, GOMAXPROCS): with the whole box visible Vitest started ~31 workers beside five
-  # cargo builds and three web tests hit their 5 s timeout (CI run 47243291419). TMPDIR=/tmp/t keeps temp paths short
-  # and inside the unit's private /tmp, away from the runner's XDG_RUNTIME_DIR /tmp/x that core_behaviour's
-  # an_unsafe_instance_id_is_refused_before_any_folder_exists would see beside its temp dir.
+  # emptied. The box's 32 cores serve up to 14 jobs, so .github/actions/prepare-runner-env sizes each job right after
+  # checkout (CARGO_BUILD_JOBS, RUST_TEST_THREADS, VITEST_MAX_WORKERS, GOMAXPROCS): with the whole box visible Vitest
+  # started ~31 workers beside five cargo builds and three web tests hit their 5 s timeout (CI run 47243291419).
+  # TMPDIR=/tmp/t keeps temp paths short and inside the unit's private /tmp, away from the runner's XDG_RUNTIME_DIR
+  # /tmp/x that core_behaviour's an_unsafe_instance_id_is_refused_before_any_folder_exists would see beside its temp
+  # dir.
   # Rust is three jobs so landing waits on the slowest test shard instead of one 27-minute job (CI run
   # 47138377133: clippy 4 min, then 11m45s compiling and 9m15s running tests, nearly all goat2-host).
   # "Rust" stays the required check name (scripts/goat2-release.ts REQUIRED_CI_JOBS, goat2-release.yml).
@@ -105,15 +106,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
       # Native deps (rusqlite bundled, zstd-sys, rquickjs-sys, ring) compile via system cc;
@@ -182,15 +185,19 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
             echo TMPDIR=/tmp/t
             echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
@@ -287,17 +294,19 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
@@ -607,15 +616,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       # Matches go 1.26.0 in pen/go.mod.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -655,15 +666,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -718,15 +731,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -782,15 +797,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -1901,10 +1918,6 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
             echo TMPDIR=/tmp/t
             echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
@@ -1912,6 +1925,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
@@ -2002,15 +2023,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
@@ -2122,15 +2145,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -2188,15 +2213,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -2234,15 +2261,17 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
-            echo TMPDIR=/tmp/t
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: pen/go.mod
@@ -2282,15 +2311,19 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           {
-            echo CARGO_BUILD_JOBS=8
-            echo RUST_TEST_THREADS=8
-            echo VITEST_MAX_WORKERS=6
-            echo GOMAXPROCS=8
             echo TMPDIR=/tmp/t
             echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:

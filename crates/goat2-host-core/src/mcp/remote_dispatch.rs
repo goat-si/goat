@@ -24,9 +24,8 @@ use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
     EngineConfig, HostFrame, InputMode, InputSource, ItemCompleted, ItemId, LaunchLineage,
     LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, ModelSelection, ProjectId,
-    ProjectText, RunId, RunOutcome, RuntimeMode, StartMode, ThreadCard, ThreadId, ThreadKind,
-    ThreadStartMcpIsolation, ThreadStatus, TurnItem, TurnItemBody, TurnItemStatus,
-    WorkspaceStrategy,
+    ProjectText, RunId, RunOutcome, RuntimeMode, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
+    TurnItem, TurnItemBody, TurnItemStatus, WorkspaceStrategy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,9 +36,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::{
-    Caller, ErrorCode, OriginReportArgs, OriginReportStatus, ReportDeliveryMode, SurfaceResult,
-    TaskCreateArgs, ThreadLaunchArgs, ThreadListArgs, ThreadLive, ThreadReadArgs, ThreadSendArgs,
-    ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, ThreadWaitArgs, WsHost,
+    Caller, ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
+    ThreadLive, ThreadReadArgs, ThreadStatusArgs, ThreadWaitArgs, WsHost,
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
@@ -327,10 +325,7 @@ pub enum BrainStamp {
 /// confirmed the brain or reused a permit still good): the held lease while that permit is good,
 /// a refusal (nothing sent) when it is not.
 #[allow(clippy::result_large_err)]
-pub(crate) fn caller_brain_stamp(
-    host: &Host,
-    caller: &Caller,
-) -> Result<BrainStamp, SurfaceResult> {
+pub fn caller_brain_stamp(host: &Host, caller: &Caller) -> Result<BrainStamp, SurfaceResult> {
     if caller.kind != ThreadKind::Bot
         || goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some()
     {
@@ -350,13 +345,13 @@ pub(crate) fn caller_brain_stamp(
 
 impl PeerRpcClient {
     /// The peer advertised `capability` in its hello.
-    pub(crate) fn supports(&self, capability: &str) -> bool {
+    pub fn supports(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|c| c == capability)
     }
 
     /// Stamps this stream's agent writes. A fenced stamp needs a peer that checks the fence again:
     /// an older peer is refused here, before anything is sent.
-    pub(crate) async fn stamp(&mut self, stamp: BrainStamp) -> Result<(), SurfaceResult> {
+    pub async fn stamp(&mut self, stamp: BrainStamp) -> Result<(), SurfaceResult> {
         if matches!(stamp, BrainStamp::Fenced(_)) && !self.supports_brain_fence {
             let _ = tokio::time::timeout(Duration::from_millis(500), self.socket.close(None)).await;
             return Err(SurfaceResult::err(
@@ -383,11 +378,8 @@ pub use peer_rpc::*;
 mod ui_start;
 pub(crate) use ui_start::*;
 
-mod thread_launch;
-pub use thread_launch::*;
-
-mod task_create;
-pub use task_create::*;
+mod placement;
+pub use placement::check_target_placement_admission;
 
 #[cfg(test)]
 #[test]
@@ -417,14 +409,8 @@ fn task_create_v1_shape_preserves_started_and_wait_results() {
     assert!(value.get("next").is_none());
 }
 
-mod remote_launch;
-use remote_launch::*;
-
 mod remote_control;
 pub use remote_control::*;
-
-mod remote_task_cancel;
-pub use remote_task_cancel::*;
 
 mod remote_diagnostics;
 use remote_diagnostics::handle_remote_diagnostics;
@@ -448,9 +434,6 @@ pub use remote_surface::surface_with_host;
 
 mod remote_list;
 pub use remote_list::*;
-
-mod origin_report;
-pub use origin_report::*;
 
 mod decisions;
 pub use decisions::*;
@@ -519,26 +502,27 @@ pub mod artifact_transfer;
 #[path = "completion_gate.rs"]
 pub mod completion_gate;
 use completion_gate::{
-    CompletionGate, RunEndDecision, completion_delivered, completion_wakes, due_held_completion,
-    gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
+    RunEndDecision, completion_delivered, due_held_completion, gate_run_end, is_terminal_report,
+    recheck_after, wakes_without_delivery,
 };
 
 mod completion;
 use completion::*;
 
-mod unwatch;
-pub use unwatch::thread_unwatch;
+// What the caller side of remote dispatch in goat2-host-mcp-dispatch names.
+pub use self::completion::{
+    fence_caller, remote_send_ceiling, spawn_local_completion_watcher, verify_caller_active,
+};
+pub use self::peer_auth::{AgentFiles, carry_agent_files};
+pub use self::ui_start::{
+    emit_thread_created_item, normalized_launcher_title, requires_remote_session_capabilities,
+    resolve_outside_client_model_selection,
+};
 
 // What the remote dispatch tests in goat2-host-mcp-dispatch name (they moved up with the MCP effects).
-#[cfg(any(test, feature = "test-support"))]
-pub use self::completion::spawn_local_completion_watcher;
 pub use self::deliver_report::handle_deliver_origin_report;
-#[cfg(any(test, feature = "test-support"))]
-pub use self::peer_auth::AgentFiles;
 pub use self::peer_dispatch::handle_peer_rpc_body;
 pub use self::peer_handshake::open_and_handshake_peer_rpc;
-#[cfg(any(test, feature = "test-support"))]
-pub use self::peer_rpc::rpc_round_trip;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::peer_thread_ops::{
     handle_remote_cancel, handle_remote_interrupt, handle_remote_stop,

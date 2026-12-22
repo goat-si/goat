@@ -13,7 +13,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         args_fingerprint(&unkeyed)
     };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
-        && !host.inner.opts.plan_mode_enabled
+        && !host.options().plan_mode_enabled
     {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -54,7 +54,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
         (None, ceiling, false)
     } else {
-        let Some(card) = host.inner.store.card(&caller.thread_id) else {
+        let Some(card) = host.store().card(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -210,7 +210,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             && let Ok(caller_cwd) = crate::worktree::wiring::resolve_thread_cwd(card).await
         {
             let inferred =
-                infer_caller_remote_repo(&host.inner.opts.data_dir, Path::new(&caller_cwd)).await;
+                infer_caller_remote_repo(&host.options().data_dir, Path::new(&caller_cwd)).await;
             workspace_strategy = apply_inferred_worktree_strategy(workspace_strategy, inferred);
         }
         if !is_pending_retry
@@ -304,8 +304,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
     if let Some(key) = &launch_key {
         let guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -361,7 +360,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Err(e) => return e,
     };
     if let Some(ref caller_card) = caller_card {
-        let Some(current_caller) = host.inner.store.card(&caller.thread_id) else {
+        let Some(current_caller) = host.store().card(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -380,13 +379,12 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
     }
-    let managed_repo_root = match resolve_managed_repo_root(
-        &host.inner.opts.data_dir,
-        args.workspace_strategy.as_ref(),
-    ) {
-        Ok(root) => root,
-        Err(refusal) => return refusal,
-    };
+    let managed_repo_root =
+        match resolve_managed_repo_root(&host.options().data_dir, args.workspace_strategy.as_ref())
+        {
+            Ok(root) => root,
+            Err(refusal) => return refusal,
+        };
     if outside_client.is_some()
         && managed_repo_root.is_none()
         && args.project_id.is_none()
@@ -420,7 +418,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .map(|p| p.to_string_lossy().into_owned())
         .or_else(|| args.cwd.clone());
     if let Some(pid) = &project_id
-        && let Ok(projects) = host.inner.forge.projects()
+        && let Ok(projects) = host.forge_state().projects()
     {
         match projects.get(pid, false) {
             Some(p) => {
@@ -451,7 +449,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     );
                 }
             },
-            None => host.inner.opts.default_cwd.clone(),
+            None => host.options().default_cwd.clone(),
         },
     };
     let selection = match forwarded_model_selection {
@@ -472,7 +470,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         },
     };
     if let Err(r) = goat2_host_ports::control::settings::check_provider_allowed_surface(
-        &host.inner.providers,
+        host.provider_registry(),
         selection.instance_id.as_str(),
     ) {
         return *r;
@@ -519,7 +517,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     ) && !has_managed_repo
         && launch_id
             .as_ref()
-            .and_then(|id| host.inner.store.card(id))
+            .and_then(|id| host.store().card(id))
             .is_none()
         && let Some(refusal) = check_worktree_repository_refusal(
             &goat2_host_worktree::home_path::expand_home_path(&cwd),
@@ -533,8 +531,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     }
     if let Some(key) = &launch_key {
         let mut guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -549,8 +546,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 },
             );
             if let Err(error) = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .persist_checked(&guard.persisted)
             {
@@ -565,10 +561,10 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             }
         }
     }
-    let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
+    let recovered = launch_id.as_ref().and_then(|id| host.store().card(id));
     let is_recovered = recovered.is_some();
     let workspace_root = std::path::PathBuf::from(&cwd);
-    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
+    let capability_fence = host.secrets_state().memory().send_fence_read().await;
     let created = match recovered {
         Some(card) => Ok(card),
         None => crate::core::commands::create_thread_with_workspace_and_capabilities(
@@ -614,8 +610,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let bound = is_recovered
         .then(|| {
             let guard = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -655,8 +650,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
         {
             let mut guard = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -675,13 +669,12 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     completion_seq: None,
                 },
             );
-            host.inner
-                .mesh
+            host.mesh_state()
                 .remote_dispatch()
                 .persist_locked(&guard.persisted);
         }
         if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            host.inner.mesh.remote_dispatch().await_result(
+            host.mesh_state().remote_dispatch().await_result(
                 host,
                 &correlation_id,
                 &caller.thread_id,
@@ -689,15 +682,13 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
         if host
-            .inner
-            .bot
+            .bot_state()
             .scheduled_tasks()
             .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
             .await
             .unwrap_or(false)
         {
-            host.inner
-                .bot
+            host.bot_state()
                 .scheduled_tasks()
                 .mark_scheduled_descendant(card.id.clone());
         }
@@ -731,7 +722,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         false
     };
     if first_sent {
-        launch_status = Some(match host.inner.store.card(&card.id).map(|c| c.status) {
+        launch_status = Some(match host.store().card(&card.id).map(|c| c.status) {
             Some(goat2_contracts::ThreadStatus::Running) => "running",
             _ => "queued",
         });
@@ -759,7 +750,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             model_override: None,
         };
         if outside_client.is_none() {
-            host.inner.screen.record_pending_dispatched_input(
+            host.screen_state().record_pending_dispatched_input(
                 &card.id,
                 &input.client_request_id,
                 &caller.thread_id,
@@ -822,8 +813,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     launch_cwds(host, &card, &mut out).await;
     if let Some(key) = launch_key {
         let mut guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -836,8 +826,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 attachments: None,
             },
         );
-        host.inner
-            .mesh
+        host.mesh_state()
             .remote_dispatch()
             .persist_locked(&guard.persisted);
     }

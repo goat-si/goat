@@ -46,7 +46,7 @@ fn probe_scan(interval: Duration, wake: &Arc<Notify>) -> AdaptiveScanLoop {
 /// Boxed future alias used by [`HealthProbe`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub use goat2_host_mesh::pen_node::{NodeAnswer, SwitchStep};
+pub use crate::pen_node::{NodeAnswer, SwitchStep};
 /// Status returned by probing an external local Pen daemon over its control socket (version, pid, features).
 pub use goat2_mesh::pen::NodeStatus as ExternalPenStatus;
 
@@ -102,7 +102,7 @@ impl std::fmt::Debug for NodeReport {
 }
 
 /// Where the supervisor reports GOAT_PEN_IMPL problems (the host's diagnostics; None: none).
-pub type ImplReport = goat2_host_mesh::pen_node::Report<Option<String>>;
+pub type ImplReport = crate::pen_node::Report<Option<String>>;
 
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
@@ -176,7 +176,7 @@ impl SupervisorConfig {
 
     /// Derives the supervisor configuration for a host data directory (matching `pen_service`).
     pub fn for_data_dir(data_dir: &Path, binary: PathBuf) -> Self {
-        let channel = crate::pen_service::pen_channel(data_dir);
+        let channel = goat2_host_peer::pen::pen_channel(data_dir);
         let pen_home = data_dir.join("pen");
         Self::new(binary, pen_home, channel)
     }
@@ -469,7 +469,7 @@ async fn run_supervisor_loop(
                         }
                         () = ext_scan.next_pass() => {
                             let answer = tokio::time::timeout(config.health_probe_timeout.max(Duration::from_millis(5)), health_probe.identify()).await.ok();
-                            let Some(ok) = goat2_host_mesh::pen_node::attached_check(config.pen_impl, &config.pen_home, answer) else { continue 'run }; // the other implementation took the socket
+                            let Some(ok) = crate::pen_node::attached_check(config.pen_impl, &config.pen_home, answer) else { continue 'run }; // the other implementation took the socket
                             ext_scan.record(!ok);
                             if ok {
                                 ext_probe_failures = 0;

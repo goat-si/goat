@@ -14,7 +14,6 @@ use goat2_contracts::LogEvent;
 use goat2_contracts::ThreadId;
 use goat2_contracts::ThreadKind;
 use serde_json::json;
-use sha2::Digest as _;
 use sha2::Sha256;
 
 fn keyed(cwd: &std::path::Path, key: &str) -> ThreadLaunchArgs {
