@@ -173,7 +173,7 @@ internal fun threadGroupsIndex(entries: List<ThreadListV2Entry>): Int {
     return if (index >= 0) index else entries.size
 }
 
-/** Follows the connected machines' groups and bot attention feeds while the Threads tab is on screen. */
+/** Follows the connected machines' groups while the Threads tab is on screen. */
 @Composable
 internal fun rememberThreadsGroupsMount(
     hub: ThreadGroupsHub?,

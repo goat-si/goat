@@ -503,6 +503,8 @@ fun ThreadsScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
+                // The image cache knows a face by its loader, so one loader per bot outlives the rows.
+                val avatarLoaders = remember(coreClient) { HashMap<Pair<String, String?>, suspend (String) -> ByteArray?>() }
                 LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
                 val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
                 val listScopeKey = remember(
@@ -601,8 +603,10 @@ fun ThreadsScreen(
                                 is ThreadListV2Entry.BotsFoldRow -> ThreadListV2BotsFoldRow(
                                     entry = entry,
                                     onOpenThread = { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) },
-                                    loadAvatarImage = remember(coreClient, entry.bot?.id, entry.bot?.rosterEnvironmentId) {
-                                        entry.bot?.let { bot -> { url -> coreClient.goatBotFull(bot.id, bot.rosterEnvironmentId).loadAvatarImage(url) } }
+                                    loadAvatarImage = entry.bot?.let { bot ->
+                                        avatarLoaders.getOrPut(bot.id to bot.rosterEnvironmentId) {
+                                            { url -> coreClient.goatBotFull(bot.id, bot.rosterEnvironmentId).loadAvatarImage(url) }
+                                        }
                                     },
                                 )
 

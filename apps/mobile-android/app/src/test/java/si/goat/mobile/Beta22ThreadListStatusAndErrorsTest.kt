@@ -49,7 +49,6 @@ import si.goat.mobile.features.threads.list.ArrangeThreadsModel
 import si.goat.mobile.features.threads.list.ArrangeThreadsRows
 import si.goat.mobile.features.threads.list.ArrangeThreadsUiState
 import si.goat.mobile.features.threads.list.ComposeTestScreen
-import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
 import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadsLiveStatusReconciler
 import si.goat.mobile.features.threads.list.ThreadsLiveWorkingGuard

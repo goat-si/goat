@@ -61,10 +61,12 @@ import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.ThreadListV2LaunchChildState
 import si.goat.mobile.features.threads.list.ThreadListV2LaunchGroupRow
 import si.goat.mobile.features.threads.list.ThreadListV2LaunchMoreRow
+import si.goat.mobile.features.threads.list.ThreadsBotsFoldHold
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.features.threads.list.deriveLaunchPagesIndex
+import si.goat.mobile.features.threads.list.threadGroupsIndex
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -217,7 +219,7 @@ class Beta23ThreadsTopCollapseParityTest {
     // ---- bot attention ----
 
     @Test
-    fun botAttentionDrawsNothingAboveTheThreadsButStaysSubscribedForNotifications() {
+    fun botAttentionDrawsNothingAboveTheThreadsAndIsNotAskedFor() {
         val waiting = thread("thr_1", "Needs a yes", status = ThreadListStatus.APPROVAL)
         val client = client(waiting)
         screen(client).use { screen ->
@@ -230,7 +232,7 @@ class Beta23ThreadsTopCollapseParityTest {
             screen.settle()
             assertEquals("Attention events change nothing in the list", before, screen.texts())
         }
-        assertTrue("PhoneAlertPoster reads the frames of this subscription", "subscribe_attention" in client.topics)
+        assertEquals(listOf("subscribe_thread_groups"), client.topics)
     }
 
     // ---- thread groups ----
@@ -279,6 +281,18 @@ class Beta23ThreadsTopCollapseParityTest {
             assertEquals(order, order.sortedBy { screen.boundsOf(it).top })
             assertFalse("${screen.texts()}", "New group" in screen.texts())
         }
+    }
+
+    @Test
+    fun withoutPriorityTheGroupsStandRightAfterTheBotsFold() {
+        val fold = ThreadListV2Entry.BotsFoldHeader(count = 1, runningThreadKeys = listOf("k"), expanded = false)
+        fun entries(vararg threads: ThreadSummary) = listOf(fold) + buildThreadListV2Partition(
+            ThreadListV2Input(threads = threads.toList(), metadataByThreadId = threads.associate { it.id to meta(it) }, nowEpochMs = NOW),
+        ).entries
+        assertEquals(1, threadGroupsIndex(entries(thread("a", "A"))))
+        assertEquals("The bots fold, the header and its thread", 3, threadGroupsIndex(entries(thread("a", "A", status = ThreadListStatus.APPROVAL))))
+        assertEquals(1, threadGroupsIndex(listOf(fold)))
+        assertEquals(0, threadGroupsIndex(emptyList()))
     }
 
     // ---- child threads ----
@@ -416,6 +430,22 @@ class Beta23ThreadsTopCollapseParityTest {
         setRunning(false)
         settle(4_000)
         assertFalse("It leaves by itself once the run stays over", isFolded())
+    }
+
+    @Test
+    fun aRunThatEndedWhileTheTabWasHiddenIsNotHeld() {
+        val bot = botWork()
+        val ended = bot.copy(isRunning = false, threadStatus = ThreadListStatus.READY)
+        fun ThreadsBotsFoldHold.held(thread: ThreadSummary, at: Long) = observe(listOf(thread), mapOf(thread.id to meta(thread, isBotCoding = true)), NOW + at)
+        val hold = ThreadsBotsFoldHold()
+        assertEquals(emptySet<String>(), hold.held(bot, 0))
+        assertEquals(setOf(bot.id), hold.held(ended, 100))
+        assertEquals(2_500L, hold.nextReleaseMs)
+        assertEquals("The clock was set back", emptySet<String>(), hold.held(ended, -3_600_000))
+        hold.held(bot, 200)
+        hold.forget()
+        assertEquals("It ended while the tab was hidden", emptySet<String>(), hold.held(ended, 300))
+        assertEquals(null, hold.nextReleaseMs)
     }
 
     private fun TestScope.settle(ms: Long) {

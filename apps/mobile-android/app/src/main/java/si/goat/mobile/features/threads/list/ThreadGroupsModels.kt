@@ -81,16 +81,9 @@ data class ThreadGroupsFramePayload(
     val hasMore: Boolean = false,
 )
 
-/** How far an `attention` frame got: the newest event it holds or, for events the host dropped, the end of the gap. */
-data class AttentionFrameCursor(
-    val subId: String,
-    val newestSequence: Long?,
-)
-
 /**
- * Pure closed-schema JSON builders & parsers matching `crates/goat2-contracts/src/thread_group.rs`,
- * `attention.rs`, and `cursors.rs` for `subscribe_thread_groups`, `orchestration_change`, and
- * `subscribe_attention` (`U-P0-13`, `phone_policy.rs:226,228,303`).
+ * Pure closed-schema JSON builders & parsers matching `crates/goat2-contracts/src/thread_group.rs` for
+ * `subscribe_thread_groups` and `orchestration_change` (`U-P0-13`, `phone_policy.rs:226,303`).
  */
 object ThreadGroupsWireCodec {
     const val MAX_TITLE_CHARS = 120
@@ -120,11 +113,6 @@ object ThreadGroupsWireCodec {
 
     private fun rawThreadId(raw: String?): String? =
         validId(raw?.let { HostScopedThreadId.parse(it).threadId })
-
-    fun subscribeAttentionParams(afterSequence: Long? = null): JSONObject? {
-        if (afterSequence != null && (afterSequence < 0L || afterSequence > MAX_SAFE_WIRE_INT)) return null
-        return JSONObject().apply { afterSequence?.let { put("afterSequence", it) } }
-    }
 
     fun createGroupParams(
         title: String? = null,
@@ -275,23 +263,6 @@ object ThreadGroupsWireCodec {
             nextCursor = root.optStringOrNull("nextCursor"),
             hasMore = root.optBoolean("hasMore", false),
         )
-    }
-
-    /** Matches Rust `AttentionGap` (`crates/goat2-contracts/src/subscribe/cursors.rs:387-397`); a broken gap fails the frame. */
-    fun parseAttentionCursor(root: JSONObject): AttentionFrameCursor? {
-        if (root.optString("type", "") != "attention") return null
-        val events = root.optJSONArray("events") ?: JSONArray()
-        val sequences = (0 until events.length()).mapNotNullTo(ArrayList()) { index ->
-            events.optJSONObject(index)?.optLong("sequence", -1L)?.takeIf { it in 0L..MAX_SAFE_WIRE_INT }
-        }
-        if (root.has("gap") && !root.isNull("gap")) {
-            val gap = root.optJSONObject("gap") ?: return null
-            val from = gap.optLong("from", -1L)
-            val to = gap.optLong("to", -1L)
-            if (from < 0L || to !in from..MAX_SAFE_WIRE_INT) return null
-            sequences += to
-        }
-        return AttentionFrameCursor(root.optStringOrNull("subId").orEmpty(), sequences.maxOrNull())
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? =

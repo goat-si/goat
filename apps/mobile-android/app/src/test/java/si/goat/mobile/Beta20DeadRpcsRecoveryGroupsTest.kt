@@ -66,7 +66,6 @@ import si.goat.mobile.features.threads.WorktreeRemoveTarget
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsCodec
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsController
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsUi
-import si.goat.mobile.features.threads.list.AttentionFrameCursor
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.list.ThreadGroupCardInfo
 import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
@@ -530,44 +529,10 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         assertEquals(1, parsedGroups!!.groups.size)
         assertEquals("tg_1", parsedGroups.groups.first().groupId)
         assertEquals(ThreadGroupRole.CHILD, parsedGroups.groups.first().members.first().role)
-
-        val attentionFrame = JSONObject()
-            .put("type", "attention")
-            .put("subId", "sub_2")
-            .put("gap", JSONObject().put("from", 5).put("to", 10))
-            .put(
-                "events",
-                JSONArray().put(
-                    JSONObject()
-                        .put("botId", "bot_1")
-                        .put("threadId", "thr_bot")
-                        .put("eventId", "evt_11")
-                        .put("sequence", 11)
-                        .put("kind", "approval")
-                        .put("generation", 2)
-                        .put("occurredAt", "2026-12-22T00:10:00Z")
-                        .put("botName", "Deploy Bot"),
-                ),
-            )
-        assertEquals(AttentionFrameCursor("sub_2", 11L), ThreadGroupsWireCodec.parseAttentionCursor(attentionFrame))
-
-        // Invalid AttentionGap (from > to, missing to, or non-object) must fail closed.
-        val badGap = JSONObject()
-            .put("type", "attention")
-            .put("subId", "sub_2")
-            .put("gap", JSONObject().put("from", 12).put("to", 10))
-            .put("events", JSONArray())
-        assertNull(ThreadGroupsWireCodec.parseAttentionCursor(badGap))
-        val missingToGap = JSONObject()
-            .put("type", "attention")
-            .put("subId", "sub_2")
-            .put("gap", JSONObject().put("from", 1))
-            .put("events", JSONArray())
-        assertNull(ThreadGroupsWireCodec.parseAttentionCursor(missingToGap))
     }
 
     @Test
-    fun threadGroupsAndAttentionControllerSubscribesMutatesAndForceStops() = runTest {
+    fun threadGroupsControllerSubscribesMutatesAndForceStops() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val rpc = RecordingLiveViewRpc(dispatcher) { _, method, params, _ ->
             if (method == "orchestration_change") {
@@ -626,7 +591,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         val controller = ThreadGroupsAndAttentionController(rpc, "env_local", this)
         controller.start()
-        assertEquals(listOf("subscribe_thread_groups", "subscribe_attention"), rpc.subscriptions.map { it.topic })
+        assertEquals(listOf("subscribe_thread_groups"), rpc.subscriptions.map { it.topic })
 
         controller.createGroup(title = "Backend", projectId = "proj_1")
         advanceUntilIdle()
@@ -649,7 +614,6 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         // Verify subId isolation & multi-page cursor merge on HostFrame::ThreadGroups.
         val groupsSubId = rpc.subscriptions[0].subId
-        val attentionSubId = rpc.subscriptions[1].subId
         assertFalse(
             controller.onHostFrame(
                 JSONObject()
@@ -710,51 +674,8 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         )
         assertEquals(listOf("tg_p1", "tg_p2"), controller.groupsState.value.groups.map { it.groupId })
 
-        // Gap-only attention frame must advance lastSequence past gap.to and reject foreign subId.
-        assertFalse(
-            controller.onHostFrame(
-                JSONObject()
-                    .put("type", "attention")
-                    .put("subId", "foreign_att")
-                    .put("events", JSONArray()),
-            ),
-        )
-        assertTrue(
-            controller.onHostFrame(
-                JSONObject()
-                    .put("type", "attention")
-                    .put("subId", attentionSubId)
-                    .put("gap", JSONObject().put("from", 1).put("to", 5))
-                    .put("events", JSONArray()),
-            ),
-        )
-        assertEquals(5L, controller.lastAttentionSequence)
-
-        assertTrue(
-            controller.onHostFrame(
-                JSONObject()
-                    .put("type", "attention")
-                    .put("subId", attentionSubId)
-                    .put(
-                        "events",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("botId", "bot_qa")
-                                .put("threadId", "thr_qa")
-                                .put("eventId", "evt_1")
-                                .put("sequence", 7)
-                                .put("kind", "question")
-                                .put("generation", 1)
-                                .put("occurredAt", "2026-12-22T01:00:00Z")
-                                .put("botName", "QA Bot"),
-                        ),
-                    ),
-            ),
-        )
-        assertEquals(7L, controller.lastAttentionSequence)
-
         controller.stop()
-        assertEquals(2, rpc.unsubscriptions.size)
+        assertEquals(1, rpc.unsubscriptions.size)
     }
 
     @Test

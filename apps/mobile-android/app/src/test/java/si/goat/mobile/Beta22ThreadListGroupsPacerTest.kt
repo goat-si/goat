@@ -230,16 +230,6 @@ class Beta22ThreadListGroupsPacerTest {
             .put("groups", JSONArray().apply { groups.forEach(::put) }),
     )
 
-    private fun event(id: String, threadId: String, sequence: Long, kind: String, at: String = LATER) = JSONObject()
-        .put("eventId", id).put("botId", "bot_1").put("botName", "Scout $id").put("threadId", threadId)
-        .put("kind", kind).put("sequence", sequence).put("generation", 1).put("occurredAt", at)
-
-    private fun sendAttention(environmentId: String, vararg events: JSONObject) = HostLiveFeatureFrameBus.dispatch(
-        environmentId,
-        JSONObject().put("type", "attention").put("subId", subId(environmentId, "subscribe_attention"))
-            .put("events", JSONArray().apply { events.forEach(::put) }),
-    )
-
     private fun cardStatus(vararg fields: Pair<String, Any?>): ThreadListStatus = LiveGoatCoreClientCardMetadata.parseCardMetadata(
         transportEnvironmentId = "env_1", scopedId = "env_1::thr_1", cardEnvId = "env_1",
         projectNames = emptyMap(), projectRootsById = emptyMap(), nowMs = NOW,
@@ -481,25 +471,6 @@ class Beta22ThreadListGroupsPacerTest {
         )
     }
 
-    // ---- L3: the bot attention feed ----
-
-    @Test
-    fun aMachineThatComesBackContinuesAfterItsLastEvent() {
-        val waiting = thread("thr_1", "Needs a yes", status = ThreadListStatus.APPROVAL)
-        val client = ListClient(threads = listOf(waiting), metadata = listOf(meta(waiting)))
-        val model = viewModel(client)
-        screen(client, model).use { screen ->
-            sendAttention("env_1", event("e7", "thr_1", 7, "approval"))
-            screen.settle()
-            client.live.update { it.copy(hosts = listOf(host("env_1", "Studio").copy(isOnline = false))) }
-            screen.settle()
-            client.live.update { it.copy(hosts = listOf(host("env_1", "Studio"))) }
-            screen.settle()
-        }
-        val cursors = client.subscriptions.filter { it.second == "subscribe_attention" }.map { it.third?.opt("afterSequence") }
-        assertEquals(listOf(null, 7L), cursors)
-    }
-
     // ---- L4: Arrange threads ----
 
     @Test
@@ -698,9 +669,6 @@ class Beta22ThreadListGroupsPacerTest {
 
     private companion object {
         const val NOW = 1_800_000_000_000L
-
-        /** After every test run starts, so an event is never old news. */
-        const val LATER = "2199-01-01T00:00:00Z"
         const val FOLDS_PREFS = "goat2_thread_group_folds"
 
         fun host(id: String, name: String) = HostConnectionSummary(

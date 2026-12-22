@@ -275,7 +275,7 @@ internal fun ThreadListV2ShelfHeader(
 /**
  * The threads a row launched, folded to one thin line under it: their count, how many run and need you, and a dot per
  * thread at the right edge (RN `thread-list-v2-group-rows.tsx:46-90`, web `Goat2SidebarLaunchGroup.tsx:158-207`). Open, they
- * list in place as ordinary rows one step deeper. The line is 30 dp tall as in RN; Compose widens its touch area.
+ * list in place as ordinary rows one step deeper. The line is 30 dp tall as in RN, less than the 48 dp of other rows.
  */
 @Composable
 internal fun ThreadListV2LaunchGroupRow(

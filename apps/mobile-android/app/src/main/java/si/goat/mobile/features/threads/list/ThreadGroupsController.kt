@@ -33,12 +33,10 @@ data class ThreadGroupsUiState(
 /**
  * Phase 3A manual thread groups controller (`U-P0-13`, mirroring Web `features/orchestration/useThreadGroups.ts`).
  *
- * It also keeps the machine's bot attention feed open. The list draws nothing from it: as on web
- * (`notifications/coordinator.ts`), the events become notifications, which `PhoneAlertPoster.onAttention` posts from the
- * same frames. For a bot's failed or finished work a host may send no other alert, so the feed has to stay subscribed.
+ * It no longer reads the bots' attention feed, which its name still says: as in React Native and on web the list shows
+ * no row for those events.
  *
- * [ThreadGroupsHub] keeps one for each connected machine. [stop] ends the subscriptions and keeps the state, and the
- * next [start] continues after the last attention event.
+ * [ThreadGroupsHub] keeps one for each connected machine. [stop] ends the subscription and keeps the groups.
  */
 internal class ThreadGroupsAndAttentionController(
     private val rpc: LiveViewHostRpc?,
@@ -50,12 +48,7 @@ internal class ThreadGroupsAndAttentionController(
     private val _groupsState = MutableStateFlow(ThreadGroupsUiState(collapsedGroupIds = folds.groupIds))
     val groupsState: StateFlow<ThreadGroupsUiState> = _groupsState.asStateFlow()
 
-    /** The last attention event the machine sent; the next subscription continues after it. */
-    var lastAttentionSequence: Long? = null
-        private set
-
     private var groupsSubId: String? = null
-    private var attentionSubId: String? = null
     private var unregisterFrameBus: (() -> Unit)? = null
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
@@ -82,15 +75,6 @@ internal class ThreadGroupsAndAttentionController(
                 _groupsState.update { it.copy(live = true) }
             }
         }
-        if (attentionSubId == null) {
-            val params = ThreadGroupsWireCodec.subscribeAttentionParams(lastAttentionSequence)
-            attentionSubId = live.subscribeLiveViewTopicWithId(
-                scopeId = "attention:$envTag",
-                environmentId = environmentId,
-                topic = "subscribe_attention",
-                params = params,
-            )
-        }
     }
 
     fun stop() {
@@ -101,15 +85,11 @@ internal class ThreadGroupsAndAttentionController(
             live.unsubscribeLiveViewTopic(environmentId, id)
             groupsSubId = null
         }
-        attentionSubId?.let { id ->
-            live.unsubscribeLiveViewTopic(environmentId, id)
-            attentionSubId = null
-        }
         _groupsState.update { it.copy(live = false) }
     }
 
     /**
-     * Ingests `HostFrame::ThreadGroups` and `HostFrame::Attention` frames with strict `subId`
+     * Ingests `HostFrame::ThreadGroups` frames with strict `subId`
      * isolation and cursor-aware page merging (`cursor == null` replaces; `cursor != null` merges).
      */
     fun onHostFrame(root: JSONObject): Boolean {
@@ -138,13 +118,6 @@ internal class ThreadGroupsAndAttentionController(
                         errorMessage = null,
                     )
                 }
-                return true
-            }
-            "attention" -> {
-                val parsed = ThreadGroupsWireCodec.parseAttentionCursor(root) ?: return false
-                val expectedSub = attentionSubId
-                if (expectedSub != null && parsed.subId != expectedSub) return false
-                lastAttentionSequence = listOfNotNull(lastAttentionSequence, parsed.newestSequence).maxOrNull()
                 return true
             }
             else -> return false

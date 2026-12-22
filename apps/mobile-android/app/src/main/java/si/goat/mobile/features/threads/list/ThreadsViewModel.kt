@@ -303,7 +303,10 @@ class ThreadsViewModel(
     /** The Threads tab came on screen. Nothing is projected while no screen shows it. */
     fun screenShown() = pacer.screenShown()
 
-    fun screenHidden() = pacer.screenHidden()
+    fun screenHidden() {
+        pacer.screenHidden()
+        botsFoldHold.forget()
+    }
 
     /** Opens a draft of a new thread that works where [source] does, and settles its workspace with the host. */
     internal fun startThreadOnBranch(source: ThreadBranchDraft, store: NewTaskFlowStore, requestId: String) {
