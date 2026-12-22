@@ -88,20 +88,6 @@ internal object ComposerMentionLinks {
         return TextFieldValue(previous.text.replaceRange(from, to, inserted), TextRange(from + inserted.length))
     }
 
-    /**
-     * For fields that hold plain strings. Without a caret, one of two equal letters may have gone away: if either reading
-     * leaves every mention whole, that is the one meant.
-     */
-    fun keepWhole(previous: String, next: String): String {
-        val common = previous.commonSuffixWith(next).length
-        val least = (minOf(previous.length, next.length) - previous.commonPrefixWith(next).length).coerceIn(0, common)
-        val before = TextFieldValue(previous, TextRange(previous.length))
-        val whole = (common downTo least).firstNotNullOfOrNull { suffix ->
-            next.takeIf { keepWhole(before, TextFieldValue(next, TextRange(next.length - suffix))).text == next }
-        }
-        return whole ?: keepWhole(before, TextFieldValue(next, TextRange(next.length - common))).text
-    }
-
     private fun replaces(previous: TextFieldValue, next: String): Boolean {
         val kept = previous.text.length - previous.selection.length
         return next.length >= kept && next.startsWith(previous.text.substring(0, previous.selection.min)) &&

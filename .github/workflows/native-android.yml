@@ -82,7 +82,7 @@ jobs:
       - name: Compile previewDebug Kotlin
         run: >-
           ./gradlew --no-daemon --stacktrace
-          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx6g'
           :app:compilePreviewDebugKotlin
 
   android:
@@ -151,7 +151,7 @@ jobs:
       - name: Build and test
         run: >-
           ./gradlew --no-daemon --stacktrace
-          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx6g'
           :app:assemblePreviewDebug :app:testPreviewDebugUnitTest :app:testDevDebugUnitTest :app:testProductionDebugUnitTest
       # Gradle prints no test counts; this sums the JUnit result files per variant so a run shows the tests it ran.
       - name: Test counts

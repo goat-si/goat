@@ -764,9 +764,9 @@ internal class LiveGoatCoreClientActions(
         val scoped = runtime.resolveScopedThreadId(threadId)
         bridge.retryOutboxEntry(outboxId, clockMs())
         runtime.refreshOutboxSnapshots()
-        val route = runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })
-        val attached = runtime.resolveAttachedSocket(route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null })
-            ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
+        val carrier = bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId // Only this computer can send it.
+            ?: runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+        val attached = runtime.resolveAttachedSocket(carrier) ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
         return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
     }
 

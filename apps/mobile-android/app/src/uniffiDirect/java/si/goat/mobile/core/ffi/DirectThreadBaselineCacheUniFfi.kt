@@ -22,7 +22,13 @@ internal object DirectThreadBaselineCacheUniFfi {
         override fun sizes(): Map<String, Long> = handle.machineCacheSizes().machines.associate { it.machineId to it.totalBytes.toLong() }
 
         override fun clear(environmentId: String?) {
-            if (environmentId == null) handle.clearAllCaches() else handle.clearMachineCache(environmentId)
+            if (environmentId != null) {
+                handle.clearMachineCache(environmentId)
+                return
+            }
+            handle.clearAllCaches()
+            // Rust leaves these to the app. The next connection asks for them again (RN client-cache-state.ts).
+            handle.penTransport().use { it.clearDirectAddrs() }
         }
     }
 }

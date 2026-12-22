@@ -127,7 +127,6 @@ class Beta22MentionDisplayTest : Beta22ThreadSteerSyncHarness() {
         val cleared = value("", 0)
         assertSame(cleared, ComposerMentionLinks.keepWhole(before, cleared))
         assertEquals("The caret steps over it", 3 + mention.length, ComposerMentionLinks.keepWhole(before.copy(selection = TextRange(3)), before.copy(selection = TextRange(4))).selection.end)
-        assertEquals("열기  지금", ComposerMentionLinks.keepWhole(before.text, "열기 ${mention.dropLast(1)} 지금"))
     }
 
     @Test
@@ -138,7 +137,8 @@ class Beta22MentionDisplayTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("[Bug] crash", replaceAll("$mention open x", "[Bug] crash"))
         assertEquals("go [@Phone](capability:phone) now", replaceAll("go $mention", "go [@Phone](capability:phone) now"))
         assertEquals("", replaceAll("go $mention", ""))
-        assertEquals("A parenthesis after a mention goes alone", "(see $mention", ComposerMentionLinks.keepWhole("(see $mention)", "(see $mention"))
+        val closed = TextFieldValue("(see $mention)", TextRange(mention.length + 6))
+        assertEquals("A parenthesis after a mention goes alone", "(see $mention", ComposerMentionLinks.keepWhole(closed, TextFieldValue("(see $mention", TextRange(mention.length + 5))).text)
     }
 
     @Test

@@ -161,7 +161,7 @@ internal class LiveGoatCoreClientRuntime(
     internal val cardRestart = LiveGoatCoreClientCardRestart(
         knownEnvironments = { workspaceFlow.value.hosts.map { it.id } + allHostsProvider().map { it.environmentId } + attachedSockets.keys },
         forgetCursor = { frames.cardsStore.forgetCursor(it) },
-        resubscribe = { refreshCardsAndBotsInPlace(it) },
+        resubscribe = { refreshCardsAndBotsInPlace(it, wholeList = true) },
         currentSubscription = { rpcCoordinator.subscriptionIdForScope(it, "ws:cards:$it") },
         restarted = { DirectThreadBaselineCacheUniFfi.cardSyncRestarted(bridge, it) },
     )
@@ -504,12 +504,15 @@ internal class LiveGoatCoreClientRuntime(
         return if (rawBlobs.isEmpty()) null else LiveGoatCoreClientCardsPolicy.serializePersistedBaseline(cursorObj, rawBlobs)
     }
 
-    internal fun refreshCardsAndBotsInPlace(environmentId: String): Boolean {
+    /** [wholeList] asks for every card again instead of the changes since the last one. */
+    internal fun refreshCardsAndBotsInPlace(environmentId: String, wholeList: Boolean = false): Boolean {
         val attached = attachedSockets[environmentId] ?: return false
         val scopeId = "ws:cards:$environmentId"
         frames.botRoster.prepareInPlaceRefresh(environmentId, attached.socketId)
         rpcCoordinator.subscriptionIdForScope(environmentId, scopeId)?.let { unsubscribeOnHost(environmentId, it) }
-        val savedCursor = frames.cardsCursorFor(environmentId)
+        // Again after the old subscription ended: a frame of it that was already on its way may have saved one.
+        if (wholeList) frames.cardsStore.forgetCursor(environmentId)
+        val savedCursor = if (wholeList) null else frames.cardsCursorFor(environmentId)
         val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(this, environmentId)
         return subscribeOnHost(scopeId, environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
             LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(savedCursor, includeRemote), savedCursor)

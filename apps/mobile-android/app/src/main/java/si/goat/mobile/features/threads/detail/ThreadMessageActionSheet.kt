@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import android.app.Activity
@@ -520,7 +522,7 @@ private fun ThreadEditAndResendDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    var draft by remember(initialText) { mutableStateOf(initialText) }
+    var draft by remember(initialText) { mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length))) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -539,8 +541,8 @@ private fun ThreadEditAndResendDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = draft.trim().isNotEmpty(),
-                onClick = { onConfirm(draft.trim()) },
+                enabled = draft.text.isNotBlank(),
+                onClick = { onConfirm(draft.text.trim()) },
             ) {
                 Text("Resend", color = colors.foreground)
             }

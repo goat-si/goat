@@ -18,28 +18,44 @@ internal class LiveGoatCoreClientCardRestart(
     private val currentSubscription: (environmentId: String) -> String?,
     private val restarted: (environmentId: String) -> Unit,
 ) {
-    private val waiting: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile
+    private var cleared = false
+    private val complete: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** While a computer changes its subscription: the id of the old one, or blank. */
+    private val changing = ConcurrentHashMap<String, String>()
 
     fun afterCacheClear() {
         val environments = knownEnvironments().filterTo(LinkedHashSet()) { it.isNotBlank() }
-        waiting += environments
+        environments.forEach { changing[it] = currentSubscription(it).orEmpty() }
+        // Also a computer that is paired later: Rust waits for the first complete list of each one.
+        complete.clear()
+        cleared = true
         for (environmentId in environments) {
-            forgetCursor(environmentId)
-            resubscribe(environmentId)
+            try {
+                forgetCursor(environmentId)
+                resubscribe(environmentId)
+            } finally {
+                changing.remove(environmentId)
+            }
         }
     }
 
     /** False for the end of the list the old subscription was sending: its cursor would skip the cards that were cleared. */
     fun accepts(environmentId: String, rawJson: String): Boolean {
-        if (environmentId !in waiting || UniFFIPenSocketProxy.extractTopLevelFrameType(rawJson) != CAUGHT_UP) return true
+        if (!cleared || environmentId.isBlank() || environmentId in complete) return true
+        if (UniFFIPenSocketProxy.extractTopLevelFrameType(rawJson) != CAUGHT_UP) return true
         val frame = runCatching { JSONObject(rawJson) }.getOrNull() ?: return true
         // A computer behind this one finished; the list of this one goes on.
         if (!frame.isNull("machine")) return true
         val from = if (frame.isNull("subId")) "" else frame.optString("subId")
         val current = currentSubscription(environmentId)
+        val old = changing[environmentId]
+        // Until the change is done only the new subscription counts. An offline computer may come back under its old id.
+        if (old != null && (from.isEmpty() || from == old || from != current)) return false
         if (from.isNotEmpty() && current != null && from != current) return false
         // Before the frame is used: the cursor it carries is saved right away.
-        if (waiting.remove(environmentId)) restarted(environmentId)
+        if (complete.add(environmentId)) restarted(environmentId)
         return true
     }
 

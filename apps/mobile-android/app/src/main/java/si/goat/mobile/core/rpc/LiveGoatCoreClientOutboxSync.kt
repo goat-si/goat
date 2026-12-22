@@ -378,7 +378,7 @@ internal class LiveGoatCoreClientOutboxSync(
         val serverQueueState = si.goat.mobile.features.threads.ServerQueueAndHoldStore.recordPage(scoped.compositeId, rawJson)
         val rawOutboxEntries = bridge.listOutboxEntries(transportEnv)
         val localOutbox = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
-            LiveGoatCoreClientProjections.projectOutboxItems(rawOutboxEntries, scoped.environmentId, scoped.threadId),
+            LiveGoatCoreClientProjections.projectOutboxItems(rawOutboxEntries, scoped.environmentId, scoped.threadId, frames.localNodeIdToEnvironmentIdSnapshot()),
             rawOutboxEntries,
         )
         val outbox = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(serverQueueState.queuedInputs, localOutbox)
@@ -628,10 +628,11 @@ internal class LiveGoatCoreClientOutboxSync(
     fun refreshOutboxSnapshots() {
         val entries = bridge.listOutboxEntries(null)
         val activeEnv = activeEnvironmentIdProvider().orEmpty()
+        val nodeIds = frames.localNodeIdToEnvironmentIdSnapshot()
         for ((scopedId, flow) in threadFlows) {
             val parsed = HostScopedThreadId.parse(scopedId, activeEnv)
             val localItems = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
-                LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId),
+                LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId, nodeIds),
                 entries,
             )
             val items = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(

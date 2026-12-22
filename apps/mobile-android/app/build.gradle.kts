@@ -230,6 +230,7 @@ val wave22RequiredUniFfiExports = listOf(
     "method_nativeclienthandle_card_sync_restarted",
     "method_composeroutboxhandle_set_hold_uncertain_outbox_messages",
     "method_composeroutboxhandle_resend_uncertain_outbox_entry",
+    "method_pentransportmanager_clear_direct_addrs",
 )
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")

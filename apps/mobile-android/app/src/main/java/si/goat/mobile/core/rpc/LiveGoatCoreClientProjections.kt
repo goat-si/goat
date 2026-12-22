@@ -178,12 +178,15 @@ internal object LiveGoatCoreClientProjections {
     )
     fun plainLine(markdown: String): String = LiveGoatCoreClientFeedParser.plainLine(markdown)
 
-    fun projectOutboxItems(entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String): List<OutboxMessageItem> =
+    /** [localNodeIdToEnvId] names the paired computers: a message sent to one of them through a Hub carries its node id. */
+    fun projectOutboxItems(
+        entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String, localNodeIdToEnvId: Map<String, String> = emptyMap(),
+    ): List<OutboxMessageItem> =
         entries.mapNotNull { entry ->
             if (entry.kind != NativeOutboxKind.THREAD_MESSAGE || entry.threadId != rawThreadId) return@mapNotNull null
             val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
             val params = payload?.optJSONObject("params") ?: payload
-            val logicalEnv = params?.optJSONObject("machine")?.trimmed("nodeId") ?: entry.environmentId
+            val logicalEnv = canonicalizeMachineNodeId(params?.optJSONObject("machine")?.trimmed("nodeId"), localNodeIdToEnvId) ?: entry.environmentId
             if (logicalEnv != environmentId) return@mapNotNull null
             val config = payload?.optJSONObject("changeThread")
             val model = config?.optJSONObject("modelSelection")

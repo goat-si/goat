@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.core.ffi.NativeOutboxKind
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import android.net.Uri
 import android.os.Looper
 import androidx.activity.compose.setContent
@@ -183,6 +187,40 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
         assertTrue(end("env-a", "sub-new"))
         assertTrue(end("env-a", "sub-new"))
         assertEquals("Once", listOf("restarted env-a"), steps)
+    }
+
+    @Test
+    fun anOldListThatEndsWhileTheSubscriptionChangesIsIgnored() {
+        val open = mutableMapOf<String, String?>("env-a" to "sub-old", "env-off" to "sub-off")
+        val done = mutableListOf<String>()
+        lateinit var restart: LiveGoatCoreClientCardRestart
+        fun end(env: String, sub: String) = restart.accepts(env, """{"type":"cards_caught_up","subId":"$sub","cursor":{"seq":9}}""")
+        val during = mutableListOf<Boolean>()
+        restart = LiveGoatCoreClientCardRestart(
+            knownEnvironments = { listOf("env-a", "env-off") }, forgetCursor = { if (it == "env-a") during += end(it, "sub-old") },
+            resubscribe = { if (it == "env-a") { open[it] = null; during += end(it, "sub-old"); open[it] = "sub-new"; during += end(it, "sub-old") } },
+            currentSubscription = open::get, restarted = { done += it },
+        )
+        restart.afterCacheClear()
+        assertEquals("Before, between and after the change", listOf(false, false, false), during)
+        assertTrue(done.isEmpty())
+        assertTrue("A computer that was offline may come back under the same id", end("env-off", "sub-off"))
+        open["env-later"] = "sub-later"
+        assertTrue("Also one that is paired after the clear", end("env-later", "sub-later"))
+        assertEquals(listOf("env-off", "env-later"), done)
+    }
+
+    @Test
+    fun aHeldMessageToAPairedComputerReachedThroughAHubIsShown() {
+        val entry = NativeOutboxEntryRecord(
+            entryId = "outbox-1", clientRequestId = "c1", environmentId = "env-hub", threadId = "t1", kind = NativeOutboxKind.THREAD_MESSAGE,
+            payloadJson = """{"params":{"threadId":"t1","text":"Hi","machine":{"nodeId":"node-b","name":"B"}}}""",
+            status = OutboxStatus.QUEUED, lastError = "socket reconnected before delivery ack",
+        )
+        fun shown(env: String, nodes: Map<String, String>) = LiveGoatCoreClientProjections.projectOutboxItems(listOf(entry), env, "t1", nodes)
+        assertTrue("With Check, Resend and Discard", isDeliveryUnconfirmed(shown("env-b", mapOf("node-b" to "env-b")).single()))
+        assertTrue("Not in the Hub's own thread of that id", shown("env-hub", mapOf("node-b" to "env-b")).isEmpty())
+        assertEquals("A computer that is not paired keeps its node id", 1, shown("node-b", emptyMap()).size)
     }
 
     @Test

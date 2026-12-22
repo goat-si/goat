@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import androidx.compose.animation.animateContentSize
@@ -107,7 +109,7 @@ fun ThreadQueueStrip(
     val colors = GoatTheme.colors
     var expanded by remember(queuedItems.isEmpty(), heldTurnId) { mutableStateOf(initialExpanded) }
     var editingId by remember { mutableStateOf<String?>(null) }
-    var editDraft by remember { mutableStateOf("") }
+    var editDraft by remember { mutableStateOf(TextFieldValue()) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -207,11 +209,11 @@ fun ThreadQueueStrip(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GoatPrimaryButton(
                                         text = ComposerCopy.saveLabel(),
-                                        enabled = isMutable && editDraft.isNotBlank(),
+                                        enabled = isMutable && editDraft.text.isNotBlank(),
                                         onClick = {
-                                            val updated = editDraft.trim()
+                                            val updated = editDraft.text.trim()
                                             editingId = null
-                                            editDraft = ""
+                                            editDraft = TextFieldValue()
                                             onEdit(item.id, updated)
                                         },
                                     )
@@ -219,7 +221,7 @@ fun ThreadQueueStrip(
                                         text = ComposerCopy.cancelLabel(),
                                         onClick = {
                                             editingId = null
-                                            editDraft = ""
+                                            editDraft = TextFieldValue()
                                         },
                                     )
                                 }
@@ -254,7 +256,7 @@ fun ThreadQueueStrip(
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
-                                        editDraft = ComposerContextDisplay.forDraft(item.text)
+                                        editDraft = ComposerContextDisplay.forDraft(item.text).let { TextFieldValue(it, TextRange(it.length)) }
                                     },
                                 )
                                 if (index > 0) {
