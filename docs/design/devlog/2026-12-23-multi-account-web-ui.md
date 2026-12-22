@@ -26,16 +26,18 @@ are separate branches. This stage works on a host without them.
 - `AccountPolicyRows.tsx` has the five policy rows with the PR 1 names. Nothing mounts them yet.
 - The rate-limit bar takes a paid choice (reset credit or paid API). Nothing passes one yet.
 - Credits, reset credits and `accountHealth` are read when the host sends them.
-- PR 1 leaves out settings at their default, so a missing field does not tell an older host from a default one. The policy
-  rows need a capability flag before they can show.
+- PR 1 leaves out settings at their default, so a missing field does not tell an older host from a default one. PR 2 adds the
+  protocol capability `multi_account_settings/1`. The policy rows show only on a host with it, and a missing field then means
+  the default.
 - `driverDefaultAccounts`, `providerAccountOrder` and `pausedAccounts` replace `providerOrder` and `enabled` in `accounts.ts`
   and `ProviderDetail.tsx`.
 
 ## Known limits
 
 - Closing the window or leaving the page during a sign-in leaves the unfinished account in the list.
-- OpenAI and Anthropic restrict getting around usage limits (checked 2026-12-23). The owner decides whether the rate-limit bar
-  should offer another account of the same provider, and how the automatic switch is worded.
+- OpenAI's terms prohibit getting around usage limits, and a search summary of Anthropic's policy describes a similar
+  restriction (checked 2026-12-23). Owner decision 2026-12-23: keep the next-account button and the automatic switch. The
+  switch is off by default and carries the terms notice. Choosing an account per thread stays the main way.
 - Another machine's accounts show in their built-in order in the model picker and have no Set default there. Settings has it.
 
 ## Proof
