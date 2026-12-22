@@ -270,10 +270,15 @@ struct PinnedBotFace: View {
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
                         if showsStatus {
-                            Text(status.subtitle)
+                            Text(subtitle)
                                 .font(.system(size: 13))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .goatTabularDigits()
+                                .lineLimit(1)
+                        } else if bot.showsUnread(status) {
+                            Text(BotL10n.unread(effectiveLocale))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.foreground.color)
                                 .lineLimit(1)
                         }
                     }
@@ -309,12 +314,19 @@ struct PinnedBotFace: View {
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
+    private var subtitle: String {
+        bot.showsUnread(status) ? BotL10n.unread(effectiveLocale) + " · " + status.subtitle : status.subtitle
+    }
+
     private var openLabel: String {
         if showsStatus {
-            return BotL10n.openBot(bot.name, effectiveLocale) + ". " + status.subtitle
+            return BotL10n.openBot(bot.name, effectiveLocale) + ". " + subtitle
         }
         if status.needsYou {
             return BotL10n.openBotNeedsYou(bot.name, effectiveLocale)
+        }
+        if bot.showsUnread(status) {
+            return BotL10n.openBot(bot.name, effectiveLocale) + ". " + BotL10n.unread(effectiveLocale)
         }
         return BotL10n.openBot(bot.name, effectiveLocale)
     }
@@ -375,7 +387,7 @@ struct BotRosterRow: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(BotL10n.openBot(bot.name, effectiveLocale) + ". " + status.subtitle)
+            .accessibilityLabel(BotL10n.openBot(bot.name, effectiveLocale) + ". " + unreadPrefix + status.subtitle)
             if showsPin {
                 Button(action: onPin) {
                     Image(systemName: "pin")
@@ -391,6 +403,8 @@ struct BotRosterRow: View, Equatable {
             }
         }
     }
+
+    private var unreadPrefix: String { bot.showsUnread(status) ? BotL10n.unread(effectiveLocale) + " · " : "" }
 
     @ViewBuilder
     private var statusLine: some View {
@@ -411,11 +425,19 @@ struct BotRosterRow: View, Equatable {
             .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
             .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         } else {
-            Text(status.subtitle)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .goatTabularDigits()
-                .lineLimit(1)
+            HStack(spacing: 0) {
+                if bot.showsUnread(status) {
+                    Text(unreadPrefix)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.foreground.color)
+                        .fixedSize()
+                }
+                Text(status.subtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+            }
+            .lineLimit(1)
         }
     }
 }

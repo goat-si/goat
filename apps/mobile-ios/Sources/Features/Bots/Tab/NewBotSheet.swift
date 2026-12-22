@@ -52,6 +52,7 @@ struct NewBotSheet: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     avatar
+                    NewBotModelRow(model: model, locale: effectiveLocale)
                     Button {
                         model.moreOpen.toggle()
                     } label: {
@@ -111,6 +112,7 @@ struct NewBotSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .task(id: model.machineID) { await model.loadModels() }
     }
 
     private var nameBinding: Binding<String> {
@@ -217,7 +219,19 @@ struct NewBotSheet: View {
     private var avatar: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         return VStack(spacing: 8) {
-            BotPresetFace(preset: model.preset, colorHex: model.colorHex, size: 80)
+            if let path = model.imagePath, let look = model.look {
+                let machineID = model.machineID
+                BotPicture(path: path, size: 80) { try await look.loadPicture(machineID, $0) }
+            } else {
+                BotPresetFace(preset: model.preset, colorHex: model.colorHex, size: 80)
+            }
+            NewBotPictureActions(model: model, locale: effectiveLocale)
+            if model.imagePath == nil { faceChoices(effectiveLocale) }
+        }
+    }
+
+    private func faceChoices(_ effectiveLocale: Locale) -> some View {
+        VStack(spacing: 8) {
             // RN Shuffle is plain foreground text (MobileBotProfileSheet.tsx:393-401), not a tinted link.
             Button {
                 model.shuffle(seed: UUID().uuidString)
@@ -249,6 +263,7 @@ struct NewBotSheet: View {
                     .accessibilityLabel(BotL10n.faceShape(preset.id, fallback: preset.accessibilityLabel, effectiveLocale))
                 }
             }
+            NewBotColorRow(model: model, locale: effectiveLocale)
         }
     }
 }

@@ -7,6 +7,7 @@ struct GoatBotMemberEditorSheet: View {
     @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
     let editor: GoatBotMemberEditor
+    @State private var generator: BotAvatarGeneratorModel?
     #if os(iOS)
     @State private var isChoosingPhoto = false
     #endif
@@ -55,6 +56,13 @@ struct GoatBotMemberEditorSheet: View {
                 } footer: {
                     Text(copy.finalConfirmDetail)
                 }
+                if editor.source.canSetFastReplies {
+                    Section {
+                        Toggle(BotL10n.fastReplies(copy.locale), isOn: field(\.fastReplies))
+                    } footer: {
+                        Text(BotL10n.fastRepliesDetail(copy.locale))
+                    }
+                }
             }
             .tint(palette.foreground.color)
             .disabled(editor.isSaving)
@@ -75,6 +83,9 @@ struct GoatBotMemberEditorSheet: View {
             }
         }
         .interactiveDismissDisabled(editor.isSaving)
+        .sheet(item: $generator) { generator in
+            BotAvatarGeneratorSheet(model: generator).environment(\.goatPalette, palette)
+        }
         #if os(iOS)
         .sheet(isPresented: $isChoosingPhoto) {
             SettingsBotPhotoPicker { data in
@@ -130,6 +141,19 @@ struct GoatBotMemberEditorSheet: View {
             }
             .disabled(editor.isUploading)
             #endif
+            if let client = viewModel.liveVoiceClient as? any GoatCoreClientProtocol {
+                Button(BotL10n.generateWithAI(copy.locale)) { generator = makeGenerator(client) }
+                    .disabled(editor.isUploading)
+            }
+        }
+    }
+
+    private func makeGenerator(_ client: any GoatCoreClientProtocol) -> BotAvatarGeneratorModel {
+        BotAvatarGeneratorModel(
+            service: BotLookService(client: client), machineID: editor.source.environmentID, botName: editor.profile.name
+        ) { [id = editor.id] path in
+            guard viewModel.parity.memberEditor?.id == id else { return }
+            viewModel.editMember { $0.imagePath = path }
         }
     }
 

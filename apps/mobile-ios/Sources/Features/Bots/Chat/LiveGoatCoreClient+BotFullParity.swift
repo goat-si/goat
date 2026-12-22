@@ -85,6 +85,8 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         state.collectsFollowUps = turn.collectsFollowUps
         state.unavailableModel = await unavailableModel(target)
         state.canSendDrafts = frames.botSettings.snapshot(for: host).canWriteSettings(connected: true)
+        state.offersBoard = !target.sessionThreadID.isEmpty
+            && frames.botSettings.botWork.offersBoards(environmentID: host, isRelayed: target.remoteMachine != nil)
         return state
     }
 
@@ -300,13 +302,18 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             profile: GoatBotMemberProfile(wire: target.profile),
             environmentID: target.botEnvironmentID,
             machines: parityMachines(environmentID: target.transportEnvironmentID),
-            canChooseMachine: frames.botSettings.botWork.keepsWorkMachines(environmentID: target.transportEnvironmentID)
+            canChooseMachine: frames.botSettings.botWork.keepsWorkMachines(environmentID: target.transportEnvironmentID),
+            canSetFastReplies: frames.botSettings.botWork.keepsFastReplies(environmentID: target.transportEnvironmentID)
         )
     }
 
     public func goatBotSaveMember(botID: String, from saved: GoatBotMemberProfile, to edited: GoatBotMemberProfile) async throws {
         let target = try editableMember(botID)
         var params = edited.changes(from: saved)
+        if edited.fastReplies != saved.fastReplies {
+            // From the profile as it is now, so a fast model picked elsewhere since the editor opened stays.
+            params["fastRouting"] = Self.fastRouting(target.profile["fastRouting"], isOn: edited.fastReplies)
+        }
         guard !params.isEmpty else { return }
         guard (params["name"] as? String)?.isEmpty != true else {
             throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")

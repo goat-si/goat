@@ -11,6 +11,7 @@ public struct BotsTabView: View {
     @State private var sheet: NewBotSheetModel?
     @State private var scheduler = TaskBotsRecoveryScheduler()
     @State private var tabMounted = false
+    @State private var searchText = ""
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
@@ -37,11 +38,15 @@ public struct BotsTabView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
+            if searchable {
+                WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText)
+            }
             ScrollView {
                 content
                     .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.immediately)
         }
         .background(palette.screen.color)
         .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
@@ -151,11 +156,20 @@ public struct BotsTabView: View {
             let machines = workspace.snapshot?.machines ?? []
             let effectiveBots = resolvedEffectiveBots(machines: machines)
             if !effectiveBots.isEmpty {
-                let projection = viewModel.rosterProjection(for: effectiveBots)
                 let machineNamesByID = Dictionary(
                     machines.map { ($0.id, $0.name) },
                     uniquingKeysWith: { first, _ in first }
                 )
+                let query = searchable ? searchText : ""
+                let projection = viewModel.rosterProjection(for: effectiveBots)
+                    .matching(query, machineNamesByID: machineNamesByID, locale: effectiveLocale)
+                if projection.sections.isEmpty {
+                    Text(BotL10n.noResults(effectiveLocale))
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 36)
+                }
                 let avatarLoader = makeAvatarLoader()
                 // RN ticks working time once a minute only while visible and a bot is actively working.
                 TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
@@ -172,8 +186,9 @@ public struct BotsTabView: View {
                         onPin: { viewModel.pin(botID: $0.id, in: effectiveBots) },
                         onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
                         onToggleMore: { viewModel.toggleShowAll() },
-                        hiddenOpen: viewModel.hiddenOpen,
-                        onToggleHidden: { viewModel.toggleHiddenBots() },
+                        hiddenOpen: viewModel.hiddenOpen || BotsRosterProjection.isSearch(query),
+                        // A search already shows them, so the tap must not change what comes back after it.
+                        onToggleHidden: { if !BotsRosterProjection.isSearch(query) { viewModel.toggleHiddenBots() } },
                         onHide: { viewModel.hide(botID: $0.id, in: effectiveBots) },
                         onUnhide: { viewModel.unhide(botID: $0.id) }
                     )
@@ -205,6 +220,12 @@ public struct BotsTabView: View {
                 )
             }
         }
+    }
+
+    /// One bot needs no search. The field shows only over a roster (web BotSidebar.tsx).
+    private var searchable: Bool {
+        guard case .roster = bodyState else { return false }
+        return resolvedEffectiveBots(machines: workspace.snapshot?.machines ?? []).count > 1
     }
 
     private func makeAvatarLoader() -> BotAvatarImageLoader {
@@ -306,6 +327,7 @@ public struct BotsTabView: View {
         let machines = workspace.snapshot?.machines ?? []
         let active = workspace.snapshot?.activeMachine
         let takenNames = (workspace.snapshot?.bots ?? []).map(\.name)
+        let look = BotLookService(client: workspace.client)
         let hubSnapshot: BotHubTargetSnapshot? = (workspace.client as? any GoatBotClientCalls)?
             .goatBotCreationHubTarget(machines: machines, primaryMachineID: active?.id)
 
@@ -321,7 +343,8 @@ public struct BotsTabView: View {
                         onlineMachines: hubSnapshot.allowedMachines,
                         takenNames: takenNames,
                         canCreate: routes.createBot != nil,
-                        hubTarget: hubSnapshot.target
+                        hubTarget: hubSnapshot.target,
+                        look: look
                     )
                     return
                 case .waiting:
@@ -331,7 +354,8 @@ public struct BotsTabView: View {
                         onlineMachines: hubSnapshot.allowedMachines,
                         takenNames: takenNames,
                         canCreate: routes.createBot != nil,
-                        hubTarget: .waiting
+                        hubTarget: .waiting,
+                        look: look
                     )
                     return
                 case .offline(let name), .unpaired(let name):
@@ -341,7 +365,8 @@ public struct BotsTabView: View {
                         onlineMachines: hubSnapshot.allowedMachines,
                         takenNames: takenNames,
                         canCreate: routes.createBot != nil,
-                        hubTarget: hubSnapshot.target
+                        hubTarget: hubSnapshot.target,
+                        look: look
                     )
                     return
                 case .standalone:
@@ -367,7 +392,8 @@ public struct BotsTabView: View {
                 onlineMachines: online,
                 takenNames: takenNames,
                 canCreate: routes.createBot != nil,
-                hubTarget: .standalone
+                hubTarget: .standalone,
+                look: look
             )
         }
     }

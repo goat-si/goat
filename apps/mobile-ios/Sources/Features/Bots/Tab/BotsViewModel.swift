@@ -80,6 +80,28 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         }
     }
 
+    /// Forgets the saved names, roles and faces of one computer's bots, for a computer that was revoked or removed.
+    /// Other computers keep theirs. A roster saved after this call counts as new.
+    public func removeMachine(_ environmentID: String) {
+        guard !environmentID.isEmpty else { return }
+        dropBots(of: environmentID)
+        // A save that was already on its way finishes first and is cleaned too.
+        ioQueue.async { [self] in dropBots(of: environmentID) }
+    }
+
+    private func dropBots(of environmentID: String) {
+        lock.withLock {
+            ensureLoadedLocked()
+            let kept = (scopesByKey ?? [:]).compactMapValues { scope -> CachedScopeEnvelope? in
+                let bots = scope.bots.filter { $0.machineID != environmentID }
+                return bots.isEmpty ? nil : CachedScopeEnvelope(savedAt: scope.savedAt, bots: bots)
+            }
+            scopesByKey = kept
+            // Written every time: an older save may have reached the disk after the memory was already clean.
+            if let encoded = try? JSONEncoder().encode(kept) { defaults.set(encoded, forKey: Self.storageKey) }
+        }
+    }
+
     /// Awaits completion of all queued off-MainActor cache writes (deterministic test hook).
     internal func waitForPendingIO() async {
         await withCheckedContinuation { continuation in
