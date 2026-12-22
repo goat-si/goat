@@ -45,6 +45,10 @@ struct GoatBotParityCopy {
              "주 컴퓨터는 켜져 있는 동안 메인 봇으로 응답합니다. 잠자는 동안에는 다른 데스크톱이 대신합니다.")
     }
     func autoWith(_ name: String) -> String { pick("Auto · \(name)", "자동 · \(name)") }
+    var automaticHub: String { pick("Automatic Hub", "자동 허브") }
+    var automaticHubFootnote: String {
+        pick("GOAT picks the Hub by itself. To move it, open Machines.", "GOAT이 허브를 자동으로 정합니다. 옮기려면 컴퓨터 화면을 여세요.")
+    }
     func confirmPrimary(_ name: String) -> String {
         pick("Make \(name) the primary computer? It answers for the main bot whenever it is awake.",
              "\(name)을(를) 주 컴퓨터로 설정할까요? 켜져 있는 동안 메인 봇으로 응답합니다.")
@@ -121,6 +125,10 @@ struct GoatBotParityCopy {
     // MARK: Delegated approvals and the held queue
 
     var openWorker: String { pick("Open worker", "작업 스레드 열기") }
+    var cutRequest: String {
+        pick("Only the first 4,000 characters are shown. Open the worker to read the whole request and answer it.",
+             "처음 4,000자만 표시됩니다. 작업 스레드를 열어 전체 요청을 읽고 답하세요.")
+    }
     func moreWaiting(_ title: String) -> String { pick("\(title) is waiting for your approval", "\(title)이(가) 승인을 기다리고 있습니다") }
     var waitingInQueue: String { pick("Waiting in the queue", "대기열에서 기다리는 중") }
     var queueFailed: String { pick("Could not send the queued message", "대기 중인 메시지를 보내지 못했습니다") }

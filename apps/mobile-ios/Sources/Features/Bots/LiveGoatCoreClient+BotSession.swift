@@ -759,19 +759,13 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         decision: GoatBotApprovalDecision
     ) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        let outcome: String = switch decision {
-        case .accept: "accept"
-        case .acceptForSession: "acceptForSession"
-        case .decline: "decline"
-        case .cancel: "cancel"
-        }
         let clientReqID = UUID().uuidString
         let paramsJSON = try frames.botSettings.sessionStore.buildRespondApprovalParamsJSON(
             reqID: clientReqID,
             clientRequestID: clientReqID,
             threadID: chatID,
             requestID: requestID,
-            decision: outcome,
+            decision: decision.rawValue,
             machine: target.remoteMachine?.wireObject
         )
         _ = try await performCanonicalRPC(

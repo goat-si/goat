@@ -16,6 +16,7 @@ struct GoatBotChatFeedRows: View {
         ForEach(viewModel.chatListItems) { item in
             feedItemView(item)
         }
+        .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
     }
 
     @ViewBuilder
@@ -62,6 +63,8 @@ struct GoatBotChatFeedRows: View {
     @ViewBuilder
     private func rowView(_ row: GoatBotChatRow, _ position: GoatBotGroupPosition) -> some View {
         switch row.kind {
+        case .sessionCleared:
+            SessionClearedDividerView(entryID: row.id)
         case .bot:
             GoatBotBotReplyView(
                 row: row,

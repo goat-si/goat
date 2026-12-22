@@ -151,6 +151,11 @@ public final class GoatBotFullViewModel {
     var settledWorkspaceThreadIDs: Set<String> = []
     /// Recent/active work threads shown in Bot Home Work section.
     public internal(set) var homeWorkThreads: [ThreadSummary] = []
+    /// Workers that the threads in homeWorkThreads started. The status line counts the ones that wait for the person.
+    var homeNestedThreads: [ThreadSummary] = []
+    /// Chats closed on this phone since the roster was read, the last one first.
+    var recentlyClosedChats: [GoatBotChat] = []
+    public internal(set) var isReopeningChat = false
     /// Paired machines summary shown in Bot Home Computers section.
     public internal(set) var homeMachines: [MachineSummary] = []
 
@@ -393,6 +398,7 @@ public final class GoatBotFullViewModel {
         botFilesFilter = .all
         botFilesSearchQuery = ""
         presentedBotFilePreview = nil
+        recentlyClosedChats = []
         switchChat(to: target.chats.first?.id, clearRows: true)
         if !deferHomeLoad {
             reloadHome()
@@ -454,6 +460,7 @@ public final class GoatBotFullViewModel {
         pendingCloseChatID = nil
         // RN drops the draft when the chat changes (useGoatBotDraftOwner.ts:40-66); staged copies go with it.
         composerText = ""
+        takeDictatedDraft()
         discardStagedAttachments()
         sentAttachmentsByKey = [:]
         optimisticBaselineUserCountByKey = [:]

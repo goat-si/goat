@@ -449,11 +449,12 @@ extension GoatBotFullViewModel {
     }
 
     /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
-    /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed: its work list covers
-    /// every thread of the bot's machine and nothing else reads it.
+    /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed, since nothing else
+    /// reads its work list.
     public func syncWorkspaceContext(from snapshot: WorkspaceSnapshot?, includesHomeWork: Bool = true) {
         guard let snapshot else {
             if !homeWorkThreads.isEmpty { homeWorkThreads = [] }
+            if !homeNestedThreads.isEmpty { homeNestedThreads = [] }
             if !homeWorkItems.isEmpty { homeWorkItems = [] }
             if !homeMachines.isEmpty { homeMachines = [] }
             if !workspaceActiveWork.isEmpty { workspaceActiveWork = [] }
@@ -473,9 +474,8 @@ extension GoatBotFullViewModel {
             homeMachines = snapshot.machines
         }
 
-        let botEnvID = bot?.machineID ?? requestedMachineID
         let rawChatIDs: Set<String> = Set(
-            ([chatID].compactMap { $0 } + chats.map(\.id))
+            ([chatID].compactMap { $0 } + (chats + closedChats).map(\.id))
                 .map { HostScopedThreadID.rawThreadID(from: $0) }
                 .filter { !$0.isEmpty }
         )
@@ -498,17 +498,13 @@ extension GoatBotFullViewModel {
         let botLaunchedChildren = launchedByChats(sorted, rawChatIDs: rawChatIDs)
         setRunningActiveWork(botLaunchedChildren.filter { $0.status == .working || $0.runState == .running })
 
-        // Bot Home Work list: prioritize threads launched by this bot, then recent threads on the bot's machine.
-        var workList: [ThreadSummary] = botLaunchedChildren
-        var seen = Set(workList.map(\.id))
-        let sameHost = sorted.filter { thread in
-            guard seen.insert(thread.id).inserted else { return false }
-            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
-            if rawChatIDs.contains(rawID) { return false }
-            if let botEnvID, !botEnvID.isEmpty { return thread.machineID == botEnvID }
-            return true
-        }
-        workList.append(contentsOf: sameHost)
+        // Only threads one of the bot's chats started; a side chat is a conversation, not work (botWorkCards,
+        // botChannelMethods.ts:119-136). Workers those threads started count for the status line alone.
+        let workList = botLaunchedChildren.filter { $0.sideChatOfThreadID == nil }
+        let listed = Set(workList.map(\.id))
+        let lineage = GoatBotThreadLineage(nonArchived)
+        let nested = sorted.filter { !listed.contains($0.id) && $0.sideChatOfThreadID == nil && lineage.isStarted($0, by: rawChatIDs) }
+        if homeNestedThreads != nested { homeNestedThreads = nested }
         let childrenByParentID: [String: [ThreadSummary]] = Dictionary(grouping: nonArchived.filter {
             $0.parentThreadID != nil || $0.launchOrigin?.threadID != nil
         }) { thread in

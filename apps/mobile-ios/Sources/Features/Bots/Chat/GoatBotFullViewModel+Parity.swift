@@ -203,10 +203,10 @@ extension GoatBotFullViewModel {
         }
         let raw = HostScopedThreadID.rawThreadID(from:)
         let chatIDs = Set(chats.map { raw($0.id) })
-        let lineage = GoatBotThreadLineage(homeWorkThreads)
+        let threads = homeWorkThreads + homeNestedThreads
+        let lineage = GoatBotThreadLineage(threads)
         let shown = Set(parity.live.childApprovals.map { raw($0.threadID) })
-        // The Home list also holds other threads of this computer. Only the ones this bot started wait on its behalf.
-        let started = homeWorkThreads.filter { !shown.contains(raw($0.id)) && lineage.isStarted($0, by: chatIDs) }
+        let started = threads.filter { !shown.contains(raw($0.id)) && lineage.isStarted($0, by: chatIDs) }
         let toApprove = started.filter { $0.status == .approval }
         let toAnswer = started.filter { $0.status == .input }
         let inChat = approvals.count + parity.live.childApprovals.count + questions.count

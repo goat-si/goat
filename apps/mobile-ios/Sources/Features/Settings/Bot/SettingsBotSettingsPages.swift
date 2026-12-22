@@ -94,17 +94,20 @@ struct SettingsBotHomePage: View {
 /// SettingsChannelsRouteScreen.tsx:76-195.
 struct SettingsBotChannelsPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
     @State private var authorization = SettingsChannelAuthorization()
     @Bindable var model: SettingsBotChannelsModel
     var callbackScheme: String = "goat2"
+
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let notice = model.notice {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text(notice)
+                        Text(t(notice))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -112,7 +115,7 @@ struct SettingsBotChannelsPage: View {
                             Button {
                                 Task { await model.refresh() }
                             } label: {
-                                SettingsOutlinedPillLabel(title: "Try again")
+                                SettingsOutlinedPillLabel(title: t("Try again"))
                             }
                             .buttonStyle(.plain)
                         }
@@ -144,7 +147,7 @@ struct SettingsBotChannelsPage: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .navigationTitle("Channels")
+        .navigationTitle(t("Channels"))
         .tint(palette.primary.color)
         .task {
             model.setAuthorizationHandlers(authorize: { try await authorization.authorize($0, callbackScheme: callbackScheme) }, openTelegram: { url in
@@ -155,6 +158,8 @@ struct SettingsBotChannelsPage: View {
             })
             await model.refresh()
         }
+        // Starts over whenever the list begins or stops waiting on something (offline, connecting, reconnecting).
+        .task(id: model.recheckInterval) { await model.followStatus() }
     }
 
     private func hostHeader(computer: String, connections: [SettingsBotChannelConnection]) -> some View {
@@ -164,7 +169,7 @@ struct SettingsBotChannelsPage: View {
                 Text(computer)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
-                Text(connectedCount == 1 ? "1 connected channel" : "\(connectedCount) connected channels")
+                Text(t(connectedCount == 1 ? "1 connected channel" : "\(connectedCount) connected channels"))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -172,7 +177,7 @@ struct SettingsBotChannelsPage: View {
             Button {
                 Task { await model.refresh() }
             } label: {
-                SettingsOutlinedPillLabel(title: "Refresh")
+                SettingsOutlinedPillLabel(title: t("Refresh"))
             }
             .buttonStyle(.plain)
             .disabled(model.loading)
@@ -194,7 +199,7 @@ struct SettingsBotChannelsPage: View {
                     Text(platform.label)
                         .font(.headline)
                         .foregroundStyle(palette.foreground.color)
-                    Text(SettingsChannelPresentation.subtitle(platform))
+                    Text(t(SettingsChannelPresentation.subtitle(platform)))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -202,7 +207,7 @@ struct SettingsBotChannelsPage: View {
             }
 
             if platform == .discord {
-                Text("From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools.")
+                Text(t("From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools."))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -214,8 +219,7 @@ struct SettingsBotChannelsPage: View {
                         Task { await model.connect(platform) }
                     } label: {
                         SettingsPrimaryPillLabel(
-                            title: model.connectButtonTitle(platform, count: connections.count)
-                        )
+                            title: t(model.connectButtonTitle(platform, count: connections.count)))
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isConnecting(platform))
@@ -225,26 +229,26 @@ struct SettingsBotChannelsPage: View {
                         Button {
                             Task { await model.refresh() }
                         } label: {
-                            SettingsOutlinedPillLabel(title: "Refresh")
+                            SettingsOutlinedPillLabel(title: t("Refresh"))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             } else {
-                Text("Sign-in is not available for this app build. Use the production app or configure a custom bot.")
+                Text(t("Sign-in is not available for this app build. Use the production app or configure a custom bot."))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let error = model.connectFailure(platform) {
-                Text(error)
+                Text(t(error))
                     .font(.footnote)
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let feedback = model.connectFeedback(platform) {
-                Text(feedback)
+                Text(t(feedback))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -257,19 +261,19 @@ struct SettingsBotChannelsPage: View {
             SettingsChannelCustomBot(model: model, platform: platform, connections: connections)
 
             if let error = model.configurationFailure(platform) {
-                Text(error)
+                Text(t(error))
                     .font(.footnote)
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let feedback = model.configurationFeedback(platform) {
-                Text(feedback)
+                Text(t(feedback))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("Disconnect and Remove stay in the GOAT desktop app on \(computer): Settings › Channels.")
+            Text(t("Disconnect and Remove stay in the GOAT desktop app on \(computer): Settings › Channels."))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)

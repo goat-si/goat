@@ -66,7 +66,7 @@ final class LiveBotWorkBroker: @unchecked Sendable {
         update(environmentID) {
             $0.stallAlerts = (root["botStallAlerts"] as? Bool) ?? false
             $0.stallStop = (root["botStallStop"] as? Bool) ?? false
-            $0.poolBrain = GoatBotPoolBrain(wire: root["poolBrain"])
+            $0.poolBrain = GoatBotPoolBrain(wire: root["poolBrain"], isAutomaticHub: root["poolOwner"] is [String: Any])
             $0.executionMachineDefaults = (root["executionMachineDefaults"] as? Bool) ?? false
         }
     }

@@ -322,7 +322,27 @@ extension GoatBotPageProjection {
         let t = str.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t
     }
 
-    static func parseOpenApproval(_ obj: [String: Any], isCheckpoint: Bool, canOperate: Bool) -> GoatBotApproval? {
+    /// The choices of a request, and nothing the request did not name. A code cell is approved one call at a time
+    /// (singleCallApprovalOptions, threadProjection.ts).
+    static func approvalOptions(_ request: [String: Any], card: [String: Any]?) -> [GoatBotApprovalOption] {
+        let item = request["item"] as? [String: Any], approval = request["approval"] as? [String: Any]
+        let sources = [approval?["options"], item?["options"], request["approvalOptions"], card?["options"]]
+        let named = sources.lazy.compactMap { $0 as? [[String: Any]] }.first { !$0.isEmpty } ?? []
+        let isSingleCall = request["codeCellApproval"] is [String: Any]
+        let options = named.compactMap { option -> GoatBotApprovalOption? in
+            guard let decision = (option["decision"] as? String).flatMap(GoatBotApprovalDecision.init(rawValue:)) else { return nil }
+            if isSingleCall, decision == .acceptForSession || decision == .acceptAlways { return nil }
+            return GoatBotApprovalOption(
+                decision: decision, label: nonEmpty(option["label"]) ?? decision.fallbackLabel, warning: nonEmpty(option["warning"])
+            )
+        }
+        return options.isEmpty && !named.isEmpty ? [GoatBotApprovalOption(decision: .cancel, label: "Dismiss")] : options
+    }
+
+    /// card is the approval item the request names through itemId, when the page holds it.
+    static func parseOpenApproval(
+        _ obj: [String: Any], isCheckpoint: Bool, canOperate: Bool, card: [String: Any]? = nil
+    ) -> GoatBotApproval? {
         let kind = ((obj["kind"] as? String) ?? "").lowercased()
         if isCheckpoint { guard !["question", "decision", "usage_limit"].contains(kind) else { return nil } }
         else { guard kind == "approval" || kind == "signin" else { return nil } }
@@ -341,7 +361,10 @@ extension GoatBotPageProjection {
         let detail = nonEmpty(itemObj?["prompt"]) ?? nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"]) ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["summary"]) ?? nonEmpty(obj["text"])
         let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
         let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? "Approval required"
-        return GoatBotApproval(requestID: reqID, threadTitle: title, requestKind: requestKind, detail: detail, reason: reason, canOperate: canOperate)
+        return GoatBotApproval(
+            requestID: reqID, threadTitle: title, requestKind: requestKind, detail: detail, reason: reason,
+            options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate, mayOfferSession: false
+        )
     }
 
     #if !canImport(GoatClientCore)

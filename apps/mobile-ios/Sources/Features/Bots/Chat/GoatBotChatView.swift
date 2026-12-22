@@ -130,17 +130,11 @@ public struct GoatBotChatView: View {
                 .environment(\.goatPalette, palette)
         }
         .modifier(GoatBotLiveVoicePresentationModifier(
-            presentation: liveVoiceBinding,
+            presentation: viewModel.liveVoicePresentation,
+            chatID: viewModel.chatID,
             client: viewModel.liveVoiceClient,
             onDismiss: { viewModel.dismissLiveVoice() }
         ))
-    }
-
-    private var liveVoiceBinding: Binding<GoatBotLiveVoicePresentation?> {
-        Binding(
-            get: { viewModel.liveVoicePresentation },
-            set: { if $0 == nil { viewModel.dismissLiveVoice() } }
-        )
     }
 
     private static var trailingToolbarPlacement: ToolbarItemPlacement {

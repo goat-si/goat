@@ -19,6 +19,7 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat
     func goatBotCloseChat(botID: String, chatID: String) async throws
+    func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws
     func goatBotSnoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws
     func goatBotMuteBriefingItem(botID: String, briefingID: String, causeKey: String) async throws
@@ -69,6 +70,7 @@ public extension GoatBotClientCalls {
     func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws {}
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat { throw unattached("openChat") }
     func goatBotCloseChat(botID: String, chatID: String) async throws { throw unattached("closeChat") }
+    func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat { throw unattached("reopenChat") }
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws { throw unattached("dismissBriefing") }
     func goatBotSnoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws {
         throw unattached("snoozeBriefingItem")
@@ -155,6 +157,9 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func openChat(botID: String) async throws -> GoatBotChat { try await calls.goatBotOpenChat(botID: botID) }
     public func closeChat(botID: String, chatID: String) async throws { try await calls.goatBotCloseChat(botID: botID, chatID: chatID) }
+    public func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat {
+        try await calls.goatBotReopenChat(botID: botID, chatID: chatID)
+    }
     public func dismissBriefing(botID: String, briefingID: String) async throws {
         try await calls.goatBotDismissBriefing(botID: botID, briefingID: briefingID)
     }

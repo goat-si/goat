@@ -105,6 +105,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         machines.order.first { id in
             let snapshot = frames.botSettings.snapshot(for: id)
             return id != home && machines.statuses[id] == .online && snapshot.poolBrainSupported && snapshot.canWriteSettings(connected: true)
+                && frames.botSettings.botWork.poolBrain(environmentID: id)?.isAutomaticHub != true
         }.map { GoatBotHomeMove(environmentID: $0, label: botSettingsDisplayName(for: $0, record: machines.records[$0])) }
     }
 
@@ -193,6 +194,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         let action: InboxDecisionAction = switch decision {
         case .accept: .approve
         case .acceptForSession: .approveForSession
+        case .acceptAlways: .approveAlways
         case .decline: .deny
         case .cancel: .cancel
         }

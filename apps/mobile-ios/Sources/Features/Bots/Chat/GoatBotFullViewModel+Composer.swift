@@ -556,6 +556,32 @@ extension GoatBotFullViewModel {
         }
     }
 
+    /// The chats a person can bring back, the most recently closed first.
+    public var closedChats: [GoatBotChat] {
+        var seen = Set(chats.map(\.id))
+        return (recentlyClosedChats + (bot?.closedChats ?? [])).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Brings a closed chat back as the open one (Web BotChatTabBar onReopen).
+    public func reopenChat(_ id: String) async {
+        guard canOpenNewChat, !isReopeningChat, let bot, let closed = closedChats.first(where: { $0.id == id }) else { return }
+        let captured = generation
+        isReopeningChat = true
+        defer { isReopeningChat = false }
+        do {
+            let chat = try await service.reopenChat(botID: bot.id, chatID: id)
+            guard captured == generation else { return }
+            recentlyClosedChats.removeAll { $0.id == chat.id }
+            if !chats.contains(where: { $0.id == chat.id }) {
+                chats.append(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat)
+            }
+            selectChat(chat.id)
+        } catch {
+            guard captured == generation, !(error is CancellationError) else { return }
+            banner = Self.message(for: error)
+        }
+    }
+
     /// Long press on any tab but the first asks first (MobileBotChatSwitcher.tsx:176-181).
     public func requestCloseChat(_ id: String) {
         guard let first = chats.first, first.id != id, chats.contains(where: { $0.id == id }) else { return }
@@ -571,6 +597,10 @@ extension GoatBotFullViewModel {
         do {
             try await service.closeChat(botID: bot.id, chatID: id)
             guard captured == generation else { return }
+            if let closed = chats.first(where: { $0.id == id }) {
+                recentlyClosedChats.removeAll { $0.id == id }
+                recentlyClosedChats.insert(closed, at: 0)
+            }
             chats.removeAll { $0.id == id }
             if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
         } catch {

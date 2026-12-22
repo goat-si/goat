@@ -57,94 +57,57 @@ public struct GoatBotLiveVoicePresentation: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Fail-closed Live Voice provider used only when the active client does not conform to
-/// `GoatCoreLiveVoiceProviding` (e.g. Preview mode): never silently falls back to plain dictation.
-struct GoatBotUnattachedLiveVoiceProvider: GoatCoreLiveVoiceProviding {
-    private static let error = LiveVoiceV2Error.transportUnavailable(
-        "Connect a paired computer to start a Live Voice conversation."
-    )
-
-    func fetchLiveVoiceV2Capabilities(environmentID: String) async throws -> LiveVoiceV2Capabilities { throw Self.error }
-    func createLiveVoiceV2Session(environmentID: String, request: LiveVoiceV2StartRequest) async throws -> LiveVoiceV2Started { throw Self.error }
-    func openLiveVoiceV2Socket(environmentID: String, sessionID: String) async throws -> any LiveVoiceSocketChannel { throw Self.error }
-    func fetchLiveVoiceCapabilities(environmentID: String) async throws -> LiveVoiceCapabilitiesSnapshot { throw Self.error }
-    func bargeInLiveVoiceSession(environmentID: String, sessionID: String, request: LiveVoiceBargeInRequest) async throws -> LiveVoiceBargeInResponse { throw Self.error }
-    func stopLiveVoiceSession(environmentID: String, sessionID: String) async throws { throw Self.error }
-    func fetchLiveVoiceByokProviders(environmentID: String) async throws -> LiveVoiceByokConfigSnapshot { throw Self.error }
-    func saveLiveVoiceByokProviderKey(environmentID: String, provider: LiveVoiceByokProvider, apiKey: String) async throws -> LiveVoiceByokConfigSnapshot { throw Self.error }
-    func removeLiveVoiceByokProviderKey(environmentID: String, provider: LiveVoiceByokProvider) async throws -> LiveVoiceByokConfigSnapshot { throw Self.error }
-    func updateLiveVoiceByokSettings(environmentID: String, settings: LiveVoiceSettings) async throws -> LiveVoiceByokConfigSnapshot { throw Self.error }
-    func fetchLiveVoiceByokProviderVoices(environmentID: String, provider: LiveVoiceByokProvider) async throws -> [LiveVoiceVoiceOption] { throw Self.error }
-    func synthesizeLiveVoiceByokTts(environmentID: String, request: LiveVoiceTtsRequest) async throws -> Data { throw Self.error }
-}
-
-/// Owns the `LiveVoiceV2SessionController` and `LiveVoiceByokViewModel` for one Bot Chat Live Voice
-/// presentation, starting the Live Voice v2 session on appear and tearing down audio + secrets cleanly on exit.
+/// Hands a bot call to the voice store as soon as it is asked for. From there the call has its own life: it shrinks to
+/// the pill and outlives this chat. Draws nothing.
 struct GoatBotLiveVoiceOverlayHost: View {
-    @Environment(\.goatPalette) private var palette
     let presentation: GoatBotLiveVoicePresentation
+    let client: (any GoatCoreLiveVoiceProviding)?
+    var store: ThreadLiveVoiceSessionStore = .shared
+    var presenterID: UUID?
     let onDismiss: () -> Void
-
-    @State private var controller: LiveVoiceV2SessionController
-    @State private var byokViewModel: LiveVoiceByokViewModel
-
-    init(
-        presentation: GoatBotLiveVoicePresentation,
-        client: (any GoatCoreLiveVoiceProviding)?,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.presentation = presentation
-        self.onDismiss = onDismiss
-        let resolvedClient: any GoatCoreLiveVoiceProviding = client ?? GoatBotUnattachedLiveVoiceProvider()
-        _controller = State(initialValue: LiveVoiceV2SessionController(client: resolvedClient))
-        _byokViewModel = State(initialValue: LiveVoiceByokViewModel(
-            client: resolvedClient,
-            environmentID: presentation.target.environmentID
-        ))
-    }
 
     var body: some View {
-        LiveVoiceV2OverlayView(
-            controller: controller,
-            byokViewModel: byokViewModel,
-            target: presentation.target,
-            computerName: presentation.computerName,
-            onDismiss: onDismiss
-        )
-        .environment(\.goatPalette, palette)
-        .task(id: presentation.id) {
-            async let loadByok: Void = byokViewModel.load()
-            await controller.startSession(
-                target: presentation.target,
-                offer: .localStt(format: .pcm16, sampleRateHz: 16_000)
-            )
-            _ = await loadByok
-        }
-        .onDisappear {
-            byokViewModel.clearAllDraftSecrets()
-            if controller.phase.isActiveSession {
-                Task { await controller.endSession(reason: "user_end") }
+        Color.clear
+            .accessibilityHidden(true)
+            .onAppear {
+                store.openOrResume(
+                    target: presentation.target, computerName: presentation.computerName, client: client, presenterID: presenterID
+                )
+                onDismiss()
             }
-        }
     }
 }
 
-/// Platform-appropriate Live Voice v2 presentation (`.fullScreenCover` on iOS, `.sheet` on macOS).
+/// Bot calls run in the app-wide store, as thread calls do. Without the root voice overlay nothing would draw the pill
+/// elsewhere, so the call then belongs to this chat and ends with it.
 struct GoatBotLiveVoicePresentationModifier: ViewModifier {
-    @Binding var presentation: GoatBotLiveVoicePresentation?
+    @Environment(\.liveVoiceRootHostID) private var rootHostID
+    let presentation: GoatBotLiveVoicePresentation?
+    let chatID: String?
     let client: (any GoatCoreLiveVoiceProviding)?
     let onDismiss: () -> Void
+    @State private var ownStore = ThreadLiveVoiceSessionStore()
+    @State private var presenterID = UUID()
+
+    private var store: ThreadLiveVoiceSessionStore { rootHostID == nil ? ownStore : .shared }
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        content.fullScreenCover(item: $presentation) { item in
-            GoatBotLiveVoiceOverlayHost(presentation: item, client: client, onDismiss: onDismiss)
-        }
-        #else
-        content.sheet(item: $presentation) { item in
-            GoatBotLiveVoiceOverlayHost(presentation: item, client: client, onDismiss: onDismiss)
-        }
-        #endif
+        content
+            .background {
+                if let presentation {
+                    GoatBotLiveVoiceOverlayHost(
+                        presentation: presentation, client: client, store: store, presenterID: rootHostID ?? presenterID, onDismiss: onDismiss
+                    )
+                    .id(presentation.id)
+                }
+            }
+            .overlay(alignment: .top) {
+                if rootHostID == nil { ThreadLiveVoicePillView(store: ownStore).padding(.top, 8) }
+            }
+            .modifier(ThreadLiveVoicePresentationModifier(
+                store: store, presenterID: presenterID, ownsLifecycle: rootHostID == nil,
+                boundThreadID: rootHostID == nil ? chatID : nil, onOpenThread: nil
+            ))
     }
 }
 

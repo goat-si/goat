@@ -10,6 +10,7 @@ import UIKit
 /// geometry and full stillness under `accessibilityReduceMotion`. Never relies on color alone.
 public struct LiveVoiceVelvetOrbView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     public let phase: LiveVoiceV2SessionPhase
     public let audioLevel: Double
@@ -124,9 +125,9 @@ public struct LiveVoiceVelvetOrbView: View {
 
     private var orbAccessibilityLabel: String {
         if isMuted && phase.isActiveSession {
-            return "Live Voice muted"
+            return LiveVoiceL10n(locale).orb("Muted")
         }
-        return "Live Voice \(phase.displayLabel.lowercased())"
+        return LiveVoiceL10n(locale).orb(phase.displayLabel)
     }
 }
 
@@ -139,6 +140,7 @@ public struct LiveVoiceVelvetOrbView: View {
 /// - Automatic `.onChange(of: scenePhase)` triggers clean audio teardown on background transitions.
 public struct LiveVoiceV2OverlayView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -149,6 +151,8 @@ public struct LiveVoiceV2OverlayView: View {
     public let handlesBackgroundTransitions: Bool
     public let onMinimize: (() -> Void)?
     public let onDismiss: () -> Void
+    /// End, when the presenter keeps a summary. Nil ends the call here and dismisses.
+    public let onEnd: (() -> Void)?
     public let onOpenSystemSettings: (() -> Void)?
     /// Opens a work card's thread and keeps the call. Nil hides the button.
     public let onOpenThread: ((String) -> Void)?
@@ -163,6 +167,7 @@ public struct LiveVoiceV2OverlayView: View {
         handlesBackgroundTransitions: Bool = true,
         onMinimize: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void,
+        onEnd: (() -> Void)? = nil,
         onOpenSystemSettings: (() -> Void)? = nil,
         onOpenThread: ((String) -> Void)? = nil
     ) {
@@ -173,9 +178,12 @@ public struct LiveVoiceV2OverlayView: View {
         self.handlesBackgroundTransitions = handlesBackgroundTransitions
         self.onMinimize = onMinimize
         self.onDismiss = onDismiss
+        self.onEnd = onEnd
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpenThread = onOpenThread
     }
+
+    private var t: LiveVoiceL10n { LiveVoiceL10n(locale) }
 
     /// Kept with the call, so minimizing does not lose what was typed.
     private var typedReply: LiveVoiceTypedReply { controller.typedReply }
@@ -215,7 +223,7 @@ public struct LiveVoiceV2OverlayView: View {
                 LiveVoiceByokSettingsView(viewModel: byokViewModel)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showByokSettings = false }
+                            Button(t("Done")) { showByokSettings = false }
                                 .font(GoatTokens.Typography.pill)
                         }
                     }
@@ -259,7 +267,7 @@ public struct LiveVoiceV2OverlayView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Minimize Live Voice")
+                .accessibilityLabel(t("Minimize Live Voice"))
             }
 
             Button {
@@ -271,13 +279,10 @@ public struct LiveVoiceV2OverlayView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Live Voice provider settings")
+            .accessibilityLabel(t("Live Voice provider settings"))
 
             Button {
-                Task {
-                    await controller.endSession(reason: "user_end")
-                    onDismiss()
-                }
+                end()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
@@ -285,7 +290,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close Live Voice")
+            .accessibilityLabel(t("Close Live Voice"))
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(minHeight: GoatTokens.Layout.workspaceHeaderHeight)
@@ -303,7 +308,7 @@ public struct LiveVoiceV2OverlayView: View {
             )
 
             HStack(spacing: 8) {
-                Text(statusHeadline)
+                Text(t(statusHeadline))
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(controller.phase == .error ? palette.danger.color : palette.foreground.color)
 
@@ -344,7 +349,7 @@ public struct LiveVoiceV2OverlayView: View {
 
     private func errorRecoveryCard(cause: LiveVoiceErrorCause) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(cause.userMessage)
+            Text(t(cause.userMessage))
                 .font(GoatTokens.Typography.body)
                 .foregroundStyle(palette.foreground.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -352,7 +357,7 @@ public struct LiveVoiceV2OverlayView: View {
             HStack(spacing: 10) {
                 switch cause.recoveryAction {
                 case .retry, .reconnect:
-                    Button(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again") {
+                    Button(t(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again")) {
                         Task {
                             await controller.retryLastSession(fallbackTarget: target)
                         }
@@ -366,7 +371,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .buttonStyle(.plain)
 
                 case .openSettings:
-                    Button("Open Settings") {
+                    Button(t("Open Settings")) {
                         openSystemSettings()
                     }
                     .font(GoatTokens.Typography.pill)
@@ -378,7 +383,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .buttonStyle(.plain)
 
                 case .configureProvider:
-                    Button("Configure Providers") {
+                    Button(t("Configure Providers")) {
                         showByokSettings = true
                     }
                     .font(GoatTokens.Typography.pill)
@@ -390,7 +395,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .buttonStyle(.plain)
 
                 case .close:
-                    Button("Close") {
+                    Button(t("Close")) {
                         onDismiss()
                     }
                     .font(GoatTokens.Typography.pill)
@@ -429,40 +434,11 @@ public struct LiveVoiceV2OverlayView: View {
     // MARK: - Transcript Captions
 
     private var transcriptSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if controller.transcriptSegments.isEmpty {
-                Text(controller.phase.isActiveSession ? "Speak naturally — live captions appear here." : "Start a live voice session to speak with your host.")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
-            } else {
-                ForEach(controller.transcriptSegments) { segment in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(segment.role == .user ? "You" : "Assistant")
-                                .font(GoatTokens.Typography.badge)
-                                .foregroundStyle(palette.foregroundMuted.color)
-
-                            if segment.isInterrupted {
-                                Text("Stopped")
-                                    .font(GoatTokens.Typography.badge)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                            }
-                        }
-
-                        Text(segment.text)
-                            .font(GoatTokens.Typography.body)
-                            .foregroundStyle(palette.foreground.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(GoatTokens.Layout.cardPadding)
-                    .background(segment.role == .user ? palette.groupedCard.color : palette.card.color)
-                    .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-                    .id(segment.id)
-                }
-            }
-        }
+        LiveVoiceTranscriptView(
+            segments: controller.transcriptSegments,
+            emptyText: controller.phase.isActiveSession
+                ? "Speak naturally — live captions appear here." : "Start a live voice session to speak with your host."
+        )
     }
 
     // MARK: - Thumb-Zone Bottom Control Dock (`PHIL-01`, `PHIL-04`, `PHIL-07`)
@@ -542,10 +518,7 @@ public struct LiveVoiceV2OverlayView: View {
                 isDestructive: true,
                 isDisabled: false
             ) {
-                Task {
-                    await controller.endSession(reason: "user_end")
-                    onDismiss()
-                }
+                end()
             }
         }
     }
@@ -587,7 +560,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .background(fill)
                     .clipShape(Circle())
 
-                Text(label)
+                Text(t(label))
                     .font(GoatTokens.Typography.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
@@ -596,7 +569,15 @@ public struct LiveVoiceV2OverlayView: View {
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
         .disabled(isDisabled)
-        .accessibilityLabel(accessibilityLabel ?? label)
+        .accessibilityLabel(t(accessibilityLabel ?? label))
+    }
+
+    private func end() {
+        if let onEnd { return onEnd() }
+        Task {
+            await controller.endSession(reason: "user_end")
+            onDismiss()
+        }
     }
 
     private func openSystemSettings() {

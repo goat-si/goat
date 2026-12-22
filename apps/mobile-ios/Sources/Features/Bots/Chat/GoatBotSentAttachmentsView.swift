@@ -7,6 +7,13 @@ extension GoatBotFullViewModel {
         return GoatThreadRef(environmentId: machineID, threadId: chatID)
     }
 
+    /// Reads images and videos the bot names by path from the chat's machine, as the thread feed does.
+    var workspaceMediaLoader: (@MainActor @Sendable (String) async throws -> URL)? {
+        guard let chatThreadRef, let client = liveVoiceClient as? any GoatCoreClientProtocol else { return nil }
+        let threadID = HostScopedThreadID.format(environmentID: chatThreadRef.environmentId, threadID: chatThreadRef.threadId)
+        return ThreadFeedNavigation.workspaceMediaLoader(client: client, threadID: threadID)
+    }
+
     var sentAttachmentLoader: (any SentAttachmentLoading)? {
         let host = chatThreadRef.flatMap { thread in
             (liveVoiceClient as? any GoatCoreClientProtocol).flatMap { SentAttachmentAccess.loader($0, for: thread) }

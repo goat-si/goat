@@ -19,6 +19,7 @@ public protocol GoatBotFullServicing: Sendable {
     func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func openChat(botID: String) async throws -> GoatBotChat
     func closeChat(botID: String, chatID: String) async throws
+    func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat
     func dismissBriefing(botID: String, briefingID: String) async throws
     func snoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws
     func muteBriefingItem(botID: String, briefingID: String, causeKey: String) async throws
@@ -44,6 +45,9 @@ public extension GoatBotFullServicing {
         throw GoatCoreError.coreBindingNotAttached(operation: "cancelQueued")
     }
     func isRosterSyncing(machineID: String?) async -> Bool { false }
+    func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat {
+        throw GoatCoreError.coreBindingNotAttached(operation: "reopenChat")
+    }
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
     }
