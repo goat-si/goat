@@ -208,7 +208,13 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     /// watermark ONLY after the host accepts the RPC (clearing both unread and Woke indicators).
     public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
         // The unread mark lives on this phone, so it goes whatever the host answers.
-        frames.threadList.facts.manualUnread.clear([threadID])
+        let wasMarked = frames.threadList.facts.manualUnread.clear([threadID])
+        // A thread that is unread only on this phone leaves the host nothing to do, and an older host could refuse the call.
+        if wasMarked, let card = frames.threadList.lifecycleRecord(forScopedID: threadID), !card.unread,
+           !frames.threadList.buildThreadListLifecycle(forScopedID: threadID, hasLocalOutboxSend: false, isConnected: true, now: Date()).isWoke {
+            notifyWorkspaceChanged()
+            return
+        }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteMarkRead)
         let scoped = HostScopedThreadID.format(
             environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,

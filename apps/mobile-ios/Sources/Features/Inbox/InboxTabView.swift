@@ -47,17 +47,7 @@ public struct InboxTabView: View {
             waitingCount: waiting,
             locale: effectiveLocale
         ) : nil
-        let filtered = active ? inboxFilteredQueue(
-            items: items,
-            machines: machines,
-            machineID: machineFilter,
-            kindID: viewModel.kindFilter.chipID
-        ).filter { item in
-            !viewModel.isSearching || inboxMatchesSearch(
-                item, query: viewModel.searchQuery, threadLabel: resolvedInboxThreadLabel(for: item),
-                machineLabel: inboxMachineKey(for: item, machines: machines).label
-            )
-        } : []
+        let filtered = active ? shownItems(items, machines: machines, machineFilter: machineFilter) : []
 
         VStack(spacing: 0) {
             WorkspaceTabHeader(
@@ -221,6 +211,16 @@ public struct InboxTabView: View {
             presentationCount: navigator.presentations.count,
             usesColumns: navigator.usesColumns
         )
+    }
+
+    /// The requests the machine, type and search filters show.
+    func shownItems(_ items: [InboxDecisionItem], machines: [MachineSummary], machineFilter: String?) -> [InboxDecisionItem] {
+        let filtered = inboxFilteredQueue(items: items, machines: machines, machineID: machineFilter, kindID: viewModel.kindFilter.chipID)
+        guard viewModel.isSearching else { return filtered }
+        return filtered.filter { item in
+            inboxMatchesSearch(item, query: viewModel.searchQuery, threadLabel: resolvedInboxThreadLabel(for: item),
+                               machineLabel: inboxMachineKey(for: item, machines: machines).label)
+        }
     }
 
     private func resolvedInboxThreadLabel(for item: InboxDecisionItem) -> String {

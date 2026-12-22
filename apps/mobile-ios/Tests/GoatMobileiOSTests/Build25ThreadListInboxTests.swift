@@ -241,6 +241,9 @@ final class Build25ThreadListInboxTests: XCTestCase {
         XCTAssertEqual(request.messageID, "msg-7")
         XCTAssertEqual(request.query, "needle")
 
+        ThreadsTabView(workspace: host.workspace, viewModel: vm).open(found)
+        XCTAssertEqual(ThreadHistoryJump.shared.take(threadID: found.id)?.messageID, "msg-7", "the tab's rows open the same way")
+
         vm.cancelSearch()
         vm.openThread(found, in: host.workspace, jump: jump)
         XCTAssertNil(jump.pending, "browsing opens the thread where it was")
@@ -259,6 +262,13 @@ final class Build25ThreadListInboxTests: XCTestCase {
         for query in ["", "  ", "RELEASE", "rm -rf", "run a", "studio", "배포"] { XCTAssertTrue(matches(query), query) }
         XCTAssertFalse(matches("unrelated"))
         let vm = InboxViewModel()
+        let other = InboxDecisionItem(id: "b", threadID: "u", kind: .approval, title: "Deploy", summary: "", requiresBiometricApproval: false,
+                                      machineID: "mac")
+        let tab = InboxTabView(workspace: WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview,
+                                                             fleetUI: FleetUIStore(defaults: defaults())), viewModel: vm)
+        XCTAssertEqual(tab.shownItems([item, other], machines: [], machineFilter: nil).map(\.id), ["a", "b"])
+        vm.searchQuery = "checklist"
+        XCTAssertEqual(tab.shownItems([item, other], machines: [], machineFilter: nil).map(\.id), ["a"])
         vm.searchQuery = "  "
         XCTAssertFalse(vm.isSearching)
         vm.searchQuery = "x"
@@ -349,25 +359,28 @@ final class Build25ThreadListInboxTests: XCTestCase {
             card("run", ["status": "running", "activeRunId": "r1", "contextUsage": usage(1200, 0.5)]),
             card("far", ["status": "running", "activeRunId": "r2", "contextUsage": usage(300, 0.25), "machine": ["nodeId": "node-peer", "name": "Peer"]]),
             card("done"),
+            card("asks", ["status": "needs_you", "activeRunId": "r3", "needsYou": ["kind": "question", "summary": "Which branch?"]]),
         ]])
         await host.workspace.refresh()
         try await loadGroups([group("g", 0, members: [
             ["machineId": Self.nodeID, "threadId": "run", "role": "parent"], ["machineId": "node-peer", "threadId": "far", "role": "child"],
             ["machineId": Self.nodeID, "threadId": "done", "role": "member"], ["machineId": "node-away", "threadId": "lost", "role": "member"],
+            ["machineId": Self.nodeID, "threadId": "asks", "role": "child"],
         ])], store, host)
         let board = ThreadGroupBoard(
             group: try XCTUnwrap(store.allGroups.first), threads: host.workspace.threads,
-            usage: { host.client.contextUsage(threadID: $0.id) }, isRelayed: { host.client.groupRoute(threadID: $0.id)?.nodeID != nil }
+            usage: { host.client.contextUsage(threadID: $0.id) }, isRelayed: { host.client.groupRoute(threadID: $0.id)?.nodeID != nil },
+            hasActiveRun: { host.client.hasActiveRun(threadID: $0.id) }
         )
-        XCTAssertEqual(board.machines.map { $0.members.map(\.record.threadID) }, [["run", "done"], ["far"], ["lost"]])
-        XCTAssertEqual(board.members.map(\.status), [.running, .idle, .running, .unknown])
+        XCTAssertEqual(board.machines.map { $0.members.map(\.record.threadID) }, [["run", "done", "asks"], ["far"], ["lost"]])
+        XCTAssertEqual(board.members.map(\.status), [.running, .idle, .needsYou, .running, .unknown])
         XCTAssertEqual(board.usedTokens, 1500)
         XCTAssertEqual(board.costs, ["USD": 0.75])
-        XCTAssertEqual(board.members.map(\.canStop), [true, false, true, false])
+        XCTAssertEqual(board.members.map(\.canStop), [true, false, true, true, false])
 
         await store.stopBoardMember(board.members[0], client: host.client, refresh: {})
         XCTAssertEqual(host.calls.inputs(op: "force_stop").map { $0["threadId"] as? String }, ["run"])
-        await store.stopBoardMember(board.members[2], client: host.client, refresh: {})
+        await store.stopBoardMember(board.members[3], client: host.client, refresh: {})
         XCTAssertEqual(host.calls.inputs(op: "force_stop").count, 1, "another machine takes the ordinary stop")
         XCTAssertEqual((host.calls.params("stop_thread").first?["machine"] as? [String: Any])?["nodeId"] as? String, "node-peer")
     }
@@ -406,6 +419,24 @@ final class Build25ThreadListInboxTests: XCTestCase {
         await vm.loadLifecycle(threads: [thread], client: host.client)
         XCTAssertFalse(ThreadRowTrailing.isUnread(row(thread, vm)))
         XCTAssertTrue(ThreadManualUnreadMarks(defaults: marks).threadIDs.isEmpty)
+    }
+
+    func testIS04_AMarkOnlyOnThisPhoneIsReadWithoutTheHost() async throws {
+        let host = try await makeHost()
+        let vm = F.viewModel()
+        await host.emit(["type": "cards_changed", "cards": [
+            card("far", ["latestRunCompletedAt": "2026-12-22T09:59:00Z", "machine": ["nodeId": "node-peer", "name": "Peer"]]),
+        ]])
+        let thread = try await host.thread("node-peer::far")
+        // This host does not forward mark_read.
+        await host.emit(["type": "host_status", "subId": "s", "remoteThreadCommands": true])
+        await vm.loadLifecycle(threads: [thread], client: host.client)
+        await perform(.markUnread, on: thread, vm, host)
+        XCTAssertTrue(ThreadRowTrailing.isUnread(row(thread, vm)))
+        await perform(.markRead, on: thread, vm, host)
+        XCTAssertNil(vm.alert)
+        XCTAssertFalse(ThreadRowTrailing.isUnread(row(thread, vm)))
+        XCTAssertTrue(host.calls.params("mark_read").isEmpty)
     }
 
     // MARK: PL-06 terminals

@@ -31,6 +31,8 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     var queueRevision: UInt64? = nil
     var heldNativeTurnID: String? = nil
     var contextUsage: ThreadCardUsage? = nil
+    /// The card names an active run, also while that run waits for the person.
+    var hasActiveRun = false
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
@@ -372,7 +374,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             remoteMachineName: isRelayedRemote ? (nonEmpty(remoteObj?["name"]) ?? remoteNodeID) : nil,
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
             providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
-            contextUsage: ThreadCardUsage(card: obj)
+            contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil
         )
     }
 

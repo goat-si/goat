@@ -64,10 +64,12 @@ struct ThreadGroupBoard: Equatable {
         let usage: ThreadCardUsage?
         /// The thread runs on a machine another computer relays.
         let isRelayed: Bool
+        let hasActiveRun: Bool
 
         var id: String { record.id }
         var status: Status { Status(thread?.status) }
-        var canStop: Bool { status == .running || status == .queued }
+        /// Web `stoppable`: a run that waits for the person can be stopped too.
+        var canStop: Bool { status == .running || status == .queued || hasActiveRun }
     }
 
     struct Machine: Identifiable, Equatable {
@@ -79,11 +81,12 @@ struct ThreadGroupBoard: Equatable {
     private(set) var machines: [Machine] = []
 
     init(group: ThreadGroupRecord, threads: [ThreadSummary], usage: (ThreadSummary) -> ThreadCardUsage?,
-         isRelayed: (ThreadSummary) -> Bool) {
+         isRelayed: (ThreadSummary) -> Bool, hasActiveRun: (ThreadSummary) -> Bool) {
         let cards = ThreadGroupCardIndex(threads: threads)
         for record in group.members {
             let thread = cards.thread(for: record, in: group)
-            let member = Member(record: record, thread: thread, usage: thread.flatMap(usage), isRelayed: thread.map(isRelayed) ?? false)
+            let member = Member(record: record, thread: thread, usage: thread.flatMap(usage), isRelayed: thread.map(isRelayed) ?? false,
+                                hasActiveRun: thread.map(hasActiveRun) ?? false)
             let machineID = thread?.machineID ?? record.machineID
             if let index = machines.firstIndex(where: { $0.id == machineID }) {
                 machines[index].members.append(member)

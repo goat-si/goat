@@ -23,7 +23,8 @@ struct ThreadGroupBoardSheet: View {
             ThreadGroupBoard(
                 group: current, threads: workspace.threads + threads,
                 usage: { routing?.contextUsage(threadID: $0.id) },
-                isRelayed: { routing?.groupRoute(threadID: $0.id)?.nodeID != nil }
+                isRelayed: { routing?.groupRoute(threadID: $0.id)?.nodeID != nil },
+                hasActiveRun: { routing?.hasActiveRun(threadID: $0.id) ?? false }
             )
         }
         VStack(spacing: 0) {

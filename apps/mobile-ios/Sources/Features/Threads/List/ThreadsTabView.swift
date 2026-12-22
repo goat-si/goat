@@ -528,7 +528,7 @@ public struct ThreadsTabView: View {
         .equatable()
     }
 
-    private func open(_ thread: ThreadSummary) {
+    func open(_ thread: ThreadSummary) {
         viewModel.openThread(thread, in: workspace)
         // RN cancels search once the thread covers the list on a phone (`HomeRouteScreen.tsx:120-132`).
         if let anchor = viewModel.threadWillOpen(stackedLayout: horizontalSizeClass != .regular) {
