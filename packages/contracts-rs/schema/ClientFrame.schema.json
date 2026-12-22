@@ -17800,6 +17800,33 @@
       "type": "object"
     },
     {
+      "description": "Is this connection alive, and how far away is the host? Only on a connection that was\ngranted [crate::CLIENT_PING_CAP]; answered at once by `client_pong` with the same `id`,\nahead of queued frames. `clientTsMs` is the client's wall clock (diagnostics only).",
+      "properties": {
+        "clientTsMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "client_ping",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "clientTsMs"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from\nthe explicit \"stop and send\" button.",
       "properties": {
         "attachments": {

@@ -36,6 +36,7 @@ pub mod codegen;
 pub mod codex_hooks;
 pub mod computer_use_permissions;
 pub mod connect;
+pub mod connection_caps;
 pub mod connector;
 pub mod context;
 pub mod cua_snapshot;
@@ -189,6 +190,7 @@ pub use computer_use_permissions::{
     ComputerUseProbeStatusKnown, ComputerUseReadiness, ComputerUseReadinessKnown,
 };
 pub use connect::*;
+pub use connection_caps::{CLIENT_PING_CAP, TERMINAL_SEQ_CAP};
 pub use connector::*;
 pub use context::*;
 pub use cua_snapshot::*;

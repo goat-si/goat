@@ -6,6 +6,7 @@ import {
   type GhosttySnapshot,
 } from "./core";
 import { snapToDevicePixel } from "./surfaceGeometry";
+import { createSelectionForeground, DEFAULT_SELECTION_BACKGROUND } from "./terminalColorBlend";
 
 export interface GhosttyCellMetrics {
   readonly width: number;
@@ -18,7 +19,6 @@ export interface GhosttyCellRange {
   readonly end: { readonly x: number; readonly y: number };
 }
 
-const DEFAULT_SELECTION_BACKGROUND = "rgba(72, 122, 191, 0.35)";
 const POWERLINE_LINE_WIDTH = 1;
 
 type CellPoint = readonly [x: number, y: number];
@@ -51,10 +51,13 @@ function cssColor(color: GhosttyColor): string {
   return `rgb(${color.r}, ${color.g}, ${color.b})`;
 }
 
-function sameTextStyle(left: GhosttyCell, right: GhosttyCell): boolean {
-  // Selection only tints the background; splitting text runs shifts glyph spacing when advances differ from cell width.
+type CellForeground = (cell: GhosttyCell) => GhosttyColor;
+
+function sameTextStyle(left: GhosttyCell, right: GhosttyCell, foreground: CellForeground): boolean {
+  // Splitting text runs shifts glyph spacing when advances differ from cell width, so a selection splits a run only
+  // where it has to change the text color.
   return (
-    ghosttyColorsEqual(left.foreground, right.foreground) &&
+    ghosttyColorsEqual(foreground(left), foreground(right)) &&
     left.bold === right.bold &&
     left.italic === right.italic &&
     left.invisible === right.invisible
@@ -143,6 +146,7 @@ function ghosttyTextRunEnd(
   cells: readonly GhosttyCell[],
   start: number,
   first: GhosttyCell,
+  foreground: CellForeground,
 ): number {
   let end = start + 1;
   while (end < cells.length) {
@@ -152,7 +156,11 @@ function ghosttyTextRunEnd(
       end += 1;
       continue;
     }
-    if (next.text.length === 0 || POWERLINE_SHAPES.has(next.text) || !sameTextStyle(next, first)) {
+    if (
+      next.text.length === 0 ||
+      POWERLINE_SHAPES.has(next.text) ||
+      !sameTextStyle(next, first, foreground)
+    ) {
       break;
     }
     end += 1;
@@ -277,6 +285,9 @@ export function renderGhosttySnapshot(options: {
   } = options;
   const focused = options.focused ?? true;
   const selectionBackground = options.selectionBackground ?? DEFAULT_SELECTION_BACKGROUND;
+  const selectionForeground = createSelectionForeground(options.selectionBackground, snapshot);
+  const foregroundOf: CellForeground = (cell) =>
+    cell.selected ? selectionForeground(cell.foreground, cell.background) : cell.foreground;
   const hoveredLinkRange = options.hoveredLinkRange ?? null;
   const originY = options.originY ?? padding;
   // Rows start on whole device pixels and clear the full canvas width, so repainting
@@ -376,6 +387,7 @@ export function renderGhosttySnapshot(options: {
           drawPowerlineShape(
             context,
             powerlineShape,
+            // Not text: a separator keeps the color it shares with the segment beside it.
             cssColor(first.foreground),
             padding + runStart * metrics.width,
             top,
@@ -388,7 +400,7 @@ export function renderGhosttySnapshot(options: {
         runStart += 1;
         continue;
       }
-      const runEnd = ghosttyTextRunEnd(row.cells, runStart, first);
+      const runEnd = ghosttyTextRunEnd(row.cells, runStart, first, foregroundOf);
       if (!first.invisible && hasVisibleCellText(row.cells, runStart, runEnd)) {
         if (!rowTextClipped) {
           context.save();
@@ -402,7 +414,7 @@ export function renderGhosttySnapshot(options: {
           context.font = font;
           lastFont = font;
         }
-        const foregroundColor = cssColor(first.foreground);
+        const foregroundColor = cssColor(foregroundOf(first));
         if (foregroundColor !== lastFillStyle) {
           context.fillStyle = foregroundColor;
           lastFillStyle = foregroundColor;
@@ -442,7 +454,7 @@ export function renderGhosttySnapshot(options: {
       if (!cell || (!cell.underline && !cell.strikethrough && !cell.overline && !hoveredLink)) {
         continue;
       }
-      context.fillStyle = cssColor(cell.foreground);
+      context.fillStyle = cssColor(foregroundOf(cell));
       const left = padding + column * metrics.width;
       if (cell.underline || hoveredLink) {
         context.fillRect(left, top + metrics.height - 2, metrics.width, 1);

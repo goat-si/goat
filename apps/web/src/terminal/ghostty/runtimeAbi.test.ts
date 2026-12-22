@@ -35,6 +35,23 @@ describe("vendored libghostty-vt WebAssembly", () => {
     expect(embeddedRevision).toBe(pinnedVersion.trim());
   });
 
+  it("cannot grow above 64 MiB", async () => {
+    const result = await WebAssembly.instantiate(
+      decodeWasmDataUrl(wasmDataUrl).buffer as ArrayBuffer,
+      { env: { log: () => {} } },
+    );
+    const instance = result instanceof WebAssembly.Instance ? result : result.instance;
+    const memory = instance.exports.memory as WebAssembly.Memory;
+    // Out of memory is an answer, not a trap, and smaller requests still work after it.
+    const allocate = instance.exports.ghostty_wasm_alloc_u8_array as WasmFunction;
+    expect(allocate(64 * 1024 * 1024)).toBe(0);
+    expect(allocate(16)).toBeGreaterThan(0);
+    const pages = memory.buffer.byteLength / 65_536;
+    expect(() => memory.grow(1025 - pages)).toThrow(RangeError);
+    memory.grow(1024 - pages);
+    expect(memory.buffer.byteLength).toBe(64 * 1024 * 1024);
+  });
+
   it("routes terminal-generated replies through the shared callback table", async () => {
     const mainResult = await WebAssembly.instantiate(
       decodeWasmDataUrl(wasmDataUrl).buffer as ArrayBuffer,
@@ -91,10 +108,10 @@ describe("vendored libghostty-vt WebAssembly", () => {
     call("ghostty_wasm_free_u8_array", options, 8);
   });
 
-  it("uses WebAssembly.instantiateStreaming for application/wasm responses and exposes allocUninitialized", async () => {
+  it("compiles application/wasm responses while they stream, once, and gives every terminal its own memory", async () => {
     const mainWasm = decodeWasmDataUrl(wasmDataUrl);
     const ptyWasm = decodeWasmDataUrl(writePtyWasmDataUrl);
-    const streamingSpy = vi.spyOn(WebAssembly, "instantiateStreaming");
+    const streamingSpy = vi.spyOn(WebAssembly, "compileStreaming");
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       const bytes = url.includes("write-pty") ? ptyWasm : mainWasm;
@@ -109,6 +126,9 @@ describe("vendored libghostty-vt WebAssembly", () => {
       const pointer = runtime.allocUninitialized(32);
       expect(pointer).toBeGreaterThan(0);
       runtime.free(pointer, 32);
+      const other = await GhosttyRuntime.load();
+      expect(streamingSpy).toHaveBeenCalledTimes(2);
+      expect(other.memory).not.toBe(runtime.memory);
     } finally {
       fetchSpy.mockRestore();
       streamingSpy.mockRestore();

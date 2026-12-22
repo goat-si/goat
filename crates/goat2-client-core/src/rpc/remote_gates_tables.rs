@@ -399,6 +399,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "cancel_phone_invite",
     "cancel_project_clone",
     "clean_worktree_build_artifacts",
+    "client_ping",
     "client_settings_get",
     "client_settings_update",
     "clone_project",
@@ -530,6 +531,7 @@ pub const CLIENT_FRAME_SUBSCRIPTION_HEADERS: &[&str] = &[
 
 /// `ClientFrame` variants carrying neither `reqId` nor `subId`.
 pub const CLIENT_FRAME_BARE_HEADERS: &[&str] = &[
+    "client_ping",
     "permission_guide_reply",
     "pong",
     "screen_tab_event",

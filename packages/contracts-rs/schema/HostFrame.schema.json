@@ -43493,6 +43493,40 @@
       "type": "object"
     },
     {
+      "description": "The answer to `client_ping`: its `id` and `clientTsMs`, and this host's wall clock.",
+      "properties": {
+        "clientTsMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hostTsMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "client_pong",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "clientTsMs",
+        "hostTsMs"
+      ],
+      "type": "object"
+    },
+    {
       "description": "The one reply to every command frame: `ok` with `value`, or not `ok` with `error`.",
       "properties": {
         "error": {
@@ -43625,7 +43659,7 @@
       "type": "object"
     },
     {
-      "description": "Terminal output. `cursor.position` is the buffer position after this frame; frames of one\nsubscription are contiguous unless `gap` (older output was dropped, or the client fell behind)\nor `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes\nthat are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count.",
+      "description": "Terminal output. `cursor.position` is the buffer position after this frame; frames of one\nsubscription are contiguous unless `gap` (older output was dropped, or the client fell behind)\nor `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes\nthat are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count. `seq` (only on a\nconnection granted [crate::TERMINAL_SEQ_CAP]) is the newest event of the attach this frame\nreaches: it never decreases inside one attach, and one event can span several frames.",
       "properties": {
         "cursor": {
           "$ref": "#/$defs/TerminalCursor"
@@ -43644,6 +43678,12 @@
             "boolean",
             "null"
           ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "subId": {
           "type": "string"
@@ -43666,7 +43706,7 @@
       "type": "object"
     },
     {
-      "description": "The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`\nthe subscription stays open and continues with the new shell (`terminal_output` with `reset`);\nif the core gives up instead, a second `terminal_exited` carries the final reason.",
+      "description": "The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`\nthe subscription stays open and continues with the new shell (`terminal_output` with `reset`);\nif the core gives up instead, a second `terminal_exited` carries the final reason. `finalSeq`\n(granted like `terminal_output.seq`) is the end's own event number: every output of the\nattach has a lower `seq` and was sent before this frame.",
       "properties": {
         "exitCode": {
           "format": "int32",
@@ -43674,6 +43714,12 @@
             "integer",
             "null"
           ]
+        },
+        "finalSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "reason": {
           "$ref": "#/$defs/TerminalExitReason"

@@ -239,7 +239,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 }
             });
         }
-        ClientFrame::Pong { .. } => {}
+        ClientFrame::Pong { .. } | ClientFrame::ClientPing { .. } => {}
         // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
         ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
             let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); return; };

@@ -247,6 +247,9 @@
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
+      "client:client_ping": {
+        "mobile": "na: this probe replaces a dead browser WebSocket after a computer wakes; a phone reaches the host over Pen, whose native bridge has its own silence watchdog (apps/mobile/modules/goat-pen-rs), and never offers client-ping/1"
+      },
       "client:clone_project": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): project clones and locating a thread across linked peers run at this computer"
       },
@@ -540,6 +543,9 @@
         "desktop": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
         "web": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
         "hosted": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens"
+      },
+      "host:client_pong": {
+        "mobile": "na: this probe replaces a dead browser WebSocket after a computer wakes; a phone reaches the host over Pen, whose native bridge has its own silence watchdog (apps/mobile/modules/goat-pen-rs), and never offers client-ping/1"
       },
       "host:close_permission_guide": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",

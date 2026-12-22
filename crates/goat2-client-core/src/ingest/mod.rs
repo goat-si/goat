@@ -1,4 +1,4 @@
-//! Authoritative inbound host-frame ingestion, exhaustive 85-`HostFrame` router (Wave 19-R R-19C),
+//! Authoritative inbound host-frame ingestion, exhaustive 86-`HostFrame` router (Wave 19-R R-19C),
 //! and canonical card metadata parsing + `read_page` log-line hydration (Wave 19-R R-19B).
 //!
 //! Pure Rust, deterministic, zero I/O or wall clocks.

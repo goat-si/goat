@@ -29,6 +29,8 @@ pub enum TerminalOutFrame {
         terminal_id: String,
         epoch: u64,
         position: u64,
+        /// The attach's newest output event when this was read.
+        seq: u64,
         gap: bool,
         reset: bool,
         data: Vec<u8>,
@@ -38,14 +40,21 @@ pub enum TerminalOutFrame {
 
 impl TerminalOutFrame {
     /// Materializes this frame as a JSON `HostFrame` value for non-binary or peer relay paths.
-    pub fn into_json_value(self) -> Value {
+    /// Sequence numbers only for a reader that asked for them ([goat2_contracts::TERMINAL_SEQ_CAP]).
+    pub fn into_json_value(self, with_seq: bool) -> Value {
         match self {
-            Self::Json(value) => value,
+            Self::Json(mut value) => {
+                if !with_seq && let Some(frame) = value.as_object_mut() {
+                    frame.remove("finalSeq");
+                }
+                value
+            }
             Self::Output {
                 sub_id,
                 terminal_id,
                 epoch,
                 position,
+                seq,
                 gap,
                 reset,
                 data,
@@ -61,6 +70,7 @@ impl TerminalOutFrame {
                     data: text,
                     gap: gap.then_some(true),
                     reset: reset.then_some(true),
+                    seq: with_seq.then_some(seq),
                 })
                 .unwrap_or(Value::Null)
             }

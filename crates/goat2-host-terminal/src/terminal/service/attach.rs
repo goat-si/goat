@@ -116,6 +116,8 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
             exited: None,
             size: (t.cols, t.rows),
             size_seq: 0,
+            last_seq: 0,
+            output_seq: 0,
             leads: None,
             queued: Default::default(),
             next_queued: 0,
@@ -192,6 +194,8 @@ async fn pump(
                     let start = state.history.position();
                     state.history.append(&bytes);
                     let end = state.history.position();
+                    let seq = state.take_seq();
+                    state.output_seq = seq;
                     // Serialize each change and its event with native and hc reports.
                     let mut ps = attached
                         .control
@@ -209,6 +213,7 @@ async fn pump(
                         epoch: state.epoch,
                         start,
                         end,
+                        seq,
                         data: Arc::new(bytes),
                     });
                     if changed {
@@ -254,8 +259,8 @@ async fn pump(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if state.exited.is_none() {
-                        state.exited = Some(reason.clone());
-                        let _ = attached.events.send(TerminalEvent::Exited { reason });
+                        let seq = state.end(&reason);
+                        let _ = attached.events.send(TerminalEvent::Exited { reason, seq });
                         attached.ended_arm(&mut state);
                     }
                 }
