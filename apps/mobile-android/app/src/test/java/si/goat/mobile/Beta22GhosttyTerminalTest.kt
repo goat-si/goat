@@ -364,6 +364,7 @@ class Beta22GhosttyTerminalTest {
     fun typingWhileReconnectingReachesTheShellAfterwards() = runTest(UnconfinedTestDispatcher()) {
         val host = Beta22FakeHost()
         val vm = openTerminal(host)
+        host.attach("% ")
         host.exit("core_disconnected")
         vm.reconnectActiveSession()
         runCurrent()
@@ -373,7 +374,7 @@ class Beta22GhosttyTerminalTest {
         runCurrent()
         assertEquals("nothing is sent before the shell is back", emptyList<String>(), host.inputs)
         assertEquals(3, vm.uiState.value.activeHeldInputCount)
-        host.attach("% ", epoch = 8L, reset = true)
+        host.attach("% ", epoch = 8L)
         runCurrent()
         assertEquals("the host attached to the same shell again", listOf("l", "s", "\t"), host.inputs)
         assertEquals(0, vm.uiState.value.activeHeldInputCount)
@@ -480,6 +481,8 @@ class Beta22GhosttyTerminalTest {
         vm.reconnectActiveSession()
         runCurrent()
         vm.sendLiveInput("b")
+        host.connected = false
+        host.connected = true
         host.attach("maybe new % ", epoch = 8L)
         runCurrent()
         assertEquals(listOf("a"), host.inputs)

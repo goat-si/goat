@@ -386,7 +386,7 @@ class TerminalViewModel(
             val failure = if (subscribeOnHost) subscribe() else null
             if (failure != null) {
                 _uiState.update { it.withBanner(failure, isError = true) }
-                output?.connectionLost()
+                output?.detached()
                 if (output != null) launch {
                     subscribeWhenConnected(output) { subscribe() == null }
                     _uiState.update { if (it.bannerMessage == failure) it.withBanner(null) else it }
@@ -743,7 +743,7 @@ class TerminalViewModel(
         val output = rawOutput(failedItem.sessionId)
         if (failure.isUnavailable && output != null) {
             // The phone attaches again on its own. Only that shows which shell is there now.
-            output.connectionLost(before)
+            output.detached(before)
             if (remaining.isNotEmpty()) held.putBack(failedItem.sessionId, remaining.map { it.payload }, before.shell)
             _uiState.update { it.copy(heldInputs = held.counts()) }
             return releaseHeldInput(failedItem.sessionId)

@@ -48,18 +48,9 @@ class TerminalRawOutput(private val limitChars: Int = DEFAULT_LIMIT_CHARS) {
     val revision: StateFlow<Long> = _revision.asStateFlow()
     val attachment: StateFlow<Attachment> = _attachment.asStateFlow()
 
-    /**
-     * The host lost its own connection to the shell, which runs on, and attaches to it again under a new epoch. No longer
-     * known once this phone was away too: the shell may have been replaced meanwhile.
-     */
-    @Volatile
-    var hostLostShell: Boolean = false
-
-    /** The host has caught this phone up. Another [epoch] counts as another shell, unless [hostLostShell] explains it. */
-    fun attached(epoch: Long, phoneReturned: Boolean = false) = synchronized(lock) {
-        val explained = hostLostShell && !phoneReturned
-        val replaced = !explained && this.epoch.let { it != null && it != epoch }
-        hostLostShell = false
+    /** The host has caught this phone up. Another [epoch] counts as another shell, unless it is known to be the [sameShell]. */
+    fun attached(epoch: Long, sameShell: Boolean = false) = synchronized(lock) {
+        val replaced = !sameShell && this.epoch.let { it != null && it != epoch }
         this.epoch = epoch
         _attachment.update { Attachment(it.count + 1L, if (replaced) it.shell + 1L else it.shell, current = true) }
     }
@@ -67,12 +58,6 @@ class TerminalRawOutput(private val limitChars: Int = DEFAULT_LIMIT_CHARS) {
     /** The connection to the shell is gone. Ignored when it is already back since [seen]. */
     fun detached(seen: Attachment = attachment.value) =
         _attachment.update { if (it.count == seen.count) it.copy(current = false) else it }
-
-    /** This phone has no connection to the machine. */
-    fun connectionLost(seen: Attachment = attachment.value) {
-        hostLostShell = false
-        detached(seen)
-    }
 
     /** Clearing a terminal gives the same shell a new epoch. */
     fun followEpoch(epoch: Long) = synchronized(lock) { this.epoch = epoch }

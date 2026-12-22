@@ -33,7 +33,14 @@ internal class Beta22FakeHost(
     val methods get() = requests.map { it.first }
     val resizes = mutableListOf<Pair<Int, Int>>()
     val access = MutableStateFlow(TerminalAccess())
+
+    /** Coming back makes a new connection, over which the client sends its subscriptions again under new ids. */
     var connected = true
+        set(value) {
+            if (value && !field) connections += 1
+            field = value
+        }
+    private var connections = 1
 
     /** Subscriptions that went out. One tried without a connection is lost, as in LiveGoatCoreClientRuntime. */
     var subscriptions = 0
@@ -43,21 +50,20 @@ internal class Beta22FakeHost(
 
     init {
         frames.resumeFor = { _, _ -> resume }
+        frames.connectionTo = { if (connected) "socket-$connections" else "" }
     }
 
     /**
      * What the host sends when this phone subscribes, or attaches again after a lost connection: the status, where the
      * output resumes, the output so far in as many frames as it takes, then the grid (host-ports terminal/ws/output.rs).
-     * Another [epoch] is another shell, or the same one when the host itself lost it; the host then sends a [reset].
+     * Another [epoch] is another shell, or the same one when the host itself lost it.
      */
-    fun attach(vararg history: String, epoch: Long = this.epoch, reset: Boolean = false) {
+    fun attach(vararg history: String, epoch: Long = this.epoch) {
         if (epoch != this.epoch) position = 0L
         this.epoch = epoch
         frames.handleTerminalStatus("env-1", frame("terminal_status").put("status", "running").put("live", true))
         resume = frame("terminal_resume").put("cursor", cursor())
-        history.forEachIndexed { index, data ->
-            frames.handleTerminalOutput("env-1", outputFrame(data).put("reset", reset && index == 0))
-        }
+        history.forEach(::output)
         frames.handleTerminalResized("env-1", frame("terminal_resized").put("cols", 80).put("rows", 24))
     }
 
@@ -89,7 +95,7 @@ internal class Beta22FakeHost(
 
     fun exit(reason: String) = frames.handleTerminalExited("env-1", frame("terminal_exited").put("reason", reason))
 
-    fun frame(type: String): JSONObject = JSONObject().put("type", type).put("subId", "sub-1").put("terminalId", "t1")
+    fun frame(type: String): JSONObject = JSONObject().put("type", type).put("subId", "sub-$connections-$subscriptions").put("terminalId", "t1")
 
     private fun answer(method: String, params: JSONObject): CoreValueResult<String> {
         requests += method to params
@@ -138,7 +144,7 @@ internal class Beta22FakeHost(
     override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
         answer(method, params)
     override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?) =
-        if (connected) "sub-1".also { subscriptions += 1 } else null
+        if (connected) "sub-$connections-${++subscriptions}" else null
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
     override fun terminalRawOutput(sessionId: String) = frames.rawOutput(sessionId)
     override fun terminalAccess(environmentId: String?) = access
