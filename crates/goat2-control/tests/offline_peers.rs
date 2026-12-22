@@ -174,6 +174,7 @@ async fn retry<T, E: std::fmt::Display>(mut step: impl AsyncFnMut() -> Result<T,
     loop {
         match step().await {
             Ok(value) => return value,
+            // discipline-allow: test-wall-clock tokio's paused clock
             Err(e) => assert!(Instant::now() < limit, "{e}"),
         }
         pause(Duration::from_millis(100)).await;
