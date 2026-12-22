@@ -410,6 +410,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(currentIndex > 0 ? palette.foreground.color : palette.foregroundMuted.color.opacity(0.4))
                         .frame(width: 22, height: 22)
+                        .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex <= 0)
                 .accessibilityLabel(isKo ? "이전 분기" : "Previous branch")
@@ -426,6 +427,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(currentIndex + 1 < siblings.count ? palette.foreground.color : palette.foregroundMuted.color.opacity(0.4))
                         .frame(width: 22, height: 22)
+                        .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex + 1 >= siblings.count)
                 .accessibilityLabel(isKo ? "다음 분기" : "Next branch")
