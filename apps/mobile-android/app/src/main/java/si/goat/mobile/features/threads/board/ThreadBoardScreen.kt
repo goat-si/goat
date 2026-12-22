@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,13 +84,19 @@ fun ThreadBoardSheet(
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val planEditor by viewModel.planEditor.collectAsStateWithLifecycle()
+    // A swipe or a tap outside does not throw away an edited plan; its Cancel asks first.
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = false,
+        confirmValueChange = { it != SheetValue.Hidden || viewModel.planEditor.value?.state?.value?.holdsSheet != true },
+    )
     val dismissScope = rememberCoroutineScope()
     var dismissed by remember { mutableStateOf(false) }
     val dismissSheet: () -> Unit = {
         if (!dismissed) {
             dismissed = true
             viewModel.clearEventJump()
+            viewModel.closePlanEditor()
             onDismiss()
         }
     }
@@ -120,10 +128,14 @@ fun ThreadBoardSheet(
             val sheetHeight = resolveThreadBoardSheetHeight(
                 availableHeight = maxHeight,
                 wide = wide,
-                imeVisible = imeVisible,
+                imeVisible = imeVisible || planEditor != null,
             )
+            planEditor?.let { editor ->
+                ThreadBoardPlanEditorBody(editor, onClose = viewModel::closePlanEditor, modifier = Modifier.height(sheetHeight))
+                return@BoxWithConstraints
+            }
             Column(Modifier.fillMaxWidth().height(sheetHeight)) {
-                BoardHeader(state, dismissSheet)
+                BoardHeader(state, onEditPlan = viewModel::openPlanEditor, onDismiss = dismissSheet)
                 ThreadBoardBody(
                     viewModel = viewModel,
                     onOpenEvent = onOpenEvent,
@@ -154,7 +166,7 @@ internal fun resolveThreadBoardSheetHeight(
 
 /** ThreadBoardScreenView.swift:57-118: title, "N needs you · N active", read-only marker, close. */
 @Composable
-private fun BoardHeader(state: ThreadBoardUiState, onDismiss: () -> Unit) {
+private fun BoardHeader(state: ThreadBoardUiState, onEditPlan: () -> Unit, onDismiss: () -> Unit) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = GoatTokens.HeaderEdgePadding, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -170,6 +182,11 @@ private fun BoardHeader(state: ThreadBoardUiState, onDismiss: () -> Unit) {
                 if (subtitle.isNotEmpty()) {
                     BoardText(subtitle, BoardType.Caption, color = if (state.needsYou > 0) colors.attention else colors.foregroundMuted, maxLines = 1)
                 }
+            }
+        }
+        if (state.isReady && state.writable) {
+            IconButton(onClick = onEditPlan, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.b22_plan_edit), tint = colors.foreground, modifier = Modifier.size(20.dp))
             }
         }
         IconButton(onClick = onDismiss, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {

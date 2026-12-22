@@ -79,6 +79,7 @@ internal fun NewTaskDraftComposerBar(
     onTextChange: (String) -> Unit,
     onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
     onRemoveAttachment: (String) -> Unit,
+    onOpenAttachment: ((ComposerAttachment) -> Unit)? = null,
     onOpenModelPicker: () -> Unit,
     onSend: () -> Unit,
     isFleetTarget: Boolean = false,
@@ -348,6 +349,7 @@ internal fun NewTaskDraftComposerBar(
                             ComposerAttachmentStrip(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                                onOpen = onOpenAttachment,
                             )
                         }
                     }
