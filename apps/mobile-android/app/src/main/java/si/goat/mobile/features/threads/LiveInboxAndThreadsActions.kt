@@ -42,7 +42,7 @@ import si.goat.mobile.features.inbox.parseHandoffHumanFromJson
  * GOAT 2 host RPCs.
  */
 internal class LiveInboxAndThreadsActions(
-    private val runtime: LiveGoatCoreClientRuntime,
+    internal val runtime: LiveGoatCoreClientRuntime,
     private val actions: LiveGoatCoreClientActions,
 ) : ThreadControlOperationsBase(), InboxQueueClient, ThreadsListActionsClient {
 

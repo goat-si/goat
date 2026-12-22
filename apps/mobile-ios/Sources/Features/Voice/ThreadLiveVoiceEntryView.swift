@@ -1,4 +1,3 @@
-import Observation
 import SwiftUI
 
 /// Pure trailing-slot entry resolution for Thread Detail Live Voice, matching RN
@@ -116,174 +115,6 @@ struct ThreadUnattachedLiveVoiceProvider: GoatCoreLiveVoiceProviding {
     func synthesizeLiveVoiceByokTts(environmentID: String, request: LiveVoiceTtsRequest) async throws -> Data { throw Self.error }
 }
 
-/// Thread-safe teardown box released on `ThreadLiveVoiceSessionStore.deinit` so popping the
-/// owning thread screen always cleans up audio & secrets without relying on `.onDisappear`
-/// (which fires spuriously on iOS when `.fullScreenCover` presents or child routes push).
-private final class ThreadLiveVoiceDeinitCleanup: @unchecked Sendable {
-    private let lock = NSLock()
-    private var controller: LiveVoiceV2SessionController?
-    private var byokViewModel: LiveVoiceByokViewModel?
-
-    func update(controller: LiveVoiceV2SessionController?, byokViewModel: LiveVoiceByokViewModel?) {
-        lock.withLock {
-            self.controller = controller
-            self.byokViewModel = byokViewModel
-        }
-    }
-
-    func triggerCleanup(reason: String) {
-        let (ctrl, byok) = lock.withLock { () -> (LiveVoiceV2SessionController?, LiveVoiceByokViewModel?) in
-            let c = controller
-            let b = byokViewModel
-            controller = nil
-            byokViewModel = nil
-            return (c, b)
-        }
-        guard ctrl != nil || byok != nil else { return }
-        Task { @MainActor in
-            byok?.clearAllDraftSecrets()
-            await ctrl?.endSession(reason: reason)
-        }
-    }
-}
-
-/// `@Observable` coordinator owning one Thread Detail Live Voice v2 session across expanded
-/// overlay and minimized floating pill states (`GlobalVoiceInputControl.tsx:42` / `LiveOrb.tsx`).
-@Observable
-@MainActor
-public final class ThreadLiveVoiceSessionStore {
-    public private(set) var activeTarget: LiveVoiceV2Target?
-    public private(set) var computerName: String?
-    public private(set) var controller: LiveVoiceV2SessionController?
-    public private(set) var byokViewModel: LiveVoiceByokViewModel?
-    public var isExpanded: Bool = false
-
-    private let audioManagerFactory: () -> any LiveVoiceAudioSessionManaging
-    private let permissionAuthorizer: any VoicePermissionAuthorizing
-    private let deinitCleanup = ThreadLiveVoiceDeinitCleanup()
-    private var startTask: Task<Void, Never>?
-
-    public init(
-        audioManagerFactory: @escaping () -> any LiveVoiceAudioSessionManaging = { AVFoundationLiveVoiceAudioManager() },
-        permissionAuthorizer: any VoicePermissionAuthorizing = SystemVoicePermissionAuthorizer()
-    ) {
-        self.audioManagerFactory = audioManagerFactory
-        self.permissionAuthorizer = permissionAuthorizer
-    }
-
-    deinit {
-        deinitCleanup.triggerCleanup(reason: "store_deallocated")
-    }
-
-    /// True while a live voice session is connecting or active.
-    public var isSessionActive: Bool {
-        guard let phase = controller?.phase else { return false }
-        return phase.isActiveSession
-    }
-
-    /// True when a call is minimized to the compact floating pill above the thread composer.
-    public var showsMinimizedPill: Bool {
-        guard !isExpanded, activeTarget != nil, let phase = controller?.phase else { return false }
-        return phase != .idle
-    }
-
-    /// Starts a new Live Voice v2 session for `target`, or re-expands an active session on the
-    /// same target without restarting audio or WebSocket media.
-    public func openOrResume(
-        target: LiveVoiceV2Target,
-        computerName: String?,
-        client: (any GoatCoreLiveVoiceProviding)?
-    ) {
-        if let existingTarget = activeTarget,
-           existingTarget.environmentID == target.environmentID,
-           existingTarget.targetRef == target.targetRef,
-           let existingController = controller,
-           existingController.phase.isActiveSession {
-            isExpanded = true
-            return
-        }
-
-        let previousController = controller
-        let previousByok = byokViewModel
-        startTask?.cancel()
-
-        let resolvedClient: any GoatCoreLiveVoiceProviding = client ?? ThreadUnattachedLiveVoiceProvider()
-        let nextController = LiveVoiceV2SessionController(
-            client: resolvedClient,
-            audioManager: audioManagerFactory(),
-            permissionAuthorizer: permissionAuthorizer
-        )
-        let nextByok = LiveVoiceByokViewModel(
-            client: resolvedClient,
-            environmentID: target.environmentID
-        )
-
-        activeTarget = target
-        self.computerName = computerName
-        controller = nextController
-        byokViewModel = nextByok
-        deinitCleanup.update(controller: nextController, byokViewModel: nextByok)
-        isExpanded = true
-
-        startTask = Task { @MainActor [weak self] in
-            if let previousController {
-                previousByok?.clearAllDraftSecrets()
-                await previousController.endSession(reason: "replaced_by_new_session")
-            }
-            guard !Task.isCancelled, let self, self.controller === nextController else { return }
-            async let loadByok: Void = nextByok.load()
-            await nextController.startBestPcmSession(target: target)
-            _ = await loadByok
-        }
-    }
-
-    public func minimize() {
-        guard controller?.phase.isActiveSession == true else {
-            Task { await endAndDismiss(reason: "user_end") }
-            return
-        }
-        isExpanded = false
-    }
-
-    public func expand() {
-        guard controller != nil, activeTarget != nil else { return }
-        isExpanded = true
-    }
-
-    public func endAndDismiss(reason: String = "user_end") async {
-        startTask?.cancel()
-        startTask = nil
-        let currentController = controller
-        let currentByok = byokViewModel
-        isExpanded = false
-        activeTarget = nil
-        computerName = nil
-        controller = nil
-        byokViewModel = nil
-        deinitCleanup.update(controller: nil, byokViewModel: nil)
-        currentByok?.clearAllDraftSecrets()
-        if let currentController {
-            await currentController.endSession(reason: reason)
-        }
-    }
-
-    public func handleBackgroundTransition() async {
-        startTask?.cancel()
-        startTask = nil
-        byokViewModel?.clearAllDraftSecrets()
-        guard let currentController = controller else { return }
-        await currentController.handleBackgroundTransition()
-        if !currentController.phase.isActiveSession {
-            isExpanded = false
-            activeTarget = nil
-            computerName = nil
-            controller = nil
-            byokViewModel = nil
-            deinitCleanup.update(controller: nil, byokViewModel: nil)
-        }
-    }
-}
-
 /// Tactile monochrome `"waveform"` Live Voice trigger rendered in the Thread Detail composer's
 /// trailing action slot when the draft is empty (`LivePrimaryAction.tsx` + `DESIGN.md` `PHIL-03`).
 public struct ThreadLiveVoiceEntryButton: View {
@@ -329,179 +160,56 @@ public struct ThreadLiveVoiceEntryButton: View {
     }
 }
 
-/// Compact floating pill shown above the Thread Detail composer when an active Live Voice call
-/// is minimized, matching RN `GlobalVoiceInputControl.tsx:42` + `LiveCallPill` and Recessed
-/// Precision (`INV-06` opaque card, `PHIL-03` tactile monochrome, `WCAG 2.2 AA`).
+/// The call pill inside the Thread Detail composer when no root overlay is mounted to draw `LiveCallPillView`.
 public struct ThreadLiveVoicePillView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Bindable public var store: ThreadLiveVoiceSessionStore
+    private let store: ThreadLiveVoiceSessionStore
 
     public init(store: ThreadLiveVoiceSessionStore) {
         self.store = store
     }
 
     public var body: some View {
-        if store.showsMinimizedPill, let controller = store.controller {
-            pillBody(controller: controller)
-        }
-    }
-
-    private func pillBody(controller: LiveVoiceV2SessionController) -> some View {
-        let isError = controller.phase == .error
-        let statusText: String = {
-            if controller.isMuted && controller.phase.isActiveSession { return "Muted" }
-            return controller.phase.displayLabel
-        }()
-        let symbolName: String = {
-            if isError { return "exclamationmark.triangle.fill" }
-            if controller.isMuted && controller.phase.isActiveSession { return "mic.slash.fill" }
-            if controller.phase == .speaking { return "waveform.badge.mic" }
-            if controller.phase == .connecting || controller.phase == .reconnecting || controller.phase == .thinking {
-                return "ellipsis"
-            }
-            return "waveform"
-        }()
-
-        return HStack(spacing: 10) {
-            Button {
-                store.expand()
-            } label: {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle()
-                            .fill(isError ? palette.danger.color : (controller.isMuted ? palette.groupedCard.color : palette.primary.color))
-                            .frame(width: 28, height: 28)
-                        Image(systemName: symbolName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(
-                                (isError || !controller.isMuted)
-                                    ? palette.primaryForeground.color
-                                    : palette.foreground.color
-                            )
-                    }
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(statusText)
-                            .font(GoatTokens.Typography.pill)
-                            .foregroundStyle(isError ? palette.danger.color : palette.foreground.color)
-                            .lineLimit(1)
-
-                        if controller.phase.isActiveSession {
-                            Text(VoiceComposerPresentation.formatElapsed(controller.elapsedSeconds))
-                                .font(GoatTokens.Typography.badge)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .goatTabularDigits()
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Expand live voice, \(statusText)")
-
-            if controller.canBargeIn {
-                Button {
-                    Task { await controller.bargeIn(reason: "pill_barge_in") }
-                } label: {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.primaryForeground.color)
-                        .frame(width: 34, height: 34)
-                        .background(palette.primary.color, in: Circle())
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Stop speaking")
-            } else if controller.phase.isActiveSession {
-                Button {
-                    Task { await controller.toggleMute() }
-                } label: {
-                    Image(systemName: controller.isMuted ? "mic.slash.fill" : "mic.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(controller.isMuted ? palette.primaryForeground.color : palette.foreground.color)
-                        .frame(width: 34, height: 34)
-                        .background(controller.isMuted ? palette.primary.color : palette.groupedCard.color, in: Circle())
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(controller.isMuted ? "Unmute" : "Mute")
-            }
-
-            Button {
-                Task { await store.endAndDismiss(reason: "user_end") }
-            } label: {
-                Image(systemName: "phone.down.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.primaryForeground.color)
-                    .frame(width: 34, height: 34)
-                    .background(palette.danger.color, in: Circle())
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("End live voice")
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-        .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: controller.phase)
+        LiveCallPillView(store: store)
     }
 }
 
-/// Platform-appropriate presentation host for Thread Detail Live Voice v2 (`.fullScreenCover` on
-/// iOS, `.sheet` on macOS). Owns single-source background teardown and thread-switch cleanup,
-/// deliberately omitting `.onDisappear` teardown so presenting `.fullScreenCover` or pushing
-/// child thread routes while minimized never kills the active call.
+/// Presents the expanded call (`.fullScreenCover` on iOS, `.sheet` on macOS) from the root overlay or from a composer.
+///
+/// It never ends the call from `.onDisappear`: presenting the cover and pushing pages both fire that.
 struct ThreadLiveVoicePresentationModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
-    @Bindable var store: ThreadLiveVoiceSessionStore
-    let threadID: String
+    let store: ThreadLiveVoiceSessionStore
+    let presenterID: UUID
+    /// Ends the call when the app goes to the background. The root overlay does that from the app's own window.
+    let ownsLifecycle: Bool
+    /// Set only by a composer that owns its call: switching to another thread then ends it.
+    var boundThreadID: String?
+    let onOpenThread: ((GoatThreadRef) -> Void)?
 
     func body(content: Content) -> some View {
+        presenting(content)
+            .onChange(of: scenePhase) { _, next in
+                guard next == .background, ownsLifecycle else { return }
+                Task { await store.handleBackgroundTransition() }
+            }
+            .onChange(of: boundThreadID) { previous, next in
+                guard previous != nil, next != nil else { return }
+                Task { await store.endAndDismiss(reason: "thread_switched") }
+            }
+    }
+
+    private func presenting(_ content: Content) -> some View {
         let presented = Binding<Bool>(
-            get: { store.isExpanded && store.controller != nil && store.activeTarget != nil },
+            get: { store.isPresentingCall(from: presenterID) },
             set: { next in
-                if !next && store.isExpanded {
-                    store.minimize()
-                }
+                if !next && store.isPresentingCall(from: presenterID) { store.minimize() }
             }
         )
-
         #if os(iOS)
-        content
-            .fullScreenCover(isPresented: presented) { overlayContent }
-            .onChange(of: scenePhase) { _, next in
-                if next == .background {
-                    Task { await store.handleBackgroundTransition() }
-                }
-            }
-            .onChange(of: threadID) { oldID, newID in
-                if oldID != newID {
-                    Task { await store.endAndDismiss(reason: "thread_switched") }
-                }
-            }
+        return content.fullScreenCover(isPresented: presented) { overlayContent }
         #else
-        content
-            .sheet(isPresented: presented) { overlayContent }
-            .onChange(of: scenePhase) { _, next in
-                if next == .background {
-                    Task { await store.handleBackgroundTransition() }
-                }
-            }
-            .onChange(of: threadID) { oldID, newID in
-                if oldID != newID {
-                    Task { await store.endAndDismiss(reason: "thread_switched") }
-                }
-            }
+        return content.sheet(isPresented: presented) { overlayContent }
         #endif
     }
 
@@ -519,6 +227,9 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 onMinimize: { store.minimize() },
                 onDismiss: {
                     Task { await store.endAndDismiss(reason: "user_end") }
+                },
+                onOpenThread: onOpenThread.map { navigate in
+                    { threadID in store.openThread(threadID, navigate: navigate) }
                 }
             )
             .environment(\.goatPalette, palette)

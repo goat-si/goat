@@ -29,7 +29,7 @@ fn handshake_with_route(codex_home: Option<&str>, route_config: Value) -> Vec<En
     let mut entries: Vec<Entry> = t.entries[..3].to_vec();
     if let Entry::EmitInbound { frame, .. } = &mut entries[1] {
         // The recording redacts the user agent; this is the shape codex 0.167.0 sends.
-        frame["result"]["userAgent"] = json!("T3 Code/0.167.0 (Mac OS 26.1.0; arm64) vscode/0.0.0");
+        frame["result"]["userAgent"] = json!("goat2/0.167.0 (Mac OS 26.1.0; arm64) vscode/0.0.0");
         if let Some(home) = codex_home {
             frame["result"]["codexHome"] = json!(home);
         }
@@ -492,7 +492,7 @@ async fn a_route_from_a_malformed_config_answer_is_not_trusted() {
 async fn a_positional_initialize_answer_fails_the_probe() {
     let mut e = handshake(None);
     if let Entry::EmitInbound { frame, .. } = &mut e[1] {
-        frame["result"] = json!(["T3 Code/0.167.0", "/tmp/codex-home", "unix", "macos"]);
+        frame["result"] = json!(["goat2/0.167.0", "/tmp/codex-home", "unix", "macos"]);
     }
     e.truncate(3);
     let p = factory(e).probe().await.unwrap();

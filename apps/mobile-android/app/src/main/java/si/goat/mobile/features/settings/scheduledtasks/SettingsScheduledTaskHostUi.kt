@@ -152,7 +152,7 @@ private fun ScheduledTaskLockedProjectRow(
                 )
                 Text(
                     text = lockedBadge,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
             }

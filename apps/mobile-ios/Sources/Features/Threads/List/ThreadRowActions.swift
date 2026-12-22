@@ -26,6 +26,11 @@ public enum ThreadRowAction: Hashable, Sendable {
     case copyThread
     case copyThreadID
     case newThreadOnBranch
+    /// Web `sidebar.move.under` and `sidebar.move.top` (`useThreadParent.tsx:41`).
+    case moveUnderThread
+    case moveToTopLevel
+    case setGroupMembership(groupID: String, included: Bool)
+    case newGroupWithThread
 }
 
 /// One long-press menu row; `children` makes it a submenu (Snooze, Auto-settle behavior).
@@ -80,6 +85,13 @@ public struct ThreadRowActionContext: Sendable {
     /// The Arrange threads sheet and the new-thread draft are destinations; nil hides their rows.
     public var canOpenArrangement: Bool
     public var canStartThreadOnBranch: Bool
+    /// Moving under another thread: the client serves it and the row can move (`ThreadParentRules`).
+    public var canSetParent = false
+    public var hasDisplayParent = false
+    /// The thread's machine's groups, and whether it can keep a new one.
+    public var groups: [ThreadRowGroupOption] = []
+    public var canCreateGroup = false
+    public var locale: Locale = GoatL10n.activeLocale
 
     public init(row: ThreadListRowModel, capabilities: ThreadListCapabilities, calls: Set<ThreadListCall>,
                 presets: [ThreadListSnoozePreset] = [], workingShelfEnabled: Bool = true,
@@ -229,13 +241,13 @@ public enum ThreadRowActionResolver {
         if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] }
         var entries: [ThreadRowMenuEntry] = [copyThread]
         if ctx.life.branch != nil && ctx.canStartThreadOnBranch {
-            entries.append(ThreadRowMenuEntry("New thread on branch", .newThreadOnBranch, image: "square.and.pencil"))
+            entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.newThreadOnBranch(ctx.locale), .newThreadOnBranch, image: "square.and.pencil"))
         }
         entries.append(copyID)
         let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
         let delete = ctx.calls.contains(.delete)
             ? [ThreadRowMenuEntry("Delete", .delete, image: "trash", destructive: true)] : []
-        let titles = titleEntries(ctx)
+        let titles = titleEntries(ctx) + parentEntries(ctx) + groupEntries(ctx)
         let autoSettle = autoSettleEntries(ctx)
         if ctx.row.snoozed {
             let wake = ctx.calls.contains(.unsnooze)
@@ -268,7 +280,7 @@ public enum ThreadRowActionResolver {
             : !ctx.workingShelfEnabled && ctx.capabilities.contains(.activeReorder)
         if reorderSupported && ctx.calls.contains(.move) {
             if ctx.canOpenArrangement {
-                entries.append(ThreadRowMenuEntry("Arrange threads…", .arrange, image: "line.3.horizontal"))
+                entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.arrange(ctx.locale), .arrange, image: "line.3.horizontal"))
             }
             if includeMoves {
                 entries.append(ThreadRowMenuEntry("Move up", .moveUp, image: "arrow.up", disabled: !ctx.row.canMoveUp))
@@ -300,6 +312,32 @@ public enum ThreadRowActionResolver {
                                               disabled: ctx.life.turnIntoProjectBlocked))
         }
         return entries
+    }
+
+    private static func parentEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        guard ctx.canSetParent else { return [] }
+        var entries = [ThreadRowMenuEntry(ThreadOrganizeCopy.moveUnder(ctx.locale), .moveUnderThread, image: "arrow.turn.down.right")]
+        if ctx.hasDisplayParent {
+            entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.moveToTopLevel(ctx.locale), .moveToTopLevel, image: "arrow.up.to.line"))
+        }
+        return entries
+    }
+
+    /// Web "Move to section" (`sectionMenu.ts`): the other groups, a new one, then leaving the group it is in.
+    private static func groupEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        // A thread another computer's group holds can leave it, even when its own computer keeps no groups.
+        guard ctx.canCreateGroup || ctx.groups.contains(where: \.isMember) else { return [] }
+        let others = ctx.groups.filter { !$0.isMember }.map { group in
+            ThreadRowMenuEntry(group.title, .setGroupMembership(groupID: group.groupID, included: true))
+        }
+        let held = ctx.groups.filter(\.isMember).map { group in
+            ThreadRowMenuEntry(ThreadOrganizeCopy.removeFromGroup(group.title, ctx.locale),
+                               .setGroupMembership(groupID: group.groupID, included: false), image: "folder.badge.minus")
+        }
+        let new = !ctx.canCreateGroup ? [] : [
+            ThreadRowMenuEntry(ThreadOrganizeCopy.newGroupWithThread(ctx.locale), .newGroupWithThread, image: "folder.badge.plus"),
+        ]
+        return [ThreadRowMenuEntry(ThreadOrganizeCopy.moveToGroup(ctx.locale), nil, image: "folder", children: others + new + held)]
     }
 
     private static func autoSettleEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
@@ -340,6 +378,6 @@ public enum ThreadRowActionResolver {
         if ctx.calls.contains(.rename) {
             entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
         }
-        return entries + autoSettleEntries(ctx)
+        return entries + parentEntries(ctx) + groupEntries(ctx) + autoSettleEntries(ctx)
     }
 }

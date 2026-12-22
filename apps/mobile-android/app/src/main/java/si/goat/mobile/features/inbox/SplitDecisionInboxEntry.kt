@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -32,7 +33,11 @@ internal fun SplitDecisionInboxEntry(client: GoatCoreClient) {
     val navigator = LocalGoatNavigator.current
     if (!navigator.canDraw(GoatRoute.Decisions)) return
     val snapshot by queue.inboxQueue.collectAsStateWithLifecycle()
-    val dedupedItems = InboxFleetFanInDedup.deduplicateQueueItems(snapshot.items)
+    val workspace by client.workspace.collectAsStateWithLifecycle()
+    // The count matches the Decisions page it opens, which leaves out hosts that are not connected.
+    val dedupedItems = remember(snapshot.items, workspace.hosts) {
+        InboxFleetFanInDedup.deduplicateQueueItems(inboxLiveQueueItems(snapshot.items, workspace.hosts))
+    }
     val total = dedupedItems.size
     if (total == 0) return
     val waiting = dedupedItems.count { !it.routedToAgent }

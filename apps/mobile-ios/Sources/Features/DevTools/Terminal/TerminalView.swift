@@ -15,6 +15,7 @@ public struct TerminalView: View {
     /// Attaches the lines picked from the captured visible output; nil hides Attach output.
     private let attachOutput: ((TerminalContextSelection) -> Void)?
     @State private var showClose = false
+    @State private var restartTarget: TerminalSessionItem?
     @State private var showCompose = false
     @State private var keyboardVisible = false
     @State private var focusRequest = 0.0
@@ -79,6 +80,7 @@ public struct TerminalView: View {
                 }
             }
             .task(id: ObjectIdentifier(viewModel)) {
+                await viewModel.adoptLegacyTextSize()
                 if case .idle = viewModel.loadState { await viewModel.loadRoute() }
             }
             #if canImport(UIKit)
@@ -95,6 +97,14 @@ public struct TerminalView: View {
                 Button("Confirm", role: .destructive) { Task { await viewModel.closeTerminal() } }
                 Button("Cancel", role: .cancel) { }
             } message: { Text(closeCopy.message) }
+            .alert(
+                terminalRestartCopy(label: restartTarget?.metadata.title ?? "Terminal").title,
+                isPresented: Binding(get: { restartTarget != nil }, set: { if !$0 { restartTarget = nil } }),
+                presenting: restartTarget
+            ) { target in
+                Button("Restart", role: .destructive) { Task { await viewModel.restartTerminal(id: target.sessionID) } }
+                Button("Cancel", role: .cancel) { }
+            } message: { target in Text(terminalRestartCopy(label: target.metadata.title).message) }
             .alert("Couldn't close terminal", isPresented: $viewModel.closeFailed) {
                 Button("OK", role: .cancel) { }
             } message: { Text("Check the connection and try again.") }
@@ -216,6 +226,11 @@ public struct TerminalView: View {
                 }
                 .disabled(!viewModel.access.canOperate || viewModel.isOpeningTui)
             }
+            Button { restartTarget = viewModel.activeSession } label: {
+                Label { Text("Restart terminal"); Text("Ends its process and starts it again") }
+                    icon: { Image(systemName: "arrow.clockwise") }
+            }
+                .disabled(!viewModel.access.canOperate || viewModel.activeSession == nil || viewModel.isReconnecting)
             Button(role: .destructive) { showClose = true } label: {
                 Label { Text("Close terminal"); Text("Stops its shell and clears its history") }
                     icon: { Image(systemName: "xmark") }
@@ -273,7 +288,7 @@ public struct TerminalView: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 12))
                             .foregroundStyle(theme.mutedForegroundColor.color)
-                        Text(count > 0 ? "Reconnecting… (\(count) queued)" : "Reconnecting…")
+                        Text(viewModel.isRestarting ? "Restarting…" : count > 0 ? "Reconnecting… (\(count) queued)" : "Reconnecting…")
                             .font(.system(size: 12))
                             .monospacedDigit()
                             .foregroundStyle(theme.foregroundColor.color)

@@ -112,7 +112,7 @@ type MessagesTimelineRowContent =
       summaryKind: ToolGroupSummaryKind;
       toolSurface?: WorkLogEntry["toolSurface"];
       toolIcon?: WorkLogEntry["toolIcon"];
-      summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request";
+      summaryToolIcon?: "browser" | "device" | "goat2" | "pull-request";
       hasFailure: boolean;
       /** Total elapsed milliseconds for the group, when measured; UI renders only when >= 5s. */
       durationMs?: number;

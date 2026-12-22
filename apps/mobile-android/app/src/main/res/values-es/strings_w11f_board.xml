@@ -55,4 +55,9 @@
     <string name="w11f_board_stop">Detener</string>
     <string name="w11f_board_force_stop">Forzar detención</string>
     <string name="w11f_board_dismiss">Descartar</string>
+    <string name="w11f_board_show_more_members">Mostrar %1$d más (quedan %2$d)</string>
+    <string name="w11f_board_show_all_members">Mostrar todo</string>
+    <string name="w11f_board_show_fewer_members">Mostrar menos</string>
+    <string name="w11f_board_load_earlier">Cargar anteriores (%1$d)</string>
+    <string name="w11f_board_load_more_recipients">Cargar más (+%1$d)</string>
 </resources>

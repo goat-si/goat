@@ -66,7 +66,7 @@ describe("presentConnectionDiagnosis", () => {
       "On Mac mini, check Settings > Connections.",
     );
     expect(diagnose(backoff(unavailable("origin_unreachable")))?.moreInfoUrl).toContain(
-      "#the-tunnel-works-but-t3-code-does-not-answer",
+      "#the-tunnel-works-but-goat-does-not-answer",
     );
     expect(results(backoff(unavailable("origin_unreachable")), "direct")).toEqual([
       "device:ok",

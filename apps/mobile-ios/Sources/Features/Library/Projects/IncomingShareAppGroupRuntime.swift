@@ -120,7 +120,11 @@ public enum IncomingShareDraftRouter {
         return (extBundleID, appGroupID, urlScheme)
     }
 
-    public static func makeThreadDraft(from draft: IncomingShareDraft) -> GoatThreadDraft {
+    /// Routes carry only strings, so shared files wait in `handoff` until the New Task draft has copied them.
+    public static func makeThreadDraft(
+        from draft: IncomingShareDraft,
+        handoff: IncomingShareAttachmentHandoff = .shared
+    ) -> GoatThreadDraft {
         var extras: [String: String] = ["incomingShareId": draft.id]
         let trimmedText = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedText.isEmpty {
@@ -128,6 +132,7 @@ public enum IncomingShareDraftRouter {
         }
         if !draft.attachments.isEmpty {
             extras["incomingShareAttachmentCount"] = String(draft.attachments.count)
+            handoff.keep(draft)
         }
         return GoatThreadDraft(
             requestId: draft.id,
@@ -169,6 +174,145 @@ public enum IncomingShareDraftRouter {
             nativeSource: AppGroupIncomingShareNativeSource(appGroupIdentifier: identity.appGroupIdentifier),
             fileReader: LocalIncomingShareFileReader.liveDefault(identity: identity)
         )
+    }
+}
+
+/// Holds a share between the inbox, which drops it when its draft opens, and the draft that copies its files. It is
+/// written to disk first, so stopping the app in between loses nothing.
+public final class IncomingShareAttachmentHandoff: @unchecked Sendable {
+    /// Under XCTest nothing is written, so one test's share never reaches another test's drafts.
+    public static let shared = IncomingShareAttachmentHandoff(
+        directory: NSClassFromString("XCTestCase") != nil ? nil : ownedRoot.appendingPathComponent("handoff", isDirectory: true)
+    )
+    static var ownedRoot: URL {
+        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
+            .appendingPathComponent("goat-incoming-share", isDirectory: true)
+    }
+
+    private let directory: URL?
+    private let lock = NSLock()
+    private var memory: [String: IncomingShareDraft] = [:]
+    /// Shared images are megabytes of base64, so files are read and written here, in order, off the main actor.
+    private let disk = DispatchQueue(label: "goat.share-handoff", qos: .userInitiated)
+
+    public init(directory: URL?) { self.directory = directory }
+
+    private func fileURL(_ id: String) -> URL? {
+        IncomingShareDraftRouter.validateShareHandoffID(id).flatMap { directory?.appendingPathComponent("\($0).json") }
+    }
+
+    public func keep(_ share: IncomingShareDraft) {
+        lock.withLock { memory[share.id] = share }
+        guard let directory, let url = fileURL(share.id) else { return }
+        disk.async {
+            do {
+                var folder = directory
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try folder.setResourceValues(values)
+                try JSONEncoder().encode(share).write(to: url, options: .atomic)
+            } catch {
+                // Still held in memory for the draft that is about to open.
+                NSLog("Could not write the share handoff file")
+            }
+        }
+    }
+
+    /// Returns once every earlier write and removal is on disk. The inbox waits here before it drops a share.
+    public func settle() async {
+        await withCheckedContinuation { done in disk.async { done.resume() } }
+    }
+
+    /// A share kept by this run of the app.
+    func held(_ id: String) -> IncomingShareDraft? { lock.withLock { memory[id] } }
+
+    /// Every unfinished share, also those an earlier run left on disk.
+    func unfinished() async -> [IncomingShareDraft] {
+        let saved: [IncomingShareDraft] = await withCheckedContinuation { done in
+            disk.async { [self] in
+                done.resume(returning: storedIDsOnDisk().compactMap { id in
+                    guard let url = fileURL(id), let data = try? Data(contentsOf: url) else { return nil }
+                    return try? JSONDecoder().decode(IncomingShareDraft.self, from: data)
+                })
+            }
+        }
+        let held = lock.withLock { memory }
+        return (saved.filter { held[$0.id] == nil } + held.values).sorted { $0.id < $1.id }
+    }
+
+    private func storedIDsOnDisk() -> [String] {
+        guard let directory, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        return names.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+    }
+
+    func storedIDs() -> [String] { disk.sync { storedIDsOnDisk() } }
+
+    public func finish(_ id: String) {
+        lock.withLock { _ = memory.removeValue(forKey: id) }
+        guard let url = fileURL(id) else { return }
+        disk.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    struct Staged: Sendable {
+        var items: [ComposerAttachmentItem] = []
+        var unreadable: [String] = []
+        /// Written here for images, which a share keeps as bytes.
+        var folder: URL?
+    }
+
+    /// Turns shared attachments into composer attachments off the main actor.
+    static func stage(_ attachments: [IncomingShareAttachment]) async -> Staged {
+        await Task.detached(priority: .userInitiated) {
+            var staged = Staged()
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("goat-share-draft", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            for (index, attachment) in attachments.enumerated() {
+                guard let url = localFile(attachment, index: index, folder: folder, staged: &staged) else {
+                    staged.unreadable.append(attachment.name)
+                    continue
+                }
+                staged.items.append(ComposerAttachmentItem(
+                    id: attachment.id,
+                    fileName: attachment.name,
+                    mimeType: DraftAttachmentMediaMIME.resolvedMimeType(rawMimeType: attachment.mimeType, fileName: attachment.name),
+                    sizeLabel: StorageCacheBreakdown.formatBytes(Int64(attachment.sizeBytes)),
+                    localURI: url.absoluteString
+                ))
+            }
+            return staged
+        }.value
+    }
+
+    private static func localFile(_ attachment: IncomingShareAttachment, index: Int, folder: URL, staged: inout Staged) -> URL? {
+        if let raw = attachment.dataURL {
+            guard let comma = raw.firstIndex(of: ","), raw[..<comma].hasSuffix(";base64"),
+                  let data = Data(base64Encoded: String(raw[raw.index(after: comma)...])), !data.isEmpty else { return nil }
+            let leaf = (attachment.name as NSString).lastPathComponent.replacingOccurrences(of: "/", with: "_")
+            let url = folder.appendingPathComponent("\(index)-\(leaf)")
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            } catch { return nil }
+            staged.folder = folder
+            return url
+        }
+        guard let raw = attachment.fileURI, let url = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : URL(string: raw), url.isFileURL,
+              FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        return url
+    }
+
+    /// Deletes what the share left behind once the draft has its own copies: staged images and app-owned share files.
+    static func release(_ staged: Staged) async {
+        await Task.detached(priority: .utility) {
+            if let folder = staged.folder { try? FileManager.default.removeItem(at: folder) }
+            let owned = ownedRoot.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            for url in staged.items.compactMap({ URL(string: $0.localURI) })
+            where url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(owned) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }.value
     }
 }
 
@@ -214,6 +358,7 @@ public actor FileIncomingShareStore: IncomingShareStore {
     }
 
     public func remove(id: String) async throws {
+        await IncomingShareAttachmentHandoff.shared.settle()
         var existing = (try? await load()) ?? []
         let beforeCount = existing.count
         existing.removeAll { $0.id == id }

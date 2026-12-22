@@ -203,12 +203,12 @@ async fn devin_runs_shell_commands_in_client_terminals() {
             "terminal/create",
             json!({"sessionId": "$SESSION", "command": shell, "env": [{"name": "TERM_TEST_VAR", "value": "set"}]}),
         ),
-        terminal("terminal/wait_for_exit", "t3-term-1"),
-        terminal("terminal/output", "t3-term-1"),
+        terminal("terminal/wait_for_exit", "goat2-term-1"),
+        terminal("terminal/output", "goat2-term-1"),
         json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "Run", "kind": "execute", "status": "completed",
-            "content": [{"type": "terminal", "terminalId": "t3-term-1"}]}}),
-        terminal("terminal/release", "t3-term-1"),
-        terminal("terminal/output", "t3-term-1"),
+            "content": [{"type": "terminal", "terminalId": "goat2-term-1"}]}}),
+        terminal("terminal/release", "goat2-term-1"),
+        terminal("terminal/output", "goat2-term-1"),
     ];
     let mut agent = start(
         "devin",
@@ -220,7 +220,7 @@ async fn devin_runs_shell_commands_in_client_terminals() {
     let (events, text) = turn(&mut agent, RuntimeMode::FullAccess, RequestOutcome::Accept).await;
     let got = replies(&text);
     assert_eq!(got.len(), 5, "{text}");
-    assert_eq!(got[0].1, json!({"terminalId": "t3-term-1"}), "{text}");
+    assert_eq!(got[0].1, json!({"terminalId": "goat2-term-1"}), "{text}");
     assert_eq!(got[1].1, json!({"exitCode": 3, "signal": null}), "{text}");
     let output = got[2].1["output"].as_str().unwrap_or_default();
     assert!(output.contains("out") && output.contains(" err"), "{text}");
@@ -237,7 +237,7 @@ async fn devin_runs_shell_commands_in_client_terminals() {
     assert!(
         got[4].1["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("unknown terminal ID 't3-term-1'")),
+            .is_some_and(|m| m.contains("unknown terminal ID 'goat2-term-1'")),
         "{text}"
     );
     let embedded = events.iter().any(|e| {
@@ -269,7 +269,7 @@ async fn a_command_still_running_after_its_turn_is_background_work() {
     let (_, text) = turn(&mut agent, RuntimeMode::FullAccess, RequestOutcome::Accept).await;
     assert_eq!(
         replies(&text)[0].1,
-        json!({"terminalId": "t3-term-1"}),
+        json!({"terminalId": "goat2-term-1"}),
         "{text}"
     );
     assert!(
@@ -283,8 +283,8 @@ async fn a_command_still_running_after_its_turn_is_background_work() {
             "terminal/create",
             json!({"sessionId": "$SESSION", "command": "true", "args": []}),
         ),
-        terminal("terminal/wait_for_exit", "t3-term-1"),
-        terminal("terminal/release", "t3-term-1"),
+        terminal("terminal/wait_for_exit", "goat2-term-1"),
+        terminal("terminal/release", "goat2-term-1"),
     ];
     let mut agent = start("devin", &steps, &[], RuntimeMode::FullAccess).await;
     let (_, text) = turn(&mut agent, RuntimeMode::FullAccess, RequestOutcome::Accept).await;
@@ -302,16 +302,16 @@ async fn kill_ends_a_running_command() {
             "terminal/create",
             json!({"sessionId": "$SESSION", "command": "sleep", "args": ["30"]}),
         ),
-        terminal("terminal/kill", "t3-term-1"),
-        terminal("terminal/wait_for_exit", "t3-term-1"),
-        terminal("terminal/output", "t3-term-1"),
-        terminal("terminal/release", "t3-term-1"),
+        terminal("terminal/kill", "goat2-term-1"),
+        terminal("terminal/wait_for_exit", "goat2-term-1"),
+        terminal("terminal/output", "goat2-term-1"),
+        terminal("terminal/release", "goat2-term-1"),
     ];
     let mut agent = start("devin", &steps, &[], RuntimeMode::FullAccess).await;
     let (_, text) = turn(&mut agent, RuntimeMode::FullAccess, RequestOutcome::Accept).await;
     let got = replies(&text);
     assert_eq!(got.len(), 5, "{text}");
-    assert_eq!(got[0].1, json!({"terminalId": "t3-term-1"}), "{text}");
+    assert_eq!(got[0].1, json!({"terminalId": "goat2-term-1"}), "{text}");
     assert_eq!(got[1].1, json!({}), "{text}");
     assert_eq!(
         got[2].1,
@@ -362,7 +362,7 @@ async fn an_asking_policy_opens_terminals_after_an_accepted_execute() {
                             {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}]}),
         ),
         create,
-        terminal("terminal/wait_for_exit", "t3-term-1"),
+        terminal("terminal/wait_for_exit", "goat2-term-1"),
     ];
     let mut agent = start("devin", &steps, &[], RuntimeMode::ApprovalRequired).await;
     let (_, text) = turn(
@@ -379,7 +379,7 @@ async fn an_asking_policy_opens_terminals_after_an_accepted_execute() {
             .is_some_and(|m| m.contains("requires approval for terminal/create")),
         "{text}"
     );
-    assert_eq!(got[1].1, json!({"terminalId": "t3-term-1"}), "{text}");
+    assert_eq!(got[1].1, json!({"terminalId": "goat2-term-1"}), "{text}");
     assert_eq!(got[2].1, json!({"exitCode": 0, "signal": null}), "{text}");
     agent.handle.session.shutdown().await;
 

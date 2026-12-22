@@ -19,16 +19,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PanTool
@@ -41,7 +41,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +51,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -147,51 +145,52 @@ data class LiveVoiceStatusPalette(
 fun resolveLiveVoiceStatusPalette(
     state: LiveVoiceV2SessionState,
     colors: GoatColorTokens,
+    strings: LiveVoiceStrings = LiveVoiceStrings.English,
 ): LiveVoiceStatusPalette = when (state) {
     LiveVoiceV2SessionState.IDLE -> LiveVoiceStatusPalette(
-        label = "Ready",
+        label = strings.session(state),
         indicator = colors.foregroundMuted,
         content = colors.foreground,
         container = colors.groupedCard,
         border = colors.border,
     )
     LiveVoiceV2SessionState.CONNECTING -> LiveVoiceStatusPalette(
-        label = "Connecting",
+        label = strings.session(state),
         indicator = colors.focus,
         content = colors.foreground,
         container = colors.groupedCard,
         border = colors.border,
     )
     LiveVoiceV2SessionState.LISTENING -> LiveVoiceStatusPalette(
-        label = "Listening",
+        label = strings.session(state),
         indicator = colors.statusOnline,
         content = colors.statusOnline,
         container = colors.statusOnlineSurface,
         border = colors.statusOnline.copy(alpha = 0.32f),
     )
     LiveVoiceV2SessionState.THINKING -> LiveVoiceStatusPalette(
-        label = "Thinking",
+        label = strings.session(state),
         indicator = colors.attention,
         content = colors.attention,
         container = colors.attentionSurface,
         border = colors.warningBorder,
     )
     LiveVoiceV2SessionState.SPEAKING -> LiveVoiceStatusPalette(
-        label = "Speaking",
+        label = strings.session(state),
         indicator = colors.focus,
         content = colors.focus,
         container = colors.groupedCard,
         border = colors.focus.copy(alpha = 0.36f),
     )
     LiveVoiceV2SessionState.RECONNECTING -> LiveVoiceStatusPalette(
-        label = "Reconnecting",
+        label = strings.session(state),
         indicator = colors.warning,
         content = colors.warning,
         container = colors.warningSurface,
         border = colors.warningBorder,
     )
     LiveVoiceV2SessionState.ERROR -> LiveVoiceStatusPalette(
-        label = "Disconnected",
+        label = strings.session(state),
         indicator = colors.danger,
         content = colors.danger,
         container = colors.dangerSurface,
@@ -221,9 +220,10 @@ fun LiveVoiceV2Overlay(
     modifier: Modifier = Modifier,
     initialShowByokSettings: Boolean = false,
     onDismiss: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
-    val statusPalette = resolveLiveVoiceStatusPalette(snapshot.sessionState, colors)
+    val statusPalette = resolveLiveVoiceStatusPalette(snapshot.sessionState, colors, liveVoiceStrings())
     var showByokSettings by remember { mutableStateOf(initialShowByokSettings) }
 
     Surface(
@@ -243,6 +243,7 @@ fun LiveVoiceV2Overlay(
                 showByokSettings = showByokSettings,
                 onToggleByokSettings = { showByokSettings = !showByokSettings },
                 onDismiss = onDismiss,
+                onMinimize = onMinimize,
             )
 
             LiveVoiceSignalStrip(snapshot = snapshot)
@@ -254,10 +255,7 @@ fun LiveVoiceV2Overlay(
                 )
             }
 
-            LiveVoiceCaptionList(
-                captions = snapshot.captions,
-                sessionState = snapshot.sessionState,
-            )
+            LiveVoiceConversation(snapshot = snapshot, modifier = Modifier.weight(1f, fill = false))
 
             if (showByokSettings) {
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
@@ -289,8 +287,10 @@ private fun LiveVoiceHeaderRow(
     showByokSettings: Boolean,
     onToggleByokSettings: () -> Unit,
     onDismiss: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val strings = liveVoiceStrings()
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -305,11 +305,12 @@ private fun LiveVoiceHeaderRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Live Voice",
+                    text = strings.title,
                     style = LiveVoiceV2OverlayTokens.TitleStyle,
                     color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Surface(
                     shape = RoundedCornerShape(GoatRadius.Chip),
@@ -344,7 +345,7 @@ private fun LiveVoiceHeaderRow(
                 }
             }
             Text(
-                text = buildSubtitle(snapshot),
+                text = buildSubtitle(snapshot, strings),
                 style = LiveVoiceV2OverlayTokens.SubtitleStyle,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -353,6 +354,13 @@ private fun LiveVoiceHeaderRow(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onMinimize != null) {
+                IconButton(onClick = onMinimize, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                    Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(colors.groupedCard), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, strings.minimize, tint = colors.foreground, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
             IconButton(onClick = onToggleByokSettings, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                 Box(
                     modifier = Modifier.size(36.dp).clip(CircleShape).background(if (showByokSettings) colors.primary else colors.groupedCard),
@@ -364,7 +372,7 @@ private fun LiveVoiceHeaderRow(
             if (onDismiss != null) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                     Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(colors.groupedCard), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Close, "Close live voice", tint = colors.foreground, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Close, strings.close, tint = colors.foreground, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -372,12 +380,12 @@ private fun LiveVoiceHeaderRow(
     }
 }
 
-private fun buildSubtitle(snapshot: LiveVoiceV2UiSnapshot): String {
+private fun buildSubtitle(snapshot: LiveVoiceV2UiSnapshot, strings: LiveVoiceStrings): String {
     val provider = snapshot.byok.selectedProvider.displayName
     val keyBadge = if (snapshot.byok.isProviderConfigured(snapshot.byok.selectedProvider)) {
-        "BYOK ready"
+        strings.ownKey
     } else {
-        "Host default"
+        strings.hostDefault
     }
     return "$provider \u00B7 $keyBadge"
 }
@@ -385,159 +393,104 @@ private fun buildSubtitle(snapshot: LiveVoiceV2UiSnapshot): String {
 @Composable
 private fun LiveVoiceSignalStrip(snapshot: LiveVoiceV2UiSnapshot) {
     val colors = GoatTheme.colors
+    val strings = liveVoiceStrings()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(GoatRadius.SegmentedTrack),
         color = colors.groupedCard,
         border = BorderStroke(GoatLayout.HairlineWidth, colors.border),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 40.dp)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            when (snapshot.sessionState) {
-                LiveVoiceV2SessionState.CONNECTING,
-                LiveVoiceV2SessionState.RECONNECTING -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.foreground,
-                        )
-                        Text(
-                            text = if (snapshot.sessionState == LiveVoiceV2SessionState.CONNECTING) {
-                                "Negotiating audio stream"
-                            } else {
-                                "Restoring live session"
-                            },
-                            style = LiveVoiceV2OverlayTokens.SubtitleStyle,
-                            color = colors.foregroundMuted,
-                        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (snapshot.sessionState) {
+                    LiveVoiceV2SessionState.CONNECTING,
+                    LiveVoiceV2SessionState.RECONNECTING -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.foreground,
+                            )
+                            Text(
+                                text = if (snapshot.sessionState == LiveVoiceV2SessionState.CONNECTING) {
+                                    strings.negotiating
+                                } else {
+                                    strings.restoring
+                                },
+                                style = LiveVoiceV2OverlayTokens.SubtitleStyle,
+                                color = colors.foregroundMuted,
+                            )
+                        }
                     }
-                }
-                LiveVoiceV2SessionState.LISTENING,
-                LiveVoiceV2SessionState.THINKING,
-                LiveVoiceV2SessionState.SPEAKING -> {
-                    if (snapshot.isMuted) {
+                    LiveVoiceV2SessionState.LISTENING,
+                    LiveVoiceV2SessionState.THINKING,
+                    LiveVoiceV2SessionState.SPEAKING -> {
+                        if (snapshot.isMuted) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MicOff,
+                                    contentDescription = null,
+                                    tint = colors.foregroundMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (snapshot.isSpeakerMuted) "${strings.micMuted} \u00B7 ${strings.repliesOff}" else strings.micMuted,
+                                    style = LiveVoiceV2OverlayTokens.SubtitleStyle,
+                                    color = colors.foregroundMuted,
+                                )
+                            }
+                        } else if (snapshot.isSpeakerMuted) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                VoiceLevelMeter(level = snapshot.inputLevel.toDouble())
+                                Text(strings.repliesOff, style = LiveVoiceV2OverlayTokens.SubtitleStyle, color = colors.foregroundMuted)
+                            }
+                        } else {
+                            VoiceLevelMeter(level = snapshot.inputLevel.toDouble())
+                        }
+                    }
+                    LiveVoiceV2SessionState.IDLE,
+                    LiveVoiceV2SessionState.ERROR -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MicOff,
+                                imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = null,
                                 tint = colors.foregroundMuted,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Microphone muted",
+                                text = strings.tapStart,
                                 style = LiveVoiceV2OverlayTokens.SubtitleStyle,
                                 color = colors.foregroundMuted,
                             )
                         }
-                    } else {
-                        VoiceLevelMeter(level = snapshot.inputLevel.toDouble())
-                    }
-                }
-                LiveVoiceV2SessionState.IDLE,
-                LiveVoiceV2SessionState.ERROR -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Tap Start for full-duplex voice",
-                            style = LiveVoiceV2OverlayTokens.SubtitleStyle,
-                            color = colors.foregroundMuted,
-                        )
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun LiveVoiceCaptionList(
-    captions: List<LiveVoiceV2CaptionItem>,
-    sessionState: LiveVoiceV2SessionState,
-) {
-    val colors = GoatTheme.colors
-    val listState = rememberLazyListState()
-    LaunchedEffect(captions.size, captions.lastOrNull()?.text) {
-        if (captions.isNotEmpty()) {
-            listState.animateScrollToItem(captions.lastIndex)
-        }
-    }
-
-    if (captions.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 72.dp)
-                .padding(vertical = 8.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = when (sessionState) {
-                    LiveVoiceV2SessionState.LISTENING -> "Speak naturally. Live captions appear here."
-                    LiveVoiceV2SessionState.THINKING -> "Waiting for response..."
-                    else -> "Start a live session to see real-time captions and interrupt mid-reply."
-                },
-                style = LiveVoiceV2OverlayTokens.CaptionBodyStyle,
-                color = colors.foregroundMuted,
-            )
-        }
-        return
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp, max = 220.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(
-            items = captions,
-            key = { "${it.turnId}:${it.segmentId}" },
-        ) { item ->
-            val roleLabel = if (item.role == LiveV2Role.USER) "You" else "GOAT"
-            val suffix = when {
-                item.interrupted -> " \u00B7 Interrupted"
-                !item.isFinal -> " \u00B7 Live"
-                else -> ""
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(GoatRadius.SegmentedTrack))
-                    .background(if (item.role == LiveV2Role.USER) colors.groupedCard else colors.screen)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "$roleLabel$suffix",
-                    style = LiveVoiceV2OverlayTokens.CaptionRoleStyle,
-                    color = colors.foregroundMuted,
-                )
-                Text(
-                    text = item.text,
-                    style = LiveVoiceV2OverlayTokens.CaptionBodyStyle,
-                    color = colors.foreground,
-                )
+            val actions = snapshot.actions
+            if (snapshot.isActive && actions != null) {
+                IconButton(onClick = actions::toggleSpeaker, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                    Icon(
+                        if (snapshot.isSpeakerMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        if (snapshot.isSpeakerMuted) strings.speakReplies else strings.silenceReplies,
+                        tint = if (snapshot.isSpeakerMuted) colors.foregroundMuted else colors.foreground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -563,14 +516,14 @@ private fun LiveVoiceErrorCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = error.detail,
+                text = liveVoiceStrings().error(error),
                 style = LiveVoiceV2OverlayTokens.ErrorBodyStyle,
                 color = colors.danger,
                 modifier = Modifier.weight(1f),
             )
             Spacer(modifier = Modifier.width(8.dp))
             OverlayPillButton(
-                label = "Retry",
+                label = liveVoiceStrings().retry,
                 icon = Icons.Rounded.Refresh,
                 prominent = false,
                 onClick = onRetry,
@@ -711,6 +664,7 @@ private fun LiveVoiceControlBar(
     onToggleMute: () -> Unit,
     onBargeIn: () -> Unit,
 ) {
+    val strings = liveVoiceStrings()
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -718,7 +672,7 @@ private fun LiveVoiceControlBar(
     ) {
         if (snapshot.isActive) {
             OverlayPillButton(
-                label = if (snapshot.isMuted) "Unmute" else "Mute",
+                label = if (snapshot.isMuted) strings.unmute else strings.mute,
                 icon = if (snapshot.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                 prominent = false,
                 onClick = onToggleMute,
@@ -726,7 +680,7 @@ private fun LiveVoiceControlBar(
 
             if (snapshot.canBargeIn) {
                 OverlayPillButton(
-                    label = "Interrupt",
+                    label = strings.interrupt,
                     icon = Icons.Rounded.PanTool,
                     prominent = false,
                     onClick = onBargeIn,
@@ -736,7 +690,7 @@ private fun LiveVoiceControlBar(
             }
 
             OverlayPillButton(
-                label = "End",
+                label = strings.end,
                 icon = Icons.Rounded.CallEnd,
                 prominent = true,
                 destructive = true,
@@ -745,7 +699,7 @@ private fun LiveVoiceControlBar(
         } else {
             Spacer(modifier = Modifier.width(1.dp))
             OverlayPillButton(
-                label = "Start",
+                label = strings.start,
                 icon = Icons.Rounded.Mic,
                 prominent = true,
                 onClick = onStart,
@@ -755,16 +709,17 @@ private fun LiveVoiceControlBar(
 }
 
 @Composable
-private fun OverlayPillButton(
+internal fun OverlayPillButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector?,
     prominent: Boolean,
     onClick: () -> Unit,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    quietContainer: Color = GoatTheme.colors.groupedCard,
 ) {
     val colors = GoatTheme.colors
-    val containerColor = when { destructive -> colors.dangerSurface; prominent -> colors.primary; else -> colors.groupedCard }
+    val containerColor = when { destructive -> colors.dangerSurface; prominent -> colors.primary; else -> quietContainer }
     val contentColor = when { destructive -> colors.danger; prominent -> colors.onPrimary; else -> colors.foreground }
     val borderColor = if (destructive) colors.dangerBorder else colors.border
     val alpha = if (enabled) 1f else 0.42f

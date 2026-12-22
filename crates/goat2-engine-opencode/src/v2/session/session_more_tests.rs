@@ -499,9 +499,18 @@ async fn external_native_input_is_recorded_and_replayed_in_its_continuation() {
 
 #[tokio::test]
 async fn a_late_own_prompt_is_not_replayed_as_an_external_user_message() {
+    late_own_prompt_is_not_replayed("msg_goat2_turn_").await;
+}
+
+#[tokio::test]
+async fn a_late_own_prompt_of_an_earlier_build_is_not_replayed() {
+    late_own_prompt_is_not_replayed("msg_t3_turn_").await;
+}
+
+async fn late_own_prompt_is_not_replayed(prefix: &str) {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let id = format!("msg_t3_turn_{}:old", me());
+    let id = format!("{prefix}{}:old", me());
     fake.emit("session.inbox.enqueued", json!({"sessionID": me(), "inboxID": id, "item": {"type": "user", "payload": {"text": "old"}, "delivery": "queue"}}));
     fake.emit("session.execution.started", json!({"sessionID": me()}));
     fake.emit(

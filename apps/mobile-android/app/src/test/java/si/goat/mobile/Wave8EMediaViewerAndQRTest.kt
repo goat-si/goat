@@ -664,7 +664,7 @@ class Wave8EMediaViewerAndQRTest {
         assertTrue(cameraSession.contains("shouldDeliverToMain"))
         assertTrue(cameraSession.contains("shouldNotifyUnavailable"))
         assertTrue(cameraSession.contains("CaptureRequest.FLASH_MODE_TORCH"))
-        assertTrue(scanCard.contains("Open Settings"))
+        assertTrue(scanCard.contains("R.string.a8_composer_open_settings"))
         assertTrue(scanCard.contains("LiveQRScannerView("))
     }
 

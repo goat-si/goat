@@ -95,13 +95,16 @@ public final class SettingsAccountViewModel {
     public private(set) var revealedAccountID = false
     public private(set) var copiedAccountID = false
     public private(set) var actionError: String?
-    public private(set) var deletedNotice: SettingsAccountDeletedNotice?
-    public private(set) var recordedDeletionSteps: [SettingsAccountStep] = []
-    public private(set) var recordedDeletionInFlight = false
-    public private(set) var recordedDeletionError: String?
+    /// What the Delete account page recorded for this computer (`SettingsAccountDeletionStore`).
+    public var deletedNotice: SettingsAccountDeletedNotice? { deletionStore.notice(for: deletionKey) }
+    public var recordedDeletionSteps: [SettingsAccountStep] { deletionStore.progress(for: deletionKey).steps }
+    public var recordedDeletionInFlight: Bool { deletionStore.progress(for: deletionKey).inFlight }
+    public var recordedDeletionError: String? { deletionStore.progress(for: deletionKey).error }
+    private var deletionKey: String { machine?.id ?? "" }
 
     @ObservationIgnored private let machine: SettingsMachineRecord?
     @ObservationIgnored private let service: (any SettingsAccountServing)?
+    @ObservationIgnored private let deletionStore: SettingsAccountDeletionStore
     @ObservationIgnored private let copier: any SettingsTextCopying
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let now: @MainActor () -> Date
@@ -136,8 +139,10 @@ public final class SettingsAccountViewModel {
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
         now: @escaping @MainActor () -> Date = { Date() },
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        deletionStore: SettingsAccountDeletionStore? = nil
     ) {
+        self.deletionStore = deletionStore ?? SettingsAccountDeletionStore()
         self.canOpen = canOpen
         self.machine = machine
         self.service = service
@@ -384,10 +389,7 @@ public final class SettingsAccountViewModel {
         defer { busy = nil }
         do {
             status = try await service.unbind(machineID: machine.id)
-            if var notice = deletedNotice {
-                notice.meshStillBound = status?.meshBound == true
-                deletedNotice = notice
-            }
+            deletionStore.setMeshStillBound(status?.meshBound == true, for: machine.id)
             clearSideData()
             phase = .ready
         } catch {
@@ -397,12 +399,7 @@ public final class SettingsAccountViewModel {
     }
 
     public func noteDeleted(_ notice: SettingsAccountDeletedNotice) {
-        deletedNotice = notice
-        recordedDeletionInFlight = false
-        recordedDeletionError = nil
-        if !notice.partialWarnings.isEmpty {
-            recordedDeletionSteps = notice.partialWarnings
-        }
+        deletionStore.complete(deletionKey, notice: notice)
     }
 
     public func recordDeletionProgress(
@@ -410,9 +407,10 @@ public final class SettingsAccountViewModel {
         inFlight: Bool,
         error: String?
     ) {
-        if !steps.isEmpty { recordedDeletionSteps = steps }
-        recordedDeletionInFlight = inFlight
-        recordedDeletionError = error
+        deletionStore.setProgress(
+            .init(steps: steps.isEmpty ? recordedDeletionSteps : steps, inFlight: inFlight, error: error),
+            for: deletionKey
+        )
     }
 
     private var afterDeletionUnbindOnly: Bool {
@@ -430,19 +428,15 @@ public final class SettingsAccountViewModel {
     private func reload(initial: Bool) async {
         guard machine != nil else { phase = .noMachine; return }
         guard let service, let machine else { phase = .unavailable; clearSideData(); return }
+        // Registered by the page that is on screen: SwiftUI also builds models it never shows.
+        deletionStore.whenSettled(machine.id) { [weak self] in Task { await self?.refresh() } }
         isLoading = true
         if initial && status == nil { phase = .checking }
         defer { isLoading = false }
         do {
             let loaded = try await service.loadStatus(machineID: machine.id)
             status = loaded
-            if !loaded.deletionPending && !loaded.pendingDeletionInFlight {
-                recordedDeletionInFlight = false
-                recordedDeletionError = nil
-                if deletedNotice == nil {
-                    recordedDeletionSteps = []
-                }
-            }
+            deletionStore.reconcile(machine.id, status: loaded)
             phase = .ready
             await loadSideData(service: service, machineID: machine.id)
         } catch {

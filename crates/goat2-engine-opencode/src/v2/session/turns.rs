@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::Inner;
 use super::api::ApiError;
 use super::control::{Failure, message_of};
+use super::route::{STEER_INPUT_PREFIX, TURN_INPUT_PREFIX, is_own_user_input};
 use super::state::{
     State, Steer, Turn, Wake, bytes, data, event_id, event_session, field, is_request_event,
     is_terminal, kind,
@@ -352,7 +353,11 @@ impl Inner {
             return Ok(declined("OpenCode 2 session is closed"));
         }
         let id = format!("{}:attempt:{}", self.engine_ref, uuid::Uuid::new_v4());
-        let prompt_id = format!("msg_t3_turn_{}:{}", self.engine_ref, uuid::Uuid::new_v4());
+        let prompt_id = format!(
+            "{TURN_INPUT_PREFIX}{}:{}",
+            self.engine_ref,
+            uuid::Uuid::new_v4()
+        );
         let mut turn = Turn::new(
             id.clone(),
             prompt_id.clone(),
@@ -496,8 +501,7 @@ impl Inner {
             if kind == "session.inbox.enqueued"
                 && root
                 && data(&event)["item"]["type"] == "user"
-                && !inbox.starts_with("msg_t3_turn_")
-                && !inbox.starts_with("msg_t3_steer_")
+                && !is_own_user_input(&inbox)
             {
                 if st.external_prompts.len() >= super::state::MAX_BUFFERED_EVENTS
                     && !st.external_prompts.contains_key(&inbox)
@@ -560,7 +564,11 @@ impl Inner {
 
     /// `session.ts:882-906` `steer`.
     pub(super) async fn steer(self: &Arc<Self>, turn_id: &str, inputs: Vec<Input>) -> SteerResult {
-        let id = format!("msg_t3_steer_{}:{}", self.engine_ref, uuid::Uuid::new_v4());
+        let id = format!(
+            "{STEER_INPUT_PREFIX}{}:{}",
+            self.engine_ref,
+            uuid::Uuid::new_v4()
+        );
         {
             let mut st = self.st();
             let closed = st.closed || st.recovering;

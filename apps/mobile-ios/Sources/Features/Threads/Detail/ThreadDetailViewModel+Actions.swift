@@ -5,7 +5,7 @@ extension ThreadDetailViewModel {
     // MARK: - Session Actions (`fork_thread`, `clear_session`, `edit_queued`)
 
     @discardableResult
-    public func forkThread(runID: String? = nil) async -> ThreadSummary? {
+    public func forkThread(runID: String? = nil, worktree: ThreadForkWorktreeOptions? = nil) async -> ThreadSummary? {
         guard forkingRunID == nil else { return nil }
         guard let actions = ThreadSessionActionsClientResolver.resolve(client) else {
             sessionActionAlert = ComposerAlert(title: "Could not fork thread", message: "Forking is unavailable on this host.")
@@ -22,13 +22,31 @@ extension ThreadDetailViewModel {
             } else {
                 title = nil
             }
-            let forked = try await actions.forkThread(threadID: threadID, runID: runID, title: title)
+            let forked: ThreadSummary
+            if let worktree {
+                guard let forking = actions as? any ThreadForkWorktreeClient else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
+                }
+                forked = try await forking.forkThread(threadID: threadID, runID: runID, title: title, worktree: worktree)
+            } else {
+                forked = try await actions.forkThread(threadID: threadID, runID: runID, title: title)
+            }
             openedForkedThread = forked
             return forked
         } catch {
             sessionActionAlert = ComposerAlert(title: "Could not fork thread", message: error.localizedDescription)
             return nil
         }
+    }
+
+    /// Whether a reply's fork may also go into a new worktree. A side chat forks in place (RN `responseForkChoice`,
+    /// `threadForkChoices.ts:67-77`).
+    var canForkIntoWorktree: Bool {
+        canForkThread && Self.offersForkIntoWorktree(client: client, isMainThread: sideChatEligible)
+    }
+
+    static func offersForkIntoWorktree(client: any GoatCoreClientProtocol, isMainThread: Bool) -> Bool {
+        isMainThread && client is any ThreadForkWorktreeClient
     }
 
     @discardableResult

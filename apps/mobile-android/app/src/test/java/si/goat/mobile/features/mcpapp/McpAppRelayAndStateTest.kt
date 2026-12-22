@@ -58,7 +58,7 @@ class McpAppRelayAndStateTest {
 
     @Test
     fun relayParserRecognizesNavigatedAwaySignal() {
-        val raw = """{"secret":"$secret","active":false,"message":{"t3":"navigated"}}"""
+        val raw = """{"secret":"$secret","active":false,"message":{"goat2":"navigated"}}"""
         assertEquals(McpAppRelayEvent.NavigatedAway, parseMcpAppRelayMessage(raw, secret))
     }
 
@@ -73,7 +73,7 @@ class McpAppRelayAndStateTest {
             """{"secret":"wrong","active":true,"message":{"jsonrpc":"2.0"}}""",
             """{"active":true,"message":{"jsonrpc":"2.0"}}""",
             """{"secret":42,"active":true,"message":{"jsonrpc":"2.0"}}""",
-            """{"secret":"wrong","message":{"t3":"navigated"}}""",
+            """{"secret":"wrong","message":{"goat2":"navigated"}}""",
             """{"secret":"$secret","active":true}""",
             """{"secret":"$secret","active":true,"message":null}""",
             """{"secret":"$secret","active":true,"message":{"jsonrpc":"2.0"}} trailing""",

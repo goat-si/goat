@@ -9613,11 +9613,19 @@
     },
     "CredentialOwner": {
       "description": "v1 `ProviderAuthState.credentialOwner`.",
-      "enum": [
-        "provider",
-        "t3"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "provider"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "t3",
+          "description": "GOAT holds the credential. Written as `t3` until every peer reads `goat2`.",
+          "type": "string"
+        }
+      ]
     },
     "CursorNameLabel": {
       "description": "When the bot name badge is shown beside the agent cursor.",
@@ -14599,6 +14607,20 @@
           "default": "needs_you",
           "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
         },
+        "hubStandbyMachines": {
+          "description": "Node ids that may hold the standby copy; empty lets GOAT choose. Only read while\n[Self::hub_standby_replication] is on. A person's setting; left out while empty.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "hubStandbyReplication": {
+          "description": "Copy this machine's bots to a standby machine in the background while it is the bots' home\n(Auto Hub). Default false: bot archives leave this machine only when a person moves the home.\nA person's setting: only `update_settings` changes it. Left out of the JSON while false so the\ndefault costs no settings bytes.",
+          "type": "boolean"
+        },
         "keepAwakeDisplay": {
           "description": "Also prevent display sleep (`Level::Display`) while keep-awake assertions are active\n(default false; persisted in settings.json). Left out of the JSON while false so the\ndefault costs no settings bytes. A person's setting: only the local UI's `update_settings`\nchanges it.",
           "type": "boolean"
@@ -18081,7 +18103,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
           "type": "string"
         },
         {
@@ -26583,7 +26605,7 @@
     },
     "PullRequestSearchCursor": {
       "additionalProperties": false,
-      "description": "Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).",
+      "description": "Continuation of a cross-repository search (`ProviderAcrossListCursor` plus a scope hash).",
       "properties": {
         "scopeHash": {
           "pattern": "^[0-9a-f]{64}$",

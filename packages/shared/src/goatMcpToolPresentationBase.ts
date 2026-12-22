@@ -12,7 +12,7 @@ import { normalizeGoatMcpToolLabel } from "./goatMcpToolLabel.ts";
 
 export type { GoatMcpToolDefinition, GoatMcpToolSummaryAction } from "./goatMcpToolDefinition.ts";
 
-export type GoatMcpToolLogo = "t3-code";
+export type GoatMcpToolLogo = "goat2";
 
 export interface GoatMcpToolPresentation {
   readonly displayName: string;
@@ -962,7 +962,7 @@ export function resolveGoatMcpToolPresentation(
   toolName: string | null | undefined,
 ): GoatMcpToolPresentation | null {
   const definition = resolveGoatMcpToolDefinition(toolName);
-  return definition === null ? null : { displayName: definition.displayName, logo: "t3-code" };
+  return definition === null ? null : { displayName: definition.displayName, logo: "goat2" };
 }
 
 /**

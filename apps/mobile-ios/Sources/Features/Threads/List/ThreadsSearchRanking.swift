@@ -178,7 +178,7 @@ public enum ThreadsSearchRanking {
     }
 
     private static func stripLeadingWorktree(_ query: String) -> String {
-        for prefix in ["t3code", "goat", "t3"] {
+        for prefix in ["t3code", "goat2", "goat", "t3"] {
             let slash = prefix + "/"
             if query.hasPrefix(slash) {
                 let rest = query.dropFirst(slash.count)
@@ -195,7 +195,7 @@ public enum ThreadsSearchRanking {
 
     private static func stripFlatWorktree(_ query: String) -> String {
         let chars = Array(query)
-        let prefixes = ["t3code", "goat", "t3"].map(Array.init)
+        let prefixes = ["t3code", "goat2", "goat", "t3"].map(Array.init)
         var out: [Character] = []
         var index = 0
         while index < chars.count {

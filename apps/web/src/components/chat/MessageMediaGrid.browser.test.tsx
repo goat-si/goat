@@ -117,7 +117,7 @@ describe("S2 Inline Chat Media real browser layout & visual audit", () => {
               createElement("p", { className: "text-sm" }, "Check the spacing on this wide capture."),
             ),
           ),
-          // 2. User bubble with 3-image T3 collage
+          // 2. User bubble with 3-image collage
           createElement(
             "div",
             { className: "flex justify-end" },

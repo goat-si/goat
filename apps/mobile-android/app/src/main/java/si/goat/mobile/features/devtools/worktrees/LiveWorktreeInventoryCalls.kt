@@ -7,15 +7,32 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.threads.ThreadControlExtendedOpsCodec
+import si.goat.mobile.features.threads.WorktreeRemoveTarget
 
 /**
  * Live phone-allowed Worktree Inventory and Thread Workspace Status client
- * (`list_worktrees`, `get_thread_workspace_status`).
+ * (`list_worktrees`, `get_thread_workspace_status`, `remove_worktree`).
  * Strictly conforms to `crates/goat2-contracts/src/worktree_inventory.rs` and `storage_cleanup.rs`.
  */
-internal class LiveWorktreeInventoryCalls(
-    private val runtime: LiveGoatCoreClientRuntime,
+internal class LiveWorktreeInventoryCalls private constructor(
+    private val rpc: suspend (environmentId: String?, method: String, params: JSONObject, requestId: String) -> CoreValueResult<String>,
+    private val route: (environmentId: String, remoteNodeId: String?) -> Pair<String?, JSONObject?>,
 ) : WorktreeInventoryHostCalls {
+
+    constructor(runtime: LiveGoatCoreClientRuntime) : this(
+        rpc = { env, method, params, requestId -> runtime.performCanonicalRpc(env, method, params, requestId) },
+        route = { env, remoteNodeId -> runtime.resolveTransportAndMachine(env, remoteNodeId) },
+    )
+
+    /** For screens, which hold the (possibly cutover-gated) client and not its runtime. */
+    constructor(hostRpc: LiveViewHostRpc) : this(
+        rpc = hostRpc::performLiveViewRpc,
+        route = { env, remoteNodeId ->
+            env to remoteNodeId?.let { JSONObject().put("nodeId", it).put("name", it) }
+        },
+    )
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -45,7 +62,7 @@ internal class LiveWorktreeInventoryCalls(
         val params = JSONObject().apply {
             cleanRepo?.let { put("repo", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_LIST_WORKTREES, params, freshCid())) {
+        return when (val res = rpc(environmentId, METHOD_LIST_WORKTREES, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(
                 parseWorktreeInventory(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()),
@@ -79,17 +96,49 @@ internal class LiveWorktreeInventoryCalls(
         if (rawTid.isEmpty()) {
             return CoreValueResult.Failure("Thread ID is required for get_thread_workspace_status.", isUnavailable = false)
         }
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(targetEnv, remoteNodeId)
+        val (transportEnv, machineRef) = route(targetEnv, remoteNodeId)
         val params = JSONObject().apply {
             put("threadId", rawTid)
             machineRef?.let { put("machine", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(transportEnv ?: targetEnv, METHOD_GET_THREAD_WORKSPACE_STATUS, params, freshCid())) {
+        return when (val res = rpc(transportEnv ?: targetEnv, METHOD_GET_THREAD_WORKSPACE_STATUS, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(
                 parseThreadWorkspaceStatus(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject(), rawTid),
             )
         }
+    }
+
+    /** `remove_worktree` by path: a phone reaches the owning host directly, so no `machine` is sent. */
+    override suspend fun removeWorktree(
+        environmentId: String?,
+        path: String,
+        force: Boolean,
+    ): CoreValueResult<WorktreeRemoval> {
+        val params = ThreadControlExtendedOpsCodec
+            .removeWorktreeParams(WorktreeRemoveTarget.Path(path), force = true.takeIf { force })
+            ?: return CoreValueResult.Failure("Invalid worktree path.", errorCode = "invalid_request")
+        return when (val res = rpc(environmentId, METHOD_REMOVE_WORKTREE, params, freshCid())) {
+            is CoreValueResult.Failure ->
+                if (isUnsavedWork(res)) res.copy(errorCode = WorktreeInventoryHostCalls.REASON_UNSAVED_WORK) else res
+            is CoreValueResult.Success -> {
+                val removal = runCatching { JSONObject(res.value) }.getOrNull()?.optJSONObject("worktreeRemoval")
+                    ?: return CoreValueResult.Failure("The host returned no worktree removal result.")
+                CoreValueResult.Success(
+                    WorktreeRemoval(removed = removal.optBoolean("removed", false), branch = removal.optNullable("branch")),
+                )
+            }
+        }
+    }
+
+    /**
+     * The host names this refusal in `error.reason`, which the FFI does not pass on: only the shared
+     * `failed_precondition` code and the host's sentence arrive (remove_host.rs, "Pass force to remove it anyway").
+     */
+    private fun isUnsavedWork(failure: CoreValueResult.Failure): Boolean = when (failure.errorCode) {
+        WorktreeInventoryHostCalls.REASON_UNSAVED_WORK -> true
+        "failed_precondition" -> UNSAVED_WORK_HINT in failure.message
+        else -> false
     }
 
     private fun parseWorktreeInventory(root: JSONObject): WorktreeInventory {
@@ -225,6 +274,8 @@ internal class LiveWorktreeInventoryCalls(
         private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
         const val METHOD_LIST_WORKTREES = "list_worktrees"
         const val METHOD_GET_THREAD_WORKSPACE_STATUS = "get_thread_workspace_status"
+        const val METHOD_REMOVE_WORKTREE = "remove_worktree"
         const val MAX_PATH_UTF16 = 4096
+        private const val UNSAVED_WORK_HINT = "Pass force to remove it anyway"
     }
 }

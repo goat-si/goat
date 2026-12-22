@@ -38,6 +38,8 @@ import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
 import si.goat.mobile.features.settings.rememberSettingsActions
 import si.goat.mobile.features.settings.rememberSettingsSuiteViewModel
+import si.goat.mobile.navigation.DecisionTargetRoute
+import si.goat.mobile.navigation.GoatDecisionTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -52,7 +54,7 @@ import si.goat.mobile.navigation.WorkspaceHeaderIconButton
 
 /** RN Stack.tsx:708-712, DecisionsRouteScreen.tsx:44-302, and SettingsDecisionInboxRouteScreen.tsx:61-245. */
 internal fun GoatDestinationRegistry.registerInboxDestinations(client: GoatCoreClient) {
-    register(GoatRouteName.Decisions) { DecisionsRouteScreen(client) }
+    register(GoatRouteName.Decisions) { route -> DecisionsRouteScreen(client, (route as? DecisionTargetRoute)?.target) }
     register(GoatRouteName.SettingsDecisionInbox) {
         LiveDecisionHistoryRoute(client)
     }
@@ -102,6 +104,25 @@ private class DecisionsSession(
     val actions = client?.let { InboxQueueViewModel(it, viewModelScope, biometricAuthorizer = biometricAuthorizer) }
     var skipped by mutableStateOf<List<String>>(emptyList())
     var selectedId by mutableStateOf<String?>(null)
+
+    /** The link whose request was found, and that request. The link moves the page once; Skip works after that. */
+    var shownTarget by mutableStateOf<GoatDecisionTarget?>(null)
+        private set
+    var targetId by mutableStateOf<String?>(null)
+        private set
+
+    fun show(item: InboxQueueItem) {
+        skipped = skipped - item.id
+        selectedId = item.id
+    }
+
+    fun showTarget(target: GoatDecisionTarget, item: InboxQueueItem) {
+        if (shownTarget == target) return
+        shownTarget = target
+        targetId = item.id
+        show(item)
+    }
+
     fun skip(item: InboxQueueItem, items: List<InboxQueueItem>) {
         skipped = skipped.filterNot { it == item.id } + item.id
         selectedId = (items.filterNot { it.id in skipped } + skipped.mapNotNull { id -> items.find { it.id == id } })
@@ -111,7 +132,7 @@ private class DecisionsSession(
 
 /** RN features/decisions/DecisionsRouteScreen.tsx:44-302; session survives a covering route. */
 @Composable
-internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
+internal fun DecisionsRouteScreen(coreClient: GoatCoreClient, target: GoatDecisionTarget? = null) {
     val navigator = LocalGoatNavigator.current
     val biometricAuthorizer = LocalInboxBiometricAuthorizer.current
     val client = coreClient as? InboxQueueClient
@@ -138,12 +159,18 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
     val actionState by (session.actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val ordered = queue.items.filterNot { it.id in session.skipped } +
         session.skipped.mapNotNull { id -> queue.items.find { it.id == id } }
-    val item = if (queue.isLoading && session.selectedId == null && queue.checkingItem == null) null else {
+    val targetItem = target?.let { wanted -> (listOfNotNull(queue.checkingItem) + queue.items).firstOrNull { it.isRequestOf(wanted) } }
+    val item = if (target != null && targetItem != null && session.shownTarget != target) targetItem
+        else if (queue.isLoading && session.selectedId == null && queue.checkingItem == null) null else {
         queue.checkingItem?.takeUnless { it.id in session.skipped }
             ?: session.selectedId?.let { id -> ordered.find { it.id == id } }
             ?: ordered.firstOrNull()
     }
     LaunchedEffect(item?.id) { session.selectedId = item?.id }
+    LaunchedEffect(target, targetItem?.id) { if (target != null && targetItem != null) session.showTarget(target, targetItem) }
+    val targetMissing = rememberDecisionTargetMissing(target, targetItem != null || session.shownTarget == target, queue.isLoading, workspace)
+    val notices = rememberDecisionNotices(coreClient, workspace, queue, actionState, item?.id)
+    val canOpenThread = navigator.canOpen(GoatRouteName.Thread)
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -162,7 +189,18 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
                 Text(stringResource(if (item == null) R.string.decisions_route_loading else R.string.decisions_route_checking_more), color = colors.foregroundMuted)
                 if (item == null) GoatInboxLoadingSkeleton(stringResource(R.string.decisions_route_loading))
             }
-            if (item == null && !queue.isLoading && queue.unreachable.isEmpty()) {
+            if (targetMissing && target != null) {
+                DecisionTargetMissing(target.originRoute?.takeIf(navigator::canDraw)?.let { origin -> { navigator.selectDetail(origin); Unit } })
+            }
+            DecisionNoticesSection(
+                notices = notices,
+                onOpenThread = if (canOpenThread) navigator::openInboxThread else null,
+                onOpenMachine = decisionMachineOpener(navigator, workspace.hosts.map { it.id }),
+                onCheckMachine = { session.actions?.clearError(it.id) },
+                onShowRequest = session::show,
+                refresh = coreClient::refreshWorkspace,
+            )
+            if (item == null && !queue.isLoading && queue.unreachable.isEmpty() && notices.isEmpty && !targetMissing) {
                 Text(stringResource(R.string.decisions_route_empty), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 Text(stringResource(R.string.decisions_route_empty_detail), color = colors.foregroundMuted)
             }
@@ -185,13 +223,16 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
                     ?: stringResource(R.string.decisions_route_parent_default), color = colors.foregroundMuted)
                 if (item.routing.escalationBy != null && item.routing.reason != null) Text(
                     stringResource(R.string.decisions_route_handed_by, item.routing.escalationBy, item.routing.reason), color = colors.foregroundMuted)
-                GoatInboxActionCard {
-                    InboxRequestBody(item.copy(paused = item.paused || item == queue.checkingItem), true, actions, actionState,
-                        onApprove = { actions.approve(item, it, grouped = false) }, onOpenThread = null, decisionsRoute = true)
+                DecisionTargetHighlight(highlighted = target != null && session.shownTarget == target && item.id == session.targetId) {
+                    GoatInboxActionCard {
+                        InboxRequestBody(item.copy(paused = item.paused || item == queue.checkingItem), true, actions, actionState,
+                            onApprove = { actions.approve(item, it, grouped = false) }, onOpenThread = null, decisionsRoute = true,
+                            onOpenSideChat = navigator.inboxSideChatOpener())
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GoatInboxActionPill(stringResource(R.string.decisions_route_skip), false, item.id !in actionState.busy && !item.responding) { session.skip(item, queue.items) }
-                    if (navigator.canOpen(GoatRouteName.Thread) && !item.environmentId.isNullOrBlank() && item.threadId.isNotBlank()) {
+                    if (canOpenThread && !item.environmentId.isNullOrBlank() && item.threadId.isNotBlank()) {
                         GoatInboxActionPill(stringResource(R.string.decisions_route_thread), false, true) {
                             navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.environmentId, item.threadId))))
                         }

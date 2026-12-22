@@ -183,8 +183,7 @@ async fn injects_stdio_and_http_skips_conflicts_and_preserves_builtin_goat() {
             "env": {
                 "API_KEY": "sk-external-stdio-9999",
                 "DEBUG": "1",
-                "GOAT_THREAD_ID": "thr-mcp-1",
-                "T3CODE_THREAD_ID": "thr-mcp-1"
+                "GOAT_THREAD_ID": "thr-mcp-1"
             }
         }))
     );
@@ -579,8 +578,7 @@ fn external_mcp_filters_case_insensitively_and_sanitizes_env_and_http_headers() 
             "args": ["-y", "@mcp/fs"],
             "env": {
                 "API_KEY": "sk-valid-12345678",
-                "GOAT_THREAD_ID": "thr-case-1",
-                "T3CODE_THREAD_ID": "thr-case-1"
+                "GOAT_THREAD_ID": "thr-case-1"
             }
         }))
     );

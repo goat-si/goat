@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.VerticalAlignTop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +65,8 @@ internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.COPY -> Icons.Outlined.ContentCopy
     ThreadRowActionIcon.BRANCH -> Icons.Outlined.Edit
     ThreadRowActionIcon.FORK -> Icons.AutoMirrored.Outlined.CallSplit
+    ThreadRowActionIcon.MOVE_UNDER -> Icons.Outlined.AccountTree
+    ThreadRowActionIcon.MOVE_TO_TOP -> Icons.Outlined.VerticalAlignTop
 }
 
 /**

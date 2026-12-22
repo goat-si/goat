@@ -185,6 +185,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.dataDetectorTypes = []
         view.showsVerticalScrollIndicator = false
         view.showsHorizontalScrollIndicator = false
+        // The string is built at the scaled size (GoatDynamicTypeMetrics), which also carries the in-app Text size.
+        // UIKit's own scaling knows only the system size and would be applied on top of it.
         view.adjustsFontForContentSizeCategory = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
@@ -398,6 +400,7 @@ struct ThreadMarkdownProseSegmentView: View {
     @Environment(\.goatHaptics) private var haptics
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Environment(\.threadFeedHighlightInlineTokens) private var highlightInlineTokens
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var parentOpenURL
     @State private var mediaPreview: ThreadMediaItem?
 
@@ -408,7 +411,23 @@ struct ThreadMarkdownProseSegmentView: View {
     let onOpenThreadReference: ((String) -> Void)?
 
     var body: some View {
-        content.modifier(ProseSegmentMediaPreviewModifier(item: $mediaPreview, loadWorkspace: workspaceMediaLoader))
+        // The text view skips a string whose key it already shows, and the key does not name the Render math choice.
+        content.id(GoatReadingPreferences.shared.rendersMath)
+            .modifier(ProseSegmentMediaPreviewModifier(item: $mediaPreview, loadWorkspace: workspaceMediaLoader))
+    }
+
+    private var metrics: GoatDynamicTypeMetrics { GoatReadingPreferences.shared.metrics(for: dynamicTypeSize) }
+    private var bodyFont: Font { .system(size: metrics.pointSize(ThreadRNFeedStyle.bodyDesignSize)) }
+    private var bodyLineSpacing: CGFloat { metrics.lineSpacing(4, for: ThreadRNFeedStyle.bodyDesignSize) }
+
+    /// Always passed on, since the cache for unparsed text does not tell two sizes of the system font apart.
+    private func spans(_ parsed: [MarkdownInlineSpan]?, for source: String) -> [MarkdownInlineSpan] {
+        parsed ?? RustRichMarkdownBridge.parseInlineSpansCached(source)
+    }
+
+    private func headingFont(for level: Int) -> Font {
+        let sizes = ThreadRNFeedStyle.headingDesignSizes
+        return .system(size: metrics.pointSize(sizes[max(0, min(sizes.count - 1, level - 1))]), weight: .bold)
     }
 
     @ViewBuilder
@@ -421,6 +440,7 @@ struct ThreadMarkdownProseSegmentView: View {
                 palette: palette,
                 isMutedProse: isMutedProse,
                 insideBorderedSurface: insideBorderedSurface,
+                fontSize: metrics.pointSize(ThreadRNFeedStyle.bodyDesignSize),
                 workspaceRoot: workspaceRoot,
                 canOpenFeedFile: openFeedFile != nil,
                 canOpenFeedMedia: workspaceMediaLoader != nil
@@ -549,9 +569,10 @@ struct ThreadMarkdownProseSegmentView: View {
                 case .syntheticParagraph(_, let text):
                     ThreadInlineProseView(
                         source: text,
-                        baseFont: ThreadRNFeedStyle.bodyFont,
+                        precomputedSpans: spans(nil, for: text),
+                        baseFont: bodyFont,
                         baseColor: proseColor,
-                        lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                        lineSpacing: bodyLineSpacing,
                         insideBorderedSurface: insideBorderedSurface,
                         onOpenThreadReference: onOpenThreadReference
                     )
@@ -569,8 +590,8 @@ struct ThreadMarkdownProseSegmentView: View {
         case .heading(let id, let level, let text):
             ThreadInlineProseView(
                 source: text,
-                precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                baseFont: ThreadInlineMarkdownRenderer.headingFont(for: level),
+                precomputedSpans: spans(rustDoc?.inlineSpansByBlockID[id], for: text),
+                baseFont: headingFont(for: level),
                 baseColor: proseColor,
                 lineSpacing: 3,
                 insideBorderedSurface: insideBorderedSurface,
@@ -584,19 +605,19 @@ struct ThreadMarkdownProseSegmentView: View {
                ComposerInlineTokens.canUsePlainStaticHighlight(for: text) {
                 Text(ComposerInlineTokens.highlightedSwiftUIString(
                     text,
-                    baseFont: ThreadRNFeedStyle.bodyFont,
+                    baseFont: bodyFont,
                     baseColor: proseColor,
                     isDark: ThreadRNFeedStyle.isDark(palette)
                 ))
-                .lineSpacing(ThreadRNFeedStyle.bodyLineSpacing)
+                .lineSpacing(bodyLineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
                 ThreadInlineProseView(
                     source: text,
-                    precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                    baseFont: ThreadRNFeedStyle.bodyFont,
+                    precomputedSpans: spans(rustDoc?.inlineSpansByBlockID[id], for: text),
+                    baseFont: bodyFont,
                     baseColor: proseColor,
-                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                    lineSpacing: bodyLineSpacing,
                     insideBorderedSurface: insideBorderedSurface,
                     onOpenThreadReference: onOpenThreadReference
                 )
@@ -608,14 +629,14 @@ struct ThreadMarkdownProseSegmentView: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                     HStack(alignment: .top, spacing: 6) {
                         Text("•")
-                            .font(ThreadRNFeedStyle.bodyFont)
+                            .font(bodyFont)
                             .foregroundStyle(palette.foregroundMuted.color)
                         ThreadInlineProseView(
                             source: item,
-                            precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                            baseFont: ThreadRNFeedStyle.bodyFont,
+                            precomputedSpans: spans(itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }, for: item),
+                            baseFont: bodyFont,
                             baseColor: proseColor,
-                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                            lineSpacing: bodyLineSpacing,
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
                         )
@@ -632,15 +653,15 @@ struct ThreadMarkdownProseSegmentView: View {
                         ?? (item.indentLevel % 2 == 0 ? "•" : "◦")
                     HStack(alignment: .top, spacing: 6) {
                         Text(marker)
-                            .font(ThreadRNFeedStyle.bodyFont)
+                            .font(bodyFont)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
                         ThreadInlineProseView(
                             source: item.text,
-                            precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                            baseFont: ThreadRNFeedStyle.bodyFont,
+                            precomputedSpans: spans(itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }, for: item.text),
+                            baseFont: bodyFont,
                             baseColor: proseColor,
-                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                            lineSpacing: bodyLineSpacing,
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
                         )
@@ -655,15 +676,15 @@ struct ThreadMarkdownProseSegmentView: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                     HStack(alignment: .top, spacing: 6) {
                         Text("\(startIndex + offset).")
-                            .font(ThreadRNFeedStyle.bodyFont)
+                            .font(bodyFont)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
                         ThreadInlineProseView(
                             source: item,
-                            precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                            baseFont: ThreadRNFeedStyle.bodyFont,
+                            precomputedSpans: spans(itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }, for: item),
+                            baseFont: bodyFont,
                             baseColor: proseColor,
-                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                            lineSpacing: bodyLineSpacing,
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
                         )
@@ -683,15 +704,15 @@ struct ThreadMarkdownProseSegmentView: View {
                         ?? fallbackMarker
                     HStack(alignment: .top, spacing: 6) {
                         Text(marker)
-                            .font(ThreadRNFeedStyle.bodyFont)
+                            .font(bodyFont)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
                         ThreadInlineProseView(
                             source: item.text,
-                            precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                            baseFont: ThreadRNFeedStyle.bodyFont,
+                            precomputedSpans: spans(itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }, for: item.text),
+                            baseFont: bodyFont,
                             baseColor: proseColor,
-                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                            lineSpacing: bodyLineSpacing,
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
                         )
@@ -705,15 +726,15 @@ struct ThreadMarkdownProseSegmentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let alert = rustDoc?.blockquoteAlertByBlockID[id] {
                     Text(alert.label)
-                        .font(GoatTokens.Typography.badge)
+                        .goatScaledFont(size: 12, weight: .semibold)
                         .foregroundStyle(palette.foreground.color)
                 }
                 ThreadInlineProseView(
                     source: text,
-                    precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                    baseFont: ThreadRNFeedStyle.bodyFont,
+                    precomputedSpans: spans(rustDoc?.inlineSpansByBlockID[id], for: text),
+                    baseFont: bodyFont,
                     baseColor: palette.foregroundMuted.color,
-                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                    lineSpacing: bodyLineSpacing,
                     insideBorderedSurface: true,
                     onOpenThreadReference: onOpenThreadReference
                 )

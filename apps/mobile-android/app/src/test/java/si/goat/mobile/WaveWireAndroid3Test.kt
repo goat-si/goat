@@ -586,14 +586,9 @@ class WaveWireAndroid3Test {
         assertTrue("Preview host calls must not hijack global LivePenHttp", previewRes.isFailure)
         assertEquals(1, registeredRequests.size)
 
-        // R8 obfuscation resilience: private fields renamed to a/b/c still extract (peerEnv, wireTarget, delegate).
-        class ObfuscatedFleetWrapper(
-            private val a: si.goat.mobile.core.media.MediaHostCalls,
-            private val b: String,
-            private val c: String,
-        )
-        val obfuscated = ObfuscatedFleetWrapper(liveMediaCalls, "peer-gpu-9", wireTarget)
-        val (extractedPeer, extractedWire, extractedDelegate) = extractFleetRoutedFields(obfuscated)
+        // The fields come from typed properties, so R8 renaming cannot break them and no other class is unwrapped.
+        assertEquals(Triple(null, null, null), extractFleetRoutedFields(liveMediaCalls))
+        val (extractedPeer, extractedWire, extractedDelegate) = extractFleetRoutedFields(fleetCalls)
         assertEquals("peer-gpu-9", extractedPeer)
         assertEquals(wireTarget, extractedWire)
         assertEquals(liveMediaCalls, extractedDelegate)

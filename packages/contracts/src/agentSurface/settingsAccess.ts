@@ -75,6 +75,8 @@ export const SETTINGS_ACCESS = {
   enableProviderUpdateChecks: agent,
   keepAwakeWhileAgentsWork: person("A person controls whether this machine is allowed to sleep."),
   keepAwakeDisplay: person("A person controls whether this machine keeps its display awake."),
+  hubStandbyReplication: person("A person decides whether bot data leaves its home machine."),
+  hubStandbyMachines: person("A person decides which machines may hold a copy of bot data."),
   continueThreadsAfterServerUpdate: agent,
   codexTurnsSurviveServerStop: agent,
   codexAppServerIsolation: agent,

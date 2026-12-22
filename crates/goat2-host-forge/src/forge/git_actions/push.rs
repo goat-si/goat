@@ -235,14 +235,13 @@ async fn preserve_base(
     branch: &str,
     upstream: &Upstream,
 ) -> Result<(), GitActionError> {
-    let base_key = format!("branch.{branch}.t3-merge-base");
+    let base_key = format!("branch.{branch}.goat2-merge-base");
     let legacy_key = format!("branch.{branch}.gh-merge-base");
-    if read_config_value(git, cwd, &base_key).await.is_some()
-        || read_config_value(git, cwd, &legacy_key).await.is_some()
-    {
+    let (recorded, recorded_ref) = super::upstream::recorded_base(git, cwd, branch).await;
+    if recorded.is_some() || read_config_value(git, cwd, &legacy_key).await.is_some() {
         return Ok(());
     }
-    let ref_key = format!("branch.{branch}.t3-merge-base-ref");
+    let ref_key = format!("branch.{branch}.goat2-merge-base-ref");
     let reference = if upstream.remote == "." {
         format!("refs/heads/{}", upstream.branch)
     } else {
@@ -260,7 +259,7 @@ async fn preserve_base(
     )
     .await
     .map_err(map_git_error)?;
-    if read_config_value(git, cwd, &ref_key).await.is_none() {
+    if recorded_ref.is_none() {
         git.run(
             "git_actions.push.preserve_base_ref",
             cwd,

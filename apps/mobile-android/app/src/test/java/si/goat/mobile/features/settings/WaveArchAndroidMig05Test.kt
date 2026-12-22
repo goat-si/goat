@@ -504,7 +504,7 @@ class WaveArchAndroidMig05Test {
         // P1-1 & P1-3: failed update_settings leaves store untouched; success bumps revision once; CommandValue envelopes unwrap.
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
-        val (client, _) = attachLiveClient(bridge, dispatcher)
+        val (client, socketId) = attachLiveClient(bridge, dispatcher)
         val service = client.settingsSuite as LiveSettingsSuiteService
         var failUpdate = true
         bridge.rpcResponder = { rpc ->
@@ -546,6 +546,12 @@ class WaveArchAndroidMig05Test {
                 else -> true to "{}"
             }
         }
+        // A notification write needs the computer's current settings first (applyHostNotificationsPatchImpl fails closed).
+        bridge.emitInboundFrame(
+            "env-hub-1", socketId, """{"type":"settings","settings":{"notifications":{"agentScope":"owned_agents_only"}}}""",
+        )
+        runCurrent()
+        service.loadSnapshot()
         val revBefore = service.settingsStoreRevision("env-hub-1")
         val prefBefore = service.preferencesStoreSnapshot().agentVisibility
         val failedScope = service.setAgentAlertScope(SettingsAgentAlertScope.ALL_AGENTS)

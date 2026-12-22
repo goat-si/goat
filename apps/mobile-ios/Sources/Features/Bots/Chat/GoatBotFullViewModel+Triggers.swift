@@ -284,7 +284,7 @@ extension GoatBotFullViewModel {
         nextClientKey += 1
         let key = "local-bot-\(UUID().uuidString)"
         GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key)
-        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
+        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending, attachments: sent.map(ThreadMessageAttachment.init(onPhone:)))
         var next = rows
         next.append(row)
         replaceRows(next)

@@ -125,7 +125,13 @@
             </intent-filter>
         </receiver>
 
-        <!-- FCM messaging event receiver (`P0-16` / `S4-01`): handles token refresh, push doorbell alerts, and silent dismisses. -->
+        <!-- Keeps Google Play services from drawing relay pushes on Android 10+ before the service below sees them. -->
+        <meta-data
+            android:name="firebase_messaging_notification_delegation_enabled"
+            android:value="false" />
+
+        <!-- Receives FCM pushes and token refreshes. The class comes from src/firebaseDirect (extends FirebaseMessagingService)
+             when the build links the Firebase SDK, and from src/firebaseStub otherwise. -->
         <service
             android:name=".core.push.GoatFcmMessagingService"
             android:exported="false">

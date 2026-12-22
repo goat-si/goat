@@ -45,7 +45,8 @@ class BotsTabStateTest {
         state.openBot(BotRosterEntry("member", "Helper", hasSession = false), roster)
         assertEquals(GoatRoute.GoatBot("member", roster.environmentId), navigator.topRoute)
         state.openBot(BotRosterEntry("main", "GOAT", isMain = true), roster)
-        assertEquals(GoatRoute.GoatBot(), navigator.topRoute)
+        // The tap names the roster it was made on, so the bot opens on that computer.
+        assertEquals(GoatRoute.GoatBot("main", roster.environmentId), navigator.topRoute)
     }
 
     @Test fun selectedProfileReachesCreationAndRoster() = runTest {
@@ -90,7 +91,7 @@ class BotsTabStateTest {
         val roster = client.botRoster.value
         state.openBot(BotRosterEntry("main", "GOAT", isMain = true), roster)
         state.openBot(BotRosterEntry("member", "Helper"), roster.copy(error = "Unavailable"))
-        assertEquals(listOf(null to null), opened)
+        assertEquals(listOf("main" to roster.environmentId), opened.toList())
         assertEquals(BotsAlert.Member("Helper", "Unavailable"), state.alert)
         state.openBot(BotRosterEntry("member", "Helper"), roster.copy(error = null))
         assertEquals("member" to roster.environmentId, opened.last())

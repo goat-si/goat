@@ -148,72 +148,6 @@ public enum OnScreenPresenceResolver {
     }
 }
 
-/// Debounces and serializes live-event refreshes WITHOUT cancelling an already in-flight refresh
-/// Task (preventing `CancellationError` from cancelling mid-flight `refreshSilently()` RPCs on send).
-@MainActor
-public final class LiveRefreshCoalescer {
-    private var debounceTask: Task<Void, Never>?
-    private var inFlightTask: Task<Void, Never>?
-    private var pendingFollowUp: (@MainActor () async -> Void)?
-    private var burstStart: ContinuousClock.Instant?
-
-    public init() {}
-
-    /// Schedules `action` after `debounceMs` if idle (bounded by `maxWaitMs` so sustained bursts never starve),
-    /// or queues a single coalesced follow-up pass if a prior refresh is already executing — never cancelling
-    /// the in-flight refresh.
-    public func schedule(
-        debounceMs: UInt64,
-        maxWaitMs: UInt64 = 250,
-        action: @escaping @MainActor () async -> Void
-    ) {
-        if inFlightTask != nil {
-            pendingFollowUp = action
-            return
-        }
-        let now = ContinuousClock.now
-        let start = burstStart ?? now
-        burstStart = start
-        let elapsedMs: UInt64 = {
-            let comps = (now - start).components
-            let secs = max(0, comps.seconds)
-            let attos = max(0, comps.attoseconds)
-            return UInt64(secs) * 1_000 + UInt64(attos / 1_000_000_000_000_000)
-        }()
-        let remainingWait = elapsedMs >= maxWaitMs ? 0 : min(debounceMs, maxWaitMs - elapsedMs)
-        debounceTask?.cancel()
-        debounceTask = Task { @MainActor [weak self] in
-            if remainingWait > 0 {
-                try? await Task.sleep(for: .milliseconds(remainingWait))
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.debounceTask = nil
-            self.burstStart = nil
-            self.runSerialLoop(initial: action)
-        }
-    }
-
-    private func runSerialLoop(initial: @escaping @MainActor () async -> Void) {
-        inFlightTask = Task { @MainActor [weak self] in
-            var next: (@MainActor () async -> Void)? = initial
-            while let current = next {
-                await current()
-                guard let self else { break }
-                next = self.pendingFollowUp
-                self.pendingFollowUp = nil
-            }
-            self?.inFlightTask = nil
-        }
-    }
-
-    public func waitForIdle() async {
-        while debounceTask != nil || inFlightTask != nil {
-            if let task = debounceTask { await task.value }
-            if let task = inFlightTask { await task.value }
-        }
-    }
-}
-
 /// Lazy root state holder created strictly once per mounted `GoatAppRootView` via `@StateObject`'s
 /// `@autoclosure`, preventing SwiftUI `WindowGroup` re-evaluations from eagerly allocating and leaking
 /// throwaway `WorkspaceViewModel` + `GoatNavigator` + destination registries on every frame.
@@ -576,6 +510,7 @@ public struct GoatAppRootView: View {
         let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
         let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
+            .liveVoiceOverlayMount(store: .shared, navigator: workspaceViewModel.navigator)
             .environment(\.goatPalette, palette)
             .environment(\.locale, activeLocale)
             .modifier(GoatRootHapticsModifier(
@@ -586,6 +521,7 @@ public struct GoatAppRootView: View {
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
+            .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)

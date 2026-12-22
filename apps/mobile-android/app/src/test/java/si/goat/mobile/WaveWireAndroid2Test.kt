@@ -848,25 +848,20 @@ class WaveWireAndroid2Test {
     }
 
     @Test
-    fun liveNotesHostCallsHasNoManualDiskOutboxAndPreservesTf5DWorkspaceWriteFile() = runTest {
+    fun liveNotesHostCallsHasNoManualDiskOutboxAndWritesThroughTheNotesRpc() = runTest {
         // Verify manual Kotlin disk outboxFile field/constructor parameter is deleted!
         val outboxFileFields = LiveNotesHostCalls::class.java.declaredFields.filter {
             it.type == java.io.File::class.java || it.name.contains("outboxFile", ignoreCase = true)
         }
         assertTrue("Superseded manual outboxFile disk cache must be deleted", outboxFileFields.isEmpty())
 
-        // Verify TF5-D workspace_write_file contract remains intact
+        // Notes go through the hub's notes.write, never as a plain workspace file.
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { rpc ->
             when (rpc.method) {
-                "workspace_write_file" -> true to JSONObject()
-                    .put(
-                        "workspaceFileWritten",
-                        JSONObject()
-                            .put("relativePath", ".goat/notes/spec.md")
-                            .put("version", "rev-99"),
-                    )
+                "notes.write" -> true to JSONObject()
+                    .put("note", JSONObject().put("path", "spec.md").put("body", "Hello").put("revision", "rev-99"))
                     .toString()
                 else -> true to JSONObject().put("ok", true).toString()
             }
@@ -925,10 +920,10 @@ class WaveWireAndroid2Test {
         assertTrue(outcome is CoreValueResult.Success)
         val saved = (outcome as CoreValueResult.Success).value as NoteWriteOutcome.Saved
         assertEquals("rev-99", saved.note.revision)
-        val writeParams = JSONObject(bridge.sentRpcs.last { it.method == "workspace_write_file" }.paramsJson)
-        assertEquals("/repo/goat", writeParams.getString("cwd"))
-        assertEquals("thr-1", writeParams.getString("threadId"))
-        assertEquals(".goat/notes/spec.md", writeParams.getString("relativePath"))
-        assertEquals("rev-98", writeParams.getString("expectedVersion"))
+        val writeParams = JSONObject(bridge.sentRpcs.single { it.method == "notes.write" }.paramsJson)
+        assertEquals("spec.md", writeParams.getString("path"))
+        assertEquals("Hello", writeParams.getString("body"))
+        assertEquals("rev-98", writeParams.getString("baseRevision"))
+        assertTrue(bridge.sentRpcs.none { it.method == "workspace_write_file" })
     }
 }

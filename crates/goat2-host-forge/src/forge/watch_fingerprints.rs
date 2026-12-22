@@ -6,7 +6,7 @@
 //! A fingerprint one path fetched is reused by the other path for [REUSE_FOR]: both paths keep
 //! their own due times, and a path's own due read always asks GitHub. Only answers GitHub gave
 //! under a credential that was still current after the request are kept; a rate limit, a refusal,
-//! a failed batch or a cancelled call stores nothing. T3 Code keeps successful fingerprints per
+//! a failed batch or a cancelled call stores nothing. The upstream version keeps successful fingerprints per
 //! credential for 15 s (`apps/server/src/pullRequest/PullRequestService.ts:141,3802-3823,4818-4832,
 //! 4972-4974` @ e4cf750abd) and batches their aliases per credential
 //! (`packages/source-control-github/src/server/gitHubGraphQlClient.ts:239-245`,
@@ -14,7 +14,7 @@
 //!
 //! A rate limit stops only its own credential: that credential's remaining batches are not sent
 //! and its targets answer [ScopedFingerprint::rate_limited]; other forge hosts and credentials
-//! are still asked. T3 Code reads each host group on its own and pauses only that host
+//! are still asked. The upstream version reads each host group on its own and pauses only that host
 //! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:821-850` @ e4cf750abd).
 use super::super::super::credentials::{CredentialIdentity, CredentialSnapshot, CredentialSource};
 use super::super::super::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};

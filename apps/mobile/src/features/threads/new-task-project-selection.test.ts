@@ -51,7 +51,7 @@ function makeProject(
 function makeScope(projects: ReadonlyArray<EnvironmentProject>): HomeProjectScope {
   return {
     key: "github.com/sample-tools/goat",
-    title: "T3 Code",
+    title: "Example App",
     representative: projects[0]!,
     projects,
     projectRefs: projects.map((project) => ({
@@ -65,8 +65,8 @@ function makeScope(projects: ReadonlyArray<EnvironmentProject>): HomeProjectScop
 
 describe("getProjectScopeSelectionTarget", () => {
   it("prefers a connected copy of a project that spans environments", () => {
-    const mac = makeProject("t3code", "mac");
-    const server = makeProject("t3code", "server");
+    const mac = makeProject("exampleapp", "mac");
+    const server = makeProject("exampleapp", "server");
     const target = (connected: ReadonlyArray<string>, preferred: string | null = null) =>
       getProjectScopeSelectionTarget(
         makeScope([mac, server]),
@@ -155,29 +155,29 @@ describe("resolveEnvironmentProjectMatch", () => {
   });
 
   it("follows the same repository onto the target machine", () => {
-    const selected = makeProject("t3code", "mac", {
+    const selected = makeProject("exampleapp", "mac", {
       repositoryKey: "github.com/sample-tools/goat",
     });
     const target = [
-      makeProject("other", "server", { repositoryKey: "github.com/t3tools/other" }),
-      makeProject("t3code-clone", "server", { repositoryKey: "github.com/sample-tools/goat" }),
+      makeProject("other", "server", { repositoryKey: "github.com/exampleorg/other" }),
+      makeProject("exampleapp-clone", "server", { repositoryKey: "github.com/sample-tools/goat" }),
     ];
     expect(resolveEnvironmentProjectMatch(target, selected)).toBe(target[1]);
     expect(isSameRepository(target[1]!, selected)).toBe(true);
   });
 
   it("falls back to workspace basename, then title, for unindexed projects", () => {
-    const selected = makeProject("t3code", "mac", { workspaceRoot: "/Users/me/t3code" });
+    const selected = makeProject("exampleapp", "mac", { workspaceRoot: "/Users/me/exampleapp" });
     const byBasename = [
       makeProject("other", "server"),
-      makeProject("srv", "server", { workspaceRoot: "/home/me/t3code" }),
+      makeProject("srv", "server", { workspaceRoot: "/home/me/exampleapp" }),
     ];
     expect(resolveEnvironmentProjectMatch(byBasename, selected)).toBe(byBasename[1]);
     expect(isSameRepository(byBasename[1]!, selected)).toBe(false);
 
     const byTitle = [
       makeProject("other", "server"),
-      makeProject("srv", "server", { title: "t3code" }),
+      makeProject("srv", "server", { title: "exampleapp" }),
     ];
     expect(resolveEnvironmentProjectMatch(byTitle, selected)).toBe(byTitle[1]);
   });
@@ -200,16 +200,16 @@ describe("resolveEnvironmentProjectMatch", () => {
   });
 
   it("does not treat a known different repository as a basename or title match", () => {
-    const selected = makeProject("t3code", "mac", {
+    const selected = makeProject("exampleapp", "mac", {
       repositoryKey: "github.com/sample-tools/goat",
-      workspaceRoot: "/Users/me/t3code",
+      workspaceRoot: "/Users/me/exampleapp",
     });
     const fork = makeProject("fork", "server", {
-      repositoryKey: "github.com/someone/t3code",
-      title: "t3code",
-      workspaceRoot: "/home/me/t3code",
+      repositoryKey: "github.com/someone/exampleapp",
+      title: "exampleapp",
+      workspaceRoot: "/home/me/exampleapp",
     });
-    const unindexed = makeProject("unindexed", "server", { workspaceRoot: "/srv/t3code" });
+    const unindexed = makeProject("unindexed", "server", { workspaceRoot: "/srv/exampleapp" });
     expect(resolveEnvironmentProjectMatch([fork, unindexed], selected)).toBe(unindexed);
     expect(resolveEnvironmentProjectMatch([fork], selected)).toBe(fork);
     expect(isSameRepository(fork, selected)).toBe(false);

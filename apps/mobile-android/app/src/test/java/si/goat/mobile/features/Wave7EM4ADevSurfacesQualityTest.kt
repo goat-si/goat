@@ -1002,13 +1002,13 @@ class Wave7EM4ADevSurfacesQualityTest {
     @Test
     fun m4aFeatureSourcesEnforce12spFloorImePaddingAndTerminalKeyboardOptions() {
         val root = m4aFeaturesRoot()
-        val packages = listOf("diffviewer", "filesbrowser", "terminal", "pullrequests")
+        val packages = listOf("devtools/diff", "devtools/files", "devtools/terminal", "devtools/worktrees", "prs")
         val subFloorSpRegex = Regex("""\b([0-9]|10|11)\.sp\b""")
 
         for (pkg in packages) {
             val dir = File(root, pkg)
             assertTrue("Expected directory $dir", dir.isDirectory)
-            val files = dir.listFiles { f -> f.isFile && f.extension == "kt" }?.toList().orEmpty()
+            val files = dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
             assertTrue("Expected Kotlin files in $pkg", files.isNotEmpty())
             for (file in files) {
                 val text = file.readText()
@@ -1021,7 +1021,7 @@ class Wave7EM4ADevSurfacesQualityTest {
             }
         }
 
-        val terminalScreen = File(root, "terminal/TerminalScreen.kt").readText()
+        val terminalScreen = File(root, "devtools/terminal/TerminalScreen.kt").readText()
         assertFalse("Terminal input must not force KeyboardType.Ascii (breaks Korean/CJK IME)", terminalScreen.contains("KeyboardType.Ascii"))
         assertTrue("Terminal input must disable autoCorrect", terminalScreen.contains("autoCorrectEnabled = false"))
         assertTrue("Terminal input must set ImeAction.Send", terminalScreen.contains("ImeAction.Send"))

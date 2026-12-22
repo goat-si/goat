@@ -439,7 +439,7 @@ class WaveParityAndroid2Test {
         assertTrue("restore-workspace" in menuIds)
         assertTrue("goal-pause" in menuIds)
         assertTrue("resume-queue" in menuIds)
-        assertTrue("revert-checkpoint" in menuIds)
+        assertFalse("The host refuses revert_checkpoint from a phone", "revert-checkpoint" in menuIds)
     }
 
     // ---- PAR-14: Notification Direct Reply & Quick-Approve RemoteInput + Badge Sync ----

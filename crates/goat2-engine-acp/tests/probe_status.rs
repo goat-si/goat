@@ -136,9 +136,12 @@ async fn registry_agent_ready_with_live_models() {
     // The current model has its thought level and the mode control; others the shared mode only.
     assert_eq!(
         descriptor_ids(&result, "mock-default"),
-        ["effort", "_t3/session-mode"]
+        ["effort", "_goat2/session-mode"]
     );
-    assert_eq!(descriptor_ids(&result, "mock-fast"), ["_t3/session-mode"]);
+    assert_eq!(
+        descriptor_ids(&result, "mock-fast"),
+        ["_goat2/session-mode"]
+    );
     assert!(result.checked_at.ends_with('Z') && result.checked_at.len() == 24);
     let methods: Vec<String> = logged_messages(&log)
         .iter()
@@ -248,7 +251,7 @@ async fn registry_agent_session_models_with_reasoning_meta() {
             Some("high".to_owned())
         )
     );
-    assert_eq!(descriptor_ids(&result, "m2"), ["_t3/session-mode"]);
+    assert_eq!(descriptor_ids(&result, "m2"), ["_goat2/session-mode"]);
 }
 
 /// v1 driverSnapshots.ts:151-167,188-197: an agent that needs a sign-in names its method.
@@ -577,7 +580,7 @@ async fn model_discovery_reads_per_model_options() {
     .await;
     assert_eq!(
         descriptor_ids(&result, "mock-fast"),
-        ["_t3/session-mode", "effort"]
+        ["_goat2/session-mode", "effort"]
     );
     let writes: Vec<String> = logged_messages(&log)
         .iter()
@@ -708,11 +711,11 @@ async fn registry_agent_auto_discovers_per_model_thinking_options() {
     .await;
     assert_eq!(
         descriptor_ids(&result, "mock-default"),
-        ["effort", "_t3/session-mode"]
+        ["effort", "_goat2/session-mode"]
     );
     assert_eq!(
         descriptor_ids(&result, "mock-fast"),
-        ["_t3/session-mode", "effort"]
+        ["_goat2/session-mode", "effort"]
     );
     let fast = result
         .models

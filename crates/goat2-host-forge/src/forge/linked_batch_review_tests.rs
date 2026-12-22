@@ -4,7 +4,7 @@
 //!   credential switch while the fingerprint call is in flight, or right after it answered, never
 //!   records another credential's read under the first one's scope or hands it to its threads.
 //! - P1-b: a rate limit fails only its own credential group (forge host + credential); the other
-//!   groups of the batch refresh normally. T3 Code reads each host group on its own and pauses only
+//!   groups of the batch refresh normally. The upstream version reads each host group on its own and pauses only
 //!   that host (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:821-850` @ e4cf750abd).
 //! - P2: a shared summary read that fails on one checkout is tried once on each other checkout of
 //!   the same credential scope, and a failure goes only to threads whose own checkout failed.

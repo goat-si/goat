@@ -348,10 +348,10 @@ private fun openLinkedThread(plan: PullRequestLinkPlan.OpenThread, targets: Prom
     val open = { targets.navigator.replace(GoatRoute.Thread(GoatThreadTarget.Existing(plan.thread))) }
     val prompt = plan.prompt ?: return run { open() }
     val notice = promptLinkNotice(prompt.hiddenCharacters)
-    val threadId = plan.thread.threadId
-    when (linkedThreadDraftAction(targets.threadDrafts.get(threadId).draftText, prompt.text)) {
+    val draftKey = linkedThreadDraftKey(targets.coreClient, plan.thread)
+    when (linkedThreadDraftAction(targets.threadDrafts.get(draftKey).draftText, prompt.text)) {
         LinkedThreadDraftAction.FILL -> {
-            fillThreadDraft(targets.threadDrafts, threadId, prompt.text)
+            fillThreadDraft(targets.threadDrafts, draftKey, prompt.text)
             onAlert(NewTaskAlert("Prompt from a link", notice, listOf(NewTaskAlertButton("OK") { open() }), onDismiss = { open() }))
         }
         LinkedThreadDraftAction.KEEP ->
@@ -362,7 +362,7 @@ private fun openLinkedThread(plan: PullRequestLinkPlan.OpenThread, targets: Prom
                 message = notice,
                 buttons = listOf(
                     NewTaskAlertButton("Keep mine") { open() },
-                    NewTaskAlertButton("Replace") { fillThreadDraft(targets.threadDrafts, threadId, prompt.text); open() },
+                    NewTaskAlertButton("Replace") { fillThreadDraft(targets.threadDrafts, draftKey, prompt.text); open() },
                 ),
                 onDismiss = { open() },
             ),

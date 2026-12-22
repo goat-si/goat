@@ -29,12 +29,12 @@ const CODE_RUN_CANONICAL_ALIASES: Readonly<Record<string, string>> = {
 const GOAT_CODE_RUN_DEFINITION: GoatMcpToolDefinition = tool(
   ["Run", "Running", "Ran", "code mode"],
   "code-run",
-  "t3-code",
+  "goat2",
 );
 
 const GOAT_CODE_RUN_PRESENTATION: v1.GoatMcpToolPresentation = {
   displayName: GOAT_CODE_RUN_DEFINITION.displayName,
-  logo: "t3-code",
+  logo: "goat2",
 };
 
 export const GOAT_MCP_CANONICAL_TOOL_ALIASES: Readonly<Record<string, string>> = {
@@ -125,7 +125,7 @@ export function resolveGoatMcpToolPresentation(
   toolName: string | null | undefined,
 ): v1.GoatMcpToolPresentation | null {
   const definition = resolveGoatMcpToolDefinition(toolName);
-  return definition === null ? null : { displayName: definition.displayName, logo: "t3-code" };
+  return definition === null ? null : { displayName: definition.displayName, logo: "goat2" };
 }
 
 export function resolveGoatMcpItemCall(item: {

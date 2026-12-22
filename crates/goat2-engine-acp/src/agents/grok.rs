@@ -38,7 +38,7 @@ use super::{grok_model, grok_notifications, grok_skills, grok_tools, xai_request
 
 /// v1 `GROK_OAUTH2_REFERRER_ENV` / `GOAT_OAUTH_REFERRER` (acpSupport.ts:30-31).
 const GROK_OAUTH2_REFERRER_ENV: &str = "GROK_OAUTH2_REFERRER";
-const GOAT_OAUTH_REFERRER: &str = "t3code";
+const GOAT_OAUTH_REFERRER: &str = "goat2";
 /// v1 `GROK_ALLOW_EDITS_SESSION_OPTION_ID` (acpSupport.ts:197): only this `allow_always` choice is
 /// session-scoped; the others persist project grants.
 const GROK_ALLOW_EDITS_SESSION_OPTION_ID: &str = "allow-edits-session";

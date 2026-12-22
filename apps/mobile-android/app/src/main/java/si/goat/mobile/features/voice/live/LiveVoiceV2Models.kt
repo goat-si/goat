@@ -353,15 +353,61 @@ data class LiveV2Snapshot(
     val activeSegments: List<LiveV2SnapshotSegment>,
     val recentFinals: List<LiveV2SnapshotSegment>,
     val generations: List<LiveV2GenerationState>,
+    val jobs: List<LiveV2WorkNotice> = emptyList(),
 )
 
+/** What a work item does. A value this app does not know yet reads as [TOOL]. */
+enum class LiveV2Activity(val wireValue: String) {
+    THREAD_SEARCH("thread_search"),
+    THREAD_READ("thread_read"),
+    THREAD_SEND("thread_send"),
+    THREAD_DISPATCH("thread_dispatch"),
+    MCP_CALL("mcp_call"),
+    COMPUTER_USE("computer_use"),
+    BROWSER("browser"),
+    MEMORY("memory"),
+    NOTICE("notice"),
+    TOOL("tool");
+
+    companion object {
+        fun fromWire(value: String?): LiveV2Activity =
+            entries.firstOrNull { it.wireValue == value } ?: TOOL
+    }
+}
+
+/** A state this app does not know yet reads as [UNKNOWN], which can never be approved. */
+enum class LiveV2WorkState(val wireValue: String) {
+    PROPOSED("proposed"),
+    NEEDS_CONFIRMATION("needs_confirmation"),
+    ACCEPTED("accepted"),
+    RUNNING("running"),
+    NEEDS_INPUT("needs_input"),
+    SUCCEEDED("succeeded"),
+    FAILED("failed"),
+    DECLINED("declined"),
+    EXPIRED("expired"),
+    CANCELLED("cancelled"),
+    UNKNOWN("unknown");
+
+    companion object {
+        fun fromWire(value: String): LiveV2WorkState =
+            entries.firstOrNull { it.wireValue == value } ?: UNKNOWN
+    }
+}
+
+/** One `LiveV2Work` item of `crates/goat2-contracts/src/live_voice_v2.rs`. */
 data class LiveV2WorkNotice(
     val jobId: String,
     val revision: Long,
-    val state: String,
+    val state: LiveV2WorkState,
     val targetRef: String,
     val title: String,
+    val activity: LiveV2Activity = LiveV2Activity.TOOL,
     val summary: String? = null,
+    /** The label of the thread this work belongs to, when the host names one. */
+    val threadLabel: String? = null,
+    val requestId: String? = null,
+    val canApprove: Boolean = false,
 )
 
 sealed interface LiveV2ServerPayload {
@@ -445,6 +491,69 @@ data class LiveVoiceByokConfigSnapshot(
     val providers: List<LiveVoiceProviderStatus>,
     val settings: LiveVoiceByokSettings,
 )
+
+/**
+ * Full-duplex Live Voice v2 session lifecycle state machine.
+ */
+enum class LiveVoiceV2SessionState {
+    IDLE,
+    CONNECTING,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    RECONNECTING,
+    ERROR,
+}
+
+data class LiveVoiceV2CaptionItem(
+    val turnId: String,
+    val segmentId: String,
+    val utteranceId: String,
+    val role: LiveV2Role,
+    val text: String,
+    val isFinal: Boolean,
+    val interrupted: Boolean,
+    val rev: Long,
+    val firstSeq: Long,
+)
+
+data class LiveVoiceV2UiSnapshot(
+    val sessionState: LiveVoiceV2SessionState = LiveVoiceV2SessionState.IDLE,
+    val sessionId: String? = null,
+    val targetRef: String? = null,
+    val isMuted: Boolean = false,
+    /** Replies are not played while true. Captions keep arriving. */
+    val isSpeakerMuted: Boolean = false,
+    val inputLevel: Float = 0f,
+    val captions: List<LiveVoiceV2CaptionItem> = emptyList(),
+    val workCards: List<LiveVoiceWorkCard> = emptyList(),
+    val activeOutputGeneration: String? = null,
+    val reconnectAttempt: Int = 0,
+    val capabilities: LiveV2Capabilities? = null,
+    val byok: LiveVoiceByokUiState = LiveVoiceByokUiState(),
+    val error: LiveVoiceV2Error? = null,
+    /** The session's own card and speaker actions, so every overlay mount can answer an approval. */
+    val actions: LiveVoiceCallActions? = null,
+) {
+    val canBargeIn: Boolean
+        get() = sessionState == LiveVoiceV2SessionState.SPEAKING
+
+    val isActive: Boolean
+        get() = sessionState != LiveVoiceV2SessionState.IDLE &&
+            sessionState != LiveVoiceV2SessionState.ERROR
+
+    /** An open question the person has not answered yet. */
+    val needsYou: Boolean
+        get() = isActive && workCards.any { it.isOpenRequest }
+
+    val runningWork: List<LiveVoiceWorkCard>
+        get() = if (isActive) workCards.filter { it.isRunning } else emptyList()
+}
+
+interface LiveVoiceCallActions {
+    fun decide(requestId: String, approve: Boolean)
+    fun toggleSpeaker()
+}
 
 class LiveVoiceV2Error(
     val code: LiveV2ErrorCode,

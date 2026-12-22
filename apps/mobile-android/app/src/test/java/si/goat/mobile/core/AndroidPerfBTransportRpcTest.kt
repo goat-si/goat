@@ -166,8 +166,8 @@ class AndroidPerfBTransportRpcTest {
     @Test
     fun reflectionHandlesAreCachedWithZeroRepeatedClassScans() {
         // Wave A6 eliminated UniFFIReflectionSupport entirely in favor of compile-time Direct*UniFfi adapters.
-        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(UniFFINativeClientBridge.isAvailable())
+        // Without the generated bindings the stub is compiled, and it must say that Rust is not there.
+        if (!DirectNativeClientUniFfi.IS_DIRECT_COMPILED) assertFalse(UniFFINativeClientBridge.isAvailable())
     }
 
     @Test

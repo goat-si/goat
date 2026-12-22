@@ -104,8 +104,8 @@ fn session_id_is_deterministic_and_scoped() {
     let s3 = agent_device_session("thread-2", "local", "UDID-123");
     assert_eq!(s1, s2);
     assert_ne!(s1, s3);
-    assert!(s1.starts_with("t3-"));
-    assert_eq!(s1.len(), 3 + 24);
+    assert!(s1.starts_with("goat2-"));
+    assert_eq!(s1.len(), 6 + 24);
 }
 
 #[test]

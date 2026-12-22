@@ -134,7 +134,7 @@ async fn simple_turn_boots_attaches_mcp_and_answers() {
         !args.iter().any(|a| a.contains(MCP_TOKEN)),
         "the MCP credential never reaches argv"
     );
-    assert_eq!(start["env"]["CLAUDE_CODE_ENTRYPOINT"], "t3-code");
+    assert_eq!(start["env"]["CLAUDE_CODE_ENTRYPOINT"], "goat2");
     assert_eq!(
         start["env"]["CLAUDE_CODE_TASK_LIST_ID"], "thread-1",
         "CLAUDE_CODE_TASK_LIST_ID pinned to thread id across /clear"

@@ -70,6 +70,191 @@ extension UniFFINativeClientBridge {
     }
 }
 
+// MARK: - Live Tool Output (`text_append` with `streamKind` `command_output` / `file_change_output`)
+
+/// One output chunk of a tool that is still running. Assistant text keeps its own path (`threadDeltaAvailable`).
+struct LiveToolOutputDelta: Equatable, Sendable {
+    /// The machine that runs the thread: the relayed machine's node id, else the paired environment.
+    let environmentID: String
+    let threadID: String
+    let itemID: String
+    let offsetUTF16: UInt64
+    let text: String
+    let replace: Bool
+}
+
+extension UniFFINativeClientBridge {
+    /// RN `isToolOutputKind` (`packages/goat2-client/src/threadSync.ts`).
+    static func isToolOutputStreamKind(_ raw: String?) -> Bool {
+        let kind = nonEmptyTrimmed(raw)?.lowercased()
+        return kind == "command_output" || kind == "file_change_output"
+    }
+
+    static func toolOutputDelta(
+        environmentID: String, machineNodeID: String?, threadID: String, itemID: String,
+        offsetUTF16: UInt64, text: String, streamKind: String?, replace: Bool
+    ) -> LiveToolOutputDelta? {
+        guard isToolOutputStreamKind(streamKind), !threadID.isEmpty, !itemID.isEmpty else { return nil }
+        return LiveToolOutputDelta(
+            environmentID: nonEmptyTrimmed(machineNodeID) ?? environmentID, threadID: threadID, itemID: itemID,
+            offsetUTF16: offsetUTF16, text: text, replace: replace
+        )
+    }
+}
+
+/// The last `maxUTF16` units of one running item's output. Offsets count from the start of the full output, as the host
+/// sends them (RN `appendStream`, `packages/goat2-client/src/threadSync.ts`).
+struct LiveToolOutputBuffer: Equatable, Sendable {
+    static let maxUTF16 = 16_384
+
+    private(set) var text = ""
+    /// Offset of `text` in the full output; above 0 when the start was dropped or never received.
+    private(set) var baseOffset: UInt64 = 0
+    private var length = 0
+
+    var endOffset: UInt64 { baseOffset + UInt64(length) }
+
+    /// Returns whether the kept text changed.
+    mutating func apply(offset: UInt64, text incoming: String, replace: Bool) -> Bool {
+        let incomingEnd = offset + UInt64(incoming.utf16.count)
+        if replace || length == 0 || offset > endOffset {
+            // A gap means chunks were missed. The tail is what the row shows, so it restarts from the newest chunk.
+            guard replace || !incoming.isEmpty else { return false }
+            let before = self
+            text = incoming
+            baseOffset = offset
+            length = incoming.utf16.count
+            trim()
+            return self != before
+        }
+        guard incomingEnd > endOffset else { return false }
+        text += Self.dropping(Int(endOffset - offset), from: incoming)
+        length = Int(incomingEnd - baseOffset)
+        trim()
+        return true
+    }
+
+    private mutating func trim() {
+        guard length > Self.maxUTF16 else { return }
+        let end = endOffset
+        text = Self.dropping(length - Self.maxUTF16, from: text)
+        length = text.utf16.count
+        baseOffset = end - UInt64(length)
+    }
+
+    /// Drops at least `count` UTF-16 units without splitting a surrogate pair.
+    private static func dropping(_ count: Int, from value: String) -> String {
+        guard count > 0 else { return value }
+        let units = value.utf16
+        guard var index = units.index(units.startIndex, offsetBy: count, limitedBy: units.endIndex) else { return "" }
+        while index < units.endIndex, index.samePosition(in: value.unicodeScalars) == nil { index = units.index(after: index) }
+        return String(value.unicodeScalars[index...])
+    }
+}
+
+/// Output buffers of one runtime store, newest written last. The oldest is dropped past `maxBuffers`, so output whose item
+/// never starts or never completes here cannot grow memory.
+struct LiveToolOutputTable: Sendable {
+    static let maxBuffers = 32
+
+    struct Key: Hashable, Sendable {
+        var threadKey: String
+        let itemID: String
+    }
+
+    private(set) var buffers: [Key: LiveToolOutputBuffer] = [:]
+    private var order: [Key] = []
+
+    mutating func apply(_ delta: LiveToolOutputDelta, key: Key) -> String? {
+        var buffer = buffers[key] ?? LiveToolOutputBuffer()
+        guard buffer.apply(offset: delta.offsetUTF16, text: delta.text, replace: delta.replace) else { return nil }
+        buffers[key] = buffer
+        order.removeAll { $0 == key }
+        order.append(key)
+        while order.count > Self.maxBuffers { buffers.removeValue(forKey: order.removeFirst()) }
+        return buffer.text
+    }
+
+    mutating func remove(where matches: (Key) -> Bool) {
+        order.removeAll { key in
+            guard matches(key) else { return false }
+            buffers.removeValue(forKey: key)
+            return true
+        }
+    }
+
+    mutating func rename(_ transform: (String) -> String) {
+        let previous = (buffers, order)
+        buffers = [:]
+        order = []
+        for var key in previous.1 {
+            let buffer = previous.0[key]
+            key.threadKey = transform(key.threadKey)
+            guard buffers[key] == nil, let buffer else { continue }
+            buffers[key] = buffer
+            order.append(key)
+        }
+    }
+}
+
+/// Hands tool output from the FFI drain to the runtime stores that keep it, and to the rows that draw it. The drain has no
+/// reference to a client, so stores register themselves; each one files a chunk under its own machine mapping.
+final class LiveToolOutputRouter: @unchecked Sendable {
+    static let shared = LiveToolOutputRouter()
+
+    private struct StoreRef { weak var store: LiveThreadRuntimeStore? }
+    private struct Subscriber {
+        let environmentID: String
+        let threadID: String
+        let itemID: String
+        let continuation: AsyncStream<String>.Continuation
+    }
+
+    private let lock = NSLock()
+    private var stores: [StoreRef] = []
+    private var subscribers: [UUID: Subscriber] = [:]
+
+    func register(_ store: LiveThreadRuntimeStore) {
+        lock.withLock {
+            stores.removeAll { $0.store == nil }
+            stores.append(StoreRef(store: store))
+        }
+    }
+
+    func receive(_ delta: LiveToolOutputDelta) {
+        lock.withLock {
+            for store in stores.compactMap(\.store) {
+                guard let applied = store.recordToolOutput(delta) else { continue }
+                for subscriber in subscribers.values where subscriber.itemID == delta.itemID
+                    && store.canonicalThreadKey(environmentID: subscriber.environmentID, rawThreadID: subscriber.threadID) == applied.threadKey {
+                    subscriber.continuation.yield(applied.text)
+                }
+            }
+        }
+    }
+
+    /// The kept output of one running item, now and after every chunk. A slow reader gets the newest text only.
+    func updates(environmentID: String, threadID: String, itemID: String) -> AsyncStream<String> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let token = UUID()
+            continuation.onTermination = { [weak self] _ in
+                guard let self else { return }
+                self.lock.withLock { _ = self.subscribers.removeValue(forKey: token) }
+            }
+            lock.withLock {
+                subscribers[token] = Subscriber(environmentID: environmentID, threadID: threadID, itemID: itemID, continuation: continuation)
+                for store in stores.compactMap(\.store) {
+                    if let text = store.toolOutput(environmentID: environmentID, rawThreadID: threadID, itemID: itemID) {
+                        continuation.yield(text)
+                    }
+                }
+            }
+        }
+    }
+
+    var subscriberCount: Int { lock.withLock { subscribers.count } }
+}
+
 #if canImport(GoatClientCore)
 import GoatClientCore
 
@@ -77,7 +262,8 @@ extension UniFFINativeClientBridge {
     static func mapChangeBatch(
         _ batch: FfiNativeChangeBatch,
         consumeRpcErrorDetail: ((String) -> ExtractedRpcErrorDetail?)? = nil,
-        isNonAssistantStreamItem: ((String, String, String) -> Bool)? = nil
+        isNonAssistantStreamItem: ((String, String, String) -> Bool)? = nil,
+        onToolOutputDelta: (LiveToolOutputDelta) -> Void = { LiveToolOutputRouter.shared.receive($0) }
     ) -> (changes: [NativeClientChange], rpcResponseCount: UInt64, socketUpdates: [(environmentID: String, socketID: String, epoch: UInt64?)]) {
         var mapped: [NativeClientChange] = []
         var rpcResponses: UInt64 = 0
@@ -87,7 +273,14 @@ extension UniFFINativeClientBridge {
             switch item {
             case .workspaceInvalidated(_, let revision):
                 mapped.append(.workspaceSnapshotChanged(revision: revision))
-            case .visibleThreadDelta(let envID, let threadID, let itemID, let offsetUtf16, let text, let isFinal, let revision, let streamKind, let replace, _):
+            case .visibleThreadDelta(let envID, let threadID, let itemID, let offsetUtf16, let text, let isFinal, let revision, let streamKind, let replace, let machineNodeID):
+                if let delta = toolOutputDelta(
+                    environmentID: envID, machineNodeID: machineNodeID, threadID: threadID, itemID: itemID,
+                    offsetUTF16: offsetUtf16, text: text, streamKind: streamKind, replace: replace
+                ) {
+                    onToolOutputDelta(delta)
+                    continue
+                }
                 if let streamKind, !isAssistantTextStreamKind(streamKind) { continue }
                 if !itemID.isEmpty, isNonAssistantStreamItem?(envID, threadID, itemID) == true { continue }
                 mapped.append(.threadDeltaAvailable(

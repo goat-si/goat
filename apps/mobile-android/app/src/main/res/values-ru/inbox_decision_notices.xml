@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">Из вашего уведомления</string>
+    <string name="decisions_target_missing">Этот запрос больше не ожидает ответа, или его компьютер недоступен.</string>
+    <string name="decisions_target_open_task">Открыть задачу</string>
+    <string name="decisions_notice_update_machine">Обновите GOAT 2 на %1$s</string>
+    <string name="decisions_notice_machine_settings">Настройки компьютера</string>
+    <string name="decisions_notice_check_again">Проверить снова</string>
+    <string name="decisions_notice_unreadable">%1$s: не удалось прочитать запросы этой ветки.</string>
+    <string name="decisions_notice_show_request">Показать запрос</string>
+    <string name="decisions_notice_retry">Повторить</string>
+    <string name="inbox_search_placeholder">Поиск запросов</string>
+    <string name="inbox_search_clear">Очистить поиск</string>
+    <string name="inbox_search_no_match_detail">Очистите поиск или фильтры, чтобы увидеть все ожидающие запросы.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="one">Не удалось прочитать ещё %1$d ветку.</item>
+        <item quantity="few">Не удалось прочитать ещё %1$d ветки.</item>
+        <item quantity="many">Не удалось прочитать ещё %1$d веток.</item>
+        <item quantity="other">Не удалось прочитать ещё %1$d ветки.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="one">%1$d более старый запрос на одобрение здесь не показан. Он находится в своей ветке, которая в списке веток отмечена как ожидающая вас.</item>
+        <item quantity="few">%1$d более старых запроса на одобрение здесь не показаны. Каждый находится в своей ветке, которая в списке веток отмечена как ожидающая вас.</item>
+        <item quantity="many">%1$d более старых запросов на одобрение здесь не показаны. Каждый находится в своей ветке, которая в списке веток отмечена как ожидающая вас.</item>
+        <item quantity="other">%1$d более старых запроса на одобрение здесь не показаны. Каждый находится в своей ветке, которая в списке веток отмечена как ожидающая вас.</item>
+    </plurals>
+</resources>

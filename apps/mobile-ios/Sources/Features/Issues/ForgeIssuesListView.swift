@@ -231,7 +231,7 @@ public struct ForgeIssuesListView: View {
                     .foregroundStyle(item.state == .open ? palette.statusOnline.color : palette.prMerged.color)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("#\(item.number) \(item.title)")
+                    Text(verbatim: "#\(item.number) \(item.title)")
                         .font(GoatTokens.Typography.rowTitle)
                         .foregroundStyle(palette.foreground.color)
                         .multilineTextAlignment(.leading)

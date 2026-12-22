@@ -2,9 +2,8 @@ package si.goat.mobile.features.liveview.overlay
 
 import java.util.WeakHashMap
 import kotlinx.coroutines.flow.StateFlow
-import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.isLiveBacked
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.threads.find.HistorySearchClient
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
@@ -53,8 +52,8 @@ interface Wave11FThreadServices {
 
 /**
  * What the connected host can serve for the Wave 11F surfaces. A null part keeps its surface closed: the routes stay
- * unregistered and the thread screen shows no entry point. Only the demo (Preview) client serves them today; a live
- * transport fills these in when `GoatCoreClient` gains one.
+ * unregistered and the thread screen shows no entry point. The demo (Preview) client and every live-backed client,
+ * wrapped or not, serve them.
  */
 class Wave11FServices(
     val remoteBrowserSource: RemoteBrowserSource? = null,
@@ -80,24 +79,24 @@ object Wave11FShowcase {
 
 /**
  * The transcriber the thread's dictation may use, or null to show no dictation entry.
- * - Live paired hosts (`LiveGoatCoreClient` / `CutoverGatedGoatCoreClient`) expose the host WAV
- *   transcriber (`/api/voice/prewarm` + `/api/voice/transcribe`) when available.
+ * - Live-backed clients (`LiveGoatCoreClient` behind any wrappers) expose the host WAV transcriber
+ *   (`/api/voice/prewarm` + `/api/voice/transcribe`) when available.
  * - The interactive demo (`PreviewGoatCoreClient`) offers dictation only under the showcase switch.
  * - Unbound clients never offer dictation.
  */
 fun wave11fDictationTranscriber(coreClient: GoatCoreClient, services: Wave11FServices): VoiceTranscriber? =
-    when (coreClient) {
-        is PreviewGoatCoreClient -> if (Wave11FShowcase.dictation) services.thread?.voiceTranscriber else null
-        is LiveGoatCoreClient, is CutoverGatedGoatCoreClient -> services.thread?.voiceTranscriber
+    when {
+        coreClient is PreviewGoatCoreClient -> if (Wave11FShowcase.dictation) services.thread?.voiceTranscriber else null
+        coreClient.isLiveBacked() -> services.thread?.voiceTranscriber
         else -> null
     }
 
 /** The services for [coreClient], one instance per client so the shell and every thread screen share state. */
 fun wave11fServicesFor(coreClient: GoatCoreClient): Wave11FServices = synchronized(servicesByClient) {
     servicesByClient.getOrPut(coreClient) {
-        when (coreClient) {
-            is PreviewGoatCoreClient -> previewWave11FServices()
-            is LiveGoatCoreClient, is CutoverGatedGoatCoreClient -> liveWave11FServices(coreClient)
+        when {
+            coreClient is PreviewGoatCoreClient -> previewWave11FServices()
+            coreClient.isLiveBacked() -> liveWave11FServices(coreClient)
             else -> Wave11FServices.None
         }
     }

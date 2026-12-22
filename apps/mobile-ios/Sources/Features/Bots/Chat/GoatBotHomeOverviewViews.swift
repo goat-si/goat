@@ -63,8 +63,15 @@ struct GoatBotHomeIdentityHeroCard: View {
                 Spacer(minLength: 0)
             }
 
-            if viewModel.showsBotSettingsAction || viewModel.showsMemoryAction {
-                HStack(spacing: 8) {
+            GoatBotHomeStatusLinesView(viewModel: viewModel)
+
+            if viewModel.canEditMember || viewModel.showsBotSettingsAction || viewModel.showsMemoryAction {
+                GoatBotWrapLayout(spacing: 8) {
+                    if viewModel.canEditMember {
+                        homeHeroChip(icon: "pencil", title: GoatBotParityCopy(effectiveLocale).editBot) {
+                            Task { await viewModel.openMemberEditor() }
+                        }
+                    }
                     if viewModel.showsBotSettingsAction {
                         homeHeroChip(
                             icon: "slider.horizontal.3",
@@ -79,9 +86,17 @@ struct GoatBotHomeIdentityHeroCard: View {
                             action: viewModel.openMemory
                         )
                     }
-                    Spacer(minLength: 0)
                 }
             }
+            if let error = viewModel.parity.memberError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+            }
+        }
+        .sheet(item: Binding(get: { viewModel.parity.memberEditor }, set: { if $0 == nil { viewModel.closeMemberEditor() } })) { editor in
+            GoatBotMemberEditorSheet(viewModel: viewModel, editor: viewModel.parity.memberEditor ?? editor)
+                .environment(\.goatPalette, palette)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 14)
@@ -116,20 +131,25 @@ struct GoatBotHomeIdentityHeroCard: View {
 }
 
 /// Recent & active work threads section inside Bot Home (RN `MobileBotWork.tsx` + `MobileBotTaskList.tsx`
-/// + `mobileBotWorkDetails.tsx` parity): collapses finished rows past `MOBILE_COLLAPSED_FINISHED = 2`,
+/// + `mobileBotWorkDetails.tsx` parity): collapses finished rows past `MOBILE_COLLAPSED_FINISHED = 2` and long
+/// running or waiting lists behind `"Show more (N)"`,
 /// supports per-task `"Show work"` / `"Hide work"` expandable details (with long-summary fold & collapsible
 /// `"Activity"`), and a collapsible `"Snoozed"` section.
 struct GoatBotHomeWorkSectionView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @State private var revealLimit = GoatBotHomeWorkPartition.revealStep
     let viewModel: GoatBotFullViewModel
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         let partition = viewModel.homeWorkPartition
-        let visibleFinished = partition.visibleFinished(showAllFinished: viewModel.showAllFinishedWork)
-        let primaryItems = partition.running + partition.waiting + visibleFinished
+        let expanded = viewModel.showAllFinishedWork
+        let visible = partition.visibleRows(expanded: expanded, revealLimit: revealLimit)
+        let primaryItems = visible.items
+        let canCollapse = expanded && partition.visibleRows(expanded: false).hiddenCount > 0
+        let hasFoldControl = visible.hiddenCount > 0 || canCollapse
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 8) {
@@ -163,26 +183,27 @@ struct GoatBotHomeWorkSectionView: View {
                         if index > 0 { hairline }
                         workItemRow(item)
                     }
-                    if partition.hasCollapsedFinished {
+                    if hasFoldControl {
                         if !primaryItems.isEmpty { hairline }
-                        Button {
-                            withAnimation(.snappy(duration: 0.18)) {
-                                viewModel.toggleFinishedWork()
+                        HStack(spacing: 0) {
+                            if visible.hiddenCount > 0 {
+                                foldButton(GoatBotHomeL10n.showMore(count: visible.hiddenCount, locale: effectiveLocale)) {
+                                    if expanded {
+                                        revealLimit += GoatBotHomeWorkPartition.revealStep
+                                    } else {
+                                        viewModel.toggleFinishedWork()
+                                    }
+                                }
                             }
-                        } label: {
-                            Text(viewModel.showAllFinishedWork
-                                ? GoatBotHomeL10n.showLess(locale: effectiveLocale)
-                                : GoatBotHomeL10n.showMore(locale: effectiveLocale))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(palette.foreground.color)
-                                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .center)
-                                .contentShape(Rectangle())
+                            if canCollapse {
+                                foldButton(GoatBotHomeL10n.showLess(locale: effectiveLocale)) {
+                                    viewModel.toggleFinishedWork()
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(viewModel.showAllFinishedWork ? "Expanded" : "Collapsed")
                     }
                     if !partition.snoozed.isEmpty {
-                        if !primaryItems.isEmpty || partition.hasCollapsedFinished { hairline }
+                        if !primaryItems.isEmpty || hasFoldControl { hairline }
                         snoozedSection(partition.snoozed)
                     }
                 }
@@ -193,6 +214,23 @@ struct GoatBotHomeWorkSectionView: View {
             .goatBotHomeCard(palette)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .onChange(of: expanded) { _, isExpanded in
+            if !isExpanded { revealLimit = GoatBotHomeWorkPartition.revealStep }
+        }
+    }
+
+    private func foldButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.18), action)
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(palette.foreground.color)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .center)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var hairline: some View {
@@ -275,7 +313,7 @@ struct GoatBotHomeWorkSectionView: View {
         let isRunning = thread.status == .working || thread.runState == .running
         let dotColor: Color = isRunning
             ? palette.foreground.color
-            : (thread.status == .approval || thread.status == .input ? palette.warning.color : palette.iconMuted.color)
+            : (GoatBotHomeWorkItem(thread: thread).isWaiting ? palette.warning.color : palette.iconMuted.color)
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
             : thread.title

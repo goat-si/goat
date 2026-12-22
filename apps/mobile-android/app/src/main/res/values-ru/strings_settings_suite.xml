@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">Опасные действия</string>
     <string name="settings_suite_remove_checkout">Удалить рабочую копию</string>
     <string name="settings_suite_remove_project">Удалить проект</string>
+    <string name="settings_suite_checklist_progress">Выполнено %1$d из %2$d</string>
+    <string name="settings_suite_checklist_step_pair_title">Подключить компьютер</string>
+    <string name="settings_suite_checklist_step_pair_desc">Отсканируйте QR-код или вставьте ссылку из GOAT на компьютере.</string>
+    <string name="settings_suite_checklist_step_verify_title">Проверить активное соединение</string>
+    <string name="settings_suite_checklist_step_verify_desc">Убедитесь, что подключённый компьютер в сети и доступен.</string>
+    <string name="settings_suite_checklist_step_notifications_title">Включить уведомления</string>
+    <string name="settings_suite_checklist_step_notifications_desc">Получайте оповещения, когда агент завершил работу или ждёт ответа.</string>
+    <string name="settings_suite_checklist_status_pending">Не настроено</string>
+    <string name="settings_suite_checklist_status_attention">Требует внимания</string>
+    <string name="settings_suite_checklist_status_skipped">Пропущено</string>
+    <string name="settings_suite_reading_crash_log">Чтение журнала сбоев…</string>
+    <string name="settings_suite_crash_log_unavailable_title">Журнал сбоев недоступен</string>
+    <string name="settings_suite_crash_log_unavailable_detail">Не удалось прочитать журнал сбоев приложения.</string>
+    <string name="settings_suite_no_crashes_detail_recent">За последние 7 дней приложение ни разу не закрывалось.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">Не удалось прочитать системную историю сбоев.</string>
+    <string name="settings_suite_thread_streams_empty">Откройте ветку, чтобы увидеть, как поступают обновления в реальном времени.</string>
+    <string name="settings_suite_diagnostics_footer">Вставьте отчёт в issue на GitHub. Он содержит версию приложения и описание, записанное системой для каждого сбоя. В описании могут цитироваться значения из приложения, поэтому проверьте его перед отправкой. Отчёт о потоках содержит только идентификаторы, счётчики, длины ответов и время, но не текст сообщений, и остаётся на этом устройстве, пока вы его не вставите.</string>
 </resources>

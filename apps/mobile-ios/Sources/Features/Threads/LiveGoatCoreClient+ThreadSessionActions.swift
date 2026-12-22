@@ -1,17 +1,39 @@
 import Foundation
 
+/// Forks into a new worktree (`ForkWorktreeOptions`, `crates/goat2-contracts/src/subscribe/cursors.rs:618`).
+public struct ThreadForkWorktreeOptions: Sendable, Equatable, Hashable {
+    /// Whether uncommitted files are carried; nil leaves it to the host, which carries them.
+    public let includeUncommitted: Bool?
+
+    public init(includeUncommitted: Bool? = nil) { self.includeUncommitted = includeUncommitted }
+
+    var wireObject: [String: Any] { includeUncommitted.map { ["includeUncommitted": $0] } ?? [:] }
+}
+
+/// Fork with a choice of workspace. `worktree: nil` forks in the source thread's folder, as `ThreadSessionActionsClient` does.
+public protocol ThreadForkWorktreeClient: Sendable {
+    func forkThread(threadID: String, runID: String?, title: String?, worktree: ThreadForkWorktreeOptions?) async throws -> ThreadSummary
+}
+
 /// Live `ThreadSessionActionsClient` (`fork_thread`, `clear_session`, `edit_queued`)
 /// and cutover/deferred forwarding conformances.
-extension LiveGoatCoreClient: ThreadSessionActionsClient {
+extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClient {
     public var supportsThreadSessionActions: Bool { true }
 
     public func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary {
+        try await forkThread(threadID: threadID, runID: runID, title: title, worktree: nil)
+    }
+
+    public func forkThread(
+        threadID: String, runID: String?, title: String?, worktree: ThreadForkWorktreeOptions?
+    ) async throws -> ThreadSummary {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let runID = runID?.trimmingCharacters(in: .whitespacesAndNewlines), !runID.isEmpty { payload["runId"] = runID }
         if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { payload["title"] = title }
+        if let worktree { payload["worktree"] = worktree.wireObject }
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let raw = try await performCanonicalRPC(
             environmentID: envID, method: "fork_thread",
@@ -151,7 +173,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient {
     }
 }
 
-extension CutoverGatedGoatCoreClient: ThreadSessionActionsClient {
+extension CutoverGatedGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClient {
     public var supportsThreadSessionActions: Bool { true }
     private func forwardSession<T: Sendable>(_ label: String, _ op: String, _ call: @Sendable (any ThreadSessionActionsClient) async throws -> T) async throws -> T {
         try await gated(label) { underlying in
@@ -164,6 +186,14 @@ extension CutoverGatedGoatCoreClient: ThreadSessionActionsClient {
     public func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary {
         try await forwardSession("forking thread", "forkThread") { try await $0.forkThread(threadID: threadID, runID: runID, title: title) }
     }
+    public func forkThread(threadID: String, runID: String?, title: String?, worktree: ThreadForkWorktreeOptions?) async throws -> ThreadSummary {
+        try await gated("forking thread") { underlying in
+            guard let forking = underlying as? any ThreadForkWorktreeClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
+            }
+            return try await forking.forkThread(threadID: threadID, runID: runID, title: title, worktree: worktree)
+        }
+    }
     public func clearThreadSession(threadID: String) async throws -> ThreadDetailSnapshot {
         try await forwardSession("clearing thread session", "clearThreadSession") { try await $0.clearThreadSession(threadID: threadID) }
     }
@@ -172,7 +202,7 @@ extension CutoverGatedGoatCoreClient: ThreadSessionActionsClient {
     }
 }
 
-extension DeferredLiveGoatCoreClient: ThreadSessionActionsClient {
+extension DeferredLiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClient {
     var supportsThreadSessionActions: Bool {
         guard let ready = resolvedClientIfReady() else { return true }
         return (ready as? any ThreadSessionActionsClient)?.supportsThreadSessionActions ?? false
@@ -185,6 +215,12 @@ extension DeferredLiveGoatCoreClient: ThreadSessionActionsClient {
     }
     func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary {
         try await sessionClient("forkThread").forkThread(threadID: threadID, runID: runID, title: title)
+    }
+    func forkThread(threadID: String, runID: String?, title: String?, worktree: ThreadForkWorktreeOptions?) async throws -> ThreadSummary {
+        guard let forking = resolveForPenPairing() as? any ThreadForkWorktreeClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
+        }
+        return try await forking.forkThread(threadID: threadID, runID: runID, title: title, worktree: worktree)
     }
     func clearThreadSession(threadID: String) async throws -> ThreadDetailSnapshot {
         try await sessionClient("clearThreadSession").clearThreadSession(threadID: threadID)

@@ -270,7 +270,7 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
         {
           protocolVersion: PROTOCOL,
           capabilities: {},
-          clientInfo: { name: "t3-pi-mcp", version: "1.0.0" },
+          clientInfo: { name: "goat2-pi-mcp", version: "1.0.0" },
         },
         signal,
       );

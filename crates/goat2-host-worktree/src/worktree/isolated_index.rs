@@ -5,15 +5,33 @@
 //! private `0700` temporary directory while preserving mtime from the open file descriptor, and
 //! exposes `GIT_INDEX_FILE=<temp>` for read-only or staging Git probes (`git status`, `git diff`,
 //! `git ls-files`, `git write-tree`) without contending on `.git/index.lock` or mutating the
-//! live index. Dropping the guard removes the temporary index, any `.lock` file, and the temp
-//! directory.
+//! live index. A split index keeps most entries in a `sharedindex.<oid>` file beside it; that file
+//! is copied too, so the copy stays readable after git prunes the live one. Dropping the guard
+//! removes the private directory with everything in it.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[path = "split_index.rs"]
+mod split_index;
 
 /// Maximum accepted size of a linked worktree `.git` pointer file.
 const MAX_GITDIR_FILE_BYTES: usize = 8 * 1024;
+
+/// Git options for a command that writes the isolated index. With `core.splitIndex` on, git writes
+/// a new `sharedindex.*` file into the live git directory, and prunes old ones there, whatever
+/// `GIT_INDEX_FILE` says.
+pub const NO_SPLIT_INDEX: [&str; 4] = [
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "splitIndex.sharedIndexExpire=never",
+];
+
+/// How long a copy waits for a git that holds `index.lock` before its one retry.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// Resolves the repository or linked worktree's index path from `repo_or_worktree/.git`.
 ///
@@ -96,7 +114,8 @@ fn open_read_nofollow(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        // Non-blocking so a FIFO in the file's place is refused by the caller, not waited on.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(not(unix))]
     {
@@ -108,6 +127,39 @@ fn open_read_nofollow(path: &Path) -> io::Result<File> {
         }
     }
     opts.open(path)
+}
+
+/// Opens a regular file without following a symlink. The metadata is the open descriptor's (fstat),
+/// so git renaming `index.lock` over `index` in between cannot mix two files.
+fn open_regular(path: &Path) -> io::Result<(File, Metadata)> {
+    let file = open_read_nofollow(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "git index path is not a regular file",
+        ));
+    }
+    Ok((file, meta))
+}
+
+/// Copies an open file into a new private `0600` file and keeps its modification time.
+fn copy_private(mut src: File, meta: &Metadata, target: &Path) -> io::Result<()> {
+    let mut dst = create_private_index_file(target)?;
+    io::copy(&mut src, &mut dst)?;
+    if let Ok(mtime) = meta.modified() {
+        let _ = dst.set_modified(mtime);
+    }
+    Ok(())
+}
+
+/// Waits (at most [LOCK_WAIT]) while another git holds `index.lock` beside `source_index`.
+fn wait_for_index_lock(source_index: &Path) {
+    let lock = source_index.with_file_name("index.lock");
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    while fs::symlink_metadata(&lock).is_ok() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn create_private_temp_dir(parent: &Path) -> io::Result<PathBuf> {
@@ -146,8 +198,8 @@ fn create_private_index_file(path: &Path) -> io::Result<File> {
 
 /// RAII guard owning an isolated private `0600` copy of a Git repository/worktree index.
 ///
-/// Dropping this guard removes the temporary index file, any `.lock` file git may have created
-/// beside it, and the private temporary directory.
+/// Dropping this guard removes the private temporary directory it created: the index copy, the
+/// shared index copy of a split index, and any `.lock` file git left beside them.
 #[derive(Debug)]
 pub struct IsolatedGitIndex {
     temp_dir: PathBuf,
@@ -165,60 +217,45 @@ impl IsolatedGitIndex {
     pub fn for_repo_in(repo_or_worktree: &Path, scratch_parent: &Path) -> io::Result<Self> {
         let source_index = resolve_git_index_path(repo_or_worktree)?;
         let temp_dir = create_private_temp_dir(scratch_parent)?;
-        let index_path = temp_dir.join("index");
-
-        match open_read_nofollow(&source_index) {
-            Ok(mut src) => {
-                // Read metadata from the open descriptor (fstat) to avoid stat-vs-copy TOCTOU
-                // when git atomically renames index.lock -> index.
-                let meta = match src.metadata() {
-                    Ok(m) if m.is_file() => m,
-                    Ok(_) => {
-                        let _ = fs::remove_dir_all(&temp_dir);
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "git index path is not a regular file",
-                        ));
-                    }
-                    Err(err) => {
-                        let _ = fs::remove_dir_all(&temp_dir);
-                        return Err(err);
-                    }
-                };
-                let copy_res = (|| -> io::Result<()> {
-                    let mut dst = create_private_index_file(&index_path)?;
-                    io::copy(&mut src, &mut dst)?;
-                    if let Ok(mtime) = meta.modified() {
-                        let _ = dst.set_modified(mtime);
-                    }
-                    Ok(())
-                })();
-                if let Err(err) = copy_res {
-                    let _ = fs::remove_file(&index_path);
-                    let _ = fs::remove_dir_all(&temp_dir);
-                    return Err(err);
-                }
-                Ok(Self {
-                    temp_dir,
-                    index_path,
-                    source_existed: true,
-                })
-            }
+        // Owns the directory from here on, so every early return below removes it.
+        let mut isolated = Self {
+            index_path: temp_dir.join("index"),
+            temp_dir,
+            source_existed: false,
+        };
+        isolated.source_existed = match isolated.write_copy(&source_index) {
+            // The index named a shared index that is gone: git replaced the pair in between.
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                // Unborn repository with no `.git/index` yet: keep `index_path` uncreated inside
-                // the private `0700` dir so Git treats `GIT_INDEX_FILE` as an empty unborn index
-                // instead of failing on a 0-byte file.
-                Ok(Self {
-                    temp_dir,
-                    index_path,
-                    source_existed: false,
-                })
+                wait_for_index_lock(&source_index);
+                match fs::remove_file(&isolated.index_path) {
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                    _ => isolated.write_copy(&source_index)?,
+                }
             }
-            Err(err) => {
-                let _ = fs::remove_dir_all(&temp_dir);
-                Err(err)
-            }
-        }
+            copied => copied?,
+        };
+        Ok(isolated)
+    }
+
+    /// Copies the live index, and the shared index a split index names, into the private directory.
+    /// Returns whether the repository has an index. `NotFound` means the shared index is missing.
+    fn write_copy(&self, source_index: &Path) -> io::Result<bool> {
+        let (src, meta) = match open_regular(source_index) {
+            Ok(opened) => opened,
+            // Unborn repository with no `.git/index` yet: keep `index_path` uncreated inside
+            // the private `0700` dir so Git treats `GIT_INDEX_FILE` as an empty unborn index
+            // instead of failing on a 0-byte file.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        copy_private(src, &meta, &self.index_path)?;
+        let Some(name) = split_index::shared_index_name(&self.index_path, source_index)? else {
+            return Ok(true);
+        };
+        let (shared, meta) = open_regular(&source_index.with_file_name(&name))
+            .map_err(|err| io::Error::new(err.kind(), format!("shared git index {name}: {err}")))?;
+        copy_private(shared, &meta, &self.temp_dir.join(&name))?;
+        Ok(true)
     }
 
     /// Async wrapper running [`Self::for_repo`] on Tokio's blocking pool so copying large indexes
@@ -256,11 +293,7 @@ impl IsolatedGitIndex {
 
 impl Drop for IsolatedGitIndex {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.index_path);
-        let mut lock_name = self.index_path.as_os_str().to_os_string();
-        lock_name.push(".lock");
-        let _ = fs::remove_file(PathBuf::from(lock_name));
-        let _ = fs::remove_dir(&self.temp_dir);
+        let _ = fs::remove_dir_all(&self.temp_dir);
     }
 }
 

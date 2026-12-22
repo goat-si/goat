@@ -388,6 +388,25 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         return best
     }
 
+    /// The first of these scoped ids with a card, preferring the named host's own copy. An open thread asks for its card on
+    /// every workspace event; `liveThreads` would sort every card of the fleet to answer.
+    func liveThread(anyOf scopedIDs: [String], preferring environmentID: String) -> ThreadSummary? {
+        lock.withLock {
+            if let cards = cardsByEnv[environmentID] {
+                for id in scopedIDs { if let hit = cards[id] { return hit.summary } }
+            }
+            for id in scopedIDs {
+                var best: CardEntry?
+                for cards in cardsByEnv.values {
+                    guard let entry = cards[id] else { continue }
+                    if let current = best { if Self.shouldPreferCard(entry, over: current) { best = entry } } else { best = entry }
+                }
+                if let best { return best.summary }
+            }
+            return nil
+        }
+    }
+
     func liveThreads(environmentID: String? = nil) -> [ThreadSummary] {
         lock.withLock {
             if let environmentID {

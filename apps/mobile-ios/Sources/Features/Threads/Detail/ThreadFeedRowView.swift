@@ -92,6 +92,8 @@ public struct ThreadFeedRowView: View {
     @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     public let row: ThreadFeedRow
     @Bindable public var viewModel: ThreadDetailViewModel
+    /// The reply whose fork menu is open.
+    @State private var forkChoiceRunID: String?
     public let disclose: (() -> Void) -> Void
     public let onOpenThread: ((String) -> Void)?
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
@@ -152,7 +154,9 @@ public struct ThreadFeedRowView: View {
                 onOpenThread: onOpenThread
             )
         case .thinking(_, let label):
-            ThreadThinkingRowView(label: label)
+            ThreadThinkingRowView(
+                label: ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)
+            )
         case .item(let item):
             ThreadFeedMcpItemRowView(item: item, viewModel: viewModel)
         }
@@ -277,7 +281,8 @@ public struct ThreadFeedRowView: View {
 
     static func resolveForkState(
         for model: ThreadFeedMessageRow,
-        viewModel: ThreadDetailViewModel
+        viewModel: ThreadDetailViewModel,
+        chooseWorkspace: (@MainActor @Sendable (String) -> Void)? = nil
     ) -> (action: (@MainActor @Sendable () -> Void)?, isBusy: Bool) {
         guard isForkControlEligible(model), let runID = model.message.runID else {
             return (nil, false)
@@ -285,6 +290,9 @@ public struct ThreadFeedRowView: View {
         let isBusy = (viewModel.forkingRunID == runID)
         guard viewModel.canForkThread else {
             return (nil, isBusy)
+        }
+        if let chooseWorkspace, viewModel.canForkIntoWorktree {
+            return ({ chooseWorkspace(runID) }, isBusy)
         }
         let vm = viewModel
         return ({
@@ -437,7 +445,7 @@ public struct ThreadFeedRowView: View {
             ? StandingInstructionsParser.split(message.body)
             : (nil, message.body)
         let displayMessage = standingSplit.block != nil ? message.replacing(body: standingSplit.text) : message
-        let forkState = Self.resolveForkState(for: model, viewModel: viewModel)
+        let forkState = Self.resolveForkState(for: model, viewModel: viewModel) { forkChoiceRunID = $0 }
         let foldedRowKey = ThreadAutomationMessageClassifier.foldedRowKey(for: displayMessage)
         let isAutomationRow = foldedRowKey?.hasPrefix("automation:") == true
         let isFoldedExpanded = foldedRowKey.map { feedState.isRowExpanded($0) } ?? false
@@ -513,6 +521,17 @@ public struct ThreadFeedRowView: View {
                 .equatable()
                 .environment(\.threadMessageForkAction, forkState.action)
                 .environment(\.threadMessageForkBusy, forkState.isBusy)
+                .confirmationDialog(
+                    ThreadLiveFeedL10n.forkFromHere,
+                    isPresented: Binding(get: { forkChoiceRunID != nil }, set: { if !$0 { forkChoiceRunID = nil } }),
+                    titleVisibility: .visible, presenting: forkChoiceRunID
+                ) { runID in
+                    Button(ThreadLiveFeedL10n.forkInPlace) { Task { await viewModel.forkThread(runID: runID) } }
+                    Button(ThreadLiveFeedL10n.forkInWorktree) {
+                        Task { await viewModel.forkThread(runID: runID, worktree: ThreadForkWorktreeOptions()) }
+                    }
+                    Button(ThreadLiveFeedL10n.cancel, role: .cancel) {}
+                }
                 .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: displayMessage, viewModel: viewModel))
                 .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: displayMessage))
                 .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: displayMessage))

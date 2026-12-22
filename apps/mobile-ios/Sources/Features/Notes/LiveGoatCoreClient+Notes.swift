@@ -211,6 +211,52 @@ extension LiveGoatCoreClient {
 
     // MARK: - Write / Update / Delete (`notes.write`, `notes.update`, `notes.delete`)
 
+    private func canReadNoteFiles(transportEnvironmentID: String) -> Bool {
+        let snapshot = frames.botSettings.snapshot(for: transportEnvironmentID)
+        guard snapshot.phoneHelloReceived else { return false }
+        return snapshot.scopes?.contains("filesystem:read") ?? true
+    }
+
+    /// GOAT 2 hosts have no `note-file` asset resource, so the URL is signed as a workspace file under the same notes folder
+    /// the note itself is read from. `NoteFilePath` admits only the attachment folder, so nothing else there can be asked for.
+    /// Only a directly paired hub can sign it: a hub refuses to relay a file request that names no thread
+    /// (`crates/goat2-host-peer/src/remote_panel.rs:108`).
+    public func loadNoteFile(environmentID: String, path: String) async throws -> URL {
+        guard NoteFilePath.isAttachment(path) else {
+            throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileUnavailable())
+        }
+        let panel = try resolvePanelTransport(for: environmentID)
+        guard panel.remoteMachine == nil else { throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileNeedsPairing()) }
+        let env = panel.transportEnvironmentID
+        let (machine, socket) = try lock.withLock { () throws -> (PersistedPairedMachineRecord, String) in
+            guard let machine = pairedMachines[env], let socket = socketIDByEnv[env], !revokedEnvIDs.contains(env) else {
+                throw GoatCoreError.environmentOffline(environmentID: env)
+            }
+            return (machine, socket)
+        }
+        guard canReadNoteFiles(transportEnvironmentID: env) else {
+            throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileNotPermitted())
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: env, method: "workspace_asset_url",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["cwd": Self.notesRootCwd, "relativePath": path]),
+            clientRequestID: UUID().uuidString
+        )
+        try Task.checkCancellation()
+        guard let asset = LiveGoatCoreClientProjections.parseJSONObject(raw)?["assetUrl"] as? [String: Any],
+              let assetPath = asset["relativeUrl"] as? String, Self.isSentAttachmentAssetPath(assetPath) else {
+            throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileUnavailable())
+        }
+        let data = try await fetchPinnedPenHttpBytes(
+            environmentID: env, machine: machine, socket: socket, requestIDPrefix: "pen-note-file-",
+            path: assetPath, errorLabel: "note file", canAccess: { canReadNoteFiles(transportEnvironmentID: env) }
+        )
+        return try Self.writeCachedWorkspaceMedia(
+            data: data, cacheKey: "note\u{0000}\(env)\u{0000}\(panel.logicalEnvironmentID)\u{0000}\(path)",
+            originalPath: path, assetPath: assetPath
+        )
+    }
+
     public func writeNote(
         environmentID: String, path: String, body: String, status: GoatNoteStatus, baseRevision: String?
     ) async throws -> GoatNoteWriteOutcome {

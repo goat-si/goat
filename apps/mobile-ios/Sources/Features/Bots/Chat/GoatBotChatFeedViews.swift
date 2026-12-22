@@ -81,6 +81,13 @@ struct GoatBotChatFeedRows: View {
                     GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
                 }
             }
+        case .htmlRender(let page):
+            VStack(alignment: .leading, spacing: 6) {
+                GoatBotHtmlRenderRowView(viewModel: viewModel, rowID: row.id, page: page)
+                if position.showsTime {
+                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
+                }
+            }
         case .proposal(let proposal):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotProposalCardView(
@@ -445,39 +452,60 @@ struct GoatBotUserBubbleView: View {
         MobileFeatureL10n.formatString(.botReceiptRead, locale: locale, clock.time(date))
     }
 
-    var body: some View {
-        let colors = GoatBotPersonMessageColors(palette: palette)
-        let userActions = GoatBotMessageActionsResolver.actionsForUserMessage(
+    static func actions(for row: GoatBotChatRow, viewModel: GoatBotFullViewModel) -> [GoatBotBubbleAction] {
+        GoatBotMessageActionsResolver.actionsForUserMessage(
             row: row,
             canRetry: viewModel.chatCanSend,
-            canEdit: viewModel.canEditMessageAction(rowID: row.id),
+            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(rowID: row.id),
             canQuote: viewModel.chatCanSend,
             canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
             canDelete: true
         )
+    }
+
+    var body: some View {
+        let colors = GoatBotPersonMessageColors(palette: palette)
+        let userActions = Self.actions(for: row, viewModel: viewModel)
         VStack(alignment: .trailing, spacing: 4) {
-            Text(row.text)
-                .font(.callout)
-                .lineSpacing(5)
-                .foregroundStyle(colors.ink)
-                .padding(GoatBotFullMetrics.userBubblePadding)
-                .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
-                .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
-                .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
-                .goatBotMessageActions(row.text, actions: userActions) { action in
-                    switch action {
-                    case .quoteReply: viewModel.quoteReply(text: row.text)
-                    case .retry: viewModel.retryTriggerAware(rowID: row.id)
-                    case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
-                    case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }
-                    case .delete: viewModel.discardTriggerAware(rowID: row.id)
-                    case .copy, .selectText, .share: break
-                    }
-                }
-                .accessibilityLabel("You, \(viewModel.clock.time(row.createdAt)): \(row.text)")
+            if row.showsText {
+                if !row.attachments.isEmpty { sentAttachments }
+                withActions(bubble(colors), userActions)
+            } else {
+                withActions(sentAttachments, userActions)
+            }
             caption
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var sentAttachments: some View {
+        GoatBotSentAttachmentsView(viewModel: viewModel, attachments: row.attachments, isOnPhone: row.id.hasPrefix("local-"))
+            .frame(maxWidth: min(max(maxWidth, 80), GoatBotSentAttachmentsView.maxWidth), alignment: .trailing)
+    }
+
+    private func bubble(_ colors: GoatBotPersonMessageColors) -> some View {
+        Text(row.text)
+            .font(.callout)
+            .lineSpacing(5)
+            .foregroundStyle(colors.ink)
+            .padding(GoatBotFullMetrics.userBubblePadding)
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
+            .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
+            .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
+            .accessibilityLabel("You, \(viewModel.clock.time(row.createdAt)): \(row.text)")
+    }
+
+    private func withActions(_ message: some View, _ userActions: [GoatBotBubbleAction]) -> some View {
+        message.goatBotMessageActions(row.text, actions: userActions) { action in
+            switch action {
+            case .quoteReply: viewModel.quoteReply(text: row.text)
+            case .retry: viewModel.retryTriggerAware(rowID: row.id)
+            case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
+            case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }
+            case .delete: viewModel.discardTriggerAware(rowID: row.id)
+            case .copy, .selectText, .share: break
+            }
+        }
     }
 
     @ViewBuilder

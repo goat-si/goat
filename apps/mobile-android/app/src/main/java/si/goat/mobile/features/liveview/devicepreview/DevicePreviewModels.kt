@@ -2,6 +2,7 @@ package si.goat.mobile.features.liveview.devicepreview
 
 import java.util.Locale
 import si.goat.mobile.R
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.remotebrowser.containFit
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 
@@ -207,8 +208,15 @@ data class DevicePreview(
         )
 }
 
-fun threadDevicePreviews(all: List<DevicePreview>, threadId: String): List<DevicePreview> =
-    all.filter { it.threadId == threadId }
+/** The devices of [threadId]. Either side may name its machine; two named machines must be the same one. */
+fun threadDevicePreviews(all: List<DevicePreview>, threadId: String): List<DevicePreview> {
+    val wanted = HostScopedThreadId.parse(threadId)
+    return all.filter { device ->
+        val own = HostScopedThreadId.parse(device.threadId)
+        own.threadId == wanted.threadId &&
+            (own.environmentId.isEmpty() || wanted.environmentId.isEmpty() || own.environmentId == wanted.environmentId)
+    }
+}
 
 fun selectDevicePreview(previews: List<DevicePreview>, selected: DevicePreviewKey?): DevicePreview? {
     if (previews.isEmpty()) return null

@@ -7,7 +7,8 @@ import {
 import { cn } from "../../lib/utils";
 import { ACPRegistryIcon } from "../Icons";
 
-const ACP_REGISTRY_ICON_CACHE = "t3-acp-registry-icons-v1";
+const ACP_REGISTRY_ICON_CACHE = "goat2-acp-registry-icons-v1";
+const LEGACY_ACP_REGISTRY_ICON_CACHE = "t3-acp-registry-icons-v1";
 const MAX_ICON_BYTES = 512 * 1_024;
 const inFlightIcons = new Map<string, Promise<Blob>>();
 
@@ -36,6 +37,7 @@ export function loadCachedAcpRegistryIcon(iconUrl: string): Promise<Blob> {
     let cache: Cache | null = null;
     if (typeof caches !== "undefined") {
       try {
+        void caches.delete(LEGACY_ACP_REGISTRY_ICON_CACHE).catch(() => false);
         cache = await caches.open(ACP_REGISTRY_ICON_CACHE);
       } catch {
         // Privacy modes may expose CacheStorage but reject access; icons still load from the allowlisted CDN.

@@ -166,7 +166,7 @@ fn argv_follows_the_sdk_order_and_options() {
             )
         })
         .collect();
-    assert!(env.contains(&("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into())));
+    assert!(env.contains(&("CLAUDE_CODE_ENTRYPOINT".into(), "goat2".into())));
     assert!(
         env.iter()
             .any(|(k, v)| k == "NO_PROXY" && v.split(',').any(|h| h == "127.0.0.1"))

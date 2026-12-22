@@ -198,10 +198,27 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
             checkedAt: (checkObj["checkedAt"] as? String) ?? "",
             checkingMore: (checkObj["checkingMore"] as? Bool) ?? false,
             timedOutHosts: (checkObj["timedOutHosts"] as? [String]) ?? [],
-            hostErrorCount: ((checkObj["errors"] as? [[String: Any]]) ?? []).count,
-            serverUpdateCount: ((checkObj["appAndServers"] as? [[String: Any]]) ?? []).count,
-            runtimeUpdateCount: ((checkObj["runtimes"] as? [[String: Any]]) ?? []).count
+            hostErrorCount: ((checkObj["errors"] as? [[String: Any]]) ?? []).count
+                + Self.failedCheckCount(checkObj["appAndServers"]) + Self.failedCheckCount(checkObj["runtimes"]),
+            serverUpdateCount: Self.availableUpdateCount(checkObj["appAndServers"]),
+            runtimeUpdateCount: Self.availableUpdateCount(checkObj["runtimes"])
         )
+    }
+
+    /// The host lists every server and runtime, current ones too (fleet_updater/entries.rs build_server_entry).
+    private static func availableUpdateCount(_ entries: Any?) -> Int {
+        ((entries as? [[String: Any]]) ?? []).count { ($0["updateAvailable"] as? Bool) == true }
+    }
+
+    /// Rows whose version lookup failed. The host puts these in the row's reason, not in errors
+    /// (fleet_updater/live_backend.rs and live_backend_ops.rs, web updateEverything.logic.ts:212-217).
+    /// latest_version_no_feed is left out: that runtime never has a version to compare.
+    private static func failedCheckCount(_ entries: Any?) -> Int {
+        let reasons: Set<String> = [
+            "unable to determine latest release version", "unable to determine running server version",
+            "latest_version_unknown", "latest_version_feed_unreachable", "latest_version_platform_unknown",
+        ]
+        return ((entries as? [[String: Any]]) ?? []).count { ($0["reason"] as? String).map(reasons.contains) == true }
     }
 
     private static func parseWebhookDelivery(_ item: [String: Any]) -> WebhookDeliveryRecord? {

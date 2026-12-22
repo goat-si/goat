@@ -392,13 +392,10 @@ class PerfFBotsAndImagesTest {
         frames.accept("env-1", "sock-1", JSONObject("""{"type":"cards_caught_up","subId":"sub-1"}"""))
         collectJob.cancel()
 
-        assertEquals(
-            "Catch-up bot_changed frames before cards_caught_up must not publish O(B^2) workspace snapshots",
-            0,
-            emissionsBeforeCaughtUp,
-        )
+        // Bots show as they arrive, so one slow computer cannot hold back the roster (Beta10RealPhoneFixesTest bug2).
+        assertEquals("Each arriving bot publishes once", 50, emissionsBeforeCaughtUp)
         assertEquals(50, workspace.value.bots.size)
-        assertEquals(1, emissions.get())
+        assertEquals("cards_caught_up publishes nothing when no bot changed", 50, emissions.get())
 
         val rosterSrc = mainSource("features/bots/LiveBotRoster.kt")
         assertTrue(

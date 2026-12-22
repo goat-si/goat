@@ -15,6 +15,13 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
     var nativeAgentsByEnvThread: [String: [String: LiveNativeSubagentRecord]] = [:]
     var backgroundTasksByEnvThread: [String: [String: LiveBackgroundTaskRecord]] = [:]
     var linkedPRsByEnvThread: [String: [ThreadGitLinkedPullRequest]] = [:]
+    /// Threads whose list came from `ThreadCard.pullRequests`, so a card without the field means nothing is linked.
+    private var cardListedPRThreads: Set<String> = []
+    var runningToolsByEnvThread: [String: [String: LiveRunningToolItem]] = [:]
+    var runningToolOrder: UInt64 = 0
+    var toolOutputs = LiveToolOutputTable()
+
+    init() { LiveToolOutputRouter.shared.register(self) }
 
     static func threadKey(environmentID: String, rawThreadID: String) -> String {
         "\(environmentID)::\(rawThreadID)"
@@ -69,6 +76,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         }
         childThreadsByEnv = rebuilt
         migrateThreadKeyedMapsLocked(from: nodeID, to: transportEnv)
+        migrateRunningToolsLocked(from: nodeID, to: transportEnv)
     }
 
     private func evictChildLocked(childEnvironmentID: String, rawThreadID: String) {
@@ -105,6 +113,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             nativeAgentsByEnvThread = nativeAgentsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             backgroundTasksByEnvThread = backgroundTasksByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             linkedPRsByEnvThread = linkedPRsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
+            cardListedPRThreads = cardListedPRThreads.filter { !$0.hasPrefix(prefix) }
+            dropRunningToolsLocked { $0.hasPrefix(prefix) }
         }
     }
 
@@ -181,6 +191,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     runsByEnvThread.removeValue(forKey: key)
                     childDraftRunIDByEnvThread.removeValue(forKey: key)
                     linkedPRsByEnvThread.removeValue(forKey: key)
+                    cardListedPRThreads.remove(key)
+                    dropRunningToolsLocked { $0 == key }
                 }
             }
 
@@ -191,6 +203,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             lock.withLock {
                 let key = canonicalThreadTargetLocked(environmentID: targetEnv, rawThreadID: rawThreadID).threadKey
                 activeRunIDByEnvThread.removeValue(forKey: key)
+                runningToolsByEnvThread.removeValue(forKey: key)
                 runsByEnvThread[key] = []
                 childDraftRunIDByEnvThread[key] = [:]
                 var nativeMap: [String: LiveNativeSubagentRecord] = [:]
@@ -233,6 +246,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 )
                 let resolvedEnv = target.envID
                 let key = target.threadKey
+                // The host sends every item that is still running right after this frame (`thread_feed.rs` `send_running`).
+                runningToolsByEnvThread.removeValue(forKey: key)
                 if let card {
                     ingestCardLocked(card, environmentID: resolvedEnv, transportEnvironmentID: environmentID)
                 }
@@ -303,20 +318,18 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 ?? ""
             guard !rawThreadID.isEmpty else { return }
             let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
-            var prs: [ThreadGitLinkedPullRequest] = []
-            // Rust `PullRequestDetail` carries `summary: PullRequestSummary` (`forge.rs:380-413`).
-            if let prObj = (detailObj?["summary"] as? [String: Any])
+            // `ThreadPullRequestStatus.pullRequests` lists every linked PR; `PullRequestDetail.summary` is one of them.
+            if let list = (root["pullRequests"] as? [[String: Any]]) ?? (detailObj?["pullRequests"] as? [[String: Any]]) {
+                lock.withLock {
+                    let prs = Self.parseLinkedPRs(list, known: linkedPRsByEnvThread[key] ?? [])
+                    if !prs.isEmpty { linkedPRsByEnvThread[key] = prs }
+                }
+            } else if let prObj = (detailObj?["summary"] as? [String: Any])
                 ?? (detailObj?["pullRequest"] as? [String: Any])
                 ?? (root["pullRequest"] as? [String: Any])
                 ?? detailObj,
                let pr = Self.parseLinkedPR(prObj) {
-                prs.append(pr)
-            } else if let list = (root["pullRequests"] as? [[String: Any]])
-                ?? (detailObj?["pullRequests"] as? [[String: Any]]) {
-                prs = list.compactMap(Self.parseLinkedPR)
-            }
-            if !prs.isEmpty {
-                lock.withLock { linkedPRsByEnvThread[key] = prs }
+                lock.withLock { linkedPRsByEnvThread[key] = Self.upserting(pr, into: linkedPRsByEnvThread[key] ?? []) }
             }
 
         case "pull_request_refreshes":
@@ -429,14 +442,20 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 evictChildLocked(childEnvironmentID: canonicalEnvLocked(environmentID), rawThreadID: tid)
             }
         }
-        if let prObj = (card["pullRequest"] as? [String: Any]) ?? (card["linkedPullRequest"] as? [String: Any]),
+        if let list = card["pullRequests"] as? [[String: Any]], !list.isEmpty {
+            linkedPRsByEnvThread[key] = Self.parseLinkedPRs(list, known: linkedPRsByEnvThread[key] ?? [])
+            cardListedPRThreads.insert(key)
+        } else if let prObj = (card["pullRequest"] as? [String: Any]) ?? (card["linkedPullRequest"] as? [String: Any]),
            let pr = Self.parseLinkedPR(prObj) {
             linkedPRsByEnvThread[key] = [pr]
+        } else if cardListedPRThreads.remove(key) != nil {
+            linkedPRsByEnvThread.removeValue(forKey: key)
         }
     }
 
     private func ingestThreadLineLocked(_ line: [String: Any], threadKey: String) {
         let lineType = (line["type"] as? String)?.lowercased() ?? ""
+        trackRunningToolLocked(line, lineType: lineType, threadKey: threadKey)
         switch lineType {
         case "run.started":
             if let runID = line["runId"] as? String, !runID.isEmpty {
@@ -749,7 +768,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             checksState: (obj["checksState"] as? String)?.lowercased(),
             additions: (obj["additions"] as? Int) ?? 0,
             deletions: (obj["deletions"] as? Int) ?? 0,
-            isWatching: (obj["isWatching"] as? Bool) ?? false,
+            isWatching: (obj["isWatching"] as? Bool) ?? (obj["watching"] as? Bool) ?? false,
             hasConflicts: ((obj["mergeability"] as? String)?.lowercased() == "conflicting"),
             source: obj["source"] as? String,
             stackSize: obj["stackSize"] as? Int,

@@ -139,6 +139,8 @@ internal object Beta18TurnItemHelpers {
                 attachments = imageAttachments,
             ),
         )
+        MediaGenItemParser.parse(item, id, toolName, outputImages.firstNotNullOfOrNull { it.attachmentId })
+            ?.let(TurnItemRichMetadataStore::recordMediaGen)
         return ThreadFeedItem(
             id = id,
             artifacts = artifacts,

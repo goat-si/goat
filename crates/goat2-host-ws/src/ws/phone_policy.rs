@@ -592,6 +592,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
             keep_awake_display,
+            hub_standby_replication,
+            hub_standby_machines,
             lan_connections,
             public_webhook_base_url,
             direct_mode,
@@ -665,6 +667,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && auto_resume_limited_threads.is_none()
                 && keep_awake_while_agents_work.is_none()
                 && keep_awake_display.is_none()
+                && hub_standby_replication.is_none()
+                && hub_standby_machines.is_none()
                 && lan_connections.is_none()
                 && public_webhook_base_url.is_none()
                 && direct_mode.is_none()

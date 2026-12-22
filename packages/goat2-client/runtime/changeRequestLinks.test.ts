@@ -21,17 +21,17 @@ describe("findProjectForChangeRequest", () => {
   it("matches a nested GitLab group by the whole path below the host", () => {
     const projects = [
       project({
-        canonicalKey: "gitlab.com/t3tools/platform/goat",
+        canonicalKey: "gitlab.com/exampleorg/platform/goat",
         provider: SourceControlProviderKind.make("gitlab"),
-        displayName: "t3tools/platform/goat",
-        owner: "t3tools",
+        displayName: "exampleorg/platform/goat",
+        owner: "exampleorg",
         name: "goat",
       }),
     ];
     expect(
       findProjectForChangeRequest(projects, {
         host: "gitlab.com",
-        repository: "t3tools/platform/goat",
+        repository: "exampleorg/platform/goat",
         number: 42,
       }),
     ).toBe(projects[0]);

@@ -8,6 +8,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadQueueOperationsClient
 
 /** One pending queued input returned by `list_queued` / `hold_queue` (`ThreadQueueSnapshot`). */
 data class QueuedTurnInput(
@@ -44,7 +45,7 @@ data class HistoryBackfillResult(
  */
 internal class LiveGoatCoreClientActionsQueueBackfill(
     private val runtime: LiveGoatCoreClientRuntime,
-) {
+) : ThreadQueueOperationsClient {
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun resolveTarget(threadId: String): Triple<HostScopedThreadId, String?, JSONObject?> {
@@ -59,7 +60,7 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
      * Passing `parentThreadId = null` emits explicit JSON `null` (`required_nullable`) to move the
      * thread to top level.
      */
-    suspend fun setThreadParent(
+    override suspend fun setThreadParent(
         threadId: String,
         parentThreadId: String?,
     ): CoreActionResult {
@@ -90,7 +91,7 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
     }
 
     /** Read the current ordered input queue, hold flag, and monotonic `queueRevision` (`list_queued`). */
-    suspend fun listQueued(threadId: String): CoreValueResult<ThreadQueueSnapshot> {
+    override suspend fun listQueued(threadId: String): CoreValueResult<ThreadQueueSnapshot> {
         val (scoped, transportEnv, machineRef) = resolveTarget(threadId)
         val rawTid = scoped.threadId.trim()
         if (rawTid.isEmpty()) {
@@ -110,10 +111,10 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
      * Hold (`held = true`) or release (`held = false`) a thread's input queue (`hold_queue`) with
      * optional optimistic compare-and-swap (`expectedQueueRevision`).
      */
-    suspend fun holdQueue(
+    override suspend fun holdQueue(
         threadId: String,
-        held: Boolean = true,
-        expectedQueueRevision: Long? = null,
+        held: Boolean,
+        expectedQueueRevision: Long?,
     ): CoreValueResult<ThreadQueueSnapshot> {
         val (scoped, transportEnv, machineRef) = resolveTarget(threadId)
         val rawTid = scoped.threadId.trim()

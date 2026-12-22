@@ -434,7 +434,7 @@ fn grok_initialize_params() -> Value {
     json!({
         "protocolVersion": crate::engine::OFFERED_PROTOCOL_VERSION,
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-        "clientInfo": {"name": "t3-code-provider-probe", "version": "0.0.0"},
+        "clientInfo": {"name": "goat2-provider-probe", "version": "0.0.0"},
         "_meta": {"clientType": "extension"}
     })
 }

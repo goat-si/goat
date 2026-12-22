@@ -63,8 +63,6 @@ pub const DEFAULT_SANDBOX_ENV_ALLOW_KEYS: &[&str] = &[
     "GOAT_PROJECT_ROOT",
     "GOAT_WORKTREE_PATH",
     "GOAT_SCRATCH",
-    "T3CODE_PROJECT_ROOT",
-    "T3CODE_WORKTREE_PATH",
 ];
 
 /// Host command sandbox enforcement mode.

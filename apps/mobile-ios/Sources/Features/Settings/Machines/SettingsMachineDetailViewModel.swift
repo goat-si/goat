@@ -18,6 +18,9 @@ public final class SettingsMachineDetailViewModel {
     public private(set) var userAddedDirectAddresses: [SettingsDirectAddressEntry] = []
     public private(set) var isEnabledOverride: Bool?
     public private(set) var customHubID: String?
+    public private(set) var isCheckingForUpdates = false
+    /// The last update check's result or failure.
+    public private(set) var updateCheckText: String?
 
     @ObservationIgnored private let client: any SettingsMachinesClienting
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
@@ -131,6 +134,14 @@ public final class SettingsMachineDetailViewModel {
     public var title: String { machine?.label ?? SettingsRouteName.settingsEnvironmentDetail.title }
     public var showsGoatVersion: Bool { false }
     public var showsProviders: Bool { !providerSignInActions.isEmpty }
+    public var showsProviderSection: Bool { showsProviders || !providerStatusRows.isEmpty }
+
+    /// The machine's providers and how each one is signed in.
+    public var providerStatusRows: [SettingsMachineProviderStatusRow] {
+        guard let environment = providerEnvironment, environment.isOutdated != true,
+              machine?.isOnline == true, providerConnected else { return [] }
+        return SettingsMachineProviderStatusRow.rows(environment.providers)
+    }
 
     public var providerSignInActions: [SettingsMachineProviderSignInAction] {
         guard let environment = providerEnvironment, environment.isOutdated == false,
@@ -158,6 +169,43 @@ public final class SettingsMachineDetailViewModel {
     }
 
     public var showsComputerUse: Bool { machine?.computerUse != nil }
+
+    // MARK: - Updates (RN SettingsEnvironmentDetailRouteScreen.tsx:443-463)
+
+    private var updateClient: (any GoatSecondarySettingsClientProtocol)? { providerClient as? any GoatSecondarySettingsClientProtocol }
+
+    /// A phone may only ask the machine it is connected to (phone_policy.rs FleetUpdateCheck), and only a paired machine
+    /// has saved direct-connection details.
+    public var canCheckForUpdates: Bool { isMachineOnline && showsDirectConnection && updateClient != nil }
+
+    public func checkForUpdates() async {
+        guard canCheckForUpdates, !isCheckingForUpdates, let updateClient else { return }
+        isCheckingForUpdates = true
+        updateCheckText = nil
+        defer { isCheckingForUpdates = false }
+        do {
+            let result = try await updateClient.fleetUpdateCheck(
+                environmentID: environmentID, includeRuntimes: true, force: true, hosts: ["local"]
+            )
+            updateCheckText = Self.updateText(result)
+        } catch {
+            updateCheckText = SettingsHostErrorText.message(error)
+        }
+    }
+
+    private static func updateText(_ result: FleetUpdateCheckSnapshot) -> String {
+        var parts: [String] = []
+        if result.serverUpdateCount + result.runtimeUpdateCount > 0 {
+            parts.append("Server updates: \(result.serverUpdateCount) · Runtime updates: \(result.runtimeUpdateCount)")
+        }
+        if result.hostErrorCount > 0 || !result.timedOutHosts.isEmpty {
+            parts.append("Could not check every update source. Try again.")
+        } else if result.checkingMore {
+            parts.append("Still checking. Try again in a moment.")
+        }
+        return parts.isEmpty ? "Up to date" : parts.joined(separator: "\n")
+    }
+
     public var computerUse: SettingsComputerUseReadinessInfo? { machine?.computerUse }
     public var isMachineOnline: Bool { machine?.isOnline == true }
     public var serverControlEntries: [(route: SettingsRouteName, symbol: String)] {
@@ -400,4 +448,52 @@ public struct SettingsMachineRouteRow: Identifiable, Equatable, Sendable {
 public struct SettingsMachineProviderSignInAction: Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
+}
+
+/// One provider on the machine and its sign-in state (host auth status and probe status, probe.rs:10-28).
+/// The account email is never part of it.
+public struct SettingsMachineProviderStatusRow: Identifiable, Equatable, Sendable {
+    public enum State: Equatable, Sendable { case signedIn, expired, signedOut, error, notInstalled, unknown }
+
+    public let id: String
+    public let name: String
+    public let state: State
+
+    static func rows(_ providers: [SettingsProviderAccount]) -> [SettingsMachineProviderStatusRow] {
+        providers.filter(\.enabled).map { provider in
+            SettingsMachineProviderStatusRow(
+                id: provider.instanceID,
+                name: SettingsProviderAccountsSelection.displayName(
+                    driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName, modelRoute: provider.modelRoute
+                ),
+                state: state(provider)
+            )
+        }
+    }
+
+    private static func state(_ provider: SettingsProviderAccount) -> State {
+        guard provider.installed else { return .notInstalled }
+        // The host sends status error with unauthenticated, so the sign-in state is read first (web providerStatus.ts:70).
+        switch provider.authStatus.lowercased() {
+        case "expired": return .expired
+        case "unauthenticated":
+            // The host still knows the account, so its sign-in stopped working.
+            let email = provider.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return email.isEmpty ? .signedOut : .expired
+        case _ where provider.status == "error": return .error
+        case "authenticated": return .signedIn
+        default: return .unknown
+        }
+    }
+
+    public func statusText(locale: Locale) -> String {
+        switch state {
+        case .signedIn: SettingsL10n.pair(en: "Signed in", ko: "로그인됨", locale: locale)
+        case .expired: SettingsL10n.pair(en: "Sign-in expired", ko: "로그인 만료됨", locale: locale)
+        case .signedOut: SettingsL10n.pair(en: "Not signed in", ko: "로그인 안 됨", locale: locale)
+        case .error: SettingsL10n.pair(en: "Error", ko: "오류", locale: locale)
+        case .notInstalled: SettingsL10n.pair(en: "Not installed", ko: "설치되지 않음", locale: locale)
+        case .unknown: SettingsL10n.pair(en: "Ready on host", ko: "호스트에 설치됨", locale: locale)
+        }
+    }
 }

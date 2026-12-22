@@ -187,7 +187,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
     func updateContext(palette: GoatColorPalette, dark: Bool, width: CGFloat) {
         var next: [String: Any] = [
             "theme": dark ? "dark" : "light", "displayMode": "inline", "availableDisplayModes": ["inline"],
-            "userAgent": "t3-code/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")",
+            "userAgent": "goat2/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")",
             "styles": ["variables": ["--color-background-primary": palette.screen.hexString,
                                      "--color-background-secondary": palette.card.hexString,
                                      "--color-background-tertiary": palette.groupedCard.hexString,

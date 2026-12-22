@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import si.goat.mobile.features.bots.proactive.BotProactiveController
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
@@ -547,6 +548,10 @@ class GoatBotFullViewModel(
     fun showActionError(message: String) { if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) } }
 
     /** Proactive bot actions (`S3-08`). */
+    val proactive = BotProactiveController(service, viewModelScope, clock, zone) { next ->
+        edit { s -> s.snapshot?.let { s.copy(loadState = GoatBotLoadState.Loaded(it.copy(proactive = next))) } ?: s }
+    }
+
     fun loadProactiveBriefings(limit: Int = 10) = runProactive { service.loadProactiveBriefings(limit) }
 
     fun dismissProactiveBriefing(briefingId: String) = runProactive { service.dismissProactiveBriefing(briefingId) }

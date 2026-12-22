@@ -173,12 +173,28 @@ public final class WorkspaceViewModel {
 
     @ObservationIgnored internal var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
     @ObservationIgnored internal var detailAccessOrder: [ThreadDetailKey] = []
-    @ObservationIgnored internal var deliveryThreadIndex: ThreadDeliveryThreadIndex = .empty
+    @ObservationIgnored private var builtDeliveryThreadIndex: ThreadDeliveryThreadIndex?
+    /// Built from the latest snapshot the first time something looks a thread up, so a snapshot nobody looks into
+    /// never pays for indexing the whole fleet on the main thread.
+    internal var deliveryThreadIndex: ThreadDeliveryThreadIndex {
+        if let builtDeliveryThreadIndex { return builtDeliveryThreadIndex }
+        guard let snapshot = _latestSnapshot else { return .empty }
+        let built = ThreadDeliveryThreadIndex(threads: snapshot.threads, machines: snapshot.machines)
+        builtDeliveryThreadIndex = built
+        return built
+    }
+
+    internal func invalidateDeliveryThreadIndex() { builtDeliveryThreadIndex = nil }
     @ObservationIgnored internal var workspaceGeneration: UInt64 = 0
     internal var currentWorkspaceGeneration: UInt64 { workspaceGeneration }
     @ObservationIgnored internal var snapshotCommitGeneration: UInt64 = 0
     @ObservationIgnored internal var lastAppliedLiveRevisionToken: LiveWorkspaceRevisionToken?
-    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
+    /// Rest between two snapshots rebuilt for live events. One rebuild reads every thread of every machine, and a busy
+    /// fleet sends card events without pause.
+    static let liveRefreshMinIntervalMs: UInt64 = 1_000
+    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer(
+        minIntervalMs: WorkspaceViewModel.liveRefreshMinIntervalMs
+    )
     @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
     @ObservationIgnored private var memoryWarningObserver: LiveNotificationToken?
     @ObservationIgnored private var backgroundObserver: LiveNotificationToken?

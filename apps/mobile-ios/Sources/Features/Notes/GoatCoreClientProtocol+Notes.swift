@@ -24,6 +24,65 @@ public enum GoatNoteStatus: String, Sendable, Equatable, Hashable, CaseIterable 
     }
 }
 
+/// A thread started from a note (`packages/contracts/src/notes.ts:79-85` `NoteThreadLink`).
+public struct GoatNoteThreadLink: Identifiable, Sendable, Equatable, Hashable {
+    /// The parts of the thread's latest run result a note shows (`packages/contracts/src/threadResult.ts`).
+    public struct Result: Sendable, Equatable, Hashable {
+        public let runStatus: String
+        public let outcome: String?
+        public let summary: String?
+
+        public init(runStatus: String, outcome: String? = nil, summary: String? = nil) {
+            self.runStatus = runStatus
+            self.outcome = outcome
+            self.summary = summary
+        }
+    }
+
+    public let threadID: String
+    /// The machine the thread runs on; nil means the note's own hub.
+    public let host: String?
+    public let lastResult: Result?
+
+    public var id: String { "\(threadID)@\(host ?? "")" }
+
+    public init(threadID: String, host: String? = nil, lastResult: Result? = nil) {
+        self.threadID = threadID
+        self.host = host
+        self.lastResult = lastResult
+    }
+
+    static func parseList(_ raw: Any?) -> [GoatNoteThreadLink] {
+        func text(_ value: Any?) -> String? {
+            guard let trimmed = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        var seen = Set<String>()
+        return ((raw as? [[String: Any]]) ?? []).compactMap { entry in
+            guard let threadID = text(entry["threadId"]) else { return nil }
+            let result = (entry["lastResult"] as? [String: Any]).flatMap { result in
+                text(result["runStatus"]).map {
+                    Result(runStatus: $0, outcome: text(result["outcome"]), summary: text(result["summary"]))
+                }
+            }
+            let link = GoatNoteThreadLink(threadID: threadID, host: text(entry["host"]), lastResult: result)
+            return seen.insert(link.id).inserted ? link : nil
+        }
+    }
+
+    var wireObject: [String: Any] {
+        var object: [String: Any] = ["threadId": threadID]
+        if let host { object["host"] = host }
+        if let lastResult {
+            var result: [String: Any] = ["runStatus": lastResult.runStatus]
+            if let outcome = lastResult.outcome { result["outcome"] = outcome }
+            if let summary = lastResult.summary { result["summary"] = summary }
+            object["lastResult"] = result
+        }
+        return object
+    }
+}
+
 public struct GoatNoteDocument: Sendable, Equatable, Hashable {
     public let environmentID: String
     public let path: String
@@ -33,6 +92,7 @@ public struct GoatNoteDocument: Sendable, Equatable, Hashable {
     public let pinned: Bool
     public let revision: String?
     public let updatedAt: String?
+    public let threads: [GoatNoteThreadLink]
 
     public init(
         environmentID: String,
@@ -42,7 +102,8 @@ public struct GoatNoteDocument: Sendable, Equatable, Hashable {
         status: GoatNoteStatus = .idea,
         pinned: Bool = false,
         revision: String? = nil,
-        updatedAt: String? = nil
+        updatedAt: String? = nil,
+        threads: [GoatNoteThreadLink] = []
     ) {
         self.environmentID = environmentID
         self.path = path
@@ -52,6 +113,7 @@ public struct GoatNoteDocument: Sendable, Equatable, Hashable {
         self.pinned = pinned
         self.revision = revision
         self.updatedAt = updatedAt
+        self.threads = threads
     }
 
     public static func defaultTitle(forPath path: String) -> String {
@@ -83,6 +145,7 @@ public struct GoatNoteDocument: Sendable, Equatable, Hashable {
         ]
         if let revision { payload["revision"] = revision }
         if let updatedAt { payload["updatedAt"] = updatedAt }
+        if !threads.isEmpty { payload["threads"] = threads.map(\.wireObject) }
         return LiveGoatCoreClientProjections.encodeJSON(payload)
     }
 
@@ -111,7 +174,8 @@ public struct GoatNoteDocument: Sendable, Equatable, Hashable {
             status: status,
             pinned: pinned,
             revision: revision,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            threads: GoatNoteThreadLink.parseList(root["threads"])
         )
     }
 }
@@ -242,6 +306,8 @@ public protocol GoatCoreNotesCalling: Sendable {
         modelID: String?,
         clientRequestID: String
     ) async throws -> GoatThreadRef
+    /// Downloads a file attached to a note over a URL the host signed. `path` is relative to the notes folder.
+    func loadNoteFile(environmentID: String, path: String) async throws -> URL
 }
 
 public extension GoatCoreNotesCalling {
@@ -255,6 +321,9 @@ public extension GoatCoreNotesCalling {
     }
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { nil }
     var allowsEphemeralNotesOutboxFallback: Bool { true }
+    func loadNoteFile(environmentID: String, path: String) async throws -> URL {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadNoteFile(\(environmentID), \(path))")
+    }
 
     func isNotesEnvironmentRevoked(environmentID: String) throws -> Bool {
         if let backend = notesOutboxBackend {
@@ -333,6 +402,10 @@ extension GoatCoreClientForwarding {
 
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         try await forwardingTarget(operation: "loading notes").loadNotesFeed(environmentID: environmentID)
+    }
+
+    public func loadNoteFile(environmentID: String, path: String) async throws -> URL {
+        try await forwardingTarget(operation: "loading a note file").loadNoteFile(environmentID: environmentID, path: path)
     }
 
     public func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {

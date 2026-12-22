@@ -389,6 +389,7 @@ public struct NotesRouteScreen: View {
         .task(id: SelectedHubLoadKey(id: viewModel.selectedHubID, isConnected: viewModel.selectedHub?.isConnected)) {
             await loadSelectedHubNotes()
         }
+        .notesOutboxWorker(workspace: workspace) { await loadSelectedHubNotes() }
         .onAppear {
             // S1-P0-6: When returning from NoteDetailView (after creating or deleting a note),
             // reload from the hub instead of merging stale `.synced` rows so created notes never

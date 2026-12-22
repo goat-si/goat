@@ -96,4 +96,14 @@ object IssuesStrings {
 
     fun repositoryUnavailable(locale: Locale = Locale.getDefault()): String =
         if (isKorean(locale)) "이슈를 만들 저장소 정보가 없어요." else "Repository is unavailable for creating an issue."
+
+    fun chooseProject(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "프로젝트 선택" else "Choose project"
+
+    fun noRepositories(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈를 볼 저장소가 없어요" else "No repositories found"
+
+    fun noRepositoriesDetail(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "컴퓨터를 연결하고 Git 프로젝트를 추가하면 여기에 이슈가 표시됩니다."
+        else "Connect a machine and add a Git project to see its issues here."
 }

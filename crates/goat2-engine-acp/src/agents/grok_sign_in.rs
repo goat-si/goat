@@ -151,7 +151,7 @@ pub fn start(
     Ok(flows.start_with_owner(
         &instance_id,
         methods(),
-        Some(CredentialOwner::T3),
+        Some(CredentialOwner::Goat2),
         updates,
         move |flow| async move {
             let mut values = flow
@@ -273,7 +273,7 @@ pub fn logout(
         }),
         methods: Some(methods()),
         interaction: None,
-        credential_owner: Some(CredentialOwner::T3),
+        credential_owner: Some(CredentialOwner::Goat2),
         loopback_relay: None,
     })
 }
@@ -379,7 +379,7 @@ fn start_slot_oauth(
     Ok(flows.start_with_owner(
         &instance_id,
         methods(),
-        Some(CredentialOwner::T3),
+        Some(CredentialOwner::Goat2),
         updates,
         move |flow| async move {
             run_official_grok_login(&program, &base_env, &sensitive, &flow).await?;
@@ -699,7 +699,7 @@ mod tests {
         let _ = flows.start_with_owner(
             &goat2_contracts::ProviderInstanceId::from("grok"),
             methods(),
-            Some(CredentialOwner::T3),
+            Some(CredentialOwner::Goat2),
             tx,
             move |flow| async move {
                 let mut env = BTreeMap::new();
@@ -745,7 +745,7 @@ mod tests {
         let _ = flows.start_with_owner(
             &goat2_contracts::ProviderInstanceId::from("grok"),
             methods(),
-            Some(CredentialOwner::T3),
+            Some(CredentialOwner::Goat2),
             tx,
             move |flow| async move {
                 let mut env = BTreeMap::new();
@@ -825,7 +825,7 @@ mod tests {
         let _ = flows.start_with_owner(
             &goat2_contracts::ProviderInstanceId::from("grok"),
             methods(),
-            Some(CredentialOwner::T3),
+            Some(CredentialOwner::Goat2),
             tx,
             move |flow| async move {
                 let mut env = BTreeMap::new();
@@ -933,7 +933,7 @@ mod tests {
         let _ = flows.start_with_owner(
             &goat2_contracts::ProviderInstanceId::from("grok"),
             methods(),
-            Some(CredentialOwner::T3),
+            Some(CredentialOwner::Goat2),
             tx,
             move |flow| async move {
                 let mut env = BTreeMap::new();

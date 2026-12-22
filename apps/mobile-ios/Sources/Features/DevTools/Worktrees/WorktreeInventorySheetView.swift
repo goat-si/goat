@@ -36,6 +36,7 @@ public struct WorktreeInventorySheetView: View {
                 .task {
                     if viewModel.loadState == .idle { await viewModel.load() }
                 }
+                .modifier(WorktreeRemovalAlert(viewModel: viewModel))
         }
     }
 
@@ -63,13 +64,26 @@ public struct WorktreeInventorySheetView: View {
                             status: status,
                             canRestore: viewModel.canRestoreThreadWorkspace,
                             isRestoring: viewModel.isRestoring,
-                            onRestore: { Task { await viewModel.restoreCurrentThreadWorkspace() } }
+                            onRestore: { Task { await viewModel.restoreCurrentThreadWorkspace() } },
+                            canRemove: viewModel.canRemoveThreadWorkspace,
+                            isRemoving: viewModel.removingPath != nil,
+                            removalError: viewModel.relayedMachineName == nil
+                                ? nil : status.worktreePath.flatMap { viewModel.removalErrors[$0] },
+                            onRemove: { viewModel.requestThreadWorkspaceRemoval() }
                         )
+                    }
+                    if let machine = viewModel.relayedMachineName {
+                        notice(WorktreeInventoryL10n.relayedNotice(machine: machine))
+                    }
+                    if viewModel.isRemovalUnavailable {
+                        notice(WorktreeInventoryL10n.removalUnavailable())
                     }
                     if !(viewModel.inventory?.worktrees.isEmpty ?? true) {
                         GoatSearchField(WorktreeInventoryL10n.searchPlaceholder(), text: $viewModel.searchQuery)
                     }
-                    if viewModel.filteredWorktrees.isEmpty {
+                    if viewModel.relayedMachineName != nil {
+                        EmptyView()
+                    } else if viewModel.filteredWorktrees.isEmpty {
                         GoatEmptyStateView(
                             symbolName: "arrow.triangle.branch",
                             title: WorktreeInventoryL10n.emptyTitle(),
@@ -78,14 +92,19 @@ public struct WorktreeInventorySheetView: View {
                     } else {
                         LazyVStack(spacing: 10) {
                             ForEach(viewModel.filteredWorktrees) { item in
-                                WorktreeInventoryRowView(item: item)
+                                WorktreeInventoryRowView(
+                                    item: item,
+                                    canRemove: viewModel.canRemove(item),
+                                    isRemoving: viewModel.removingPath == item.path,
+                                    isRemovalBlocked: viewModel.removingPath != nil,
+                                    removalError: viewModel.removalErrors[item.path],
+                                    onRemove: { viewModel.requestRemoval(item) }
+                                )
                             }
                         }
                     }
                     if viewModel.inventory?.truncated == true {
-                        Text(WorktreeInventoryL10n.truncatedNotice())
-                            .font(.footnote)
-                            .foregroundStyle(palette.foregroundMuted.color)
+                        notice(WorktreeInventoryL10n.truncatedNotice())
                     }
                     if !viewModel.snapshots.isEmpty {
                         Text(WorktreeInventoryL10n.snapshotsSection())
@@ -103,6 +122,36 @@ public struct WorktreeInventorySheetView: View {
             }
         }
     }
+
+    private func notice(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Asks before a worktree is removed, and once more before unsaved work is removed anyway.
+private struct WorktreeRemovalAlert: ViewModifier {
+    let viewModel: WorktreeInventoryViewModel
+
+    func body(content: Content) -> some View {
+        content.alert(
+            WorktreeInventoryL10n.confirmTitle(force: viewModel.pendingRemoval?.force == true),
+            isPresented: Binding(
+                get: { viewModel.pendingRemoval != nil },
+                set: { if !$0 { viewModel.cancelRemoval() } }
+            ),
+            presenting: viewModel.pendingRemoval
+        ) { removal in
+            Button(WorktreeInventoryL10n.cancel(), role: .cancel) {}
+            Button(WorktreeInventoryL10n.confirmAction(force: removal.force), role: .destructive) {
+                Task { await viewModel.confirmRemoval(removal) }
+            }
+        } message: { removal in
+            Text(WorktreeInventoryL10n.confirmMessage(removal))
+        }
+    }
 }
 
 public struct ThreadWorkspaceStatusRow: View {
@@ -111,17 +160,29 @@ public struct ThreadWorkspaceStatusRow: View {
     public let canRestore: Bool
     public let isRestoring: Bool
     public let onRestore: () -> Void
+    public let canRemove: Bool
+    public let isRemoving: Bool
+    public let removalError: String?
+    public let onRemove: () -> Void
 
     public init(
         status: ThreadWorkspaceStatusSnapshot,
         canRestore: Bool = false,
         isRestoring: Bool = false,
-        onRestore: @escaping () -> Void = {}
+        onRestore: @escaping () -> Void = {},
+        canRemove: Bool = false,
+        isRemoving: Bool = false,
+        removalError: String? = nil,
+        onRemove: @escaping () -> Void = {}
     ) {
         self.status = status
         self.canRestore = canRestore
         self.isRestoring = isRestoring
         self.onRestore = onRestore
+        self.canRemove = canRemove
+        self.isRemoving = isRemoving
+        self.removalError = removalError
+        self.onRemove = onRemove
     }
 
     public var body: some View {
@@ -163,6 +224,19 @@ public struct ThreadWorkspaceStatusRow: View {
                     action: onRestore
                 )
             }
+            if let removalError {
+                Text(removalError)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+            }
+            if canRemove {
+                GoatSecondaryButton(
+                    WorktreeInventoryL10n.removeThreadWorktree(),
+                    isDestructive: true,
+                    isDisabled: isRemoving,
+                    action: onRemove
+                )
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,9 +247,30 @@ public struct ThreadWorkspaceStatusRow: View {
 public struct WorktreeInventoryRowView: View {
     @Environment(\.goatPalette) private var palette
     public let item: WorktreeInventoryItem
+    public let canRemove: Bool
+    public let isRemoving: Bool
+    public let isRemovalBlocked: Bool
+    public let removalError: String?
+    public let onRemove: () -> Void
 
-    public init(item: WorktreeInventoryItem) {
+    public init(
+        item: WorktreeInventoryItem,
+        canRemove: Bool = false,
+        isRemoving: Bool = false,
+        isRemovalBlocked: Bool = false,
+        removalError: String? = nil,
+        onRemove: @escaping () -> Void = {}
+    ) {
         self.item = item
+        self.canRemove = canRemove
+        self.isRemoving = isRemoving
+        self.isRemovalBlocked = isRemovalBlocked
+        self.removalError = removalError
+        self.onRemove = onRemove
+    }
+
+    private var displayName: String {
+        item.branch ?? URL(fileURLWithPath: item.path).lastPathComponent
     }
 
     public var body: some View {
@@ -184,7 +279,7 @@ public struct WorktreeInventoryRowView: View {
                 Image(systemName: item.isMain ? "folder" : "arrow.triangle.branch")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.icon.color)
-                Text(item.branch ?? URL(fileURLWithPath: item.path).lastPathComponent)
+                Text(displayName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
@@ -192,6 +287,7 @@ public struct WorktreeInventoryRowView: View {
                 if item.isMain { badge(WorktreeInventoryL10n.mainBadge()) }
                 if !item.isManaged { badge(WorktreeInventoryL10n.manualBadge()) }
                 if item.isMissing { badge(WorktreeInventoryL10n.missingBadge()) }
+                if item.threads.contains(where: \.busy) { badge(WorktreeInventoryL10n.busyBadge()) }
                 if item.cleanup?.planned == true { badge(WorktreeInventoryL10n.cleanupPlannedBadge()) }
             }
             Text(item.path)
@@ -199,14 +295,38 @@ public struct WorktreeInventoryRowView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text(WorktreeInventoryL10n.summaryLine(
-                dirtyCount: item.dirtyCount,
-                aheadCount: item.aheadCount,
-                threadCount: item.threads.count,
-                sizeBytes: item.sizeBytes
-            ))
-            .font(.caption)
-            .foregroundStyle(palette.foregroundMuted.color)
+            HStack(spacing: 8) {
+                Text(WorktreeInventoryL10n.summaryLine(
+                    dirtyCount: item.dirtyCount,
+                    aheadCount: item.aheadCount,
+                    threadCount: item.threads.count,
+                    sizeBytes: item.sizeBytes
+                ))
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if isRemoving {
+                    ProgressView()
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                } else if canRemove {
+                    Button(role: .destructive, action: onRemove) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(GoatPlainChromeButtonStyle())
+                    .disabled(isRemovalBlocked)
+                    .accessibilityLabel(WorktreeInventoryL10n.removeNamed(displayName))
+                }
+            }
+            if let removalError {
+                Text(removalError)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

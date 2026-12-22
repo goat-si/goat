@@ -2163,8 +2163,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + modelFavorites (#6330, person only).
     // + penImpl (Pen Rust Phase 4a-1 Labs, person only).
     // + keepAwakeDisplay (display sleep inhibition toggle, person only).
+    // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
     // + publicWebhookBaseUrl (#6402, person only).
-    assert_eq!(descriptors.len(), 60);
+    assert_eq!(descriptors.len(), 62);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2208,6 +2209,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         enable_computer_screen_capture: false,
         // Left out of the JSON while false (its default).
         keep_awake_display: true,
+        // Left out of the JSON while off and empty (their defaults).
+        hub_standby_replication: true,
+        hub_standby_machines: vec!["m2".to_owned()],
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2252,8 +2256,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
-    // publicWebhookBaseUrl (#6402) made 39.
-    assert_eq!(person_count, 39);
+    // hubStandbyReplication and hubStandbyMachines made 40.
+    // publicWebhookBaseUrl (#6402) made 41.
+    assert_eq!(person_count, 41);
 }
 
 #[test]
@@ -2318,6 +2323,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("goatBotAlerts".to_owned(), json!("needs_you_and_results"));
     patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
     patch.insert("keepAwakeDisplay".to_owned(), json!(true));
+    patch.insert("hubStandbyReplication".to_owned(), json!(true));
+    patch.insert("hubStandbyMachines".to_owned(), json!(["m2"]));
     patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
     patch.insert("showAgentCursor".to_owned(), json!(false));
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
@@ -2363,6 +2370,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             keep_awake_display,
+            hub_standby_replication,
+            hub_standby_machines,
             lan_connections,
             public_webhook_base_url,
             direct_mode,
@@ -2435,6 +2444,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(keep_awake_display, Some(true));
+            assert_eq!(hub_standby_replication, Some(true));
+            assert_eq!(hub_standby_machines, Some(vec!["m2".to_owned()]));
             assert_eq!(lan_connections, Some(true));
             assert_eq!(
                 public_webhook_base_url.as_deref(),

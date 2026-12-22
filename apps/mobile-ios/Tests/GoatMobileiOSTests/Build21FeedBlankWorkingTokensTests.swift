@@ -643,7 +643,7 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 361, height: 60)
         view.layoutSubviews()
         XCTAssertEqual(view.textContainer.size.width, 361, accuracy: 0.5)
-        let fit = view.sizeThatFits(CGSize(width: 361, height: .greatestFiniteMagnitude))
+        let fit = view.sizeThatFits(CGSize(width: 361, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertGreaterThan(fit.height, 12, "Recycled UITextView must measure non-zero height immediately")
     }
 

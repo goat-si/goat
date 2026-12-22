@@ -20,12 +20,12 @@ const tempRepository = (entries: ReadonlyArray<readonly [key: string, value: str
 
 it("refuses to start while the repository config still holds a test identity (#1114 leftovers)", () => {
   using repository = tempRepository([
-    ["user.name", "T3 Code Test"],
-    ["user.email", "t3code-test@example.com"],
+    ["user.name", "Example App Test"],
+    ["user.email", "exampleapp-test@example.com"],
   ]);
   using _cwd = vi.spyOn(process, "cwd").mockReturnValue(repository.root);
 
-  expect(() => setup()).toThrow(/user\.email=t3code-test@example\.com/);
+  expect(() => setup()).toThrow(/user\.email=exampleapp-test@example\.com/);
 });
 
 it("starts when the repository config holds a real identity", () => {

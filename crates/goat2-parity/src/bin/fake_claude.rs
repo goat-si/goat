@@ -18,7 +18,7 @@ use std::{
 };
 
 /// The CLI version the probes read (a release the driver fully supports).
-const VERSION: &str = "2.1.332 (Claude Code)";
+const VERSION: &str = "2.1.355 (Claude Code)";
 
 fn log_line(name: &str, line: &Value) {
     let Some(dir) = std::env::var_os("GOAT2_PARITY_ACP_DIR") else {

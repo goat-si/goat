@@ -501,7 +501,8 @@ class HomeTabsParityTest {
         assertTrue(accountSrc.contains("color = colors.card"))
         assertTrue(accountSrc.contains("verticalScroll(rememberScrollState())"))
         assertFalse(accountSrc.contains("onClick = {}"))
-        assertTrue(shellSrc.contains("AccountMenuPopover("))
+        assertTrue(shellSrc.contains("WorkspaceAccountMenu("))
+        assertTrue(accountSrc.contains("internal fun WorkspaceAccountMenu("))
         assertTrue(shellSrc.contains("GoatFloatingDockLayout("))
         assertTrue(chromeSrc.contains("GoatCapsuleDock("))
 

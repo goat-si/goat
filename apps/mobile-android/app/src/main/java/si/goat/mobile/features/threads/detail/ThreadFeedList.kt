@@ -81,7 +81,8 @@ data class ThreadFeedActions(
     val onPromoteToSteer: ((outboxId: String) -> Unit)? = null,
     val onMoveQueuedUp: ((outboxId: String) -> Unit)? = null,
     val onMoveQueuedDown: ((outboxId: String) -> Unit)? = null,
-    val onFork: ((messageId: String) -> Unit)?,
+    /** Forks at the end of a run: the host looks the id up among run ids, so a feed item id is refused. */
+    val onFork: ((runId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
     val onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = null,
     val onOpenBoard: (() -> Unit)? = null,
@@ -462,11 +463,13 @@ private fun ThreadFeedRowView(
                     if (suppressedSettled) return
                     val footer = if (row.showsAssistantMeta) {
                         val sanitizedResponse = remember(row.responseText) {
-                            ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
+                            ThreadRemoteReportsParser.visibleAssistantReply(row.responseText, streaming = false)
                         }
                         ThreadAssistantFooter(
                             onCopy = { onCopy(row.key, sanitizedResponse) },
-                            onFork = actions.onFork?.let { fork -> { fork(item.id) } },
+                            onFork = actions.onFork?.let { fork ->
+                                (row.message.runId ?: item.runId)?.takeIf(String::isNotBlank)?.let { runId -> { fork(runId) } }
+                            },
                             onRead = if (row.canRead) ({ onRead(sanitizedResponse) }) else null,
                         )
                     } else {
@@ -487,7 +490,7 @@ private fun ThreadFeedRowView(
                         TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId)
                     }
                     val sanitizedForActions = remember(row.responseText, item.body) {
-                        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText.ifBlank { item.body })
+                        ThreadRemoteReportsParser.visibleAssistantReply(row.responseText.ifBlank { item.body }, streaming = false)
                     }
                     ThreadAssistantMessageRow(
                         item = item,
@@ -597,6 +600,10 @@ private fun ThreadFeedRowView(
             },
         )
         is ThreadFeedRow.WorkRow -> {
+            if (isMediaGenRow(row)) {
+                ThreadMediaGenRow(row, storeRevision)
+                return
+            }
             val itemId = row.activity.resolvedTurnItemId
             if (isSessionClearedEntryId(itemId)) {
                 SessionClearedDividerRow(entryId = itemId)

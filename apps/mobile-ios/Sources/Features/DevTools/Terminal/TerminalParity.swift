@@ -44,11 +44,15 @@ public func terminalBracketedPaste(_ text: String, sendEnter: Bool) -> String {
     return "\u{1b}[200~\(clean)\u{1b}[201~" + (sendEnter ? "\r" : "")
 }
 
-/// Terminal size defaults and bounds (terminalPreferences.ts:1-11, TerminalHeader.tsx:71-88).
+/// The size earlier builds kept for the terminal alone. Settings holds the size now
+/// (`SettingsPreferenceDocument.terminalFontSize`), so this is only read once to carry an old choice over.
 public final class TerminalTextSize {
     private let defaults: UserDefaults
     private let key = "terminalFontSize"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    /// Nil when the person never changed the size in the terminal.
+    var stored: Double? { defaults.object(forKey: key) == nil ? nil : value }
+    func removeStored() { defaults.removeObject(forKey: key) }
     public var value: Double {
         guard let number = defaults.object(forKey: key) as? NSNumber, number.doubleValue.isFinite else { return 10.5 }
         return min(14, max(6, number.doubleValue))
@@ -71,6 +75,60 @@ public func terminalCloseCopy(labels: [String]) -> (title: String, message: Stri
 public func terminalToolbarKeys(isMac: Bool) -> [String] {
     ["↑", "↓", "←", "→", "esc"] + (isMac ? ["cmd", "ctrl"] : ["ctrl", "alt"]) +
     ["tab", "paste", "clear", "~", "|", "/", "-", "home", "end", "pgup", "pgdn", "compose", "browse"]
+}
+
+/// The keys the bar shows: the base order with RN's shifted quick keys before compose (TerminalOverlayControls.tsx:73-86).
+public func terminalKeyBarKeys(isMac: Bool) -> [String] {
+    var keys = terminalToolbarKeys(isMac: isMac)
+    keys.insert(contentsOf: ["⇧tab", "⇧←"], at: keys.firstIndex(of: "compose") ?? keys.endIndex)
+    return keys
+}
+
+/// The bytes a key sends, as xterm does (terminalInput.ts:18-30). A plain character sends itself.
+public func terminalKeySequence(_ key: String) -> String {
+    switch key {
+    case "↑": "\u{1b}[A"
+    case "↓": "\u{1b}[B"
+    case "→": "\u{1b}[C"
+    case "←": "\u{1b}[D"
+    case "esc": "\u{1b}"
+    case "tab": "\t"
+    case "home": "\u{1b}[H"
+    case "end": "\u{1b}[F"
+    case "pgup": "\u{1b}[5~"
+    case "pgdn": "\u{1b}[6~"
+    case "⇧tab": "\u{1b}[Z"
+    case "⇧←": "\u{1b}[1;2D"
+    default: key
+    }
+}
+
+/// RN names the two symbol keys for VoiceOver (TerminalOverlayControls.tsx:77,82).
+public func terminalKeyAccessibilityLabel(_ key: String) -> String {
+    switch key {
+    case "⇧tab": "Shift+Tab"
+    case "⇧←": "Shift+Left"
+    default: key
+    }
+}
+
+/// The web address a terminal link opens, or nil. Output is untrusted, so only http and https with a host pass
+/// (web terminal-links.ts isTerminalUrl). Sentence punctuation and unbalanced closing brackets are dropped.
+public func terminalOpenableURL(_ link: String) -> URL? {
+    guard !link.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return nil }
+    var text = Substring(link.trimmingCharacters(in: .whitespaces))
+    while let last = text.last, ".,;!?".contains(last) { text.removeLast() }
+    for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] as [(Character, Character)] {
+        while text.last == close, text.count(where: { $0 == close }) > text.count(where: { $0 == open }) { text.removeLast() }
+    }
+    guard let url = URL(string: String(text)), let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https", url.host()?.isEmpty == false else { return nil }
+    return url
+}
+
+/// The host closes the terminal and runs its command again in the same folder (goat2-host-terminal open.rs restart).
+public func terminalRestartCopy(label: String) -> (title: String, message: String) {
+    ("Restart terminal \"\(label)\"?", "This ends the running process and starts it again in the same folder.")
 }
 
 /// Applies the selected modifier once to the next PTY write (terminalInput.ts:26-74).

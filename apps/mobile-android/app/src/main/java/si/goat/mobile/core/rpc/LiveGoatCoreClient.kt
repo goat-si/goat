@@ -193,8 +193,11 @@ class LiveGoatCoreClient private constructor(
     override fun setBridgeLifecycleOwnedByDriver(owned: Boolean) { bridgeLifecycleOwnedByDriver = owned }
     override fun setBridgeMemoryOwnedByDriver(owned: Boolean) { bridgeMemoryOwnedByDriver = owned }
 
-    private val alertPoster = (alertContext ?: applicationContext)?.let { ctx ->
-        PhoneAlertPoster(ctx.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag }) { env, id ->
+    private val alertPoster: PhoneAlertPoster? = (alertContext ?: applicationContext)?.let { ctx ->
+        PhoneAlertPoster(
+            ctx.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag },
+            sendsPhoneAlerts = { runtime.frames.hostSupportsCapability(it, PhoneAlertPoster.PHONE_ALERTS_CAPABILITY) },
+        ) { env, id ->
             _workspace.value.threads.firstOrNull { r -> r.environmentId == env && (r.id == id || r.id == HostScopedThreadId.format(env, id)) }?.title
         }
     }
@@ -360,6 +363,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     override val pairingHost: PairingHost by lazy { hostConnector.buildPairingHost(workspace, cloudAuthController) }
+    internal fun phoneIdentityFor(host: si.goat.mobile.core.transport.PersistedPairedHost): si.goat.mobile.core.ffi.PenPhoneIdentityRecord = pairingController.phoneIdentityFor(host)
     fun ffiMetricsSnapshot(): FfiBoundaryMetricsSnapshot = runCatching { bridge.ffiMetrics() }.getOrDefault(FfiBoundaryMetricsSnapshot())
     internal fun scheduleDrain() = runtime.scheduleDrain()
     internal fun hasPendingReconnectTimer(environmentId: String): Boolean = runtime.reconnect.hasPendingTimer(environmentId)

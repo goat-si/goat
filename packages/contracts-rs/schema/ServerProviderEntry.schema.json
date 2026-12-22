@@ -194,11 +194,19 @@
     },
     "CredentialOwner": {
       "description": "v1 `ProviderAuthState.credentialOwner`.",
-      "enum": [
-        "provider",
-        "t3"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "provider"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "t3",
+          "description": "GOAT holds the credential. Written as `t3` until every peer reads `goat2`.",
+          "type": "string"
+        }
+      ]
     },
     "ExecutionLocation": {
       "description": "v1 session `executionLocation`.",

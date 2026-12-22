@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
@@ -11,8 +12,11 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.PhoneAlertPreferences
 import si.goat.mobile.core.rpc.LiveProjectRecord
+import si.goat.mobile.designsystem.theme.GoatTextAppearance
+import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.inbox.DecisionHistoryParser
+import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
@@ -25,6 +29,44 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
 import java.util.Locale
 
+private const val DEFAULT_CODE_FONT_PT = 12
+
+private fun textAppearanceOf(toggles: Map<String, Boolean>, steps: Map<String, Int>) = GoatTextAppearance(
+    textSizePt = steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT,
+    codeFontPt = if (toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] == true) {
+        steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT
+    } else {
+        null
+    },
+    codeWordBreak = toggles[SettingsControlIds.APPEARANCE_WORD_BREAK] ?: false,
+    renderMath = toggles[SettingsControlIds.APPEARANCE_RENDER_MATH] ?: true,
+)
+
+private fun readTextAppearance(prefs: SettingsLocalPrefsStore): GoatTextAppearance {
+    val (toggles, _, steps) = prefs.snapshot()
+    return textAppearanceOf(toggles, steps).also { DiffWordBreakSetting.apply(it.codeWordBreak) }
+}
+
+/** The saved text settings, read for the first themed frame before any settings service has run. */
+internal fun readSavedTextAppearance(context: Context): GoatTextAppearance =
+    readTextAppearance(SettingsLocalPrefsStore { context })
+
+/**
+ * Carries the Word break setting into the pull request diffs. Only a changed setting is applied, so a diff's own
+ * wrap button keeps its choice while other settings change.
+ */
+private object DiffWordBreakSetting {
+    private var applied = false
+
+    @Synchronized
+    fun apply(wordBreak: Boolean) {
+        if (wordBreak == applied) return
+        applied = wordBreak
+        val diffs = PullRequestFileFilterPreferences.Shared
+        if (diffs.codeWordBreak.value != wordBreak) diffs.toggleCodeWordBreak()
+    }
+}
+
 internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
     val appCacheBytes = computeAppCacheBytesImpl()
     val ws = runtime.workspaceFlow.value
@@ -34,6 +76,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
     val hostToggles = confirmedHostTogglesFor(targetEnvId, hostSettings)
     val rustPrefs = preferencesStore.snapshot()
     val (toggles, choices, steps) = snapshotLocalPrefs()
+    val textAppearance = GoatTextAppearanceStore.publish(contextProvider()) { readTextAppearance(localPrefsStore) }
     SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(ws.threads)
 
     val envs = ws.hosts.map { host ->
@@ -82,13 +125,16 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             palette = choices[SettingsControlIds.APPEARANCE_PALETTE]?.let(SettingsThemePalette.entries::getOrNull) ?: SettingsThemePalette.GOAT,
             useMaterialYou = toggles[SettingsControlIds.APPEARANCE_MATERIAL_YOU] ?: false,
             syncComputerTheme = rustPrefs.syncHostTheme,
-            textSizePt = steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: 16,
-            renderMath = toggles[SettingsControlIds.APPEARANCE_RENDER_MATH] ?: true,
+            textSizePt = textAppearance.textSizePt,
+            renderMath = textAppearance.renderMath,
             terminalCustomFont = toggles[SettingsControlIds.APPEARANCE_TERMINAL_CUSTOM] ?: false,
-            terminalFontPt = steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE]?.toDouble() ?: 10.5,
+            // The size slider saves half points; whole points come from the older stepper.
+            terminalFontPt = steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE_HALF]?.let { it / 2.0 }
+                ?: steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE]?.toDouble()
+                ?: 10.5,
             codeCustomFont = toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] ?: false,
-            codeFontPt = steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: 12,
-            codeWordBreak = toggles[SettingsControlIds.APPEARANCE_WORD_BREAK] ?: false,
+            codeFontPt = steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT,
+            codeWordBreak = textAppearance.codeWordBreak,
         ),
         locale = SettingsLocale.entries.firstOrNull { it.code.equals(rustPrefs.locale, ignoreCase = true) } ?: SettingsLocale.SYSTEM,
         keyboard = SettingsKeyboardPrefs(

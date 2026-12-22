@@ -60,8 +60,12 @@ pub const HARNESS_FILE: &str = if cfg!(windows) {
 } else {
     "localharness_external"
 };
-/// v1 `ACP_SESSION_MODE_OPTION_ID`: a picked session mode, written apart from config options.
-const ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
+/// v1 `ACP_SESSION_MODE_OPTION_ID`: a picked session mode, written apart from config options. Saved
+/// selections can hold the id of an earlier build.
+fn is_session_mode_option(id: &str) -> bool {
+    id == crate::probe::models::ACP_SESSION_MODE_OPTION_ID
+        || id == crate::probe::models::LEGACY_ACP_SESSION_MODE_OPTION_ID
+}
 /// v1 `PROMPT_STEERING_RELEASE` (AntigravityAcpSupport.ts:102-103): 1.5.0 steers with the next
 /// prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE: (u64, u64, u64) = (1, 5, 0);
@@ -370,7 +374,7 @@ pub(crate) fn selection_option_writes(
         .iter()
         .flatten()
         .filter(|option| {
-            option.id != ACP_SESSION_MODE_OPTION_ID && !owned.contains(&option.id.as_str())
+            !is_session_mode_option(&option.id) && !owned.contains(&option.id.as_str())
         })
         .filter(|option| {
             !config_options.iter().any(|live| {

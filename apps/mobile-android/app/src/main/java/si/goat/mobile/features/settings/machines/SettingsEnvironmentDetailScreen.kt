@@ -3,6 +3,7 @@ package si.goat.mobile.features.settings.machines
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +72,11 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
+import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryScreen
+import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
+import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsHub
@@ -98,7 +105,62 @@ fun SettingsEnvironmentDetailScreen(
                 SettingsEnvironmentDetailViewModel(environmentId, service) as T
         },
     )
-    SettingsEnvironmentDetailContent(viewModel = viewModel, actions = actions, modifier = modifier)
+    val worktrees = rememberWorktreeInventory(environmentId, coreClient)
+    val computerUse = rememberComputerUseReadiness(environmentId, coreClient)
+    var worktreesOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
+    if (worktrees != null && worktreesOpen) {
+        BackHandler { worktreesOpen = false }
+        WorktreeInventoryScreen(viewModel = worktrees, onNavigateBack = { worktreesOpen = false }, modifier = modifier)
+    } else {
+        SettingsEnvironmentDetailContent(
+            viewModel = viewModel,
+            actions = actions,
+            modifier = modifier,
+            computerUse = computerUse,
+            onOpenWorktrees = worktrees?.let { inventory ->
+                {
+                    if (inventory.uiState.value.inventory != null) inventory.load()
+                    worktreesOpen = true
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Null when this phone cannot ask the machine itself. The host refuses `list_worktrees` and `computer_use_permissions`
+ * for another machine on a phone connection, so a relayed one never answers.
+ */
+@Composable
+private fun directHostRpc(environmentId: String, coreClient: GoatCoreClient): LiveViewHostRpc? {
+    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val relayed = catalog.environments.any { it.environmentId == environmentId && it.fleet != null }
+    return (coreClient as? LiveViewHostRpc)?.takeUnless { relayed }
+}
+
+@Composable
+private fun rememberComputerUseReadiness(environmentId: String, coreClient: GoatCoreClient): ComputerUseReadinessViewModel? {
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
+    return viewModel(
+        key = "computer-use-readiness-$environmentId",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only ComputerUseReadinessViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = ComputerUseReadinessViewModel(hostRpc, environmentId) as T
+        },
+    )
+}
+
+@Composable
+private fun rememberWorktreeInventory(environmentId: String, coreClient: GoatCoreClient): WorktreeInventoryViewModel? {
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
+    return viewModel(
+        key = "worktree-inventory-$environmentId",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only WorktreeInventoryViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                WorktreeInventoryViewModel(LiveWorktreeInventoryCalls(hostRpc), environmentId) as T
+        },
+    )
 }
 
 @Composable
@@ -106,11 +168,16 @@ internal fun SettingsEnvironmentDetailContent(
     viewModel: SettingsEnvironmentDetailViewModel,
     actions: SettingsActions,
     modifier: Modifier = Modifier,
+    computerUse: ComputerUseReadinessViewModel? = null,
+    onOpenWorktrees: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     LaunchedEffect(viewModel) { if (!state.loaded && !state.loading) viewModel.load() }
     LaunchedEffect(state.removed) { if (state.removed) actions.back() }
+    // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
+    val canAskReadiness = state.isConnected && state.detail?.canRead == true
+    LaunchedEffect(computerUse, canAskReadiness) { if (canAskReadiness) computerUse?.load() }
 
     Column(
         modifier
@@ -171,6 +238,9 @@ internal fun SettingsEnvironmentDetailContent(
                     item { EnvironmentDirectConnectionSection(detail, state, viewModel) }
                     item { EnvironmentDirectModeSection(detail) }
                     item { EnvironmentDirectAddressesSection(detail, viewModel) }
+                    if (computerUse != null && canAskReadiness) {
+                        item(key = "computer-use") { EnvironmentComputerUseSection(computerUse) }
+                    }
                     if (actions.canOpen(SettingsTarget.PairMachine(routeFor = detail.environmentId))) {
                         item {
                             EnvironmentRoutesCard(detail = detail, actions = actions)
@@ -228,6 +298,9 @@ internal fun SettingsEnvironmentDetailContent(
                                     }
                                 }
                             }
+                        }
+                        if (onOpenWorktrees != null && detail.connected && detail.canRead) {
+                            item { EnvironmentWorktreesSection(onOpenWorktrees) }
                         }
                         if (detail.capabilities.storageCleanup) {
                             item { WorktreeCleanupSectionContent(detail, viewModel) }
@@ -435,6 +508,25 @@ private fun EnvironmentConnectionSection(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentWorktreesSection(onOpen: () -> Unit) {
+    val colors = GoatTheme.colors
+    DetailSectionCard("Storage") {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(WorktreeInventoryStrings.title(), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
         }
     }
 }

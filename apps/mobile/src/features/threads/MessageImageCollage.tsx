@@ -30,7 +30,7 @@ export function partitionCollageGridRows<T>(items: ReadonlyArray<T>): ReadonlyAr
 const HAIRLINE = StyleSheet.hairlineWidth;
 
 /**
- * T3 Code-inspired hairline image collage for mobile chat bubbles:
+ * Hairline image collage for mobile chat bubbles:
  * - 1 image: lone bounded natural aspect ratio (0.6-2.0)
  * - 2 images: 2-up 192px side-by-side split
  * - 3 images: asymmetric 3:2 left tall tile + 2 stacked right tiles (192px)

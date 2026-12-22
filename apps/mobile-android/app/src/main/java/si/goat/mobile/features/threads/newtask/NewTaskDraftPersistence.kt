@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.newtask
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -22,6 +23,9 @@ interface NewTaskDraftPersistence {
     fun save(draft: NewTaskDraftState, order: Long)
 
     fun remove(requestId: String)
+
+    /** Returns once everything saved so far would survive the process being killed. */
+    fun flush() = Unit
 
     /** Keeps drafts in memory only (previews and tests that do not care). */
     object None : NewTaskDraftPersistence {
@@ -64,6 +68,12 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         prefs.edit().remove(PREFIX + requestId).apply()
     }
 
+    // commit() also waits for the writes apply() started.
+    @Suppress("ApplySharedPref")
+    override fun flush() {
+        prefs.edit().commit()
+    }
+
     private fun encode(draft: NewTaskDraftState, order: Long) = JSONObject().apply {
         put("requestId", draft.requestId)
         put("commandId", draft.commandId)
@@ -75,7 +85,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         put("startFromOrigin", draft.startFromOrigin)
         putOpt("pullRequestReference", draft.pullRequestReference)
         draft.selection?.let {
-            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode))
+            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode).putOpt("providerInstanceId", it.providerInstanceId))
         }
         put("text", draft.text)
         put("runtimeMode", draft.runtimeMode.wire)
@@ -103,6 +113,16 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                     .putOpt("pullRequest", it.pullRequestUnavailable).put("modelUnavailable", it.modelUnavailable),
             )
         }
+        putOpt("deliveryError", draft.deliveryError)
+        draft.queued?.let {
+            put(
+                "queued",
+                JSONObject().put("at", it.queuedAtMs).put("modelId", it.modelId).put("failedUploads", it.failedUploads),
+            )
+        }
+        draft.sent?.let { put("sent", JSONObject().put("at", it.atMs).putOpt("params", it.params)) }
+        put("startKey", draft.startKey)
+        if (draft.contextRecords.isNotEmpty()) put("contextRecords", NewTaskContextWireCodec.encodeContextRecordsJson(draft.contextRecords))
         (draft.startResult as? NewTaskStartOutcome.Started)?.let {
             put("started", JSONObject().put("environmentId", it.thread.environmentId).put("threadId", it.thread.threadId))
         }
@@ -123,7 +143,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             startFromOrigin = json.getBoolean("startFromOrigin"),
             pullRequestReference = json.optText("pullRequestReference"),
             selection = json.optJSONObject("selection")?.let {
-                ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"))
+                ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"), providerInstanceId = it.optText("providerInstanceId"))
             },
             text = json.getString("text"),
             runtimeMode = NewTaskRuntimeMode.fromWire(json.optText("runtimeMode")),
@@ -152,6 +172,17 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                     modelUnavailable = it.getBoolean("modelUnavailable"),
                 )
             },
+            deliveryError = json.optText("deliveryError"),
+            queued = json.optJSONObject("queued")?.let {
+                NewTaskQueuedStart(
+                    queuedAtMs = it.getLong("at"),
+                    modelId = it.getString("modelId"),
+                    failedUploads = it.optInt("failedUploads", 0),
+                )
+            },
+            sent = json.optJSONObject("sent")?.let { NewTaskSentStart(it.getLong("at"), it.optText("params")) },
+            startKey = json.optText("startKey") ?: json.getString("requestId"),
+            contextRecords = NewTaskContextWireCodec.decodeContextRecordsJson(json.optJSONArray("contextRecords")),
             startResult = json.optJSONObject("started")?.let {
                 NewTaskStartOutcome.Started(GoatThreadRef(it.getString("environmentId"), it.getString("threadId")))
             },

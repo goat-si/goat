@@ -181,6 +181,7 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var retainedObservedWorkspaceThreads: [ThreadSummary]?
     @ObservationIgnored internal var observedWorkspaceThreadsRevision: UInt64 = 0
     @ObservationIgnored internal var backgroundProjector = ThreadsListBackgroundProjector()
+    @ObservationIgnored internal let projectionPacer = ThreadsProjectionPacer()
     @ObservationIgnored internal var backgroundProjectionTask: Task<Void, Never>?
     @ObservationIgnored internal var backgroundProjectionGeneration: UInt64 = 0
     @ObservationIgnored internal var isResumingFromInactive: Bool = false

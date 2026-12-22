@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.settings.rememberWithLiveFleetUsage
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
@@ -125,7 +126,7 @@ fun UsageScreen(
     }
 
     UsageScreenContent(
-        state = state,
+        state = rememberWithLiveFleetUsage(state, coreClient),
         onNavigateBack = onNavigateBack,
         onSelectTab = usageViewModel::selectTab,
         onSelectRange = usageViewModel::selectRange,

@@ -18,7 +18,11 @@ sealed interface GoatDeepLink {
     data class SettingsPage(val page: GoatRoute) : GoatDeepLink
     data class Detail(val route: GoatRoute) : GoatDeepLink
     data class Draft(val draft: GoatThreadDraft, val then: GoatRoute?) : GoatDeepLink
-    data class Route(val route: GoatRoute) : GoatDeepLink
+    data class Route(val route: GoatRoute) : GoatDeepLink {
+        /** The request a Decisions link asks for. It is not part of equality: the link opens the same page without it. */
+        var decisionTarget: GoatDecisionTarget? = null
+            internal set
+    }
 
     /** Canonical push metadata + deep-link resolved via Rust `normalize_push_payload_map` (`R-19D`). */
     data class ResolvedPushNotification(
@@ -181,6 +185,7 @@ sealed interface GoatDeepLink {
                 route.name == GoatRouteName.Settings -> SettingsTab
                 route.name in GoatNavigator.WORKSPACE_PAGES -> Detail(route)
                 route.name.isSettingsPage -> SettingsPage(route)
+                route.name == GoatRouteName.Decisions -> Route(route).apply { decisionTarget = GoatDecisionTarget.from(query) }
                 else -> Route(route)
             }
         }
@@ -394,14 +399,14 @@ sealed interface GoatDeepLink {
                     val dEnv = r.environmentId ?: r.machineId ?: env
                     val req = r.requestId ?: r.decisionId ?: norm.requestId
                     val u = threadDeepLink(dEnv, r.threadId ?: norm.threadId, req)
-                        ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to dEnv, "kind" to if (kind == "decision") "decision" else null))}"
+                        ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to dEnv, "threadId" to (r.threadId ?: norm.threadId), "kind" to if (kind == "decision") "decision" else null))}"
                     RenderedRoute(u, dEnv, null, null, null, req, norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Handoff -> {
                     val hEnv = r.environmentId ?: r.machineId ?: env
                     val req = r.handoffId ?: norm.requestId
                     val u = threadDeepLink(hEnv, r.threadId ?: norm.threadId, req)
-                        ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to hEnv, "kind" to "handoff"))}"
+                        ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to hEnv, "threadId" to (r.threadId ?: norm.threadId), "kind" to "handoff"))}"
                     RenderedRoute(u, hEnv, null, null, null, req, norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.PullRequest -> {
@@ -465,14 +470,14 @@ sealed interface GoatDeepLink {
                     else -> "${appScheme}://pull-requests"
                 }
                 "bot_reply", "goat-bot-attention" -> if (bot != null) "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}" else threadDeepLink(env, thr, req) ?: "${appScheme}://bot"
-                "decision", "handoff" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "kind" to kind))}"
-                "needs_you" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env))}"
+                "decision", "handoff" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr, "kind" to kind))}"
+                "needs_you" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr))}"
                 "turn_completed", "turn_failed" -> threadDeepLink(env, thr, req) ?: "${appScheme}://threads"
                 else -> when {
                     env != null && art != null && thr == null -> "${appScheme}://artifacts/${encodeUriPart(env)}/${encodeUriPart(art)}${buildQuery(listOf("version" to version, "machineLabel" to machineLabel))}"
                     threadDeepLink(env, thr, req) != null -> threadDeepLink(env, thr, req)
                     bot != null -> "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}"
-                    req != null -> "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env))}"
+                    req != null -> "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr))}"
                     else -> null
                 }
             }
@@ -511,7 +516,7 @@ fun GoatNavigator.open(link: GoatDeepLink): Boolean {
         is GoatDeepLink.SettingsPage -> if (canDraw(GoatRoute.Settings)) openSettings(link.page) else navigate(link.page)
         is GoatDeepLink.Detail -> selectDetail(link.route)
         is GoatDeepLink.Draft -> selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft))) && (link.then == null || navigate(link.then))
-        is GoatDeepLink.Route -> navigate(link.route)
+        is GoatDeepLink.Route -> navigate(link.decisionTarget?.let(::DecisionTargetRoute) ?: link.route)
     }
 }
 

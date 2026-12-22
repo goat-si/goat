@@ -333,6 +333,16 @@ keepAwakeWhileAgentsWork?: boolean,
  */
 keepAwakeDisplay?: boolean,
 /**
+ * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
+ * A person's setting: this frame is the only way to change it.
+ */
+hubStandbyReplication?: boolean,
+/**
+ * Replaces [crate::HostSettings::hub_standby_machines]; an empty list lets GOAT choose.
+ * Absent leaves it; null is invalid. A person's setting.
+ */
+hubStandbyMachines?: Array<string>,
+/**
  * Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
  * invalid. A person's setting: this frame is the only way to change it.
  */

@@ -59,6 +59,22 @@ public protocol GoatGitInitPatchClientProtocol: Sendable {
         patch: String,
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome
+
+    /// Initializes the thread's own folder on the thread's own machine.
+    func gitInit(thread: GoatThreadRef) async throws -> GitInitOutcome
+
+    /// Applies a patch in the thread's own folder on the thread's own machine.
+    func gitApplyPatch(
+        thread: GoatThreadRef,
+        patch: String,
+        action: GitPatchApplyAction
+    ) async throws -> GitApplyPatchOutcome
+}
+
+/// The host checked the patch and it no longer fits the file (`patch_does_not_apply`). Nothing changed.
+public struct GitPatchStaleError: Error, LocalizedError, Sendable, Equatable {
+    public let hostMessage: String
+    public var errorDescription: String? { GitInitPatchL10n.patchStale() }
 }
 
 public extension GoatGitInitPatchClientProtocol {
@@ -187,12 +203,18 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
         if let machine = resolved.remoteMachineWire {
             payload["machine"] = machine
         }
-        let raw = try await performCanonicalRPC(
-            environmentID: resolved.transportEnvID,
-            method: "git_apply_patch",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
-        )
+        let raw: String?
+        do {
+            raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: resolved.transportEnvID,
+                method: "git_apply_patch",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
+        } catch let error as LiveStructuredRPCError {
+            if error.reason == "patch_does_not_apply" { throw GitPatchStaleError(hostMessage: error.message) }
+            throw GoatCoreError.rpcFailure(message: error.message)
+        }
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let resultObj = (root["gitApplyPatch"] as? [String: Any]) ?? root
         let resolvedAction = (resultObj["action"] as? String).flatMap(GitPatchApplyAction.init(rawValue:)) ?? action
@@ -203,6 +225,8 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
     /// Thread-scoped convenience wrapper resolving `cwd` and remote `machine` from a `GoatThreadRef`.
     public func gitInit(thread: GoatThreadRef) async throws -> GitInitOutcome {
         let ctx = try resolveGitThreadContext(thread)
+        // The context answers "." when the thread's folder is unknown, which names no folder on the host.
+        guard ctx.cwd != "." else { throw GoatCoreError.rpcFailure(message: GitInitPatchL10n.workspaceUnavailable()) }
         return try await gitInit(environmentID: ctx.logicalEnvID, cwd: ctx.cwd, threadID: ctx.rawThreadID, cwdOnlyIntent: nil)
     }
 
@@ -213,6 +237,7 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome {
         let ctx = try resolveGitThreadContext(thread)
+        guard ctx.cwd != "." else { throw GoatCoreError.rpcFailure(message: GitInitPatchL10n.workspaceUnavailable()) }
         return try await gitApplyPatch(
             environmentID: ctx.logicalEnvID,
             cwd: ctx.cwd,
@@ -227,6 +252,28 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
 // MARK: - Cutover & Deferred Forwarding
 
 extension CutoverGatedGoatCoreClient: GoatGitInitPatchClientProtocol {
+    public func gitInit(thread: GoatThreadRef) async throws -> GitInitOutcome {
+        try await gated("initializing git repository") { underlying in
+            guard let gitClient = underlying as? any GoatGitInitPatchClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "gitInit")
+            }
+            return try await gitClient.gitInit(thread: thread)
+        }
+    }
+
+    public func gitApplyPatch(
+        thread: GoatThreadRef,
+        patch: String,
+        action: GitPatchApplyAction
+    ) async throws -> GitApplyPatchOutcome {
+        try await gated("applying git patch") { underlying in
+            guard let gitClient = underlying as? any GoatGitInitPatchClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "gitApplyPatch")
+            }
+            return try await gitClient.gitApplyPatch(thread: thread, patch: patch, action: action)
+        }
+    }
+
     public func gitInit(
         environmentID: String?,
         cwd: String,
@@ -271,6 +318,24 @@ extension CutoverGatedGoatCoreClient: GoatGitInitPatchClientProtocol {
 }
 
 extension DeferredLiveGoatCoreClient: GoatGitInitPatchClientProtocol {
+    public func gitInit(thread: GoatThreadRef) async throws -> GitInitOutcome {
+        guard let gitClient = resolveForPenPairing() as? any GoatGitInitPatchClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "gitInit")
+        }
+        return try await gitClient.gitInit(thread: thread)
+    }
+
+    public func gitApplyPatch(
+        thread: GoatThreadRef,
+        patch: String,
+        action: GitPatchApplyAction
+    ) async throws -> GitApplyPatchOutcome {
+        guard let gitClient = resolveForPenPairing() as? any GoatGitInitPatchClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "gitApplyPatch")
+        }
+        return try await gitClient.gitApplyPatch(thread: thread, patch: patch, action: action)
+    }
+
     public func gitInit(
         environmentID: String?,
         cwd: String,
@@ -310,7 +375,7 @@ extension DeferredLiveGoatCoreClient: GoatGitInitPatchClientProtocol {
     }
 }
 
-// MARK: - EN/KO Localization, ViewModel & SwiftUI Sheets
+// MARK: - EN/KO Localization, Git Init Model & Banner
 
 public enum GitInitPatchL10n {
     private static func pick(_ en: String, ko: String, locale: Locale) -> String {
@@ -321,128 +386,73 @@ public enum GitInitPatchL10n {
         pick("Initialize Git repository", ko: "Git 저장소 초기화", locale: locale)
     }
 
-    public static func initDescription(cwd: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
-            "Create a new Git repository in \(cwd) so changes can be tracked and committed.",
-            ko: "\(cwd) 폴더에 새 Git 저장소를 만들어 변경 사항을 추적하고 커밋할 수 있게 해요.",
+    public static func initDescription(cwd: String?, locale: Locale = GoatL10n.activeLocale) -> String {
+        guard let cwd, !cwd.isEmpty else {
+            return pick(
+                "This folder is not a Git repository. Initialize Git to track and commit changes.",
+                ko: "이 폴더는 Git 저장소가 아니에요. Git을 초기화하면 변경 사항을 추적하고 커밋할 수 있어요.",
+                locale: locale
+            )
+        }
+        return pick(
+            "\(cwd) is not a Git repository. Initialize Git to track and commit changes.",
+            ko: "\(cwd) 폴더는 Git 저장소가 아니에요. Git을 초기화하면 변경 사항을 추적하고 커밋할 수 있어요.",
             locale: locale
         )
     }
 
     public static func initButton(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Initialize repository", ko: "저장소 초기화", locale: locale)
+        pick("Initialize Git", ko: "Git 초기화", locale: locale)
     }
 
-    public static func initSuccess(cwd: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Initialized Git repository in \(cwd).", ko: "\(cwd)에 Git 저장소를 초기화했어요.", locale: locale)
+    public static func initializing(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Initializing…", ko: "초기화하는 중…", locale: locale)
     }
 
-    public static func patchTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Apply patch", ko: "패치 적용", locale: locale)
-    }
-
-    public static func actionLabel(_ action: GitPatchApplyAction, locale: Locale = GoatL10n.activeLocale) -> String {
-        switch action {
-        case .stage: return pick("Stage hunk", ko: "변경 스테이징", locale: locale)
-        case .unstage: return pick("Unstage hunk", ko: "스테이징 해제", locale: locale)
-        case .revert: return pick("Revert hunk", ko: "변경 되돌리기", locale: locale)
-        case .reapply: return pick("Reapply hunk", ko: "변경 다시 적용", locale: locale)
-        }
-    }
-
-    public static func patchSuccess(
-        action: GitPatchApplyAction,
-        fileCount: Int,
-        locale: Locale = GoatL10n.activeLocale
-    ) -> String {
+    public static func readOnly(locale: Locale = GoatL10n.activeLocale) -> String {
         pick(
-            "\(actionLabel(action, locale: locale)) succeeded (\(fileCount) file\(fileCount == 1 ? "" : "s")).",
-            ko: "\(actionLabel(action, locale: locale)) 완료(파일 \(fileCount)개).",
+            "This phone can view Git on this machine but not change it.",
+            ko: "이 휴대폰은 이 기기의 Git을 볼 수만 있고 변경할 수 없어요.",
             locale: locale
         )
     }
 
-    public static func close(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.string(.actionClose, locale: locale)
+    public static func workspaceUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Workspace folder is unavailable.", ko: "워크스페이스 폴더를 찾을 수 없어요.", locale: locale)
+    }
+
+    public static func patchStale(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "This hunk changed since the diff was read. Refresh and try again.",
+            ko: "diff를 읽은 뒤 이 헌크가 바뀌었어요. 새로 고친 뒤 다시 시도하세요.",
+            locale: locale
+        )
     }
 }
 
+/// Runs git_init for a thread's folder.
 @Observable
 @MainActor
-public final class GitInitPatchViewModel {
-    public let environmentID: String?
-    public let cwd: String
-    public let threadID: String?
-    public let cwdOnlyIntent: GitCwdOnlyIntentKind?
-    public var patchDraft: String
-    public var selectedAction: GitPatchApplyAction
+public final class GitInitViewModel {
+    public let thread: GoatThreadRef
     public private(set) var isRunning = false
-    public private(set) var statusMessage: String?
     public private(set) var errorMessage: String?
-    public private(set) var lastInitOutcome: GitInitOutcome?
-    public private(set) var lastPatchOutcome: GitApplyPatchOutcome?
 
     @ObservationIgnored private let client: any GoatGitInitPatchClientProtocol
 
-    public init(
-        client: any GoatGitInitPatchClientProtocol,
-        environmentID: String? = nil,
-        cwd: String,
-        threadID: String? = nil,
-        cwdOnlyIntent: GitCwdOnlyIntentKind? = nil,
-        patchDraft: String = "",
-        selectedAction: GitPatchApplyAction = .stage
-    ) {
+    public init(thread: GoatThreadRef, client: any GoatGitInitPatchClientProtocol) {
+        self.thread = thread
         self.client = client
-        self.environmentID = environmentID
-        self.cwd = cwd
-        self.threadID = threadID
-        self.cwdOnlyIntent = cwdOnlyIntent
-        self.patchDraft = patchDraft
-        self.selectedAction = selectedAction
     }
 
     @discardableResult
-    public func runGitInit() async -> Bool {
+    public func run() async -> Bool {
         guard !isRunning else { return false }
         isRunning = true
         errorMessage = nil
-        statusMessage = nil
         defer { isRunning = false }
         do {
-            let outcome = try await client.gitInit(
-                environmentID: environmentID,
-                cwd: cwd,
-                threadID: threadID,
-                cwdOnlyIntent: cwdOnlyIntent
-            )
-            lastInitOutcome = outcome
-            statusMessage = GitInitPatchL10n.initSuccess(cwd: outcome.cwd)
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    @discardableResult
-    public func runApplyPatch() async -> Bool {
-        guard !isRunning else { return false }
-        isRunning = true
-        errorMessage = nil
-        statusMessage = nil
-        defer { isRunning = false }
-        do {
-            let outcome = try await client.gitApplyPatch(
-                environmentID: environmentID,
-                cwd: cwd,
-                threadID: threadID,
-                cwdOnlyIntent: cwdOnlyIntent,
-                patch: patchDraft,
-                action: selectedAction
-            )
-            lastPatchOutcome = outcome
-            statusMessage = GitInitPatchL10n.patchSuccess(action: outcome.action, fileCount: outcome.files.count)
+            _ = try await client.gitInit(thread: thread)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -451,104 +461,66 @@ public final class GitInitPatchViewModel {
     }
 }
 
-public struct GitInitSheetView: View {
+/// Shown in the Git sheet when the thread's folder is not a repository yet (WEB/forge/V1GitActionsControl.tsx:389).
+struct GitInitBanner: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-    @Bindable private var viewModel: GitInitPatchViewModel
+    @State private var viewModel: GitInitViewModel
+    private let folder: String?
+    private let canWrite: Bool
+    private let locale: Locale
+    private let onInitialized: () async -> Void
 
-    public init(viewModel: GitInitPatchViewModel) {
-        self.viewModel = viewModel
+    init(
+        thread: GoatThreadRef,
+        client: any GoatGitInitPatchClientProtocol,
+        folder: String?,
+        canWrite: Bool,
+        locale: Locale,
+        onInitialized: @escaping () async -> Void
+    ) {
+        _viewModel = State(initialValue: GitInitViewModel(thread: thread, client: client))
+        self.folder = folder
+        self.canWrite = canWrite
+        self.locale = locale
+        self.onInitialized = onInitialized
     }
 
-    public var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(GitInitPatchL10n.initDescription(cwd: viewModel.cwd))
-                    .font(.subheadline)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(GitInitPatchL10n.initTitle(locale: locale))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.foreground.color)
+            Text(GitInitPatchL10n.initDescription(cwd: folder, locale: locale))
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+            if !canWrite {
+                Text(GitInitPatchL10n.readOnly(locale: locale))
+                    .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
-                if let error = viewModel.errorMessage {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(palette.danger.color)
-                }
-                if let status = viewModel.statusMessage {
-                    Text(status)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(palette.foreground.color)
-                }
-                GoatPrimaryButton(GitInitPatchL10n.initButton(), isDisabled: viewModel.isRunning) {
-                    Task { _ = await viewModel.runGitInit() }
-                }
-                Spacer(minLength: 0)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(palette.sheet.color.ignoresSafeArea())
-            .navigationTitle(GitInitPatchL10n.initTitle())
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(GitInitPatchL10n.close()) { dismiss() }
+            if let error = viewModel.errorMessage {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            GitSheetActionButton(
+                viewModel.isRunning
+                    ? GitInitPatchL10n.initializing(locale: locale)
+                    : GitInitPatchL10n.initButton(locale: locale),
+                systemImage: "point.topleft.down.curvedto.point.bottomright.up",
+                isDisabled: !canWrite || viewModel.isRunning
+            ) {
+                Task {
+                    if await viewModel.run() { await onInitialized() }
                 }
             }
         }
-    }
-}
-
-public struct GitApplyPatchSheetView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-    @Bindable private var viewModel: GitInitPatchViewModel
-
-    public init(viewModel: GitInitPatchViewModel) {
-        self.viewModel = viewModel
-    }
-
-    public var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker(GitInitPatchL10n.patchTitle(), selection: $viewModel.selectedAction) {
-                    ForEach(GitPatchApplyAction.allCases) { action in
-                        Text(GitInitPatchL10n.actionLabel(action)).tag(action)
-                    }
-                }
-                .pickerStyle(.segmented)
-                TextEditor(text: $viewModel.patchDraft)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(minHeight: 160)
-                    .padding(8)
-                    .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                if let error = viewModel.errorMessage {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(palette.danger.color)
-                }
-                if let status = viewModel.statusMessage {
-                    Text(status)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(palette.foreground.color)
-                }
-                GoatPrimaryButton(
-                    GitInitPatchL10n.actionLabel(viewModel.selectedAction),
-                    isDisabled: viewModel.isRunning || viewModel.patchDraft.isEmpty
-                ) {
-                    Task { _ = await viewModel.runApplyPatch() }
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(palette.sheet.color.ignoresSafeArea())
-            .navigationTitle(GitInitPatchL10n.patchTitle())
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(GitInitPatchL10n.close()) { dismiss() }
-                }
-            }
-        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }

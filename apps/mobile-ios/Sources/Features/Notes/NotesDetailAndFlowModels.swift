@@ -100,12 +100,14 @@ public struct NoteConflictDiff: Sendable, Equatable {
 
 @Observable
 @MainActor
-public final class NoteDetailViewModel {
+public final class NoteDetailViewModel: NoteDeliveryObserving {
     public let environmentID: String
     public let path: String
     public private(set) var canEdit: Bool
-    private let client: any GoatCoreClientProtocol
+    let client: any GoatCoreClientProtocol
     private let outbox: GoatNotesOutboxStore
+    private let coordinator: NotesDeliveryCoordinator
+    private let worker: NotesOutboxWorker
 
     public var title: String
     public var body: String = ""
@@ -115,10 +117,18 @@ public final class NoteDetailViewModel {
     public var isLoading: Bool = false
     public var isSaving: Bool = false
     public var isDeleting: Bool = false
+    public private(set) var isSyncing: Bool = false
     public var errorMessage: String?
     public var conflictCurrent: GoatNoteDocument?
     public var hasLoaded: Bool = false
+    /// The edit saved on this phone that the hub does not have yet.
+    public private(set) var savedDraft: GoatNoteOutboxEntry?
+    /// Threads started from this note.
+    public private(set) var threads: [GoatNoteThreadLink] = []
+    /// False until the note's text is known, so a tap on a status cannot save an empty body over it.
+    public private(set) var isBodyAvailable: Bool
 
+    /// What Cancel returns to: the saved draft, or the hub's version when there is none.
     private var savedBody: String = ""
     private var savedStatus: GoatNoteStatus = .idea
     private var loadGeneration: UInt64 = 0
@@ -129,28 +139,35 @@ public final class NoteDetailViewModel {
         path: String,
         client: any GoatCoreClientProtocol,
         outbox: GoatNotesOutboxStore? = nil,
+        coordinator: NotesDeliveryCoordinator? = nil,
         startEditing: Bool = false
     ) {
         self.environmentID = environmentID
         self.path = path
         self.client = client
         let resolvedOutbox = outbox ?? GoatNotesOutboxStore.forClient(client)
+        let resolvedCoordinator = coordinator ?? .shared
         self.outbox = resolvedOutbox
+        self.coordinator = resolvedCoordinator
+        self.worker = NotesOutboxWorker(client: client, outbox: resolvedOutbox, coordinator: resolvedCoordinator)
         self.canEdit = client.canEditNotes(environmentID: environmentID)
         let last = path.split(separator: "/").last.map(String.init) ?? path
         self.title = last.hasSuffix(".md") ? String(last.dropLast(3)) : last
+        self.isBodyAvailable = startEditing
         self.isEditing = startEditing && self.canEdit
         if let draft = resolvedOutbox.entry(environmentID: environmentID, path: path) {
-            if let draftTitle = draft.title, !draftTitle.isEmpty { self.title = draftTitle }
-            self.body = draft.body
-            self.status = draft.status
-            self.revision = draft.baseRevision
-            self.conflictCurrent = draft.conflictCurrent
-            self.errorMessage = draft.lastError
-            self.savedBody = draft.body
-            self.savedStatus = draft.status
+            show(draft)
             self.hasLoaded = true
         }
+        resolvedCoordinator.addObserver(self)
+    }
+
+    private var deliveryKey: NoteDeliveryKey {
+        NoteDeliveryKey(environmentID: environmentID, path: path)
+    }
+
+    private var storedDraft: GoatNoteOutboxEntry? {
+        outbox.entry(environmentID: environmentID, path: path)
     }
 
     public var isDirty: Bool {
@@ -160,6 +177,18 @@ public final class NoteDetailViewModel {
     public var hasConflict: Bool {
         conflictCurrent != nil
     }
+
+    /// Leaving now would drop typing that is stored nowhere. A running save has stored what it sends, so only typing
+    /// added since then counts.
+    public var shouldPreventLeave: Bool {
+        isEditing && isDirty
+    }
+
+    public var canRefresh: Bool {
+        !isDirty && !isEditing && !isSaving && !isDeleting && !isSyncing && !isLoading
+    }
+
+    // MARK: Load
 
     public func load() async {
         // S1-P0-6: Never let a load race an active save or delete.
@@ -174,65 +203,122 @@ public final class NoteDetailViewModel {
                 isLoading = false
             }
         }
-        if let draft = outbox.entry(environmentID: environmentID, path: path) {
-            guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
-            canEdit = client.canEditNotes(environmentID: environmentID)
-            if !canEdit { isEditing = false }
-            if let draftTitle = draft.title, !draftTitle.isEmpty { title = draftTitle }
-            if !(isEditing && isDirty) {
-                body = draft.body
-                status = draft.status
-            }
-            revision = draft.baseRevision
-            conflictCurrent = draft.conflictCurrent
-            errorMessage = draft.lastError
-            savedBody = draft.body
-            savedStatus = draft.status
+        let draft = storedDraft
+        if let draft, !draft.isUntouchedNewNote {
+            updateAccess()
+            if keepsTyping { savedDraft = draft } else { show(draft) }
             hasLoaded = true
             return
         }
         do {
             let doc = try await client.readNote(environmentID: environmentID, path: path)
-            guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
-            canEdit = client.canEditNotes(environmentID: environmentID)
-            if !canEdit { isEditing = false }
-            title = doc.title
-            revision = doc.revision
-            savedBody = doc.body
-            savedStatus = doc.status
-            conflictCurrent = nil
-            if !(isEditing && isDirty) {
-                body = doc.body
-                status = doc.status
-            }
+            guard isCurrent(generation, mutationGen) else { return }
+            updateAccess()
             hasLoaded = true
+            // Typing keeps the revision it was based on, so saving it over a newer hub version becomes a conflict.
+            guard !keepsTyping else { return }
+            if storedDraft?.isUntouchedNewNote == true {
+                // The list added an empty row for a note the hub already has. It holds no text.
+                _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+            }
+            show(doc)
         } catch {
-            guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
-            canEdit = client.canEditNotes(environmentID: environmentID)
-            if !canEdit { isEditing = false }
-            // If this is a brand-new note being drafted, let the user author it cleanly;
-            // otherwise surface the real host error honestly.
-            if !isEditing {
+            guard isCurrent(generation, mutationGen) else { return }
+            updateAccess()
+            hasLoaded = true
+            if let draft {
+                // A brand-new note: let the person write it.
+                if !keepsTyping { show(draft) }
+            } else if !isEditing {
                 errorMessage = error.localizedDescription
             }
-            hasLoaded = true
         }
     }
 
+    private func isCurrent(_ generation: UInt64, _ mutationGen: UInt64) -> Bool {
+        generation == loadGeneration && mutationGen == mutationGeneration && !isSaving && !isDeleting
+    }
+
+    private var keepsTyping: Bool { isEditing && isDirty }
+
+    private func updateAccess() {
+        canEdit = client.canEditNotes(environmentID: environmentID)
+        if !canEdit, !keepsTyping { isEditing = false }
+    }
+
+    private func show(_ draft: GoatNoteOutboxEntry) {
+        if let draftTitle = draft.title, !draftTitle.isEmpty { title = draftTitle }
+        body = draft.body
+        status = draft.status
+        continueFrom(draft)
+        errorMessage = draft.lastError
+        if threads.isEmpty { threads = draft.conflictCurrent?.threads ?? [] }
+    }
+
+    private func show(_ doc: GoatNoteDocument) {
+        title = doc.title
+        body = doc.body
+        status = doc.status
+        savedBody = doc.body
+        savedStatus = doc.status
+        revision = doc.revision
+        conflictCurrent = nil
+        savedDraft = nil
+        threads = doc.threads
+        isBodyAvailable = true
+    }
+
+    /// The stored draft is now what Cancel returns to and what the next save builds on. The editor's text is left alone.
+    private func continueFrom(_ draft: GoatNoteOutboxEntry) {
+        savedDraft = draft
+        savedBody = draft.body
+        savedStatus = draft.status
+        revision = draft.baseRevision
+        conflictCurrent = draft.conflictCurrent
+        isBodyAvailable = true
+    }
+
+    /// Sends this note's draft now, then reads the hub again (RN "Refresh / sync").
+    public func refreshAndSync() async {
+        guard canRefresh else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        await worker.flush(environmentID: environmentID, requestedPath: path)
+        let failure = storedDraft == nil ? nil : worker.failureMessage(environmentID: environmentID, path: path)
+        await load()
+        if let failure, errorMessage == nil { errorMessage = failure }
+    }
+
+    // MARK: Save
+
     @discardableResult
     public func save() async -> Bool {
-        guard canEdit, !isSaving, !isDeleting else { return false }
+        guard canEdit || isEditing, !isSaving, !isDeleting else { return false }
         mutationGeneration &+= 1
         isSaving = true
         errorMessage = nil
-        defer { isSaving = false }
-        let draftTitle = title
+        defer {
+            isSaving = false
+            savedDraft = storedDraft
+        }
+        let key = deliveryKey
+        if coordinator.isDelivering(key) {
+            // The worker is sending an older edit. Store this one before waiting for it.
+            guard storeEdit() else { return false }
+        }
+        await coordinator.acquire(key)
+        defer { coordinator.release(key) }
+        adoptAcknowledgedDelivery()
+
+        guard canEdit else {
+            // The hub stopped accepting edits while the editor was open. Keep the text on this phone.
+            guard storeEdit() else { return false }
+            isEditing = false
+            return true
+        }
         let draftBody = body
         let draftStatus = status
-        let draftRevision = revision
-        let existingEntry = outbox.entry(environmentID: environmentID, path: path)
-        let draftTags = existingEntry?.tags ?? []
-        let inFlightEntry: GoatNoteOutboxEntry
+        let sent: GoatNoteOutboxEntry
         do {
             let clientRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
             let outboxRevoked = try outbox.isRevokedEnv(environmentID: environmentID)
@@ -240,27 +326,17 @@ public final class NoteDetailViewModel {
                 errorMessage = NotesL10n.revokedEditError()
                 return false
             }
-            if let existing = existingEntry {
-                if existing.isConflict {
-                    conflictCurrent = existing.conflictCurrent
-                    errorMessage = NotesL10n.unresolvedConflictSaveError()
-                    return false
-                }
-                if existing.inFlight {
-                    // Recover stale in-flight flag left behind by an interrupted save attempt.
-                    _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
-                }
+            if let existing = storedDraft, existing.isConflict || existing.inFlight {
+                // A conflict needs a choice first, and an in-flight row here is being sent by the conflict screen.
+                // Either way the new text joins the stored draft and is not sent again.
+                if isDirty, !storeEdit() { return false }
+                conflictCurrent = existing.conflictCurrent
+                errorMessage = existing.isConflict ? NotesL10n.unresolvedConflictSaveError() : NotesL10n.noteStillSyncing()
+                return false
             }
-            _ = try outbox.enqueue(
-                environmentID: environmentID,
-                path: path,
-                title: draftTitle,
-                body: draftBody,
-                status: draftStatus,
-                tags: draftTags,
-                baseRevision: draftRevision
-            )
-            inFlightEntry = try outbox.markInFlight(environmentID: environmentID, path: path)
+            guard storeEdit() else { return false }
+            coordinator.forgetAcknowledged(key)
+            sent = try outbox.markInFlight(environmentID: environmentID, path: path)
         } catch {
             errorMessage = error.localizedDescription
             return false
@@ -270,125 +346,177 @@ public final class NoteDetailViewModel {
             let outcome = try await client.writeNote(
                 environmentID: environmentID,
                 path: path,
-                body: inFlightEntry.body,
-                status: inFlightEntry.status,
-                baseRevision: inFlightEntry.baseRevision
+                body: sent.body,
+                status: sent.status,
+                baseRevision: sent.baseRevision
             )
             switch outcome {
             case .saved(let doc):
-                let trimmedRev = doc.revision?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let remaining: GoatNoteOutboxEntry?
-                do {
-                    if let realRev = trimmedRev, !realRev.isEmpty {
-                        remaining = try outbox.ack(
-                            environmentID: environmentID,
-                            path: path,
-                            sentUpdatedAtMs: inFlightEntry.localUpdatedAtMs,
-                            newRevision: realRev
-                        )
-                    } else {
-                        let live = outbox.entry(environmentID: environmentID, path: path)
-                        if live == nil || live?.localUpdatedAtMs == inFlightEntry.localUpdatedAtMs {
-                            _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
-                            remaining = nil
-                        } else {
-                            remaining = live
-                        }
-                    }
-                } catch {
-                    errorMessage = error.localizedDescription
-                    return false
-                }
+                let remaining = try outbox.settleDelivery(of: sent, savedRevision: doc.revision)
                 title = doc.title
                 revision = doc.revision
                 conflictCurrent = nil
-                savedBody = doc.body
-                savedStatus = doc.status
+                if !doc.threads.isEmpty { threads = doc.threads }
                 // S1-P0-6: Fence against in-flight typing while `writeNote` was awaiting!
                 let userEditedDuringSave = (body != draftBody || status != draftStatus)
+                savedBody = doc.body
+                savedStatus = doc.status
+                if let remaining { continueFrom(remaining) }
                 if userEditedDuringSave {
                     // Keep the user's live edits & keep the editor open so newer keystrokes are never wiped.
                     isEditing = true
-                } else if let remaining {
-                    body = remaining.body
-                    status = remaining.status
                 } else {
-                    body = doc.body
-                    status = doc.status
-                    isEditing = false
+                    body = savedBody
+                    status = savedStatus
+                    isEditing = remaining == nil ? false : isEditing
                 }
                 return true
             case .conflict(let current):
+                try outbox.recordConflict(environmentID: environmentID, path: path, remote: current)
                 conflictCurrent = current
-                do {
-                    // C-Gate R2 P2 #5: Preserve any typing performed while `writeNote` was awaiting before marking conflict.
-                    if body != draftBody || status != draftStatus {
-                        _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
-                        _ = try outbox.enqueue(
-                            environmentID: environmentID,
-                            path: path,
-                            title: title,
-                            body: body,
-                            status: status,
-                            tags: draftTags,
-                            baseRevision: draftRevision
-                        )
-                    }
-                    _ = try outbox.markConflict(
-                        environmentID: environmentID,
-                        path: path,
-                        remote: current
-                    )
-                } catch {
-                    errorMessage = error.localizedDescription
-                    return false
+                // C-Gate R2 P2 #5: typing done while `writeNote` was awaiting joins the conflicted draft.
+                if body != draftBody || status != draftStatus {
+                    guard storeEdit() else { return false }
                 }
                 errorMessage = NotesL10n.noteChangedOnHubError()
                 return false
             }
         } catch {
-            let msg = error.localizedDescription
-            let isRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
-                || (try? outbox.isRevokedEnv(environmentID: environmentID)) == true
-            if !isRevoked {
-                // Preserve any newer concurrent edit & tags written during the in-flight await.
-                let live = outbox.entry(environmentID: environmentID, path: path)
-                let hasNewerConcurrentEdit = live.map { $0.localUpdatedAtMs > inFlightEntry.localUpdatedAtMs } ?? false
-                let userEditedInMemory = (body != draftBody || status != draftStatus)
-                let keepTitle = hasNewerConcurrentEdit ? live?.title : draftTitle
-                let keepBody = userEditedInMemory ? body : (hasNewerConcurrentEdit ? (live?.body ?? draftBody) : draftBody)
-                let keepStatus = userEditedInMemory ? status : (hasNewerConcurrentEdit ? (live?.status ?? draftStatus) : draftStatus)
-                let keepTags = live?.tags ?? draftTags
-                let keepRevision = hasNewerConcurrentEdit ? live?.baseRevision : draftRevision
-                do {
-                    _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
-                    _ = try outbox.enqueue(
-                        environmentID: environmentID,
-                        path: path,
-                        title: keepTitle,
-                        body: keepBody,
-                        status: keepStatus,
-                        tags: keepTags,
-                        baseRevision: keepRevision
-                    )
-                } catch let persistError {
-                    errorMessage = "\(msg) (\(persistError.localizedDescription))"
-                    return false
-                }
-            }
-            errorMessage = msg
+            keepDraftAfterFailure(sent: sent, message: error.localizedDescription)
             return false
         }
     }
 
-    public func discardEdits() {
+    /// Writes the editor's text into the outbox. The text it replaces there is never removed first.
+    private func storeEdit() -> Bool {
+        do {
+            let stored = try outbox.enqueue(
+                environmentID: environmentID,
+                path: path,
+                title: title,
+                body: body,
+                status: status,
+                tags: storedDraft?.tags ?? [],
+                baseRevision: revision
+            )
+            continueFrom(stored)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func keepDraftAfterFailure(sent: GoatNoteOutboxEntry, message: String) {
+        errorMessage = message
+        let isRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
+            || (try? outbox.isRevokedEnv(environmentID: environmentID)) == true
+        guard !isRevoked else { return }
+        do {
+            let live = try outbox.releaseInFlight(environmentID: environmentID, path: path, sentUpdatedAtMs: sent.localUpdatedAtMs)
+            if let live, body == sent.body, status == sent.status {
+                // Nothing was typed meanwhile. The stored row can only be the same or newer.
+                continueFrom(live)
+                body = live.body
+                status = live.status
+            } else if !storeEdit() {
+                errorMessage = "\(message) (\(errorMessage ?? ""))"
+            }
+        } catch let persistError {
+            errorMessage = "\(message) (\(persistError.localizedDescription))"
+        }
+    }
+
+    // MARK: Background delivery
+
+    /// The worker sent the exact text this editor started from: continue on the revision the hub gave it, so the next
+    /// save does not conflict with this phone's own edit (RN `outbox-controller.ts` `continues`).
+    @discardableResult
+    private func adoptAcknowledgedDelivery() -> Bool {
+        guard storedDraft == nil, let delivery = coordinator.acknowledgedDelivery(deliveryKey),
+              delivery.base == revision, delivery.body == savedBody, delivery.status == savedStatus else { return false }
+        let hadTyping = isDirty
         mutationGeneration &+= 1
+        revision = delivery.saved.revision
+        savedBody = delivery.saved.body
+        savedStatus = delivery.saved.status
+        savedDraft = nil
+        conflictCurrent = nil
+        title = delivery.saved.title
+        if !delivery.saved.threads.isEmpty { threads = delivery.saved.threads }
+        if !hadTyping {
+            body = savedBody
+            status = savedStatus
+        }
+        return true
+    }
+
+    public func noteDeliveryDidSettle(_ key: NoteDeliveryKey, outcome: NoteDeliveryOutcome) {
+        // A waiting save looks at the result itself once it holds the note.
+        guard key == deliveryKey, !isSaving, !isDeleting else { return }
+        savedDraft = storedDraft
+        switch outcome {
+        case .saved:
+            if adoptAcknowledgedDelivery() {
+                errorMessage = nil
+            } else if !isEditing, !isDirty {
+                Task { await load() }
+            }
+        case .conflict(let current):
+            mutationGeneration &+= 1
+            conflictCurrent = current
+            errorMessage = NotesL10n.noteChangedOnHubError()
+        case .failed(let message):
+            if !isEditing { errorMessage = message }
+        }
+    }
+
+    // MARK: Cancel, discard, delete
+
+    /// Cancel in the editor: drops typing that was not saved and leaves the editor. The draft saved on this phone stays,
+    /// and is what the note shows afterwards.
+    public func cancelEditing() {
+        guard !isSaving else { return }
+        mutationGeneration &+= 1
+        if let draft = storedDraft { continueFrom(draft) }
         body = savedBody
         status = savedStatus
         isEditing = false
-        if let entry = outbox.entry(environmentID: environmentID, path: path), !entry.isConflict {
-            _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+    }
+
+    /// Removes the draft saved on this phone. Only the confirmed "Discard saved edits" action calls this.
+    /// `expectedUpdatedAtMs` is the draft the person was asked about; a newer one is kept.
+    @discardableResult
+    public func discardEdits(expectedUpdatedAtMs: UInt64? = nil) -> Bool {
+        guard !isSaving, !isDeleting else { return false }
+        if let draft = storedDraft {
+            guard !draft.inFlight, !coordinator.isDelivering(deliveryKey),
+                  expectedUpdatedAtMs == nil || expectedUpdatedAtMs == draft.localUpdatedAtMs else {
+                savedDraft = draft
+                errorMessage = NotesL10n.draftChangedBeforeDiscard()
+                return false
+            }
+            do {
+                _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
         }
+        mutationGeneration &+= 1
+        coordinator.forgetAcknowledged(deliveryKey)
+        body = ""
+        status = .idea
+        savedBody = ""
+        savedStatus = .idea
+        revision = nil
+        savedDraft = nil
+        conflictCurrent = nil
+        errorMessage = nil
+        isEditing = false
+        isBodyAvailable = false
+        hasLoaded = false
+        return true
     }
 
     @discardableResult
@@ -398,9 +526,18 @@ public final class NoteDetailViewModel {
         isDeleting = true
         errorMessage = nil
         defer { isDeleting = false }
+        await coordinator.acquire(deliveryKey)
+        defer { coordinator.release(deliveryKey) }
+        adoptAcknowledgedDelivery()
+        if let draft = storedDraft {
+            // RN refuses too: deleting the hub's note must not take an unsynced edit with it.
+            savedDraft = draft
+            errorMessage = NotesL10n.deleteBlockedByDraft()
+            return false
+        }
         do {
             try await client.deleteNote(environmentID: environmentID, path: path, baseRevision: revision)
-            _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+            coordinator.forgetAcknowledged(deliveryKey)
             return true
         } catch {
             errorMessage = error.localizedDescription

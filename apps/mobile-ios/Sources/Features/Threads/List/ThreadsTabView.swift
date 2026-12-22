@@ -36,7 +36,7 @@ public struct ThreadsTabView: View {
     }
 
     private var destinations: ThreadsTabDestinations {
-        destinationsOverride ?? .workspaceDefaults(workspace)
+        destinationsOverride ?? .workspaceDefaults(workspace, viewModel: viewModel)
     }
 
     private var threads: [ThreadSummary] {
@@ -154,6 +154,7 @@ public struct ThreadsTabView: View {
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
+        .modifier(ThreadsOrganizeMount(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, refresh: refreshAll))
         .modifier(ThreadsLiveObservers(
             viewModel: viewModel,
             workspace: workspace,
@@ -305,7 +306,7 @@ public struct ThreadsTabView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
-                    ThreadsTabGroupsAndAttentionContainerView(viewModel: viewModel, workspace: workspace, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines, onOpenThread: { open($0) })
+                    ThreadsGroupsMountHostView(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, onOpenThread: { open($0) })
                         .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
                         displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
@@ -354,12 +355,14 @@ public struct ThreadsTabView: View {
                 }
         } else {
             // RN keeps the row above an empty sidebar list too (ThreadNavigationSidebar.tsx:840, 854).
-            VStack(spacing: 0) {
+            let empty = VStack(spacing: 0) {
                 if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
                     DecisionInboxRow(workspace: workspace)
                 }
+                ThreadsGroupsMountHostView(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, onOpenThread: { open($0) })
                 emptyState
             }
+            ViewThatFits(in: .vertical) { empty; ScrollView { empty } }
         }
     }
 
@@ -482,15 +485,7 @@ public struct ThreadsTabView: View {
     }
 
     private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool) -> some View {
-        let context = ThreadRowActionContext(
-            row: row,
-            capabilities: viewModel.lifecycle.capabilities(forMachine: row.thread.machineID),
-            calls: viewModel.lifecycle.calls,
-            presets: viewModel.lifecycle.presets(forMachine: row.thread.machineID),
-            workingShelfEnabled: viewModel.preferences.shelves.workingShelfEnabled,
-            canOpenArrangement: destinations.arrangeThreads != nil,
-            canStartThreadOnBranch: destinations.newThreadOnBranch != nil
-        )
+        let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
         // OPT-19 P2: expanded launch children (`depth > 0`) derive snoozeWakeLabel inside `ThreadRowView`
         // under their own visibility-gated minute clock so offscreen rows skip minute-tick re-renders.
         let wake = row.depth == 0

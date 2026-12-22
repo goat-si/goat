@@ -55,6 +55,9 @@ import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.ui.PullRequestCardHeader
 import si.goat.mobile.features.prs.ui.PullRequestCircleButton
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
+import si.goat.mobile.features.issues.ForgeListSwitch
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -280,6 +283,16 @@ fun PullRequestsScreen(
                     }
                 },
             )
+
+            if (navigator.canOpen(GoatRouteName.Issues)) {
+                ForgeListSwitch(
+                    showsIssues = false,
+                    onSwitch = {
+                        keyboard?.hide()
+                        navigator.push(GoatRoute.Issues(environmentId = uiState.selectedEnvironmentId))
+                    },
+                )
+            }
 
             if (uiState.searchOpen) {
                 Box(

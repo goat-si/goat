@@ -10,15 +10,20 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.resetFileProviderFolders
 
 /** Save file writes the shared file on the IO dispatcher, never on the main thread (audit N6-210). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class RichContentSharingBackgroundTest {
+    @Before
+    fun forgetEarlierCacheFolders() = resetFileProviderFolders()
+
     // Compose state written here posts to the main looper once Compose's snapshot observer runs. Run it
     // before Robolectric's reset drops it and leaves Compose's main dispatcher stuck for later classes.
     @org.junit.After

@@ -13,29 +13,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -46,12 +47,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -59,49 +60,42 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
+import si.goat.mobile.designsystem.components.GoatMenu
+import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.ui.PullRequestCardHeader
+import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 
 /**
- * GOAT 2 Recessed Precision Forge Issues screen (list + detail + comment + create).
+ * Forge Issues list; detail and create are their own routes (IssueDestinations.kt).
  * Neutral surfaces, 0.5dp hairlines, monochrome controls, semantic color only in status/label badges.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun IssuesScreen(
+internal fun IssuesScreen(
     viewModel: IssuesViewModel,
+    projects: List<NewTaskProject>,
+    project: NewTaskProject,
+    onSelectProject: (NewTaskProject) -> Unit,
     onNavigateBack: () -> Unit,
+    onShowPullRequests: () -> Unit,
+    onOpenIssue: (IssueRef) -> Unit,
+    /** Gets a listed issue, whose repository the new one belongs to, when there is one. */
+    onCreateIssue: (IssueListItem?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val config = LocalConfiguration.current
-    val locale = remember(config) {
-        if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
-    }
-    var showCreateSheet by remember { mutableStateOf(false) }
+    val locale = currentIssuesLocale()
+    val createIssue = { onCreateIssue(state.items.firstOrNull()) }
 
     LaunchedEffect(viewModel) {
         if (state.items.isEmpty() && !state.isLoading && state.errorMessage == null) {
             viewModel.loadIssues()
         }
-    }
-
-    val detail = state.selectedDetail
-    if (detail != null || state.isLoadingDetail || state.detailErrorMessage != null) {
-        IssueDetailScreen(
-            state = state,
-            locale = locale,
-            onNavigateBack = viewModel::closeDetail,
-            onLoadOlderComments = viewModel::loadOlderComments,
-            onPostComment = { body, clear -> viewModel.postComment(body, clear) },
-            onToggleState = viewModel::toggleIssueState,
-            onDismissBanner = viewModel::dismissBanner,
-            modifier = modifier,
-        )
-        return
     }
 
     val colors = GoatTheme.colors
@@ -137,11 +131,15 @@ fun IssuesScreen(
             IconButton(onClick = viewModel::loadIssues) {
                 Icon(Icons.Rounded.Refresh, contentDescription = IssuesStrings.refresh(locale), tint = colors.foregroundMuted)
             }
-            IconButton(onClick = { showCreateSheet = true }) {
+            IconButton(onClick = createIssue) {
                 Icon(Icons.Rounded.Add, contentDescription = IssuesStrings.newIssue(locale), tint = colors.foreground)
             }
         }
         GoatHairline()
+        ForgeListSwitch(showsIssues = true, onSwitch = onShowPullRequests)
+        if (projects.size > 1) {
+            IssueProjectPicker(projects = projects, selected = project, locale = locale, onSelect = onSelectProject)
+        }
 
         OutlinedTextField(
             value = state.query,
@@ -212,7 +210,7 @@ fun IssuesScreen(
                         headline = IssuesStrings.emptyTitle(state.stateFilter, locale),
                         detail = IssuesStrings.emptySubtitle(locale),
                         primaryLabel = IssuesStrings.newIssue(locale),
-                        onPrimaryClick = { showCreateSheet = true },
+                        onPrimaryClick = createIssue,
                     )
                 }
             }
@@ -223,7 +221,7 @@ fun IssuesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(state.items, key = { "${it.repository}#${it.number}" }) { item ->
-                        IssueRowCard(item = item, locale = locale, onClick = { viewModel.openIssue(item.ref) })
+                        IssueRowCard(item = item, locale = locale, onClick = { onOpenIssue(item.ref) })
                     }
                     if (state.hasMore) {
                         item(key = "load-more") {
@@ -241,16 +239,56 @@ fun IssuesScreen(
             }
         }
     }
+}
 
-    if (showCreateSheet) {
-        IssueCreateModalSheet(
-            locale = locale,
-            isSubmitting = state.isSubmittingWrite,
-            onDismiss = { showCreateSheet = false },
-            onSubmit = { title, body ->
-                viewModel.createIssue(title, body) { showCreateSheet = false }
+@Composable
+private fun IssueProjectPicker(
+    projects: List<NewTaskProject>,
+    selected: NewTaskProject,
+    locale: Locale,
+    onSelect: (NewTaskProject) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+        TextButton(onClick = { open = true }) {
+            Text(
+                text = selected.title,
+                color = GoatTheme.colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = IssuesStrings.chooseProject(locale),
+                tint = GoatTheme.colors.foregroundMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        GoatMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            items = projects.map { candidate ->
+                GoatMenuAction(
+                    id = "${candidate.environmentId}:${candidate.id}",
+                    title = candidate.title,
+                    onClick = { onSelect(candidate) },
+                    subtitle = candidate.workspaceRoot,
+                    selected = candidate.ref == selected.ref,
+                )
             },
         )
+    }
+}
+
+/** Shown while no connected machine has a Git project. */
+@Composable
+internal fun IssuesUnavailableScreen(onNavigateBack: () -> Unit, onShowPullRequests: (() -> Unit)? = null) {
+    val locale = currentIssuesLocale()
+    Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding()) {
+        PullRequestCardHeader(title = IssuesStrings.title(locale), onBack = onNavigateBack, titleAlignedStart = true)
+        if (onShowPullRequests != null) ForgeListSwitch(showsIssues = true, onSwitch = onShowPullRequests)
+        PullRequestEmptyState(title = IssuesStrings.noRepositories(locale), detail = IssuesStrings.noRepositoriesDetail(locale))
     }
 }
 
@@ -313,18 +351,16 @@ private fun IssueRowCard(
 }
 
 @Composable
-private fun IssueDetailScreen(
-    state: IssuesUiState,
-    locale: Locale,
+internal fun IssueDetailScreen(
+    viewModel: IssuesViewModel,
+    onRetry: () -> Unit,
     onNavigateBack: () -> Unit,
-    onLoadOlderComments: () -> Unit,
-    onPostComment: (String, () -> Unit) -> Unit,
-    onToggleState: () -> Unit,
-    onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val locale = currentIssuesLocale()
     val colors = GoatTheme.colors
-    var commentDraft by remember { mutableStateOf("") }
+    var commentDraft by rememberSaveable { mutableStateOf("") }
     val detail = state.selectedDetail
 
     Column(
@@ -332,7 +368,8 @@ private fun IssueDetailScreen(
             .fillMaxSize()
             .background(colors.screen)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Row(
             modifier = Modifier
@@ -360,7 +397,7 @@ private fun IssueDetailScreen(
                 } else {
                     state.capabilities?.reopen != false
                 }
-                TextButton(onClick = onToggleState, enabled = canToggle && !state.isSubmittingWrite) {
+                TextButton(onClick = viewModel::toggleIssueState, enabled = canToggle && !state.isSubmittingWrite) {
                     Text(
                         text = if (detail.state == IssueState.OPEN) IssuesStrings.closeIssue(locale) else IssuesStrings.reopenIssue(locale),
                         color = colors.foreground,
@@ -374,7 +411,7 @@ private fun IssueDetailScreen(
             GoatFeedbackBanner(
                 message = msg,
                 isDanger = true,
-                onDismiss = onDismissBanner,
+                onDismiss = viewModel::dismissBanner,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
@@ -388,9 +425,9 @@ private fun IssueDetailScreen(
                     GoatStateCard(
                         icon = Icons.Rounded.ErrorOutline,
                         headline = IssuesStrings.title(locale),
-                        detail = state.detailErrorMessage,
-                        primaryLabel = IssuesStrings.backContentDescription(locale),
-                        onPrimaryClick = onNavigateBack,
+                        detail = state.detailErrorMessage.orEmpty(),
+                        primaryLabel = IssuesStrings.retry(locale),
+                        onPrimaryClick = onRetry,
                     )
                 }
             }
@@ -433,7 +470,7 @@ private fun IssueDetailScreen(
                     if (state.hasOlderComments) {
                         item(key = "older-comments") {
                             OutlinedButton(
-                                onClick = onLoadOlderComments,
+                                onClick = viewModel::loadOlderComments,
                                 enabled = !state.isLoadingComments,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -487,7 +524,7 @@ private fun IssueDetailScreen(
                         maxLines = 4,
                     )
                     Button(
-                        onClick = { onPostComment(commentDraft) { commentDraft = "" } },
+                        onClick = { viewModel.postComment(commentDraft) { commentDraft = "" } },
                         enabled = commentDraft.isNotBlank() && !state.isSubmittingWrite && state.capabilities?.comment != false,
                     ) {
                         Text(IssuesStrings.postComment(locale))
@@ -498,30 +535,32 @@ private fun IssueDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The new issue form (WEB forge/NewIssueDialog.tsx), as its own route. */
 @Composable
-private fun IssueCreateModalSheet(
-    locale: Locale,
-    isSubmitting: Boolean,
-    onDismiss: () -> Unit,
-    onSubmit: (title: String, body: String) -> Unit,
+internal fun IssueCreateScreen(
+    viewModel: IssuesViewModel,
+    projectTitle: String,
+    onNavigateBack: () -> Unit,
+    onCreated: (IssueWriteResult.Created, repository: Pair<String, String>) -> Unit,
 ) {
-    val colors = GoatTheme.colors
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.card) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val locale = currentIssuesLocale()
+    var title by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
+    Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding().imePadding()) {
+        PullRequestCardHeader(
+            title = IssuesStrings.newIssue(locale),
+            subtitle = projectTitle,
+            onBack = onNavigateBack,
+            titleAlignedStart = true,
+        )
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = IssuesStrings.newIssue(locale),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.foreground,
-            )
+            state.bannerMessage?.let { message ->
+                GoatFeedbackBanner(message = message, isDanger = true, onDismiss = viewModel::dismissBanner)
+            }
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -533,20 +572,16 @@ private fun IssueCreateModalSheet(
                 value = body,
                 onValueChange = { body = it },
                 label = { Text(IssuesStrings.descriptionLabel(locale)) },
-                minLines = 3,
-                maxLines = 8,
+                minLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text(IssuesStrings.cancel(locale)) }
-                Button(
-                    onClick = { onSubmit(title, body) },
-                    enabled = title.isNotBlank() && !isSubmitting,
-                ) {
-                    Text(IssuesStrings.createIssueAction(locale))
-                }
+            Button(
+                onClick = { viewModel.createIssue(title, body, onCreated) },
+                enabled = title.isNotBlank() && !state.isSubmittingWrite,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(IssuesStrings.createIssueAction(locale))
             }
-            Spacer(Modifier.height(8.dp))
         }
     }
 }

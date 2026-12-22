@@ -2675,6 +2675,9 @@ class Wave11FDeviceVoiceReviewTest {
 }
 
 class Wave11FDeviceStreamReviewTest {
+    @Before fun setup() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
+    @After fun teardown() { Dispatchers.resetMain() }
+
     @Test fun t_DP_10_oldDeviceFrameDoesNotConnectNewDevice() {
         val vm = DevicePreviewViewModel(object : DevicePreviewClient {
             override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit

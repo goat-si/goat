@@ -364,14 +364,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             return (byID, byScoped)
         }
-        let (localByID, localByScoped) = index(localCandidates), (allByID, allByScoped) = index(allCandidates)
+        // Without a machine filter both lists are the same threads; index them once, and only when a child needs its launcher.
+        lazy var local = index(localCandidates)
+        lazy var all = machineID == nil ? local : index(allCandidates)
         var result: [ThreadSummary] = [], seen = Set<String>()
         for thread in matching {
             let inTarget = machineID == nil || thread.machineID == machineID
             if inTarget && thread.isVisibleBrowseRoot(inMachineID: machineID) {
                 if seen.insert(thread.id).inserted { result.append(thread) }
             } else if let launcher = ThreadSummary.rootLauncher(
-                for: thread, byID: inTarget ? localByID : allByID, byScopedKey: inTarget ? localByScoped : allByScoped
+                for: thread, byID: inTarget ? local.0 : all.0, byScopedKey: inTarget ? local.1 : all.1
             ), (machineID == nil || launcher.machineID == machineID), seen.insert(launcher.id).inserted {
                 result.append(launcher)
             }

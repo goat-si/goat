@@ -6047,8 +6047,6 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         "GOAT_PROJECT_ROOT": root,
         "GOAT_SCRATCH": worktree_scratch,
         "GOAT_WORKTREE_PATH": worktree,
-        "T3CODE_PROJECT_ROOT": root,
-        "T3CODE_WORKTREE_PATH": worktree,
     });
     assert_eq!(
         core.run_envs(),
@@ -6057,7 +6055,6 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
             json!({
                 "GOAT_PROJECT_ROOT": root,
                 "GOAT_SCRATCH": root_scratch,
-                "T3CODE_PROJECT_ROOT": root,
             }),
             json!({}),
             worktree_env,

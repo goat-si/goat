@@ -814,30 +814,20 @@ class Beta19GitArtifactsPrsNotesDiffTest {
         assertEquals(1, goodPaste.attachments.size)
         assertEquals("image/png", goodPaste.attachments.single().mimeType)
 
-        // Submitting review comment with pasted image sends through sendMessageWithOptions with ComposerAttachment.
+        // A review comment with a pasted image joins the thread draft with its ComposerAttachment and is not sent.
+        val drafts = ThreadDraftStore(persistence = null)
+        diffVm.attachDraftStore(drafts)
         val target = DiffLineCommentTarget("src/Long.kt", DiffLineItem("l1", DiffLineKind.ADDITION, null, 1, "val x = 1"))
-        diffVm.submitReviewComment(
-            target = target,
-            commentBody = "See screenshot",
-            postToLinkedPr = false,
-            attachments = goodPaste.attachments,
-        )
+        assertTrue(diffVm.addReviewCommentToDraft(target, "See screenshot", goodPaste.attachments))
         advanceUntilIdle()
-        assertEquals("Review comment with image must use sendMessageWithOptions", 1, sentWithAttachments.size)
-        assertEquals(1, sentWithAttachments.single().second.size)
-        assertEquals("image/png", sentWithAttachments.single().second.single().mimeType)
+        assertEquals("image/png", drafts.get("thr-1").attachments.single().mimeType)
 
-        // C-Gate P1 #3: image-only review comment passes non-blank effectiveBody to callback & local comment list.
-        var delegatedBody: String? = null
-        diffVm.submitReviewComment(
-            target = target,
-            commentBody = "   ",
-            postToLinkedPr = false,
-            onAcceptedInlineComment = { _, body -> delegatedBody = body },
-            attachments = goodPaste.attachments,
-        )
+        // C-Gate P1 #3: an image-only review comment still carries a non-blank body.
+        assertTrue(diffVm.addReviewCommentToDraft(target, "   ", goodPaste.attachments))
         advanceUntilIdle()
-        assertEquals("Attached 1 image(s).", delegatedBody)
+        assertTrue(drafts.get("thr-1").draftText.contains("Attached 1 image(s)."))
+        assertEquals("both images stay, under their own ids", 2, drafts.get("thr-1").attachments.distinctBy { it.id }.size)
+        assertTrue("a review comment is never sent", sentWithAttachments.isEmpty())
 
         // C-Gate P2 #4: sequential naming without index double-counting, bounded stream reads, and failed uriFactory.
         val multi = ReviewCommentPasteLogic.pasteImages(emptyList(), listOf(pngBytes, jpegBytes, gifBytes))

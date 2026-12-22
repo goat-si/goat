@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,20 +36,19 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.TextDecrease
+import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,24 +59,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -92,7 +85,10 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.liveview.devicepreview.isGoatEntryOnTop
 import si.goat.mobile.navigation.GoatTerminalTarget
+import si.goat.mobile.navigation.LocalGoatEntryKey
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatMenuGroup
@@ -140,6 +136,10 @@ fun TerminalScreen(
     var showComposeSheet by remember { mutableStateOf(false) }
     var isPasting by remember { mutableStateOf(false) }
     var pasteNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val font = rememberTerminalFontSize(coreClient)
+    var attachLines by remember { mutableStateOf<List<String>?>(null) }
     val storeHolder: TerminalDestinationStoreHolder = viewModel()
     val targetKey = when (terminalTarget) {
         is GoatTerminalTarget.Existing -> "existing:${terminalTarget.terminalId}"
@@ -171,6 +171,16 @@ fun TerminalScreen(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
+    // RN useTerminalExitNavigation: a shell that ends behind another screen waits until this one is on top again.
+    val entryKey = LocalGoatEntryKey.current
+    val isOnTop = entryKey == null || isGoatEntryOnTop(LocalGoatNavigator.current.stack, entryKey)
+    LaunchedEffect(state.exitNavigationPending, isOnTop) {
+        if (state.exitNavigationPending && isOnTop) {
+            viewModel.consumeExitNavigation()
+            dismissDestination()
+        }
+    }
+
     LaunchedEffect(viewModel) {
         if (state.loadState is TerminalLoadState.Idle) {
             viewModel.load()
@@ -188,13 +198,29 @@ fun TerminalScreen(
         )
     }
 
+    if (state.pendingRestartSessionId != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelRestartSession,
+            containerColor = colors.card,
+            title = { Text(TerminalStrings.restartTitle, color = colors.foreground) },
+            text = { Text(TerminalStrings.restartBody, color = colors.foregroundMuted) },
+            confirmButton = { TextButton(onClick = viewModel::confirmRestartSession) { Text(TerminalStrings.restart, color = colors.danger) } },
+            dismissButton = { TextButton(onClick = viewModel::cancelRestartSession) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
+        )
+    }
+
     val activeSession = state.activeSession
     val hasActiveSession = activeSession != null
-    val canPasteToSession = activeSession?.status?.isInteractive == true && !state.browseMode
+    val canPasteToSession = activeSession?.status?.isInteractive == true && !state.browseMode && state.restartingSessionId == null
+    // One field per terminal: text still being composed for one shell can never end up in another.
+    val liveInput = remember(viewModel, activeSession?.sessionId) { TerminalLiveInput() }
+    // Composed text belongs in front of whatever comes next: a key, a paste, or leaving this terminal.
+    val flushLiveInput: () -> Unit = { liveInput.flush().takeIf { it.isNotEmpty() }?.let(viewModel::sendLiveInput) }
     val headerSubtitle = projectSubtitle?.takeIf { it.isNotBlank() }
         ?: activeSession?.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
     val pasteFromClipboard: () -> Unit = {
+        flushLiveInput()
         val session = activeSession
         val raw = clipboard.getText()?.text.orEmpty()
         if (isPasting) {
@@ -223,6 +249,31 @@ fun TerminalScreen(
         }
     }
 
+    val openLink: (String) -> Unit = remember(uriHandler) {
+        { url -> if (runCatching { uriHandler.openUri(url) }.isFailure) pasteNotice = TerminalStrings.linkFailed to true }
+    }
+    val openAttachSheet: () -> Unit = {
+        val lines = terminalAttachableLines(activeSession?.outputLines.orEmpty())
+        if (lines.isEmpty()) pasteNotice = TerminalStrings.attachEmpty to false else attachLines = lines
+    }
+    attachLines?.let { lines ->
+        TerminalContextSheet(
+            lines = lines,
+            onDismiss = { attachLines = null },
+            onAttach = { selected ->
+                attachLines = null
+                val drafts = threadDraftStoreFor(context, coreClient)
+                val threadKey = viewModel.resolvedThreadKey()
+                if (drafts == null || threadKey == null) {
+                    pasteNotice = TerminalStrings.attachUnavailable to true
+                } else {
+                    attachTerminalOutputToDraft(drafts, threadKey, terminalAttachmentText(activeSession?.metadata?.title ?: TerminalStrings.attachTitle, selected))
+                    dismissDestination()
+                }
+            },
+        )
+    }
+
     if (showComposeSheet && activeSession != null) {
         TerminalComposeSheet(
             onDismiss = { showComposeSheet = false },
@@ -243,6 +294,9 @@ fun TerminalScreen(
         state.softWrapEnabled,
         hasActiveSession,
         canPasteToSession,
+        state.liveInputEnabled,
+        state.restartingSessionId,
+        font.sizePt,
         openNewTerminalLabel,
         disableLineWrapLabel,
         clearScrollbackLabel,
@@ -262,7 +316,7 @@ fun TerminalScreen(
                                 subtitle = "${session.status.label} · $folder",
                                 icon = Icons.Outlined.Terminal,
                                 selected = session.sessionId == activeSession?.sessionId,
-                                onClick = { viewModel.selectSession(session.sessionId) },
+                                onClick = { flushLiveInput(); viewModel.selectSession(session.sessionId) },
                             )
                         },
                     ),
@@ -274,7 +328,7 @@ fun TerminalScreen(
                     title = openNewTerminalLabel,
                     subtitle = headerSubtitle?.let { "Start another shell in $it" } ?: "Start another shell",
                     icon = Icons.Rounded.Add,
-                    onClick = { viewModel.createSession() },
+                    onClick = { flushLiveInput(); viewModel.createSession() },
                 ),
             )
             add(
@@ -283,7 +337,7 @@ fun TerminalScreen(
                     title = TerminalTuiStrings.openTuiTitle(activeLocale),
                     subtitle = TerminalTuiStrings.openTuiSubtitle(activeLocale),
                     icon = Icons.Rounded.Terminal,
-                    onClick = { viewModel.openTuiSession() },
+                    onClick = { flushLiveInput(); viewModel.openTuiSession() },
                 ),
             )
             add(
@@ -304,7 +358,23 @@ fun TerminalScreen(
                             subtitle = "Multi-line bracketed paste",
                             icon = Icons.Outlined.Edit,
                             enabled = canPasteToSession,
-                            onClick = { showComposeSheet = true },
+                            onClick = { flushLiveInput(); showComposeSheet = true },
+                        ),
+                        GoatMenuAction(
+                            id = "terminal-live-input",
+                            title = TerminalStrings.typeDirectly,
+                            subtitle = TerminalStrings.typeDirectlySubtitle,
+                            icon = Icons.Rounded.Keyboard,
+                            enabled = hasActiveSession,
+                            selected = state.liveInputEnabled,
+                            onClick = { flushLiveInput(); viewModel.toggleLiveInput() },
+                        ),
+                        GoatMenuAction(
+                            id = "terminal-attach",
+                            title = TerminalStrings.attachOutput,
+                            icon = Icons.Rounded.AttachFile,
+                            enabled = hasActiveSession,
+                            onClick = openAttachSheet,
                         ),
                         GoatMenuAction(
                             id = "terminal-copy",
@@ -326,6 +396,22 @@ fun TerminalScreen(
                             onClick = viewModel::toggleSoftWrap,
                         ),
                         GoatMenuAction(
+                            id = "terminal-text-smaller",
+                            title = TerminalStrings.textSmaller,
+                            subtitle = TerminalStrings.textSize(font.sizePt),
+                            icon = Icons.Rounded.TextDecrease,
+                            enabled = font.sizePt > TerminalFontSize.MIN_PT,
+                            onClick = { font.step(-1) },
+                        ),
+                        GoatMenuAction(
+                            id = "terminal-text-larger",
+                            title = TerminalStrings.textLarger,
+                            subtitle = TerminalStrings.textSize(font.sizePt),
+                            icon = Icons.Rounded.TextIncrease,
+                            enabled = font.sizePt < TerminalFontSize.MAX_PT,
+                            onClick = { font.step(1) },
+                        ),
+                        GoatMenuAction(
                             id = "terminal-clear",
                             title = clearScrollbackLabel,
                             icon = Icons.Rounded.DeleteOutline,
@@ -333,6 +419,17 @@ fun TerminalScreen(
                             onClick = viewModel::clearScrollback,
                         ),
                     ),
+                ),
+            )
+            add(
+                GoatMenuAction(
+                    id = "terminal-restart",
+                    title = TerminalStrings.restart,
+                    subtitle = TerminalStrings.restartSubtitle,
+                    icon = Icons.Rounded.RestartAlt,
+                    enabled = hasActiveSession && state.restartingSessionId == null,
+                    destructive = true,
+                    onClick = viewModel::requestRestartActiveSession,
                 ),
             )
             add(
@@ -365,6 +462,7 @@ fun TerminalScreen(
             onBack = dismissDestination,
             onToggleBrowseMode = {
                 if (!state.browseMode) {
+                    flushLiveInput()
                     keyboard?.hide()
                 } else {
                     pendingFocusAfterBrowse = true
@@ -392,54 +490,19 @@ fun TerminalScreen(
                             TerminalSessionTabsBar(
                                 sessions = state.sessions,
                                 activeSessionId = active?.sessionId,
-                                onSelect = viewModel::selectSession,
-                                onCreate = { viewModel.createSession() },
+                                onSelect = { flushLiveInput(); viewModel.selectSession(it) },
+                                onCreate = { flushLiveInput(); viewModel.createSession() },
                             )
                         }
                         if (state.showsDisconnectedBanner && active != null) {
-                            Surface(
-                                shape = RoundedCornerShape(GoatTokens.CardRadius),
-                                color = colors.card,
-                                border = BorderStroke(GoatTokens.BorderWidth, colors.warningBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(Icons.Rounded.WifiOff, contentDescription = null, tint = colors.warning)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Session ${active.status.label.lowercase()}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = colors.foreground,
-                                        )
-                                        Text(
-                                            text = "Cursor epoch ${active.cursor.epoch} · byte ${active.cursor.byteOffset}",
-                                            style = GoatTokens.TabularNumericStyle,
-                                            color = colors.foregroundMuted,
-                                        )
-                                    }
-                                    Button(
-                                        onClick = viewModel::reconnectActiveSession,
-                                        enabled = !state.isReconnecting,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.primary,
-                                            contentColor = colors.onPrimary,
-                                        ),
-                                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                    ) {
-                                        Text(
-                                            if (state.isReconnecting) stringResource(R.string.threads_status_reconnecting)
-                                            else stringResource(R.string.machines_reconnect),
-                                        )
-                                    }
-                                }
-                            }
+                            TerminalConnectionBanner(
+                                session = active,
+                                ended = state.activeSessionEnded,
+                                reconnecting = state.isReconnecting,
+                                restarting = state.restartingSessionId != null,
+                                onReconnect = viewModel::reconnectActiveSession,
+                                onRestart = viewModel::requestRestartActiveSession,
+                            )
                         }
 
                         // Persistent queue recovery card, strictly separate from transient notifications.
@@ -498,28 +561,41 @@ fun TerminalScreen(
                             )
                         }
 
-                        val interactive = active?.status?.isInteractive == true && !state.browseMode
+                        val interactive = active?.status?.isInteractive == true && !state.browseMode && state.restartingSessionId == null
                         if (active != null) {
                             val activeIds = remember(state.sessions) { state.sessions.mapTo(mutableSetOf()) { it.sessionId } }
-                            TerminalViewportCard(
-                                session = active,
-                                activeSessionIds = activeIds,
-                                softWrapEnabled = state.softWrapEnabled,
-                                pendingScrollToBottom = state.pendingScrollToBottomSessionId == active.sessionId,
-                                onScrollToBottomConsumed = viewModel::consumeScrollToBottom,
-                                commandPreview = state.commandInput,
-                                showCursor = !state.browseMode,
-                                onRequestFocus = if (interactive) {
-                                    {
-                                        inputFocusRequester.requestFocus()
-                                        keyboard?.show()
-                                    }
-                                } else {
-                                    null
-                                },
-                                onViewportResized = viewModel::resizeActiveSession,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                TerminalViewportCard(
+                                    session = active,
+                                    activeSessionIds = activeIds,
+                                    softWrapEnabled = state.softWrapEnabled,
+                                    pendingScrollToBottom = state.pendingScrollToBottomSessionId == active.sessionId,
+                                    onScrollToBottomConsumed = viewModel::consumeScrollToBottom,
+                                    commandPreview = state.commandInput,
+                                    livePending = if (state.liveInputEnabled) liveInput.pending else null,
+                                    fontSizePt = font.sizePt,
+                                    onOpenLink = openLink,
+                                    showCursor = !state.browseMode,
+                                    onRequestFocus = if (interactive) {
+                                        {
+                                            inputFocusRequester.requestFocus()
+                                            keyboard?.show()
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onViewportResized = viewModel::resizeActiveSession,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                state.localGrid?.takeIf { state.showsFitPill }?.let { grid ->
+                                    TerminalFitPill(
+                                        grid = grid,
+                                        label = TerminalStrings.fit(grid.cols, grid.rows),
+                                        onFit = viewModel::fitActiveSession,
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                                    )
+                                }
+                            }
                         }
 
                         if (state.browseMode) {
@@ -528,6 +604,7 @@ fun TerminalScreen(
                                     pendingFocusAfterBrowse = true
                                     viewModel.exitBrowseMode()
                                 },
+                                onAttachOutput = openAttachSheet,
                             )
                         } else {
                             LaunchedEffect(pendingFocusAfterBrowse) {
@@ -540,18 +617,26 @@ fun TerminalScreen(
                             // Lightweight inline terminal input receiver feeding directly into the PTY while
                             // preserving a clean full-bleed canvas (command text renders inline on the prompt
                             // line inside TerminalViewportCard) and TalkBack / contact-sheet accessibility.
-                            BasicTextField(
+                            if (state.liveInputEnabled) TerminalLiveInputField(
+                                input = liveInput,
+                                enabled = interactive,
+                                keyboardOptions = TERMINAL_KEYBOARD,
+                                onKeys = { keys ->
+                                    val modified = viewModel.uiState.value.pendingModifier != null
+                                    val wantsPaste = viewModel.sendLiveInput(keys)
+                                    if (modified) liveInput.reset()
+                                    if (wantsPaste) pasteFromClipboard()
+                                },
+                                onPasteShortcut = pasteFromClipboard,
+                                modifier = Modifier.focusRequester(inputFocusRequester),
+                            ) else BasicTextField(
                                 value = state.commandInput,
                                 onValueChange = viewModel::updateCommandInput,
                                 enabled = interactive,
                                 singleLine = true,
                                 textStyle = GoatTokens.MonoStyle.copy(color = Color.Transparent),
                                 cursorBrush = SolidColor(Color.Transparent),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Text,
-                                    autoCorrectEnabled = false,
-                                    imeAction = ImeAction.Send,
-                                ),
+                                keyboardOptions = TERMINAL_KEYBOARD,
                                 keyboardActions = KeyboardActions(
                                     onSend = { viewModel.submitCommand() },
                                 ),
@@ -586,12 +671,14 @@ fun TerminalScreen(
                             )
                             TerminalQuickKeysRow(
                                 enabled = interactive,
-                                ctrlModifierActive = state.ctrlModifierActive,
-                                onToggleCtrlModifier = viewModel::toggleCtrlModifier,
-                                onSendKey = viewModel::sendQuickKey,
-                                onDismissKeyboard = { keyboard?.hide() },
+                                platform = viewModel.hostPlatform(),
+                                activeModifier = state.pendingModifier,
+                                onToggleModifier = { flushLiveInput(); viewModel.toggleModifier(it) },
+                                onSendKey = { flushLiveInput(); viewModel.sendQuickKey(it) },
                                 onPaste = pasteFromClipboard,
-                                onOpenCompose = { showComposeSheet = true },
+                                onClear = viewModel::clearScrollback,
+                                onOpenCompose = { flushLiveInput(); showComposeSheet = true },
+                                onDismissKeyboard = { keyboard?.hide() },
                             )
                         }
                     }
@@ -600,6 +687,13 @@ fun TerminalScreen(
         }
     }
 }
+
+/** Full Unicode keyboard (Korean, CJK) without autocorrect: what is typed is what the shell gets. */
+private val TERMINAL_KEYBOARD = KeyboardOptions(
+    keyboardType = KeyboardType.Text,
+    autoCorrectEnabled = false,
+    imeAction = ImeAction.Send,
+)
 
 private const val BRACKETED_PASTE_START = "\u001B[200~"
 private const val BRACKETED_PASTE_END = "\u001B[201~"
@@ -645,142 +739,4 @@ suspend fun sendTerminalChunkedPayload(
         }
     }
     return latest?.let { CoreValueResult.Success(it) } ?: CoreValueResult.Failure("Paste send produced no response.")
-}
-
-/**
- * Multi-line bracketed paste bottom sheet matching RN `TerminalComposeSheet.tsx:18-98` and iOS
- * `TerminalComposeView` (`TerminalControls.swift:124-212`).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun TerminalComposeSheet(
-    onDismiss: () -> Unit,
-    onSendPayload: suspend (String) -> CoreValueResult<TerminalSessionItem>,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var text by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    val canSend = text.isNotEmpty() && !sending
-
-    fun submit(sendEnter: Boolean) {
-        if (!canSend) return
-        val payload = encodeTerminalBracketedPaste(text, sendEnter = sendEnter)
-        if (payload.isEmpty()) return
-        sending = true
-        errorMessage = null
-        scope.launch {
-            try {
-                when (val result = onSendPayload(payload)) {
-                    is CoreValueResult.Success -> onDismiss()
-                    is CoreValueResult.Failure -> errorMessage = result.message
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                errorMessage = error.message ?: "Could not send paste."
-            } finally {
-                sending = false
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = { if (!sending) onDismiss() },
-        sheetState = sheetState,
-        containerColor = colors.card,
-        contentColor = colors.foreground,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Compose command",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Box(
-                    modifier = Modifier
-                        .size(GoatTokens.MinTouchTarget)
-                        .clip(CircleShape)
-                        .clickable(enabled = !sending, role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = "Close Compose command" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
-                }
-            }
-            Text(
-                text = "Type or dictate multi-line input, then send as a single paste.",
-                fontSize = 12.sp,
-                color = colors.foregroundMuted,
-            )
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it; errorMessage = null },
-                enabled = !sending,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, color = colors.foreground),
-                cursorBrush = SolidColor(colors.foreground),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(168.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.screen)
-                    .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(12.dp))
-                    .padding(12.dp)
-                    .semantics { contentDescription = "Terminal input" },
-                decorationBox = { inner ->
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (text.isEmpty()) {
-                            Text("Write a command or message…", fontSize = 16.sp, color = colors.foregroundMuted)
-                        }
-                        inner()
-                    }
-                },
-            )
-            errorMessage?.let { err ->
-                Text(text = err, fontSize = 12.sp, color = colors.danger)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                    onClick = { submit(false) },
-                    enabled = canSend,
-                    shape = CircleShape,
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Text("Paste", color = if (canSend) colors.foreground else colors.foregroundTertiary)
-                }
-                Button(
-                    onClick = { submit(true) },
-                    enabled = canSend,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                    modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    if (sending) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.onPrimary, modifier = Modifier.padding(end = 6.dp).size(16.dp))
-                    }
-                    Text("Send & Enter", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
 }

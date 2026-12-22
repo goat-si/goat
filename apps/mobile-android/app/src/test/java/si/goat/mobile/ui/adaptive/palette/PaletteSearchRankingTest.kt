@@ -90,7 +90,7 @@ class PaletteSearchRankingTest {
         assertEquals(emptyList<String>(), rankTitles("lint", joined))
         assertEquals(emptyList<String>(), rankTitles("inth", listOf(thread("Show skill names in thread overview"))))
         assertEquals(emptyList<String>(), rankTitles("tos", listOf(thread("Move Client State to Server"))))
-        assertEquals(listOf("T3 Code vs Gemini"), rankTitles("t3co", listOf(thread("T3 Code vs Gemini"))))
+        assertEquals(listOf("GOAT 2 Pen vs Gemini"), rankTitles("goat2p", listOf(thread("GOAT 2 Pen vs Gemini"))))
         assertEquals(listOf("Fix sidebar lag"), rankTitles("\"sidebar lag\"", listOf(thread("Fix sidebar lag"))))
         assertEquals(listOf("Caf\u00E9 menu"), rankTitles("cafe\u0301", listOf(thread("Caf\u00E9 menu"))))
         assertEquals(listOf("Migrate to Go modules"), rankTitles("gomod", listOf(thread("Migrate to Go modules"))))

@@ -1,7 +1,10 @@
 package si.goat.mobile.features.liveview.overlay
 
+import android.graphics.BitmapFactory
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -11,6 +14,8 @@ import si.goat.mobile.features.threads.find.ConversationFindEntry
 import si.goat.mobile.features.threads.find.HistorySearchHit
 import si.goat.mobile.features.liveview.devicepreview.DevicePreview
 import si.goat.mobile.features.liveview.devicepreview.threadDevicePreviews
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserCursor
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
 import si.goat.mobile.features.threads.board.boardMenuSubtitle
 import si.goat.mobile.features.voice.VoiceDraftBinding
 import si.goat.mobile.features.voice.VoiceDraftSnapshot
@@ -233,6 +238,34 @@ fun formatBrowserFloatSubtitle(inGoatBrowserLabel: String, machine: String?): St
     return if (trimmed != null) "$inGoatBrowserLabel · $trimmed" else inGoatBrowserLabel
 }
 
+/** RN ThreadBrowserFloat.tsx:31,118: the card is 184 wide and at least 112 tall (picture plus its label row). */
+internal const val BROWSER_FLOAT_WIDTH_DP = 184
+internal const val BROWSER_FLOAT_PICTURE_HEIGHT_DP = 80
+
+/** RN ThreadBrowserFloat.tsx:112-113: these reasons show a lock instead of the globe. */
+internal fun isBrowserFloatMasked(unavailableReason: String?): Boolean =
+    unavailableReason == "private" || unavailableReason == "permission_denied"
+
+/** Largest power-of-two downsample that still covers [targetWidthPx]. */
+internal fun browserFloatSampleSize(frameWidth: Int, targetWidthPx: Int): Int {
+    var sample = 1
+    while (targetWidthPx > 0 && frameWidth / (sample * 2) >= targetWidthPx) sample *= 2
+    return sample
+}
+
+internal fun decodeBrowserFloatPicture(frame: RemoteBrowserFrame.Image, targetWidthPx: Int): ImageBitmap? = runCatching {
+    val options = BitmapFactory.Options().apply { inSampleSize = browserFloatSampleSize(frame.width, targetWidthPx) }
+    BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size, options)?.asImageBitmap()
+}.getOrNull()
+
+/** Where the agent's cursor sits on the card, in dp from its top left; null when it is below the part of the page shown. */
+internal fun browserFloatCursorOffset(cursor: RemoteBrowserCursor?, frameWidth: Int, frameHeight: Int): Pair<Float, Float>? {
+    if (cursor == null || frameWidth <= 0 || frameHeight <= 0) return null
+    val x = cursor.fx * BROWSER_FLOAT_WIDTH_DP
+    val y = cursor.fy * BROWSER_FLOAT_WIDTH_DP * frameHeight / frameWidth
+    return if (y > BROWSER_FLOAT_PICTURE_HEIGHT_DP) null else x.toFloat() to y.toFloat()
+}
+
 private fun ThreadFeedItem.isSearchableMessage(): Boolean =
     (kind == ThreadMessageKind.USER || kind == ThreadMessageKind.ASSISTANT) && body.isNotEmpty()
 
@@ -375,6 +408,12 @@ class Wave11FStoreVoiceDraftBinding(
         store.mutate(threadId) { it.copy(draftText = text, draftRevision = it.draftRevision + 1L) }
     }
 }
+
+/** Dictation writes the draft the composer shows, which is stored under the machine-scoped thread key. */
+internal fun Wave11FThreadSurfaces.storeVoiceDraftBinding(
+    store: si.goat.mobile.features.threads.detail.ThreadDraftStore,
+): Wave11FStoreVoiceDraftBinding =
+    Wave11FStoreVoiceDraftBinding(wave11fDictationOwnerKey(environmentId, threadId), scopedThreadKey, store)
 
 /** RN composerDraftKey scopes the dictation owner by environment and thread. */
 fun wave11fDictationOwnerKey(environmentId: String, threadId: String): String = "thread:$environmentId:$threadId"

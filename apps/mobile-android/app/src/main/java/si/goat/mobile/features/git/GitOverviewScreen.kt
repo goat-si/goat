@@ -59,6 +59,7 @@ data class GitOverviewUiState(
     val status: GitThreadStatusSnapshot? = null,
     val isRefreshing: Boolean = false,
     val loadError: String? = null,
+    val isInitializing: Boolean = false,
 )
 
 /**
@@ -70,6 +71,7 @@ class GitOverviewController(
     private val gitHostCalls: GitHostCalls,
     private val scope: CoroutineScope,
     private val actionStore: GitActionStateStore = GitActionStateStore,
+    private val initCalls: GitInitPatchHostCalls? = null,
 ) {
     private val _uiState = MutableStateFlow(GitOverviewUiState())
     val uiState: StateFlow<GitOverviewUiState> = _uiState.asStateFlow()
@@ -77,11 +79,34 @@ class GitOverviewController(
     private var liveSubscriptionJob: Job? = null
     private var liveBaselineSeeded = false
     private var activeWorkspaceSubId: String? = null
+    private var activeStatusSubId: String? = null
+    private var lastAppliedStatus: VcsStatusChangedEvent? = null
+
+    /** Whether this client can create a repository; previews cannot. */
+    val canInitialize: Boolean get() = initCalls != null
     private var lastAppliedBranchesByCwd: Map<String, VcsBranchChangedEvent> = emptyMap()
     private var lastAppliedWorkspaceEvents: Map<String, WorkspaceChangedEvent> = emptyMap()
 
     fun setActiveWorkspaceSubId(subId: String?) {
         activeWorkspaceSubId = subId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun setActiveStatusSubId(subId: String?) {
+        activeStatusSubId = subId?.trim()?.takeIf { it.isNotEmpty() }
+        applyLiveStatus(GitLiveSubscriptionStore.vcsStatusByScopedCwd.value)
+    }
+
+    /** Shows the newest status pushed to this screen's own subscription. */
+    private fun applyLiveStatus(events: Map<String, VcsStatusChangedEvent>) {
+        val subId = activeStatusSubId ?: return
+        val event = events.values.firstOrNull { it.subId == subId } ?: return
+        val wire = event.statusJson ?: return
+        if (event == lastAppliedStatus) return
+        lastAppliedStatus = event
+        _uiState.update { state ->
+            val previous = state.status ?: return@update state
+            state.copy(status = GitStatusParser.mergeInto(previous, wire), loadError = null)
+        }
     }
 
     fun startLiveSubscriptions() {
@@ -106,10 +131,13 @@ class GitOverviewController(
                     }
                 }
             }
+            launch { GitLiveSubscriptionStore.vcsStatusByScopedCwd.collect(::applyLiveStatus) }
             launch {
                 GitLiveSubscriptionStore.workspaceChangesBySubId.collect { bySub ->
                     val previous = lastAppliedWorkspaceEvents
                     lastAppliedWorkspaceEvents = bySub
+                    // A pushed status already follows file changes; reloading too would refetch upstream on every save.
+                    if (activeStatusSubId != null && lastAppliedStatus?.subId == activeStatusSubId) return@collect
                     val subId = activeWorkspaceSubId ?: return@collect
                     val event = bySub[subId] ?: return@collect
                     if (event == previous[subId]) return@collect
@@ -146,6 +174,25 @@ class GitOverviewController(
         }
     }
 
+    /** Creates a repository in the thread's folder (`git_init`), then reads the status again. */
+    fun initializeRepository() {
+        val calls = initCalls ?: return
+        val status = _uiState.value.status ?: return
+        if (status.isRepo || !status.capabilities.canWriteSourceControl || _uiState.value.isInitializing) return
+        _uiState.update { it.copy(isInitializing = true) }
+        scope.launch {
+            try {
+                when (val result = calls.gitInit(ref.environmentId, ref.threadId)) {
+                    is CoreValueResult.Success -> load(refresh = false)
+                    is CoreValueResult.Failure ->
+                        actionStore.showError(ref, result.message, title = GitText.Res(R.string.a8_git_action_failed))
+                }
+            } finally {
+                _uiState.update { it.copy(isInitializing = false) }
+            }
+        }
+    }
+
     fun pullLatest() {
         val status = _uiState.value.status ?: return
         if (!status.capabilities.canWriteSourceControl || !status.capabilities.gitPullSupported) return
@@ -156,7 +203,7 @@ class GitOverviewController(
             if (result is CoreValueResult.Success) {
                 val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
                 if (updated != null) {
-                    _uiState.update { it.copy(status = updated, loadError = null) }
+                    _uiState.update { it.copy(status = updated.keepingFolderOf(it.status), loadError = null) }
                 }
             }
         }
@@ -173,7 +220,7 @@ class GitOverviewController(
             if (result is CoreValueResult.Success) {
                 val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
                 if (updated != null) {
-                    _uiState.update { it.copy(status = updated, loadError = null) }
+                    _uiState.update { it.copy(status = updated.keepingFolderOf(it.status), loadError = null) }
                 }
             }
         }
@@ -198,7 +245,7 @@ fun GitOverviewDestination(
 
     val scope = rememberCoroutineScope()
     val controller = remember(route.ref, coreClient) {
-        GitOverviewController(route.ref, coreClient, scope)
+        GitOverviewController(route.ref, coreClient, scope, initCalls = gitInitPatchCallsFor(coreClient))
     }
     val uiState by controller.uiState.collectAsStateWithLifecycle()
     // RN useLinkedPullRequestLines + useLinkedPullRequestActions (GitOverviewSheet.tsx:122-127): the thread's linked
@@ -226,6 +273,7 @@ fun GitOverviewDestination(
             if (active) controller.startLiveSubscriptions() else controller.stopLiveSubscriptions()
         },
         onWorkspaceSubIdChanged = controller::setActiveWorkspaceSubId,
+        onStatusSubIdChanged = controller::setActiveStatusSubId,
     )
     val showLocalWorkspace = status?.showLocalWorkspace ?: true
     LaunchedEffect(showLocalWorkspace) {
@@ -253,7 +301,10 @@ fun GitOverviewDestination(
     val gitPullSupported = caps?.gitPullSupported ?: true
     val behindCount = status?.behindCount ?: 0
 
-    val currentBranchLabel = status?.refName ?: status?.threadBranch ?: stringResource(R.string.a8_git_detached_head)
+    // A folder without a repository has no branch to name, detached or not.
+    val plainFolderName = if (isRepo) null else status?.cwd?.split('/', '\\')?.lastOrNull { it.isNotBlank() }
+    val currentBranchLabel =
+        plainFolderName ?: status?.refName ?: status?.threadBranch ?: stringResource(R.string.a8_git_detached_head)
     val currentStatusSummary = gitStatusSummary(status).resolve()
     val terminology = changeRequestTerminologyFor(status?.sourceControlProviderKind)
     val menuItems = if (isRepo) buildGitMenuItems(status, busy, hasPrimaryRemote) else emptyList()
@@ -357,6 +408,10 @@ fun GitOverviewDestination(
                 notification = notification,
                 onDismiss = { GitActionStateStore.dismissNotification(route.ref) },
             )
+
+            if (!isRepo && canWriteSourceControl && controller.canInitialize) {
+                GitInitBannerCard(isBusy = uiState.isInitializing, onInitialize = controller::initializeRepository)
+            }
 
             GitOverviewSectionCard {
                 var hasRows = false

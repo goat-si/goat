@@ -20,6 +20,9 @@ fun resolveThreadTitleRename(title: String, originalTitle: String): ThreadTitleR
 
 /**
  * Pure port of RN `threadDeletionMessage` (`features/home/useThreadListActions.ts:255-287`).
+ *
+ * [softDeleteReceipts] is the host's own `host_status.softDeleteReceipts`: only true promises 7 days of recovery,
+ * false says the delete is permanent, and null (no answer yet, or an older host) promises nothing.
  */
 fun formatThreadDeletionMessage(
     title: String,
@@ -45,6 +48,7 @@ enum class ThreadUndoActionKind(val message: String) {
     SETTLED("Settled thread"),
     SNOOZED("Snoozed thread"),
     UNPINNED("Unpinned thread"),
+    DELETED("Deleted thread"),
 }
 
 /** RN `packages/goat2-client/src/shared/threadUndo.ts:38-42`. */
@@ -53,6 +57,9 @@ sealed interface ThreadUndoStep {
     data object Unsnooze : ThreadUndoStep
     data class Pin(val restoreOrderKey: String?) : ThreadUndoStep
     data class Snooze(val snoozedUntilEpochMs: Long) : ThreadUndoStep
+
+    /** Restores a deleted thread from the receipt its host keeps for 7 days. */
+    data class RestoreDeleted(val environmentId: String, val receiptId: String) : ThreadUndoStep
 }
 
 data class ThreadUndoNoticeState(
@@ -73,7 +80,9 @@ fun planThreadUndo(
     wasPinned: Boolean = false,
     pinOrderKey: String? = null,
     snoozedUntilEpochMs: Long? = null,
+    restoreDeleted: ThreadUndoStep.RestoreDeleted? = null,
 ): List<ThreadUndoStep> = when (kind) {
+    ThreadUndoActionKind.DELETED -> listOfNotNull(restoreDeleted)
     ThreadUndoActionKind.SNOOZED -> listOf(ThreadUndoStep.Unsnooze)
     ThreadUndoActionKind.UNPINNED -> buildList {
         add(ThreadUndoStep.Pin(pinOrderKey))

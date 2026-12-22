@@ -91,6 +91,10 @@ fun linkedThreadDraftAction(currentText: String, prompt: String): LinkedThreadDr
 }
 
 /** RN setComposerDraftText on an existing thread's draft (lane A3's draft store). */
+/** The key the opened thread's composer reads its draft from. */
+internal fun linkedThreadDraftKey(coreClient: GoatCoreClient, thread: GoatThreadRef): String =
+    coreClient.threadKey(thread.environmentId, thread.threadId)
+
 fun fillThreadDraft(drafts: ThreadDraftStore, threadId: String, text: String) {
     drafts.mutate(threadId) { it.copy(draftText = text, draftRevision = it.draftRevision + 1) }
 }

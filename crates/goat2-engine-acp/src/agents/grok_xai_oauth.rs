@@ -399,7 +399,7 @@ pub(crate) fn start_legacy_sub(
     Ok(flows.start_with_owner(
         &instance_id,
         super::grok_sign_in::methods(),
-        Some(goat2_contracts::CredentialOwner::T3),
+        Some(goat2_contracts::CredentialOwner::Goat2),
         updates,
         move |flow| async move {
             let pace = RealPace::start();

@@ -360,7 +360,7 @@ impl Session {
                 if let Some(inbox_id) = entry
                     .get("id")
                     .and_then(Value::as_str)
-                    .filter(|i| i.starts_with("msg_t3_steer_"))
+                    .filter(|i| route::is_own_steer(i))
                 {
                     call(5 * SECOND, api.inbox_cancel(&id, inbox_id)).await?;
                 }

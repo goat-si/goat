@@ -27,6 +27,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.settings.AttachedLiveSettings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -187,6 +190,25 @@ internal fun TaskPickerRow(
     }
 }
 
+/**
+ * Whether a bot answers [task]. A GOAT 2 computer does not mark such a routine, so one bound to a chat of a bot counts
+ * too. [botByThread] has the bot's name for each of its chats.
+ */
+internal fun botRoutineName(task: ScheduledTaskRecord?, botByThread: Map<String, String>): String? {
+    if (task == null) return null
+    val thread = task.threadId?.let { HostScopedThreadId.parse(it, task.environmentId).threadId }
+    return botByThread[thread] ?: "GOAT Bot".takeIf { task.goatBotRoutine }
+}
+
+@Composable
+private fun attachedBotsByThread(environmentId: String?): Map<String, String> {
+    val roster = AttachedLiveSettings.service?.runtime?.frames?.botRoster ?: return emptyMap()
+    val machines by roster.machines.collectAsStateWithLifecycle()
+    return machines[environmentId]?.profiles?.values.orEmpty().flatMap { bot ->
+        (listOf(bot.session) + bot.chatTabs.map { it.threadId }).map { it to bot.entry.name }
+    }.toMap()
+}
+
 /** RN ScheduledTaskContextSections.tsx:77-279. */
 @Composable
 internal fun ScheduledTaskContextBlocks(
@@ -197,18 +219,20 @@ internal fun ScheduledTaskContextBlocks(
 ) {
     val colors = GoatTheme.colors
     val locked = state.saving || state.environmentUnavailable
-    if (!state.fixedRunContext && draft.task?.goatBotRoutine == true) {
-        TaskSectionCard("GOAT Bot") {
+    // First, on every host: a paired GOAT 2 computer also fixes the run context, but a bot answers with its own model.
+    val botName = botRoutineName(draft.task, attachedBotsByThread(draft.task?.environmentId))
+    if (botName != null) {
+        TaskSectionCard(botName) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Model", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                Text("GOAT Bot's model", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(stringResource(R.string.b21_routine_model), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(stringResource(R.string.b21_routine_bot_model, botName), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             HorizontalDivider(color = colors.divider)
             Text(
-                "This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings, so a model chosen here would not be used.",
+                stringResource(R.string.b21_routine_note, botName),
                 modifier = Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,

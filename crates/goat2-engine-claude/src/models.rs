@@ -5,7 +5,7 @@
 //!   `withClaudeCodeModelRoutes`, `resolveClaudeReportedModelSlug`)
 //! - `apps/server/src/provider/ClaudeReportedModels.ts:1-81` (`claudeReportedModels`)
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use goat2_contracts::ServerProviderModel;
 use serde_json::Value;
@@ -239,6 +239,27 @@ pub fn claude_model_routes(
             .or_insert_with(|| route_value.to_owned());
     }
     routes
+}
+
+/// The reported models that cannot run with thinking off (`supportsThinkingOff: false`), under
+/// every lowercase name a session may use for them.
+pub fn mandatory_thinking_models(reported: &[ReportedClaudeModel]) -> BTreeSet<String> {
+    reported
+        .iter()
+        .filter(|info| info.supports_thinking_off == Some(false))
+        .flat_map(|info| [Some(info.value.as_str()), info.resolved_model.as_deref()])
+        .flatten()
+        .flat_map(thinking_names)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// A model id without its context suffix, and its first-party name, both lowercase.
+pub(crate) fn thinking_names(model_id: &str) -> [String; 2] {
+    [
+        strip_context_window_suffix(model_id).to_ascii_lowercase(),
+        canonical_first_party_slug(model_id).to_ascii_lowercase(),
+    ]
 }
 
 /// Merge live models reported by Claude Code's `initialize` response with the bundled catalog

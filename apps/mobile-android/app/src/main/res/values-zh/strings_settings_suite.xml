@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">危险操作</string>
     <string name="settings_suite_remove_checkout">移除检出</string>
     <string name="settings_suite_remove_project">移除项目</string>
+    <string name="settings_suite_checklist_progress">已完成 %1$d/%2$d</string>
+    <string name="settings_suite_checklist_step_pair_title">配对电脑</string>
+    <string name="settings_suite_checklist_step_pair_desc">扫描电脑上 GOAT 的二维码或粘贴配对链接。</string>
+    <string name="settings_suite_checklist_step_verify_title">验证实时连接</string>
+    <string name="settings_suite_checklist_step_verify_desc">确认已配对的电脑在线且可访问。</string>
+    <string name="settings_suite_checklist_step_notifications_title">开启通知</string>
+    <string name="settings_suite_checklist_step_notifications_desc">在智能体完成任务或需要输入时收到提醒。</string>
+    <string name="settings_suite_checklist_status_pending">未设置</string>
+    <string name="settings_suite_checklist_status_attention">需要关注</string>
+    <string name="settings_suite_checklist_status_skipped">已跳过</string>
+    <string name="settings_suite_reading_crash_log">正在读取崩溃日志…</string>
+    <string name="settings_suite_crash_log_unavailable_title">崩溃日志不可用</string>
+    <string name="settings_suite_crash_log_unavailable_detail">无法读取应用的崩溃日志。</string>
+    <string name="settings_suite_no_crashes_detail_recent">过去 7 天内应用没有因任何原因被关闭。</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">无法读取系统的崩溃历史记录。</string>
+    <string name="settings_suite_thread_streams_empty">打开一个线程以查看实时更新的到达情况。</string>
+    <string name="settings_suite_diagnostics_footer">请将报告粘贴到 GitHub Issue 中。报告包含应用版本以及系统为每次崩溃记录的描述。描述可能会引用应用中的内容，分享前请先检查。流报告仅包含 ID、计数、回复长度和时间，不含消息正文，并且在您粘贴前仅保留在此设备上。</string>
 </resources>

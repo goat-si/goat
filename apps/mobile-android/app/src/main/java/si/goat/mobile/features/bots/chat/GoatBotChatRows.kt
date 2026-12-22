@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -25,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -310,7 +307,6 @@ internal fun localizedBotDeliveryReceipt(
     GoatBotDelivery.FAILED -> null
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GoatBotUserBubble(
     entry: GoatBotEntry.User,
@@ -385,52 +381,7 @@ internal fun GoatBotUserBubble(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (entry.attachments.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.widthIn(max = bubbleMaxWidth),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    entry.attachments.forEach { att ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.card,
-                            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                            tonalElevation = 0.dp,
-                            shadowElevation = 0.dp,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    .semantics { contentDescription = "Attachment ${att.name}" },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
-                                    contentDescription = null,
-                                    tint = colors.foregroundMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = att.name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 180.dp),
-                                )
-                                if (att.sizeLabel.isNotBlank()) {
-                                    Text(
-                                        text = att.sizeLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.foregroundMuted,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
             if (entry.text.isNotBlank()) {
                 Text(
@@ -615,7 +566,7 @@ internal fun GoatBotWorkLogRow(
                 } else if (entry.statusLabel.isNotBlank()) {
                     Text(
                         text = entry.statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                     )

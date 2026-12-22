@@ -515,12 +515,13 @@ class Beta17TerminalWorktreeCwdTest {
             assertEquals("/srv/worktrees/b17", rpc.third.getString("worktreePath"))
             assertEquals("peer-linux", rpc.third.getJSONObject("machine").getString("nodeId"))
 
-            // Reconnecting `t1` when host returns a NEW terminalId preserves `worktreePath`.
+            // Reconnecting `t1` keeps the same shell and its `worktreePath` and never restarts it (Beta .21 P0-04).
             val reconnected = surfaces.reconnectTerminalSession("t1")
             assertTrue(reconnected is CoreValueResult.Success)
-            val restartedItem = (reconnected as CoreValueResult.Success).value
-            assertEquals("t-restarted-new", restartedItem.sessionId)
-            assertEquals("/srv/worktrees/b17", restartedItem.worktreePath)
+            val reattachedItem = (reconnected as CoreValueResult.Success).value
+            assertEquals("t1", reattachedItem.sessionId)
+            assertEquals("/srv/worktrees/b17", reattachedItem.worktreePath)
+            assertFalse(recorded.any { it.second == LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_RESTART })
         }
 
     // ---- 3. Parser & LiveTerminalFrameState worktreePath invariants ----

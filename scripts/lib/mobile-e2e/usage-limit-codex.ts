@@ -25,7 +25,7 @@ if (process.argv.includes("--version")) {
     const f = JSON.parse(line);
     const reply = (result: unknown) => send({ id: f.id, result });
     switch (f.method) {
-      case "initialize": reply({ userAgent: "T3 Code/0.167.0 (Mac OS 26.1.0; arm64) vscode/0.0.0", codexHome: "/scratch", platformFamily: "unix", platformOs: "macos" }); break;
+      case "initialize": reply({ userAgent: "goat2/0.167.0 (Mac OS 26.1.0; arm64) vscode/0.0.0", codexHome: "/scratch", platformFamily: "unix", platformOs: "macos" }); break;
       case "initialized": break;
       case "account/read": reply({ account: { type: "apiKey" }, requiresOpenaiAuth: true }); break;
       case "config/read": reply({ config: {}, origins: {} }); break;

@@ -37,7 +37,7 @@
 //!   with it. Steers stay ungated: the host never puts memory in one. Continuations write
 //!   nothing to Claude (a wake turn Claude already runs), so they have nothing to gate.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -79,6 +79,7 @@ mod factory;
 mod io;
 mod requests;
 mod results;
+mod scheduled_tasks;
 mod subagent_trace;
 mod ui_request;
 #[cfg(test)]
@@ -94,6 +95,7 @@ use io::*;
 use requests::*;
 pub use results::signed_out_message;
 use results::*;
+use scheduled_tasks::ScheduledTasks;
 use subagent_trace::*;
 use ui_request::*;
 
@@ -179,6 +181,8 @@ struct Turn {
     blocks: HashMap<String, u32>,
     /// Message id of the message being streamed.
     stream_message: Option<String>,
+    /// The thinking title last streamed, with its block's item id.
+    thinking_title: Option<(String, String)>,
     /// The root message whose usage the meter follows and its usage so far (v1 `streamUsage`);
     /// the usage is cleared by a compaction.
     stream_usage: Option<(String, Option<Value>)>,
@@ -259,6 +263,7 @@ impl Turn {
             held_text: None,
             blocks: HashMap::new(),
             stream_message: None,
+            thinking_title: None,
             stream_usage: None,
             cache_miss_cause: None,
             measured_messages: Default::default(),
@@ -303,7 +308,7 @@ struct State {
     /// Background shell commands Claude runs (v1 local_bash roster, ClaudeBackgroundTasks.ts).
     background_commands: std::collections::BTreeSet<String>,
     /// Process-bound scheduled/cron tasks active in this Claude CLI session.
-    scheduled_tasks: std::collections::BTreeSet<String>,
+    scheduled_tasks: ScheduledTasks,
     /// Subagent tasks Claude started and has not finished, by task id, whatever order the launch
     /// acknowledgement, root result and notification arrive in (v1 sessionSubagentsByTaskId).
     live_subagent_tasks: std::collections::BTreeSet<String>,
@@ -905,7 +910,7 @@ async fn start_session_parts_with_mode(
             tasks: HashMap::new(),
             async_subagents: HashMap::new(),
             background_commands: std::collections::BTreeSet::new(),
-            scheduled_tasks: std::collections::BTreeSet::new(),
+            scheduled_tasks: ScheduledTasks::default(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
             subagent_traces: HashMap::new(),
@@ -974,6 +979,8 @@ mod api_retry_tests;
 mod auto_memory_rewind_tests;
 #[cfg(test)]
 mod bot_api_confinement_tests;
+#[cfg(test)]
+mod claude_5_6_tests;
 #[cfg(test)]
 mod external_mcp_tests;
 #[cfg(test)]

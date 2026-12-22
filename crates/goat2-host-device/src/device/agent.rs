@@ -21,8 +21,18 @@ fn sha256_prefix_24(input: &str) -> String {
     hex[..24].to_owned()
 }
 
-/// Deterministic session id: `t3-<sha256(threadId + "\0" + hostId + "\0" + deviceId)[..24]>`.
+/// Deterministic session id: `goat2-<sha256(threadId + "\0" + hostId + "\0" + deviceId)[..24]>`.
 pub fn agent_device_session(thread_id: &str, host_id: &str, device_id: &str) -> String {
+    let key = format!("{thread_id}\0{host_id}\0{device_id}");
+    format!("goat2-{}", sha256_prefix_24(&key))
+}
+
+/// The id earlier builds gave the same session. It still names credential files they left on disk.
+pub(super) fn legacy_agent_device_session(
+    thread_id: &str,
+    host_id: &str,
+    device_id: &str,
+) -> String {
     let key = format!("{thread_id}\0{host_id}\0{device_id}");
     format!("t3-{}", sha256_prefix_24(&key))
 }

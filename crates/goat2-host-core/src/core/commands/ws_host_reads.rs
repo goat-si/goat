@@ -176,49 +176,7 @@ impl Host {
                 if self.fleet_hub_enabled()
                     && let Some(node) = cp.node()
                 {
-                    let metrics = node.metrics_view();
-                    let targets = node.try_read(|state| {
-                        let owner = state.hub.as_ref()?;
-                        if !owner.ready()
-                            || owner.grant.is_some()
-                            || owner.dirty.is_some()
-                            || metrics.leader.is_none()
-                            || (metrics.leading && !metrics.quorum_fresh)
-                        {
-                            return None;
-                        }
-                        let online = crate::control_plane::hub_ops::is_machine_online(
-                            &snapshot,
-                            &owner.owner,
-                        );
-                        let mut ids = Vec::new();
-                        for receipt in &owner.clean.as_ref()?.receipts {
-                            let id = &receipt.replica;
-                            let voter = metrics.voters.contains(id);
-                            let eligible = if online {
-                                voter || metrics.learners.contains(id)
-                            } else {
-                                voter && metrics.voters.len() >= 3
-                            };
-                            if receipt.generation == owner.generation
-                                && receipt.revision == owner.revision
-                                && receipt.roster_revision == owner.roster_revision
-                                && id != &owner.owner
-                                && eligible
-                                && crate::control_plane::hub_ops::check_machine_eligibility(
-                                    &snapshot, id,
-                                )
-                                .is_ok()
-                            {
-                                ids.push(id.clone());
-                            }
-                        }
-                        Some(ids)
-                    });
-                    ready = targets.flatten().unwrap_or_default();
-                    ready.sort();
-                    ready.dedup();
-                    ready.truncate(64);
+                    ready = crate::control_plane::hub_ops::switch_targets(&node, &snapshot);
                 }
                 if let Some(control) = &mut snapshot.control_plane {
                     control.switchable_node_ids = Some(ready);

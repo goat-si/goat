@@ -1,30 +1,25 @@
 package si.goat.mobile.features.devtools.diff
 
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatFilesScope
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.ComposerAttachment
-import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.devtools.files.FilesBrowserScreen
 import si.goat.mobile.features.devtools.files.ProjectFilesScreen
 import si.goat.mobile.features.devtools.terminal.TerminalScreen
@@ -33,7 +28,6 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.sheet
 
@@ -149,15 +143,20 @@ internal fun resolveProjectFilesArgs(route: GoatRoute.ProjectFiles): ResolvedPro
         projectName = route.projectName?.takeIf { it.isNotBlank() },
     )
 
+/** Opens a file above the current one, so Back returns to the document that linked to it. */
+private fun GoatNavigator.pushFile(scope: GoatFilesScope, path: String, line: Int?) {
+    push(GoatRoute.ThreadFile(scope, fileRoutePathSegments(path), line))
+}
+
 /**
  * Registers Android Wave 3-C developer surface routes (`ThreadReview`, `ThreadReviewComment`,
  * `ThreadTerminal`, `ThreadFiles`, `ThreadFile`, `ProjectFiles`) against [GoatDestinationRegistry].
+ * Review comments are added to [draftStore], the unsent messages the thread composer shows.
  */
-fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreClient) {
+fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreClient, draftStore: ThreadDraftStore? = null) {
     register(GoatRouteName.ThreadReview) { route ->
         val reviewRoute = route as GoatRoute.ThreadReview
         val navigator = LocalGoatNavigator.current
-        val reviewScope = rememberCoroutineScope()
         val args = resolveThreadReviewArgs(reviewRoute, coreClient)
         DiffViewerScreen(
             threadId = args.scopedThreadId,
@@ -169,27 +168,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             } else {
                 null
             },
-            onSubmitReviewComment = { target, commentBody ->
-                val resolvedEnv = args.environmentId.ifBlank {
-                    coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
-                        ?: coreClient.workspace.value.hosts.firstOrNull()?.id.orEmpty()
-                }
-                val resolvedKey = if (resolvedEnv.isNotEmpty()) {
-                    coreClient.threadKey(resolvedEnv, reviewRoute.ref.threadId)
-                } else {
-                    args.scopedThreadId
-                }
-                reviewScope.launch {
-                    DiffReviewCommentDispatcher.submitInlinePrReviewComment(
-                        coreClient = coreClient,
-                        environmentId = resolvedEnv,
-                        threadId = reviewRoute.ref.threadId,
-                        target = target,
-                        commentBody = commentBody,
-                        emitOutcomeKey = resolvedKey,
-                    )
-                }
-            },
+            draftStore = draftStore,
         )
     }
 
@@ -197,13 +176,9 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val commentRoute = route as GoatRoute.ThreadReviewComment
         val navigator = LocalGoatNavigator.current
         val context = LocalContext.current
-        val scope = rememberCoroutineScope()
         val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
-        var attachments by remember { mutableStateOf<List<ReviewCommentImageAttachment>>(emptyList()) }
-        var attachmentError by remember { mutableStateOf<String?>(null) }
-        var submitting by remember { mutableStateOf(false) }
-        var errorMessage by remember { mutableStateOf<String?>(null) }
+        val images = rememberReviewCommentImages()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -212,105 +187,43 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            if (errorMessage != null) {
-                GoatFeedbackBanner(
-                    message = errorMessage.orEmpty(),
-                    isDanger = true,
-                    onDismiss = { errorMessage = null },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-            }
             ReviewAddCommentSheetBody(
                 target = activeSelection?.target,
                 filePathFallback = activeSelection?.filePath,
                 scopeTitleFallback = activeSelection?.scopeTitle ?: "Review",
                 allowGeneralComment = true,
                 commentText = draft,
-                onCommentTextChange = {
-                    draft = it
-                    if (errorMessage != null) errorMessage = null
-                },
-                attachments = attachments,
-                attachmentError = attachmentError,
-                onPasteImageFromClipboard = {
-                    val snapshot = attachments
-                    scope.launch {
-                        val pasted = withContext(Dispatchers.IO) {
-                            val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
-                            ReviewCommentPasteLogic.pasteImages(snapshot, payloads) { name, bytes ->
-                                ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
-                            }
-                        }
-                        attachments = pasted.attachments
-                        attachmentError = pasted.errorMessage
-                    }
-                },
-                onRemoveAttachment = { id ->
-                    attachments = attachments.filterNot { it.id == id }
-                    attachmentError = null
-                },
+                onCommentTextChange = { draft = it },
+                attachments = images.attachments,
+                attachmentError = images.errorMessage,
+                isAddingImage = images.isAdding,
+                onPasteImageFromClipboard = images::paste,
+                onAddImage = images::pick,
+                onRemoveAttachment = images::remove,
                 onDismiss = {
                     ReviewCommentSelectionStore.clear()
                     navigator.goBack()
                 },
                 onSubmit = {
                     val trimmed = draft.trim()
-                    val activeAttachments = attachments
-                    if (trimmed.isEmpty() && activeAttachments.isEmpty()) {
-                        navigator.goBack()
-                    } else if (!submitting) {
-                        submitting = true
-                        errorMessage = null
-                        val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
-                        val bodyText = trimmed.ifEmpty { "Attached ${activeAttachments.size} image(s)." }
+                    if (draftStore == null) {
+                        Toast.makeText(context, "Open this review from a thread to add a comment.", Toast.LENGTH_LONG).show()
+                        return@ReviewAddCommentSheetBody
+                    }
+                    if (trimmed.isNotEmpty() || images.attachments.isNotEmpty()) {
                         val formatted = ReviewCommentFormatter.format(
                             scopeId = activeSelection?.scopeId ?: "uncommitted",
                             scopeTitle = activeSelection?.scopeTitle ?: "Review",
                             filePath = activeSelection?.filePath,
                             target = activeSelection?.target,
-                            commentBody = bodyText,
+                            commentBody = trimmed.ifEmpty { "Attached ${images.attachments.size} image(s)." },
                         )
-                        scope.launch {
-                            try {
-                                val res = if (activeAttachments.isEmpty()) {
-                                    coreClient.sendMessage(key, formatted)
-                                } else {
-                                    coreClient.sendMessageWithOptions(
-                                        key,
-                                        formatted,
-                                        ComposerSelection(),
-                                        activeAttachments.map { att ->
-                                            ComposerAttachment(
-                                                id = att.id,
-                                                name = att.filename,
-                                                kind = AttachmentKind.IMAGE,
-                                                sizeLabel = att.sizeLabel,
-                                                uriString = att.uriString,
-                                                mimeType = att.mimeType,
-                                                sizeBytes = att.bytes.size.toLong(),
-                                            )
-                                        },
-                                    )
-                                }
-                                when (res) {
-                                    is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
-                                        ReviewCommentSelectionStore.clear()
-                                        navigator.goBack()
-                                    }
-                                    is CoreActionResult.Rejected -> {
-                                        errorMessage = res.message.ifBlank { res.reason ?: "Comment was rejected." }
-                                    }
-                                    is CoreActionResult.Unavailable -> {
-                                        errorMessage = res.reason
-                                    }
-                                }
-                            } catch (ex: Exception) {
-                                errorMessage = ex.message ?: "Failed to submit review comment."
-                            } finally {
-                                submitting = false
-                            }
-                        }
+                        val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
+                        val appended = DiffReviewCommentDispatcher.appendToDraft(draftStore, key, formatted, images.attachments)
+                        if (appended.rejectedImages > 0) Toast.makeText(context, appended.notice, Toast.LENGTH_LONG).show()
                     }
+                    ReviewCommentSelectionStore.clear()
+                    navigator.goBack()
                 },
                 showGrabber = false,
                 modifier = Modifier.weight(1f),
@@ -345,6 +258,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             onNavigateBack = { navigator.goBack() },
             projectSubtitle = args.projectSubtitle,
             scopeKey = args.scopeKey,
+            onOpenMarkdownFileLink = { path, line -> navigator.pushFile(filesRoute.scope, path, line) },
         )
     }
 
@@ -364,6 +278,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             onNavigateBack = { navigator.goBack() },
             projectSubtitle = args.projectSubtitle,
             scopeKey = args.scopeKey,
+            onOpenMarkdownFileLink = { path, line -> navigator.pushFile(fileRoute.scope, path, line) },
         )
     }
 
@@ -378,6 +293,9 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             projectName = args.projectName,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
+            onOpenMarkdownFileLink = { path, line ->
+                navigator.pushFile(GoatFilesScope(args.environmentId, null, args.projectId, args.cwd, args.projectName), path, line)
+            },
         )
     }
 }

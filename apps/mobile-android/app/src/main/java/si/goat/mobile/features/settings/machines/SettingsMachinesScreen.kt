@@ -25,6 +25,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.DEFAULT_MACHINE_KEY
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.bot.SettingsGoatBotLogic
+import si.goat.mobile.features.settings.ensureLiveHostSettings
+import si.goat.mobile.features.settings.saveDefaultMachineImpl
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+import si.goat.mobile.features.settings.SettingsEnvironment
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -77,6 +94,7 @@ internal fun SettingsMachinesScreen(
     val hub = machines.firstOrNull { it.isHub }
     val onlineCount = machines.count { it.online }
     val canPair = actions.canOpen(SettingsTarget.PairMachine())
+    val defaultMachine = rememberDefaultMachineController(snapshot)
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -173,6 +191,8 @@ internal fun SettingsMachinesScreen(
             }
         }
 
+        item(key = "default-machine") { DefaultMachineSection(snapshot, defaultMachine) }
+
         item {
             PullRequestRoutingSection(
                 machines = machines,
@@ -182,6 +202,171 @@ internal fun SettingsMachinesScreen(
                     viewModel.apply(SettingsMutation.Choose(PR_ROUTING_CONTROL_PREFIX + machineId, permission.ordinal))
                 },
             )
+        }
+    }
+}
+
+/**
+ * One choice of the default machine: "last", "hub" or a machine's node id (crates/goat2-contracts execution_machine.rs).
+ * [environmentId] is set for a fleet entry that is a paired computer itself.
+ */
+internal data class DefaultMachineOption(
+    val value: String,
+    val label: String?,
+    val online: Boolean = true,
+    val environmentId: String? = null,
+)
+
+/** The choices for a computer: its fleet, plus paired machines the fleet has not listed yet, plus a saved unknown id. */
+internal fun defaultMachineOptions(
+    fleet: List<DefaultMachineOption>,
+    paired: List<DefaultMachineOption>,
+    saved: String,
+): List<DefaultMachineOption> {
+    val machines = (fleet + paired.filter { p -> fleet.none { it.value == p.value || it.environmentId == p.value } }).distinctBy { it.value }
+    val fixed = listOf(DefaultMachineOption("last", null), DefaultMachineOption("hub", null))
+    val missing = if ((fixed + machines).any { it.value == saved }) emptyList() else listOf(DefaultMachineOption(saved, saved, online = false))
+    return fixed + machines + missing
+}
+
+/** The default machine of one computer. [value] follows the computer and is null when it has no such setting. */
+internal class DefaultMachineController(
+    private val scope: CoroutineScope,
+    private val read: suspend () -> JSONObject?,
+    private val save: suspend (String) -> M4CResult<Unit>,
+) {
+    var value by mutableStateOf<String?>(null)
+        private set
+    var readable by mutableStateOf<Boolean?>(null)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    suspend fun refresh() {
+        val settings = read()
+        if (settings != null) value = settings.optString(DEFAULT_MACHINE_KEY).takeIf { it.isNotBlank() }
+        readable = settings != null
+    }
+
+    /** Follows changes made elsewhere while the page is open. The live settings map has no flow to collect. */
+    suspend fun follow() {
+        while (true) {
+            if (!saving) refresh()
+            // Every try without a cached reading opens a subscription, so a computer that never answers is asked rarely.
+            delay(if (readable == false) UNREADABLE_RETRY_MS else FOLLOW_MS)
+        }
+    }
+
+    fun choose(next: String) {
+        if (saving) return
+        saving = true
+        error = null
+        scope.launch {
+            try {
+                refresh()
+                if (next == value) return@launch
+                when (val result = save(next)) {
+                    is M4CResult.Success -> value = next
+                    is M4CResult.Failure -> error = result.error.message
+                }
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    private companion object {
+        const val FOLLOW_MS = 1_000L
+        const val UNREADABLE_RETRY_MS = 10_000L
+    }
+}
+
+private fun defaultMachineHost(snapshot: SettingsSuiteSnapshot): SettingsEnvironment? =
+    SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.takeIf { it.connected } ?: snapshot.environments.firstOrNull { it.connected }
+
+@Composable
+internal fun rememberDefaultMachineController(snapshot: SettingsSuiteSnapshot): DefaultMachineController? {
+    val live = AttachedLiveSettings.service
+    val hostId = defaultMachineHost(snapshot)?.id
+    val scope = rememberCoroutineScope()
+    val controller = remember(live, hostId) {
+        if (live == null || hostId == null) null
+        else DefaultMachineController(scope, { live.ensureLiveHostSettings(hostId) }, { live.saveDefaultMachineImpl(hostId, it) })
+    }
+    LaunchedEffect(controller) { controller?.follow() }
+    return controller
+}
+
+/** Where new work starts by default (RN HostExecutionMachineSetting.tsx). The choice belongs to the computer. */
+@Composable
+internal fun DefaultMachineSection(snapshot: SettingsSuiteSnapshot, controller: DefaultMachineController?) {
+    val live = AttachedLiveSettings.service
+    val host = defaultMachineHost(snapshot)
+    if (controller == null || live == null || host == null || controller.readable == null) return
+    val colors = GoatTheme.colors
+    val enabled = !controller.saving && SettingsGoatBotLogic.isWritable(snapshot, host.id)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.b21_machine_title, host.label), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+        val current = controller.value
+        if (current == null) {
+            Text(
+                stringResource(if (controller.readable == true) R.string.b21_machine_update else R.string.b21_machine_unreadable, host.label),
+                style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted,
+            )
+            return@Column
+        }
+        val options = defaultMachineOptions(
+            fleet = live.runtime.frames.fleetState.allMachines().map {
+                DefaultMachineOption(it.nodeId, it.name, it.isOnline, it.hubEnvironmentId.takeIf { _ -> it.isLocalHub })
+            },
+            paired = snapshot.environments.map { DefaultMachineOption(it.id, it.label, it.connected) },
+            saved = current,
+        )
+        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                options.forEachIndexed { index, option ->
+                    if (index > 0) HorizontalDivider(color = colors.divider)
+                    DefaultMachineRow(option, option.value == current, enabled) { controller.choose(option.value) }
+                }
+            }
+        }
+        Text(stringResource(R.string.b21_machine_detail), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        controller.error?.let {
+            Text(
+                it, Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                style = MaterialTheme.typography.bodyMedium, color = colors.danger,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DefaultMachineRow(option: DefaultMachineOption, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val colors = GoatTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
+        Column(Modifier.weight(1f)) {
+            Text(
+                when (option.value) {
+                    "last" -> stringResource(R.string.b21_machine_last)
+                    "hub" -> stringResource(R.string.b21_machine_hub)
+                    else -> option.label ?: option.value
+                },
+                style = MaterialTheme.typography.bodyLarge, color = colors.foreground,
+            )
+            if (!option.online) {
+                Text(stringResource(R.string.b21_machine_offline), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            }
         }
     }
 }

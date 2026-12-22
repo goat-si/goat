@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - 7-Day Deleted Thread Receipts (`U-P0-4` / `U-P0-12`) & U-P1-6 Response Records
@@ -90,6 +91,8 @@ public protocol GoatGroupsAttentionAndExtendedRpcsProtocol: Sendable {
     func listDesktopApps(environmentID: String?, threadID: String?) async throws -> DesktopAppsListingRecord
     func openProjectFolder(environmentID: String?, workspaceRoot: String) async throws -> OpenedProjectFolderRecord
     func mintSurfaceIconURL(environmentID: String?, iconHash: String) async throws -> SurfaceIconURLRecord
+    /// The PNG behind `iconHash`: mints its URL, downloads it over Pen and checks it against the hash.
+    func loadSurfaceIcon(environmentID: String?, iconHash: String) async throws -> Data
 }
 
 // MARK: - LiveGoatCoreClient Implementation
@@ -458,6 +461,28 @@ extension LiveGoatCoreClient: GoatGroupsAttentionAndExtendedRpcsProtocol {
 
     // MARK: Private Helpers
 
+    /// `MAX_SURFACE_ICON_BYTES` (`crates/goat2-host-assets/src/assets/surface_icons.rs:27`).
+    static let maxSurfaceIconBytes: UInt64 = 65_536
+
+    public func loadSurfaceIcon(environmentID: String?, iconHash: String) async throws -> Data {
+        let envID = try resolveEnvironmentID(explicit: environmentID?.rpcTrimmedNonEmpty)
+        let minted = try await mintSurfaceIconURL(environmentID: envID, iconHash: iconHash)
+        guard Self.isSentAttachmentAssetPath(minted.relativeURL) else {
+            throw GoatCoreError.rpcFailure(message: "Host returned an invalid surface icon URL.")
+        }
+        let request = try makePenHttpRequest(environmentID: envID, method: "GET", path: minted.relativeURL, timeoutMs: 15_000)
+        let response = try await bridge.penHttpFetchData(request: request, maxBytes: Self.maxSurfaceIconBytes)
+        guard (200..<300).contains(response.status), !response.data.isEmpty,
+              UInt64(response.data.count) <= Self.maxSurfaceIconBytes else {
+            throw GoatCoreError.rpcFailure(message: "Could not download the surface icon.")
+        }
+        let digest = SHA256.hash(data: response.data).map { String(format: "%02x", $0) }.joined()
+        guard digest == WorkLogSurfaceIconLoader.cleanHash(iconHash) else {
+            throw GoatCoreError.rpcFailure(message: "The surface icon does not match its hash.")
+        }
+        return response.data
+    }
+
     private static func rpcPayload(_ raw: String?) -> [String: Any] {
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         return (root["value"] as? [String: Any]) ?? root
@@ -578,6 +603,7 @@ extension MobileGroupsAttentionForwarding {
     public func listDesktopApps(environmentID: String?, threadID: String?) async throws -> DesktopAppsListingRecord { try await liveTarget().listDesktopApps(environmentID: environmentID, threadID: threadID) }
     public func openProjectFolder(environmentID: String?, workspaceRoot: String) async throws -> OpenedProjectFolderRecord { try await liveTarget().openProjectFolder(environmentID: environmentID, workspaceRoot: workspaceRoot) }
     public func mintSurfaceIconURL(environmentID: String?, iconHash: String) async throws -> SurfaceIconURLRecord { try await liveTarget().mintSurfaceIconURL(environmentID: environmentID, iconHash: iconHash) }
+    public func loadSurfaceIcon(environmentID: String?, iconHash: String) async throws -> Data { try await liveTarget().loadSurfaceIcon(environmentID: environmentID, iconHash: iconHash) }
 }
 
 private extension String {

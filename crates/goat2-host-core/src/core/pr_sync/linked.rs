@@ -2,7 +2,7 @@
 //! requests go to the forge in one [ForgeHost::refresh_linked_batch]: fingerprints are batched per
 //! forge host and credential, the same pull request is asked and read once, and each read is
 //! applied to every thread that links it. Each thread keeps its own due time, error backoff and
-//! result (`run_batch`). T3 Code reads linked pull requests per project and pull request across
+//! result (`run_batch`). The upstream version reads linked pull requests per project and pull request across
 //! threads (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566,821-845` @
 //! e4cf750abd).
 //!

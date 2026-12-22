@@ -105,7 +105,7 @@ private typealias numberAlias = Int
 /** Timestamp when a bot-authored entry spoke to the user (`goatBotUnread.ts:4-8`). */
 internal fun goatBotEntrySpokeAtMillis(entry: GoatBotEntry): Long? = when (entry) {
     is GoatBotEntry.Bot -> entry.createdAtMillis.takeIf { it > 0L }
-    is GoatBotEntry.Artifact -> entry.createdAtMillis.takeIf { it > 0L }
+    is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.createdAtMillis.takeIf { it > 0L }
     else -> null
 }
 
@@ -147,7 +147,7 @@ fun computeGoatBotUnreadMark(
 /** Extracts bot-authored entry ids eligible for the new-below counter (`useGoatBotNewBelow.ts:4-6`). */
 fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.mapNotNull { entry ->
     when (entry) {
-        is GoatBotEntry.Bot, is GoatBotEntry.Artifact -> entry.id
+        is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.id
         else -> null
     }
 }

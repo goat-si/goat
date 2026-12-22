@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">Zona de peligro</string>
     <string name="settings_suite_remove_checkout">Quitar checkout</string>
     <string name="settings_suite_remove_project">Quitar proyecto</string>
+    <string name="settings_suite_checklist_progress">%1$d de %2$d completados</string>
+    <string name="settings_suite_checklist_step_pair_title">Vincular un ordenador</string>
+    <string name="settings_suite_checklist_step_pair_desc">Escanea un código QR o pega un enlace desde GOAT en tu ordenador.</string>
+    <string name="settings_suite_checklist_step_verify_title">Verificar conexión en vivo</string>
+    <string name="settings_suite_checklist_step_verify_desc">Confirma que tu ordenador vinculado esté en línea y accesible.</string>
+    <string name="settings_suite_checklist_step_notifications_title">Activar notificaciones</string>
+    <string name="settings_suite_checklist_step_notifications_desc">Recibe alertas cuando un agente termine o necesite tu respuesta.</string>
+    <string name="settings_suite_checklist_status_pending">Pendiente</string>
+    <string name="settings_suite_checklist_status_attention">Requiere atención</string>
+    <string name="settings_suite_checklist_status_skipped">Omitido</string>
+    <string name="settings_suite_reading_crash_log">Leyendo registro de fallos…</string>
+    <string name="settings_suite_crash_log_unavailable_title">Registro de fallos no disponible</string>
+    <string name="settings_suite_crash_log_unavailable_detail">No se pudo leer el registro de fallos de la app.</string>
+    <string name="settings_suite_no_crashes_detail_recent">Nada ha cerrado la app en los últimos 7 días.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">No se pudo leer el historial de fallos del sistema.</string>
+    <string name="settings_suite_thread_streams_empty">Abre un hilo para ver cómo llegan sus actualizaciones en tiempo real.</string>
+    <string name="settings_suite_diagnostics_footer">Pega el informe en un issue de GitHub. Incluye la versión de la app y la descripción que el sistema registró de cada fallo. Una descripción puede incluir datos de la app, así que revísalo antes de compartirlo. El informe de transmisión solo contiene IDs, recuentos, longitudes de respuesta y tiempos, nunca el texto de los mensajes, y permanece en este dispositivo hasta que lo pegues.</string>
 </resources>

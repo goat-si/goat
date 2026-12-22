@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.pages
 
+import si.goat.mobile.BuildConfig
 import si.goat.mobile.features.settings.formatBytes
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsDefaultPermissions
@@ -205,8 +206,22 @@ title = "Privacy"
     ),
 )
 
-// RN SettingsAboutRouteScreen.tsx:147-160 (app-update rows excluded by owner exception).
-internal fun about(snapshot: SettingsSuiteSnapshot) = page(
+internal const val BETA_BUILDS_URL = "https://appdistribution.firebase.dev/i/b6f930a2e01c9f53"
+private const val BETA_BUILDS_ID = "about.betaBuilds"
+private const val PRODUCTION_APPLICATION_ID = "si.goat.goat2.mobile"
+
+/** RN SettingsAboutRouteScreen.tsx:182-196: only the production app offers the beta, so a side-by-side build never does. */
+private fun betaBuildsRow(applicationId: String): SettingsControl? = if (applicationId != PRODUCTION_APPLICATION_ID) null else {
+    SettingsControl.Action(
+        id = BETA_BUILDS_ID,
+        label = "Check beta builds",
+        subtitle = "Firebase App Distribution",
+        effect = SettingsActionEffect.External("url:$BETA_BUILDS_URL"),
+    )
+}
+
+// RN SettingsAboutRouteScreen.tsx:147-196 (app-update rows excluded by owner exception).
+internal fun about(snapshot: SettingsSuiteSnapshot, applicationId: String = BuildConfig.APPLICATION_ID) = page(
     SettingsRoute.ABOUT,
     listOf(
         section(
@@ -215,6 +230,7 @@ internal fun about(snapshot: SettingsSuiteSnapshot) = page(
             SettingsControl.Navigate("about.licenses", "Open source licenses", SettingsRoute.OPEN_SOURCE_LICENSES),
             SettingsControl.Navigate("about.legal", "Legal", SettingsRoute.LEGAL),
             info("about.version", "Version", snapshot.about.versionLabel),
+            *listOfNotNull(betaBuildsRow(applicationId)).toTypedArray(),
             title = "App",
         ),
     ),

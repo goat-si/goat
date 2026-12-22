@@ -31,6 +31,7 @@ enum GoatBotPageProjection {
         var cancelledInputIDs: Set<String> = []
         var editedTextByInputID: [String: String] = [:]
         var checkpointQueuedEntries: [CheckpointQueuedEntry] = []
+        var queuedAttachmentsByID: [String: [ThreadMessageAttachment]] = [:]
         var readAtByInputID: [String: Date] = [:]
         var knownRunIDs: Set<String> = []
         var runWatermarks: [String: RunWatermarks] = [:]
@@ -73,6 +74,7 @@ enum GoatBotPageProjection {
                             queuedInputIDs.insert(qid)
                             if let parsed = parseCheckpointQueuedEntry(q, fallbackDate: resolvedDates[index]) {
                                 checkpointQueuedEntries.append(parsed)
+                                queuedAttachmentsByID[qid] = LiveGoatCoreClientProjections.decodeMessageAttachments(q["attachments"])
                             }
                         }
                     }
@@ -356,7 +358,7 @@ enum GoatBotPageProjection {
                 let delivery: GoatBotDelivery = inputID.flatMap({ readAtByInputID[$0] }).map { .read(at: $0) }
                     ?? ((inputID.map { queuedInputIDs.contains($0) } == true) ? .queued : .sent)
                 if let rid = nonEmpty(entry["runId"]) ?? pass3RunID { rowRunIDByRowID[rowID] = rid }
-                rows.append(GoatBotChatRow(id: rowID, kind: .user, text: displayText, createdAt: resolvedDate, isStreaming: false, delivery: delivery))
+                rows.append(GoatBotChatRow(id: rowID, kind: .user, text: displayText, createdAt: resolvedDate, isStreaming: false, delivery: delivery, attachments: attachments))
             case "user.notified":
                 guard selectedUserNotifiedIndices.contains(index) else { continue }
                 let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -424,7 +426,7 @@ enum GoatBotPageProjection {
                     }
                     rows.append(GoatBotChatRow(
                         id: rowID, kind: .user,
-                        text: displayText, createdAt: itemDate, isStreaming: false, delivery: delivery
+                        text: displayText, createdAt: itemDate, isStreaming: false, delivery: delivery, attachments: attachments
                     ))
                 case "assistant_message", "proposed_plan":
                     guard !hiddenCompletedIndices.contains(index) else { continue }
@@ -479,6 +481,9 @@ enum GoatBotPageProjection {
                         nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
                     ) { stepsBuilder.recordStep(step) }
                     activePhaseHint = .working
+                    if let page = GoatBotHtmlRenderRef(completedItem: nested), seenRowIDs.insert("html-render:\(itemID)").inserted {
+                        rows.append(GoatBotChatRow(id: "html-render:\(itemID)", kind: .htmlRender(page), text: page.title, createdAt: itemDate))
+                    }
                 case "channel_task_chip", "task_chip", "subagent", "notification", "event", "bot_proposal":
                     if let proposal = decodeInlineProposal(nested, allowSelf: itemType == "bot_proposal") {
                         rows.append(GoatBotChatRow(id: uniqueRowID("proposal:\(proposal.proposalID)", seq: seq, index: index), kind: .proposal(proposal), text: proposal.name, createdAt: itemDate))
@@ -520,7 +525,7 @@ enum GoatBotPageProjection {
                 guard !displayText.isEmpty else { continue }
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
                 let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
-                rows.append(GoatBotChatRow(id: uniqueRowID(baseID, seq: seq, index: index), kind: .user, text: displayText, createdAt: resolvedDate, delivery: .sent))
+                rows.append(GoatBotChatRow(id: uniqueRowID(baseID, seq: seq, index: index), kind: .user, text: displayText, createdAt: resolvedDate, delivery: .sent, attachments: attachments))
             case "assistant", "assistant_message":
                 let rawText = (entry["text"] as? String) ?? (entry["body"] as? String) ?? ""
                 let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -566,6 +571,7 @@ enum GoatBotPageProjection {
             editedTextByInputID: editedTextByInputID,
             rows: &rows
         )
+        for (index, row) in rows.enumerated() where row.attachments.isEmpty { rows[index].attachments = queuedAttachmentsByID[row.id] ?? [] }
 
         // RN `rows.ts:1011-1033` backward-pass read-receipt correlation.
         correlateUserReadReceipts(

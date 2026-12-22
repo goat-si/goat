@@ -6,8 +6,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.threads.list.ClearManualUnreadOnOpen
 import si.goat.mobile.features.threads.newtask.NewTaskListFilters
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devtools.diff.registerDevToolsDestinations
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
@@ -59,6 +61,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         val entryKey = LocalGoatEntryKey.current
         val paneVisible = LocalWorkspacePaneVisible.current
         val ref = checkNotNull(route.threadRef)
+        ClearManualUnreadOnOpen(ref.environmentId, ref.threadId)
         ProvideThreadWidgetVisibility(
             hostVisible = paneVisible && isGoatEntryOnTop(navigator.stack, entryKey),
         ) {
@@ -90,7 +93,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             val browserRoute = route as GoatRoute.ThreadBrowserPreview
             val navigator = LocalGoatNavigator.current
             RemoteBrowserDestination(
-                threadId = browserRoute.ref.threadId,
+                threadId = liveViewThreadKey(browserRoute.ref, isPreviewDemoActive),
                 source = remoteBrowserSource,
                 tabId = browserRoute.tabId,
                 surface = browserRoute.surface,
@@ -103,7 +106,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             val navigator = LocalGoatNavigator.current
             val entryKey = LocalGoatEntryKey.current
             DevicePreviewDestination(
-                threadId = deviceRoute.ref.threadId,
+                threadId = liveViewThreadKey(deviceRoute.ref, isPreviewDemoActive),
                 source = devicePreviewSource,
                 initialDeviceKey = deviceRoute.deviceKey,
                 // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132): a sheet or page over the preview unfocuses it.
@@ -112,10 +115,20 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         }
     }
     registerRichContentDestinations(coreClient)
-    registerDevToolsDestinations(coreClient)
+    registerDevToolsDestinations(coreClient, draftStore)
     registerThreadAgentsForClient(coreClient)
-    registerThreadSheetDestinations(coreClient)
+    registerThreadSheetDestinations(coreClient, draftStore)
     registerProjectOverviewDestination(coreClient)
+}
+
+/**
+ * The thread key the full browser and device views open with. It names the paired machine and keeps a `goat2-remote:`
+ * thread's own machine, so frames, control and Close tab reach that machine; a bare thread id falls back to the active
+ * one. Not [GoatCoreClient.threadKey], which drops the relaying machine. The demo sources know their thread by the bare id.
+ */
+internal fun liveViewThreadKey(ref: GoatThreadRef, isPreviewDemoActive: Boolean): String = when {
+    isPreviewDemoActive || ref.environmentId.isBlank() || HostScopedThreadId.DELIMITER in ref.threadId -> ref.threadId
+    else -> HostScopedThreadId.format(ref.environmentId, ref.threadId)
 }
 
 /**

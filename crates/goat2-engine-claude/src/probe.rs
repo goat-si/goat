@@ -7,7 +7,7 @@
 //! (`apps/server/src/provider/model-manifest.json`, copied verbatim into
 //! `data/model-manifest.claudeAgent.json`), filtered by each model's `claudeCode.minVersion`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -546,6 +546,9 @@ pub struct ClaudeFullProbe {
     pub usage: ProbeUsageUpdate,
     pub scoped_limit_names: Option<ClaudeScopedLimitNames>,
     pub model_routes: Option<BTreeMap<String, String>>,
+    /// Models Claude Code reported with `supportsThinkingOff: false`; kept and cleared with
+    /// `model_routes`.
+    pub mandatory_thinking: BTreeSet<String>,
 }
 
 /// Probe the CLI and, when authenticated and time budget remains, run a single isolated stdio
@@ -568,14 +571,14 @@ fn apply_init_capabilities(
     probe: &mut ProviderProbeResult,
     supports_rate_limits: &mut bool,
     init_response: Option<&Value>,
-) -> Option<BTreeMap<String, String>> {
+) -> Option<(BTreeMap<String, String>, BTreeSet<String>)> {
     let init_response = init_response?;
     if apply_init_account(probe, init_response) {
         *supports_rate_limits = false;
     }
     let reported = parse_reported_models(init_response);
     if reported.is_empty() {
-        return Some(BTreeMap::new());
+        return Some(Default::default());
     }
     let base = std::mem::take(&mut probe.models);
     let (mut merged, routes) = merge_reported_models(base, &reported);
@@ -604,7 +607,7 @@ fn apply_init_capabilities(
         }
     }
     probe.models = merged;
-    Some(routes)
+    Some((routes, crate::models::mandatory_thinking_models(&reported)))
 }
 
 fn usage_result_to_update(
@@ -683,6 +686,7 @@ pub(crate) async fn probe_with_usage_budget(
                 usage: ProbeUsageUpdate::Clear,
                 scoped_limit_names: Some(ClaudeScopedLimitNames::default()),
                 model_routes: Some(BTreeMap::new()),
+                mandatory_thinking: BTreeSet::new(),
             };
         }
     };
@@ -713,6 +717,7 @@ pub(crate) async fn probe_with_usage_budget(
             usage: ProbeUsageUpdate::Clear,
             scoped_limit_names: Some(ClaudeScopedLimitNames::default()),
             model_routes: Some(BTreeMap::new()),
+            mandatory_thinking: BTreeSet::new(),
         };
     }
     if probe.auth.status != ServerProviderAuthStatus::Authenticated {
@@ -724,6 +729,7 @@ pub(crate) async fn probe_with_usage_budget(
             usage: ProbeUsageUpdate::Unchanged,
             scoped_limit_names: None,
             model_routes: None,
+            mandatory_thinking: BTreeSet::new(),
         };
     }
 
@@ -742,6 +748,7 @@ pub(crate) async fn probe_with_usage_budget(
                     scoped_limit_names: (!supports_rate_limits)
                         .then(ClaudeScopedLimitNames::default),
                     model_routes: None,
+                    mandatory_thinking: BTreeSet::new(),
                 };
             }
             let init_budget = remaining.min(max_control_budget);
@@ -760,11 +767,12 @@ pub(crate) async fn probe_with_usage_budget(
     probe.slash_commands = Some(parse_initialization_commands(
         init_response.as_ref().unwrap_or(&Value::Null),
     ));
-    let model_routes = apply_init_capabilities(
+    let (model_routes, mandatory_thinking) = apply_init_capabilities(
         &mut probe,
         &mut supports_rate_limits,
         init_response.as_ref(),
-    );
+    )
+    .unzip();
 
     let (usage, scoped_limit_names) = if !supports_rate_limits {
         if let Some(child) = ready_child {
@@ -801,6 +809,7 @@ pub(crate) async fn probe_with_usage_budget(
         usage,
         scoped_limit_names,
         model_routes,
+        mandatory_thinking: mandatory_thinking.unwrap_or_default(),
     }
 }
 

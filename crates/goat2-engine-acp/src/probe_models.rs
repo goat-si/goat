@@ -28,9 +28,11 @@ use crate::registry::settings::CustomModelSetting as CustomModel;
 use crate::wire::{config_option_id, find_model_config_option};
 
 /// v1 sessionConfig.ts:6.
-pub const ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
+pub const ACP_SESSION_MODE_OPTION_ID: &str = "_goat2/session-mode";
+/// The id saved in model selections by earlier builds.
+pub const LEGACY_ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
 /// v1 sessionConfig.ts:9: a valid empty ACP choice as a non-empty GOAT id.
-pub const ACP_EMPTY_OPTION_VALUE: &str = "_t3/empty";
+pub const ACP_EMPTY_OPTION_VALUE: &str = "_goat2/empty";
 const MAX_OPTION_DESCRIPTORS: usize = 16;
 const MAX_OPTION_CHOICES: usize = 64;
 const MAX_TEXT_LENGTH: usize = 256;

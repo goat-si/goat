@@ -3,6 +3,11 @@ package si.goat.mobile.core.rpc
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
+import si.goat.mobile.core.media.MediaKind
+import si.goat.mobile.core.media.MediaOperation
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
@@ -88,6 +93,7 @@ internal object TurnItemRichMetadataStore {
     private val checkpointByRunId = LinkedHashMap<String, ThreadFeedCheckpoint>()
     private val foldedRangeByRunId = LinkedHashMap<String, DeferredTurnRange>()
     private val errorMetaByItemId = LinkedHashMap<String, ErrorRowMeta>()
+    private val mediaGenByItemId = LinkedHashMap<String, MediaGenCardData>()
 
     private fun bumpRevision() {
         _revisionFlow.value = _revisionFlow.value + 1L
@@ -180,6 +186,16 @@ internal object TurnItemRichMetadataStore {
         errorMetaByItemId[rawId] ?: errorMetaByItemId[normalizeItemId(rawId)]
     }
 
+    fun recordMediaGen(data: MediaGenCardData) = synchronized(lock) {
+        if (mediaGenByItemId[data.itemId] == data) return@synchronized
+        putBounded(mediaGenByItemId, data.itemId, data, MAX_ITEMS)
+        bumpRevision()
+    }
+
+    fun mediaGenForItem(rawId: String): MediaGenCardData? = synchronized(lock) {
+        mediaGenByItemId[rawId] ?: mediaGenByItemId[normalizeItemId(rawId)]
+    }
+
     fun clearForTests() = synchronized(lock) {
         itemDetails.clear()
         threadCreatedByItemId.clear()
@@ -187,14 +203,162 @@ internal object TurnItemRichMetadataStore {
         checkpointByRunId.clear()
         foldedRangeByRunId.clear()
         errorMetaByItemId.clear()
+        mediaGenByItemId.clear()
         bumpRevision()
     }
 }
 
+internal enum class MediaGenCardStatus { RUNNING, COMPLETED, FAILED, INTERRUPTED }
+
+/** RN `MediaGenCardData` (`packages/goat2-client/src/mediaGen.ts:73-97`). */
+internal data class MediaGenCardData(
+    val itemId: String,
+    val kind: MediaKind,
+    val operation: MediaOperation,
+    val status: MediaGenCardStatus,
+    val provider: String? = null,
+    val model: String? = null,
+    val attachmentId: String? = null,
+    val savedPath: String? = null,
+    val mimeType: String = "image/png",
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
+    val prompt: String? = null,
+    val aspectRatio: String? = null,
+    val referenceCount: Int = 0,
+    val keyframeCount: Int = 0,
+    val hasAudio: Boolean = false,
+    val transparentBackground: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 /**
- * Assistant `NO_REPLY` / `[SILENT]` / leaked protocol suppression matching RN
- * `mobileInternalTurnNotice.ts:310-371` and `botNotifyDedup.ts`, delegating core placeholder
- * recognition through [MobileWireFfi.isNoReplySuppressed].
+ * Reads the media card of a `dynamic_tool` item: the host's compact `outputMeta.mediaGen`
+ * (`crates/goat2-contracts/src/tool_output.rs:294-329`), else the tool's own input and output. Port of RN
+ * `extractMediaGenCardData` (`packages/goat2-client/src/mediaGen.ts:265-357`).
+ */
+internal object MediaGenItemParser {
+    private const val MAX_ERROR_CHARS = 240
+    private val IMAGE_TOOLS = setOf(
+        "media.generate_image", "media.edit_image", "generate_image", "edit_image", "generate_image_tool_call",
+        "image_gen", "image_gen.imagegen", "image_edit", "generateimage", "image_generator", "image-generator",
+        "media_generate_image", "media_edit_image", "media.generate.image", "media.edit.image",
+    )
+    private val VIDEO_TOOLS = setOf(
+        "media.generate_video", "generate_video", "generate_video_tool_call", "image_to_video", "reference_to_video",
+        "generatevideo", "generatevideotoolcall", "video_gen", "video_edit", "video_extend",
+        "media_generate_video", "media.generate.video",
+    )
+    private val TOOL_SUFFIXES = listOf(".generate_image", ".edit_image", ".generate_video")
+    private val MEDIA_FILE_RE = Regex("^\\S.*\\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$", RegexOption.IGNORE_CASE)
+
+    private fun normalizeToolName(name: String): String {
+        val trimmed = name.trim().lowercase(Locale.US)
+        return if (trimmed.startsWith("mcp__goat__")) trimmed.removePrefix("mcp__goat__").replace('_', '.') else trimmed
+    }
+
+    fun isMediaGenToolName(name: String): Boolean {
+        val tool = normalizeToolName(name)
+        return tool in IMAGE_TOOLS || tool in VIDEO_TOOLS || TOOL_SUFFIXES.any(tool::endsWith)
+    }
+
+    fun parse(item: JSONObject, itemId: String, toolName: String, outputImageAttachmentId: String? = null): MediaGenCardData? {
+        val outputMeta = item.optJSONObject("outputMeta") ?: item.optJSONObject("output_meta")
+        val rawOutput = item.opt("output")
+        val output = (rawOutput as? JSONObject)?.let { it.optJSONObject("structuredContent") ?: it }
+        val meta = outputMeta?.optJSONObject("mediaGen") ?: output?.optJSONObject("mediaGen")
+        if (meta == null && !isMediaGenToolName(toolName)) return null
+        val input = item.optJSONObject("input")
+        val tool = normalizeToolName(toolName)
+        val kind = when (meta.text("kind")?.lowercase(Locale.US)) {
+            "video" -> MediaKind.VIDEO
+            null -> if (tool in VIDEO_TOOLS || "video" in tool) MediaKind.VIDEO else MediaKind.IMAGE
+            else -> MediaKind.IMAGE
+        }
+        val operation = when (meta.text("operation")?.lowercase(Locale.US)) {
+            "edit_image" -> MediaOperation.EDIT_IMAGE
+            "generate_video" -> MediaOperation.GENERATE_VIDEO
+            "generate_image" -> MediaOperation.GENERATE_IMAGE
+            else -> when {
+                kind == MediaKind.VIDEO -> MediaOperation.GENERATE_VIDEO
+                meta == null && "edit" in tool -> MediaOperation.EDIT_IMAGE
+                else -> MediaOperation.GENERATE_IMAGE
+            }
+        }
+        val status = when ((meta.text("status") ?: item.text("status")).orEmpty().lowercase(Locale.US)) {
+            "failed", "error" -> MediaGenCardStatus.FAILED
+            "interrupted", "cancelled", "canceled" -> MediaGenCardStatus.INTERRUPTED
+            "running", "in_progress", "pending", "queued" -> MediaGenCardStatus.RUNNING
+            else -> MediaGenCardStatus.COMPLETED
+        }
+        val summaryPath = (item.text("toolSummary") ?: item.text("tool_summary"))
+            ?.takeIf { '\n' !in it && MEDIA_FILE_RE.matches(it) }
+        val errorMessage = if (status != MediaGenCardStatus.FAILED) null else {
+            output.text("error", "message", "reason")
+                ?: (rawOutput as? String)?.trim()?.take(MAX_ERROR_CHARS)?.takeIf { it.isNotEmpty() }
+        }
+        return MediaGenCardData(
+            itemId = itemId,
+            kind = kind,
+            operation = operation,
+            status = status,
+            provider = meta.text("provider") ?: output.text("provider") ?: input.text("provider") ?: providerOf(toolName),
+            model = meta.text("model") ?: output.text("model") ?: input.text("model"),
+            attachmentId = meta.text("attachmentId") ?: output.text("attachmentId", "attachment_id") ?: outputImageAttachmentId,
+            savedPath = meta.text("savedPath")
+                ?: output.text("savedPath", "saved_path", "filePath", "file_path", "outputPath", "output_path")
+                ?: input.text("outputPath", "output_path", "filePath", "file_path")
+                ?: summaryPath,
+            mimeType = meta.text("mimeType") ?: output.text("mimeType", "mime_type")
+                ?: if (kind == MediaKind.VIDEO) "video/mp4" else "image/png",
+            width = (meta.number("width") ?: output.number("width"))?.toInt(),
+            height = (meta.number("height") ?: output.number("height"))?.toInt(),
+            durationMs = (meta.number("durationMs") ?: output.number("durationMs", "duration_ms"))?.toLong()
+                ?: input.number("durationSeconds", "duration_seconds", "duration")?.let { (it * 1000).toLong() },
+            prompt = meta.text("prompt") ?: output.text("prompt") ?: input.text("prompt", "description"),
+            aspectRatio = meta.text("aspectRatio") ?: output.text("aspectRatio", "aspect_ratio")
+                ?: input.text("aspectRatio", "aspect_ratio"),
+            referenceCount = (meta.number("referenceCount") ?: output.number("referenceCount", "reference_count"))?.toInt()
+                ?: input.arraySize("referenceImages", "reference_images", "referenceImagePaths", "reference_image_paths"),
+            keyframeCount = (meta.number("keyframeCount") ?: output.number("keyframeCount", "keyframe_count"))?.toInt()
+                ?: input.arraySize("keyframes"),
+            hasAudio = output.flag("hasAudio", "has_audio") ?: input.flag("audio") ?: false,
+            transparentBackground = output.flag("transparentBackground", "transparent_background")
+                ?: input.flag("transparentBackground", "transparent_background") ?: false,
+            errorMessage = errorMessage,
+        )
+    }
+
+    private fun providerOf(toolName: String): String? = when (toolName.trim().lowercase(Locale.US)) {
+        "generateimage", "generatevideo", "generatevideotoolcall" -> "cursor"
+        "generate_image_tool_call", "generate_video_tool_call" -> "xai"
+        "image-generator", "image_generator" -> "antigravity"
+        else -> null
+    }
+
+    private fun JSONObject?.text(vararg keys: String): String? = this?.let { obj ->
+        keys.firstNotNullOfOrNull { key -> (obj.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() } }
+    }
+
+    private fun JSONObject?.number(vararg keys: String): Double? = this?.let { obj ->
+        keys.firstNotNullOfOrNull { key -> (obj.opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 } }
+    }
+
+    private fun JSONObject?.flag(vararg keys: String): Boolean? = this?.let { obj ->
+        keys.firstNotNullOfOrNull { key -> obj.opt(key) as? Boolean }
+    }
+
+    private fun JSONObject?.arraySize(vararg keys: String): Int = this?.let { obj ->
+        keys.firstNotNullOfOrNull { key -> (obj.opt(key) as? JSONArray)?.length() }
+    } ?: 0
+}
+
+/**
+ * Assistant `NO_REPLY` / `[SILENT]` / leaked protocol suppression. Rust `is_suppressed_assistant_message`
+ * (`crates/goat2-client-core/src/internal_delivery/assistant_sanitize.rs:548`) decides whenever the native library
+ * is linked, for every caller. The Kotlin rules below run only in builds without it (`uniffiStub` JVM tests),
+ * and still recognise placeholders through [MobileWireFfi.isNoReplySuppressed].
  */
 internal object Beta18NoReplySuppression {
     private val PLAINTEXT_FENCE_INFOS = setOf("text", "txt", "plain", "plaintext", "markdown", "md")
@@ -223,7 +387,21 @@ internal object Beta18NoReplySuppression {
     private val FENCE_START_RE = Regex("^(`{3,}|~{3,})([^\\r\\n]*)")
     private val PROTOCOL_TAG_RE = Regex("<(?:USER_REQUEST|ADDITIONAL_METADATA|remote_reports)\\b", RegexOption.IGNORE_CASE)
 
-    fun isSuppressedSettledAssistant(text: String): Boolean {
+    /** Replaces the Rust filter in JVM tests, where the native library is not linked. */
+    @Volatile internal var rustFilterForTests: ((text: String, streaming: Boolean) -> Boolean?)? = null
+
+    private fun rustDecision(text: String, streaming: Boolean): Boolean? {
+        rustFilterForTests?.let { return it(text, streaming) }
+        return DirectWave19RoutingAndDeliveryUniFfi.isSuppressedAssistantMessage(text, streaming)
+    }
+
+    fun isSuppressedSettledAssistant(text: String): Boolean =
+        rustDecision(text, streaming = false) ?: settledWithoutRust(text)
+
+    fun isSuppressedStreamingAssistant(text: String): Boolean =
+        rustDecision(text, streaming = true) ?: streamingWithoutRust(text)
+
+    private fun settledWithoutRust(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         if (MobileWireFfi.isNoReplySuppressed(trimmed)) return true
@@ -246,11 +424,11 @@ internal object Beta18NoReplySuppression {
         return false
     }
 
-    fun isSuppressedStreamingAssistant(text: String): Boolean {
+    private fun streamingWithoutRust(text: String): Boolean {
         val trimmed = text.trimStart()
         if (trimmed.isEmpty()) return false
         if (isStreamingNonPlaintextCodeFence(trimmed)) return false
-        if (isSuppressedSettledAssistant(trimmed)) return true
+        if (settledWithoutRust(trimmed)) return true
         val fencedEnd = fencedNoReplyEndIndex(trimmed)
         if (fencedEnd != null) {
             val tail = trimmed.substring(fencedEnd)
