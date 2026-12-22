@@ -51,6 +51,11 @@ Base: goat2 at 0d6a765007. Class C3. Two plan audits before the build found eigh
   works in that time.
 - A reference without a certain match after the detector's read is refused as stale until the next observe. After a
   filtered or cut observe no reference is moved.
+- When a control with an identifier is gone, stale reference recovery can still settle on the one control left with the
+  same role, name and place in the tree. This rule in element_recovery.rs is older than this change, and carried
+  references now use it too. Recovery should refuse when the identifier has no match.
+- app.selectOption can miss a person's scroll when the agent then reads only a cached page, and a control named only by
+  text beside it is found by role, place and value.
 - The drop-down helper cannot cancel a menu that has not appeared yet, so a very late one can stay open. Its time limit
   starts when it takes the request, and an emergency stop does not interrupt a choice under way.
 - No test drives app.selectOption against a latched window, because the test driver has no helper.
@@ -87,6 +92,8 @@ The second review found one blocker in those fixes. Carried references were pair
 same, so a list that moved could turn the reference for one row's Delete button into another's. Pairing by place is
 gone, and a test replays that list. Two smaller findings are fixed too: recovery keeps the run's foreground leases on
 other windows, and a person's input makes the last read too old for app.selectOption.
+
+A last check of b5c93be2ce closed that blocker and found no new one. Its smaller findings are under Open points.
 
 NOT RUN:
 
