@@ -69,7 +69,7 @@ export function HubStandbySection({ snapshot, live }: { readonly snapshot: Fleet
     }
     return client.watchMachineSettings({ nodeId: homeId, name: homeName }, (state) => {
       if (state.status === "live" && state.settings !== null) setFeed({ status: "live", settings: state.settings });
-      else setFeed({ status: state.status === "loading" ? "loading" : "unavailable", settings: null });
+      else setFeed({ status: state.status === "refused" || state.status === "disconnected" ? "unavailable" : "loading", settings: null });
     });
   }, [client, homeId, homeName, local]);
 
