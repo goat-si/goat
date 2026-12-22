@@ -95,3 +95,25 @@ struct MermaidSVGFullscreenSheet: View {
         .presentationSizing(.page)
     }
 }
+
+/// Observes `LiveHtmlWebViewPoolCoordinator.shared` solely for SVG-backed Mermaid cards so
+/// tap-to-expand is disabled at render time (`isEnabled: isActive`) whenever the slot is LRU-evicted,
+/// preventing a synchronous tap-up race with `LiveHtmlWebView`'s Restore button.
+struct MermaidSVGTapExpandHost<Content: View>: View {
+    @ObservedObject private var pool = LiveHtmlWebViewPoolCoordinator.shared
+    let slotID: String
+    let onExpand: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let isActive = MermaidDiagramView.shouldTriggerSVGTapExpand(
+            slotID: slotID,
+            isSlotActive: pool.isActive(slotID: slotID)
+        )
+        content()
+            .simultaneousGesture(
+                TapGesture().onEnded { onExpand() },
+                isEnabled: isActive
+            )
+    }
+}

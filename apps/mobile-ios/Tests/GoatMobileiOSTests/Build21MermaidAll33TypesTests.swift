@@ -380,6 +380,21 @@ final class Build21MermaidAll33TypesTests: XCTestCase {
         // Tap-to-expand must be gated on active LRU slot so evicted Restore taps never hijack fullscreen.
         XCTAssertTrue(MermaidDiagramView.shouldTriggerSVGTapExpand(slotID: "mermaid-svg:1", isSlotActive: true))
         XCTAssertFalse(MermaidDiagramView.shouldTriggerSVGTapExpand(slotID: "mermaid-svg:1", isSlotActive: false))
+
+        // YAML frontmatter and %%{init:...}%% directives must be skipped cleanly during type detection.
+        let frontmatterGantt = """
+        ---
+        title: Release Plan
+        ---
+        %%{
+          init: { "theme": "base" }
+        }%%
+        %% leading comment
+        gantt
+            section Launch
+            Ship :a1, 2026-05-01, 3d
+        """
+        XCTAssertEqual(MermaidDiagramType.detect(from: frontmatterGantt), .gantt)
     }
 
     // MARK: - 5. Bounded LRU Cache & Concurrency

@@ -469,7 +469,11 @@ public final class MermaidPeleEngine: @unchecked Sendable {
                 rootInjected += #" color="\#(resolvedColor)""#
             }
         }
-        if resolvedRoot.hasSuffix(">") {
+        if resolvedRoot.hasSuffix("/>") {
+            resolvedRoot.removeLast(2)
+            resolvedRoot.append(rootInjected)
+            resolvedRoot.append("/>")
+        } else if resolvedRoot.hasSuffix(">") {
             resolvedRoot.removeLast()
             resolvedRoot.append(rootInjected)
             resolvedRoot.append(">")
@@ -545,7 +549,13 @@ public final class MermaidPeleEngine: @unchecked Sendable {
                 guard let colon = declaration.firstIndex(of: ":") else { continue }
                 let name = declaration[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawValue = declaration[declaration.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty, !name.hasPrefix("--"), isValidAttributeName(name) else { continue }
+                let lowerName = name.lowercased()
+                guard !name.isEmpty,
+                      !name.hasPrefix("--"),
+                      !lowerName.hasPrefix("on"),
+                      lowerName != "href",
+                      lowerName != "xlink:href",
+                      isValidAttributeName(name) else { continue }
                 var resolved = resolver(rawValue)
                 if let pxRegex = trailingPxRegex,
                    let pxMatch = pxRegex.firstMatch(in: resolved, range: NSRange(resolved.startIndex..., in: resolved)),

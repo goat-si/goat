@@ -306,25 +306,20 @@ public struct MermaidDiagramView: View {
         diagramType: MermaidDiagramType
     ) -> some View {
         let slotKey = effectiveSlotID
-        return LiveHtmlWebView(
-            fragment: fragment,
-            mode: .svg,
-            chromeStyle: .embedded,
-            title: "Mermaid · \(diagramType.displayName)",
-            slotID: slotKey,
-            minHeight: 88,
-            maxHeight: 480,
-            fullscreen: false
-        )
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                guard Self.shouldTriggerSVGTapExpand(
-                    slotID: slotKey,
-                    isSlotActive: LiveHtmlWebViewPoolCoordinator.shared.isActive(slotID: slotKey)
-                ) else { return }
-                triggerExpand(diagramType: diagramType, rawSVG: rawSVG)
-            }
-        )
+        return MermaidSVGTapExpandHost(slotID: slotKey) {
+            triggerExpand(diagramType: diagramType, rawSVG: rawSVG)
+        } content: {
+            LiveHtmlWebView(
+                fragment: fragment,
+                mode: .svg,
+                chromeStyle: .embedded,
+                title: "Mermaid · \(diagramType.displayName)",
+                slotID: slotKey,
+                minHeight: 88,
+                maxHeight: 480,
+                fullscreen: false
+            )
+        }
     }
 
     private func directionToggleButton(
