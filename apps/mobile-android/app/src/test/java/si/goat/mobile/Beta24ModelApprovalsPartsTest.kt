@@ -1,6 +1,13 @@
 package si.goat.mobile
 
+import android.app.Activity
+import androidx.activity.compose.setContent
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalView
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,10 +16,15 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.threads.ComposerModelBlock
 import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -26,7 +38,11 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.features.threads.detail.ModelPickerListRow
 import si.goat.mobile.features.threads.detail.ModelPickerState
+import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
+import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadMessageActionKind
+import si.goat.mobile.features.threads.detail.ThreadMessageActionSheetHost
+import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
 import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
 import si.goat.mobile.features.threads.detail.ThreadReadAloud
 import si.goat.mobile.features.threads.detail.ThreadSpeechEngine
@@ -35,6 +51,7 @@ import si.goat.mobile.features.threads.detail.resolveThreadParent
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Android Beta .24 lane A5: the parts the lane adds. [Beta24ModelApprovalsTest] has what a person sees. */
 @RunWith(RobolectricTestRunner::class)
@@ -196,6 +213,44 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
     }
 
     @Test
+    fun aReadingOutlivesARebuiltScreenAndEndsWithTheThread() {
+        val reader = ThreadReadAloud(FakeEngine())
+        val scope = CoroutineScope(SupervisorJob())
+        val item = ThreadFeedItem("a", ThreadMessageKind.ASSISTANT, "", "Hi", "now")
+        var root: RootForTest? = null
+        fun MainActivity.showThread(thread: String) = setContent {
+            root = LocalView.current as RootForTest
+            // Built anew with the activity, as in the workspace pane.
+            val actions = ThreadFeedActions(
+                onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = {}, onRetryLoad = null,
+                onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
+                controlCoordinator = ThreadControlCoordinator(thread, env, PreviewGoatCoreClient(), scope) {},
+            )
+            GoatNativeTheme { ThreadMessageActionSheetHost(ThreadMessageActionTarget("a", item, isUser = false, "Hi", null), actions, { _, _ -> }, {}, reader) }
+        }
+        fun ui() = Ui(requireNotNull(root)).apply { settle() }
+        fun close(activity: ActivityController<MainActivity>) { activity.pause().stop().destroy(); settle() }
+        var activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            activity.get().showThread("$env::one")
+            settle()
+            ui().press("Read aloud")
+            assertEquals("a", reader.state.value.readingKey)
+            ReflectionHelpers.setField(Activity::class.java, activity.get(), "mChangingConfigurations", true)
+            close(activity)
+            activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+            activity.get().showThread("$env::one")
+            settle()
+            assertTrue("${ui().texts()}", ui().has("Stop reading"))
+            assertEquals("Turning the phone does not stop it", "a", reader.state.value.readingKey)
+        } finally {
+            close(activity)
+            scope.cancel()
+        }
+        assertNull("Leaving the thread does", reader.state.value.readingKey)
+    }
+
+    @Test
     fun theMenuStopsAReading() {
         val item = ThreadFeedItem("a", ThreadMessageKind.ASSISTANT, "", "Hi", "now")
         fun menu(isReadingThis: Boolean) = ThreadMessageActionsResolver.actionsForAssistantMessage(
@@ -223,7 +278,7 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
 
     @Test
     fun hostileTextDoesNotHoldUpTheScreen() {
-        val lines = listOf("|" + "-".repeat(60_000) + "x", "[".repeat(60_000), "[a](".repeat(15_000), "[^".repeat(30_000), "`a".repeat(30_000), "<a".repeat(30_000), "*a".repeat(30_000), "- ".repeat(30_000) + "x", "> ".repeat(30_000) + "x", "_".repeat(60_000), "`".repeat(60_000))
+        val lines = listOf("|" + "-".repeat(60_000) + "x", "[".repeat(60_000), "[a](".repeat(15_000), "[^".repeat(30_000), "`a".repeat(30_000), "<a".repeat(30_000), "*a".repeat(30_000), "- ".repeat(30_000) + "x", "> ".repeat(30_000) + "x", "_".repeat(60_000), "`".repeat(60_000), "a" + "`".repeat(60_000))
         val start = System.nanoTime()
         lines.forEach { ThreadSpokenText.chunks(ThreadSpokenText.of(it, "Code.")) }
         val seconds = (System.nanoTime() - start) / 1e9

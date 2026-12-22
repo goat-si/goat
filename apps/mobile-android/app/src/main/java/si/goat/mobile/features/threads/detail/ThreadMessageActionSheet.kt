@@ -352,6 +352,7 @@ internal fun ThreadMessageActionSheetHost(
     actions: ThreadFeedActions,
     onCopy: (String, String) -> Unit,
     onDismiss: () -> Unit,
+    reader: ThreadReadAloud = ThreadReadAloud.of(LocalContext.current),
 ) {
     val context = LocalContext.current
     var selectText by remember { mutableStateOf<String?>(null) }
@@ -360,13 +361,14 @@ internal fun ThreadMessageActionSheetHost(
     val branches = LocalThreadBranchControls.current
     val branchState by (branches?.state ?: NoBranchControls).collectAsStateWithLifecycle()
     val canSwitch = branchState.canUseControls && actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }
-    val reader = remember(context) { ThreadReadAloud.of(context) }
-    val screen = remember { Any() }
+    // The thread itself, because everything remembered here is new after the screen is built anew.
+    val ownScreen = remember { Any() }
+    val screen: Any = actions.controlCoordinator?.resolvedThreadKey ?: ownScreen
     val reading by reader.state.collectAsStateWithLifecycle()
     val codeSummary = stringResource(R.string.b24m_read_aloud_code)
     val readFailed = stringResource(R.string.b24m_read_aloud_failed)
     // Turning the phone builds the screen anew, and the reading goes on.
-    DisposableEffect(reader) { onDispose { if ((context as? Activity)?.isChangingConfigurations != true) reader.leave(screen) } }
+    DisposableEffect(reader, screen) { onDispose { if ((context as? Activity)?.isChangingConfigurations != true) reader.leave(screen) } }
     LaunchedEffect(reading.failedKey) {
         if (reading.failedKey == null) return@LaunchedEffect
         Toast.makeText(context, readFailed, Toast.LENGTH_LONG).show()

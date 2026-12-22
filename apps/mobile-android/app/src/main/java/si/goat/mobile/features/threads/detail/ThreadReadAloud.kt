@@ -31,7 +31,7 @@ internal class ThreadReadAloud(private val engine: ThreadSpeechEngine) {
     private var turn = 0
     private var reader: Any? = null
 
-    /** Starts reading [key], in place of any other message. [screen] is the thread on screen that asked. */
+    /** Starts reading [key], in place of any other message. [screen] is the thread that asked. */
     fun read(screen: Any, key: String, markdown: String, ui: Locale, codeSummary: String) {
         engine.stop()
         reader = screen
@@ -54,7 +54,7 @@ internal class ThreadReadAloud(private val engine: ThreadSpeechEngine) {
 
     /** Leaving the thread ends its reading and frees the engine. Another thread's reading goes on. */
     fun leave(screen: Any) {
-        if (reader != null && reader !== screen) return
+        if (reader != null && reader != screen) return
         stop()
         reader = null
         engine.release()

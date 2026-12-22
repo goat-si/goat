@@ -7,8 +7,8 @@ internal object ThreadSpokenText {
     private const val MAX_CHUNK = 600
     private val FENCE = Regex("""^\s*(`{3,}|~{3,})([^\n]*)$""")
     private val LINE_MARK = Regex("""^(?:>[>\s]*)?(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]]\s+)?)?""")
-    private val CODE = Regex("""(`+)([^`]+)\1""")
-    // The limits keep a long line of open brackets from taking quadratic time.
+    // The limits keep a long line of backticks or open brackets from taking quadratic time.
+    private val CODE = Regex("""(`{1,8})([^`]+)\1""")
     private val LINK = Regex("""!?\[([^\[\]\n]{0,400})]\([^)\n]{0,1000}\)""")
     private val REFERENCE = Regex("""!?\[([^\[\]\n]{1,400})]\[[^\[\]\n]{0,400}]""")
     private val FOOTNOTE = Regex("""\[\^[^\[\]\n]{1,100}]:?""")
