@@ -48,7 +48,7 @@ internal object ThreadPageMerge {
         for (run in older) {
             val known = byId[run.runId]
             byId[run.runId] = if (known == null) run else known.copy(
-                startedAtEpochMs = known.startedAtEpochMs ?: run.startedAtEpochMs, finishedAtEpochMs = known.finishedAtEpochMs ?: run.finishedAtEpochMs,
+                startedAtEpochMs = known.startedAtEpochMs ?: run.startedAtEpochMs, finishedAtEpochMs = run.finishedAtEpochMs ?: known.finishedAtEpochMs, // The log knows better than a guess below.
             )
         }
         val sorted = byId.values.sortedBy { it.startedAtEpochMs ?: it.finishedAtEpochMs ?: Long.MAX_VALUE }

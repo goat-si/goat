@@ -232,7 +232,7 @@ internal class LiveGoatCoreClientOutboxSync(
     internal fun needsPage(scopedId: String): Boolean {
         val snapshot = threadFlows[scopedId]?.value
         val open = ThreadOpenStore.get(scopedId)
-        return snapshot == null || !snapshot.hasLoadedHistory || snapshot.loadError != null || open?.isUnconfirmed == true || open?.problem != null
+        return snapshot == null || !snapshot.hasLoadedHistory || snapshot.loadError != null || open?.isUnconfirmed == true || open?.problem != null || coverage.isLeft(scopedId)
     }
 
     internal suspend fun performRead(transportEnv: String?, params: JSONObject): CoreValueResult<String> =
@@ -446,6 +446,17 @@ internal class LiveGoatCoreClientOutboxSync(
                 runBoundaries = ThreadPageMerge.olderRuns(current.runBoundaries, page.runBoundaries, current.isStreaming, clockMs()),
             )
         }
+    }
+
+    /** The computer sent one of the saved rows again, so they belong to this log and to the lines after them. */
+    internal fun joinSavedRows(scopedId: String, itemIds: Set<String>) {
+        val window = savedWindows[scopedId]?.takeIf { window -> itemIds.any { it in window.itemIds } } ?: return
+        if (!savedWindows.remove(scopedId, window)) return
+        window.oldestSeq?.let {
+            oldestSeqByThread[scopedId] = it
+            oldestLoadedSeqByThread[scopedId] = it
+        }
+        hasMoreHistoryByThread[scopedId] = window.hasMore
     }
 
     /** Lets go of the rows up to line [after]. Everything before line [before] comes with "Load earlier". */

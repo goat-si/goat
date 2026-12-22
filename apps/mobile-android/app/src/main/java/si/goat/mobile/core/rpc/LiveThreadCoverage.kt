@@ -13,12 +13,18 @@ import si.goat.mobile.features.threads.ThreadRunBoundary
  */
 internal class LiveThreadCoverage {
     /** The lines between [after] and [before] are missing, both not included. */
-    class Hole(val after: Long, val before: Long)
+    class Hole(val after: Long, val before: Long) {
+        /** Nobody fills it any more. The next newest page has to. */
+        @Volatile var isLeft = false
+    }
 
     private val newest = ConcurrentHashMap<String, Long>()
     private val holes = ConcurrentHashMap<String, Hole>()
     private val awaitingReplay = ConcurrentHashMap.newKeySet<String>()
+    private val holeLock = Any()
     @Volatile var onHole: ((scopedThreadId: String, hole: Hole) -> Unit)? = null
+    /** The first lines of a replay follow what the phone has. Gets the ids of their items. */
+    @Volatile var onJoined: ((scopedThreadId: String, itemIds: Set<String>) -> Unit)? = null
 
     fun newest(scopedId: String): Long = newest[scopedId] ?: 0L
 
@@ -26,10 +32,14 @@ internal class LiveThreadCoverage {
     fun newestJoined(scopedId: String): Long = holes[scopedId]?.after ?: newest(scopedId)
     fun isOpen(scopedId: String, hole: Hole): Boolean = holes[scopedId] === hole
     fun close(scopedId: String, hole: Hole): Boolean = holes.remove(scopedId, hole)
+    fun isLeft(scopedId: String): Boolean = holes[scopedId]?.isLeft == true
+
+    /** Runs [change] while [hole] is open. A newest page that ends the hole waits for it, and so replaces what it put in. */
+    fun whileOpen(scopedId: String, hole: Hole, change: () -> Unit): Boolean = synchronized(holeLock) { isOpen(scopedId, hole).also { if (it) change() } }
 
     /** The newest page ends every hole: it reaches back over it, or it replaces what was before. */
     fun page(scopedId: String, maxSeq: Long, isFirstConfirmed: Boolean) {
-        holes.remove(scopedId)
+        synchronized(holeLock) { holes.remove(scopedId) }
         if (maxSeq <= 0L) return
         // The numbers of a saved page can come from a log that was written anew since.
         if (isFirstConfirmed) newest[scopedId] = maxSeq else newest.merge(scopedId, maxSeq, ::maxOf)
@@ -64,7 +74,8 @@ internal class LiveThreadCoverage {
         val known = newest(scopedId)
         val seqs = lines.map { it.optLong("seq", 0L) }.filter { it > 0L }
         val first = seqs.minOrNull()
-        val hole = if (first != null && awaitingReplay.remove(scopedId) && known > 0L && first > known + 1) Hole(known, first) else null
+        val isFirstReplay = first != null && awaitingReplay.remove(scopedId) && known > 0L
+        val hole = if (isFirstReplay && first != null && first > known + 1) Hole(known, first) else null
         if (hole != null) holes[scopedId] = hole
         seqs.maxOrNull()?.let { newest.merge(scopedId, it, ::maxOf) }
         val (old, fresh) = lines.partition { it.optLong("seq", 0L) in 1L..known && it.optString("type").lowercase() in RUN_LINES }
@@ -74,6 +85,7 @@ internal class LiveThreadCoverage {
         }
         if (fresh.isNotEmpty()) apply(fresh)
         if (hole != null) onHole?.invoke(scopedId, hole)
+        else if (isFirstReplay) onJoined?.invoke(scopedId, lines.mapNotNullTo(HashSet()) { it.optJSONObject("item")?.optString("id")?.takeIf(String::isNotEmpty) })
     }
 
     private companion object {

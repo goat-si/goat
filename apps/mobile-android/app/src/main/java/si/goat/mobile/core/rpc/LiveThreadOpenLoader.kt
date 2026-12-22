@@ -73,6 +73,7 @@ internal class LiveThreadOpenLoader(
 
     fun attach(rt: LiveGoatCoreClientRuntime) {
         runtime = rt
+        coverage.onJoined = sync::joinSavedRows
         coverage.onHole = { key, hole -> rt.scope.launch { fillHole(sync.resolveScopedThreadId(key), hole) } }
     }
 
@@ -158,11 +159,11 @@ internal class LiveThreadOpenLoader(
     private suspend fun read(scoped: HostScopedThreadId): Outcome {
         val key = scoped.compositeId
         val startedAt = clockMs()
-        val knownBefore = coverage.newest(key)
         val (transport, machine) = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
         if (transport != null && machine != null) sync.onEnsureRemoteProviders?.invoke(transport, machine)
         val cachedMs = if (sync.showSavedPage(scoped, transport)) clockMs() - startedAt else null
         ThreadOpenStore.loading(key)
+        val knownBefore = coverage.newest(key) // With the saved page, so that its rows do not count as live ones.
         val params = JSONObject().put("threadId", scoped.threadId).put("before", MAX_SAFE_WIRE_INTEGER).put("limit", FIRST_PAGE_LINES)
         machine?.let { params.put("machine", it) }
         val result = readPage(transport, params)
@@ -234,12 +235,19 @@ internal class LiveThreadOpenLoader(
         var parts = 0
         var failures = 0
         while (coverage.isOpen(key, hole)) {
+            if (runtime?.subscribedThreads?.contains(key) != true) {
+                hole.isLeft = true
+                return
+            }
             if (before <= hole.after + 1) {
                 coverage.close(key, hole)
                 return
             }
             if (parts == MAX_HOLE_PARTS) {
-                if (coverage.close(key, hole)) sync.dropRowsBefore(scoped, hole.after, before)
+                coverage.whileOpen(key, hole) {
+                    sync.dropRowsBefore(scoped, hole.after, before)
+                    coverage.close(key, hole)
+                }
                 return
             }
             val (transport, machine) = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
@@ -259,8 +267,8 @@ internal class LiveThreadOpenLoader(
             }
             failures = 0
             parts += 1
-            if (!coverage.isOpen(key, hole)) return
-            sync.mergeMissingPage(scoped, page)
+            if (!coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page) }) return
+            sync.joinSavedRows(key, page.items.mapTo(HashSet()) { it.id })
             val oldest = page.oldestSeq
             before = if (page.hasMore && oldest != null && oldest < before) oldest else 0L
         }
