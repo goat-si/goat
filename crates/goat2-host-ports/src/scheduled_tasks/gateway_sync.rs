@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use goat2_host_gateway::gateway::{share_links, store, webhooks};
 
-use super::{ScheduledTaskService, TaskRecord, WebhookEndpointSync};
+use super::{ScheduledTaskService, TaskRecord, WebhookEndpointSync, WebhookPath};
 
 /// Install the sync on `service` and rehydrate every routine (host boot, `gateway::production`).
 pub fn install(
@@ -112,6 +112,21 @@ impl WebhookEndpointSync for GatewayRoutineSync {
         self.webhooks
             .sync_endpoint(spec, secret)
             .map_err(|e| e.to_string())
+    }
+
+    fn public_address(&self, task: &TaskRecord) -> Option<WebhookPath> {
+        let route = match self.db.public_route(&task.id) {
+            Ok(route) => route?,
+            Err(err) => {
+                tracing::warn!(task_id = %task.id, %err, "the routine's public address is unreadable");
+                return None;
+            }
+        };
+        let address = route.address();
+        Some(WebhookPath(match task.schedule.webhook_signature() {
+            Some(_) => address,
+            None => format!("{address}/{}", task.webhook_token.as_deref()?),
+        }))
     }
 
     fn enqueue(&self, delivery: &store::PendingWebhook) -> Result<(), String> {

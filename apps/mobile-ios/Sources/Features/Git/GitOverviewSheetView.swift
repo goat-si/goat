@@ -9,8 +9,6 @@ public struct GitOverviewSheetView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitOverviewViewModel
-    @State private var isLinkPromptPresented = false
-    @State private var linkReferenceInput = ""
     @State private var worktreeInventory: WorktreeInventoryViewModel?
     private let loadOnAppear: Bool
     private let gitInitClient: (any GoatGitInitPatchClientProtocol)?
@@ -115,16 +113,12 @@ public struct GitOverviewSheetView: View {
                         GitOverviewLinkedPullRequestsSection(
                             terminology: viewModel.terminology,
                             links: viewModel.linkedPullRequests,
-                            canEdit: viewModel.canLinkPullRequests,
                             canWatch: viewModel.canWatchPullRequests,
                             onOpen: { link in
                                 openLinkedPullRequest(link)
                             },
                             onToggleWatch: { link in
                                 Task { _ = await viewModel.toggleWatch(link) }
-                            },
-                            onUnlink: { link in
-                                Task { _ = await viewModel.unlinkPullRequest(link) }
                             }
                         )
                     }
@@ -167,25 +161,6 @@ public struct GitOverviewSheetView: View {
             Button(GitL10n.ok(locale: effectiveLocale), role: .cancel) {}
         } message: {
             Text(bindableModel.alertMessage ?? "")
-        }
-        .alert(
-            GitL10n.linkChangeRequest(singular: viewModel.terminology.singular, locale: effectiveLocale),
-            isPresented: $isLinkPromptPresented
-        ) {
-            TextField(
-                GitL10n.linkFieldPlaceholder(singular: viewModel.terminology.singular, locale: effectiveLocale),
-                text: $linkReferenceInput
-            )
-            Button(GitL10n.cancel(locale: effectiveLocale), role: .cancel) {
-                linkReferenceInput = ""
-            }
-            Button(GitL10n.linkAction(locale: effectiveLocale)) {
-                let reference = linkReferenceInput
-                linkReferenceInput = ""
-                Task { _ = await viewModel.linkPullRequest(reference: reference) }
-            }
-        } message: {
-            Text(GitL10n.linkPromptMessage(singular: viewModel.terminology.singular, locale: effectiveLocale))
         }
     }
 
@@ -233,18 +208,6 @@ public struct GitOverviewSheetView: View {
                 isDisabled: viewModel.isBusy || !viewModel.isRepo
             ) {
                 navigator?.navigate(.gitBranches(viewModel.thread))
-            }
-
-            if viewModel.canLinkPullRequests {
-                GitOverviewRow(
-                    symbol: "link",
-                    label: GitL10n.linkChangeRequest(singular: viewModel.terminology.singular, locale: effectiveLocale),
-                    description: GitL10n.linkChangeRequestDescription(singular: viewModel.terminology.singular, locale: effectiveLocale),
-                    isDisabled: viewModel.isBusy
-                ) {
-                    linkReferenceInput = ""
-                    isLinkPromptPresented = true
-                }
             }
         }
         .background(palette.card.color)

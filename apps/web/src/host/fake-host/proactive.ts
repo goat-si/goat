@@ -130,6 +130,19 @@ export class FakeProactiveStore {
         draftId,
         whySurfaced: "Passive read-only sweep flagged a release-freeze question; draft prepared privately.",
       },
+      {
+        causeKey: `github_release:goat-si/goat:v2.4.1-${this.seq}`,
+        sourceKind: "github",
+        urgency: "digest",
+        title: "Release v2.4.1 is published",
+        summary: "The installer is 18 MB smaller and includes the webhook retry fix.",
+        sourceLabel: "goat-si/goat v2.4.1",
+        muteSourceId: "goat-si/goat",
+        updatedAtMs: nowMs - 50 * 60_000,
+        externalUrl: "https://github.com/goat-si/goat/releases/tag/v2.4.1",
+        repo: "goat-si/goat",
+        whySurfaced: "A release shipped since the last briefing.",
+      },
     ];
 
     const mutedRepos = new Set(settings.mutedRepos);

@@ -107,17 +107,7 @@ extension ThreadDetailViewModel {
         guard case .loaded(let existing) = loadState else { return }
         let updatedMessages = existing.messages.map { msg -> ThreadMessageItem in
             guard let approval = msg.inlineApproval, approval.decisionID == decisionID else { return msg }
-            return msg.replacing(
-                inlineApproval: ThreadInlineApprovalCard(
-                    decisionID: approval.decisionID,
-                    title: approval.title,
-                    summary: approval.summary,
-                    requiresBiometricApproval: approval.requiresBiometricApproval,
-                    resolutionLabel: label,
-                    options: approval.options,
-                    canRespond: approval.canRespond
-                )
-            )
+            return msg.replacing(inlineApproval: approval.resolved(label))
         }
         loadState = .loaded(
             existing.replacing(

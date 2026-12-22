@@ -1117,6 +1117,8 @@ mod issue_6135;
 
 #[path = "pool_6215_tests.rs"]
 mod issue_6215;
+#[path = "pool_proactive_tests.rs"]
+mod pool_proactive_tests;
 
 #[path = "pool_6312_tests.rs"]
 mod issue_6312;

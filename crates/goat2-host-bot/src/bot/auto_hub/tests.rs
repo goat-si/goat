@@ -354,6 +354,11 @@ pub(crate) fn refuse_copies(receiver: &Host, refuse: bool) {
         .store(refuse, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The host answers as a build from before thread boards and proactive settings in a Hub copy.
+pub(crate) fn without_newer_formats(host: &Host) {
+    set(&host.bot_services().auto_hub.legacy_archive);
+}
+
 pub(crate) async fn legacy_learner(
     hosts: &BTreeMap<String, Host>,
     send: impl AsyncFn(&'static str),

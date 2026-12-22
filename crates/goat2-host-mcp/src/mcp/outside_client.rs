@@ -111,6 +111,7 @@ pub(crate) fn check_outside_client_policy(
             | "bot.list_waits"
             | "bot.cancel_wait"
             | "bot.notes_change"
+            | "bot.proactive_update"
             | "bot.propose"
             | "bot.proposals"
             | "review_findings.record"

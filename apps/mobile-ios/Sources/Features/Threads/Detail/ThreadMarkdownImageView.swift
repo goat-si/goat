@@ -64,6 +64,12 @@ struct ThreadMarkdownImage: Equatable {
     }
 
     /// A web image the preview can load.
+    /// What stands in for an image that cannot draw: its alt text, else its source. A `data:` URL is never printed.
+    var fallbackLabel: String {
+        if !alt.isEmpty { return alt }
+        return ThreadDataImage.isDataURL(source) ? MediaL10n.imageUnavailable() : source
+    }
+
     var webURL: URL? {
         guard let url = URL(string: source), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
         return url
@@ -123,8 +129,8 @@ extension EnvironmentValues {
     }
 }
 
-/// The images of one paragraph (RN `MarkdownImage` with `withGallery`, `MarkdownImage.tsx:244-262`): each draws a thumbnail up to
-/// 240pt tall; a tap opens the viewer at that image with the message's images as its gallery, and a long-press shows the
+/// The images of one paragraph (RN `MarkdownImage` with `withGallery`, `MarkdownImage.tsx:244-262`): each draws in a
+/// `ThreadMarkdownImageSlot`; a tap opens the viewer at that image with the message's images as its gallery, and a long-press shows the
 /// media actions. A workspace image the client cannot load shows its alt text without a tap; an image never opens the
 /// file screen.
 struct ThreadMarkdownImageGallery: View {
@@ -195,7 +201,7 @@ private struct ThreadMarkdownImageGalleryContent: View {
                         title: ThreadMarkdownVideoLayout.displayTitle(title: image.alt, sourcePath: image.source)
                     )
                 } else {
-                    Text(image.alt.isEmpty ? image.source : image.alt)
+                    Text(image.fallbackLabel)
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -220,24 +226,25 @@ private struct ThreadMarkdownImageGalleryContent: View {
         } label: {
             Group {
                 if loader.hasFailed(item) {
-                    unavailable(retrying: false)
+                    ThreadMarkdownImageSlot(phase: .failed)
+                } else if let url = loader.url(for: item), item.page == .svg {
+                    ThreadMarkdownImageSlot(
+                        phase: .svg(url), onLoaded: { loader.markLoaded(item) }, onFailed: { loader.markFailed(item) }
+                    )
                 } else if let url = loader.url(for: item) {
                     // The image keeps loading while "Retrying image…" shows, so the retry ends when it draws or fails.
                     ThreadMarkdownCachedThumbnail(
                         url: url,
+                        sourceKey: item.sourceKey,
                         revision: loader.revision(for: item),
                         isRetrying: loader.isRetrying(item),
                         onLoaded: { loader.markLoaded(item) },
                         onFailed: { loader.markFailed(item) }
                     )
-                } else if loader.isRetrying(item) {
-                    unavailable(retrying: true)
                 } else {
-                    ProgressView().padding(24)
+                    ThreadMarkdownImageSlot(phase: loader.isRetrying(item) ? .retrying : .loading)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: 240, alignment: .leading)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(loader.isRetrying(item))
@@ -249,10 +256,6 @@ private struct ThreadMarkdownImageGalleryContent: View {
         .accessibilityAddTraits(loader.hasFailed(item) ? .isButton : .isImage)
         .task { await loader.load(item) }
     }
-
-    private func unavailable(retrying: Bool) -> some View {
-        ThreadMarkdownImageUnavailableView(retrying: retrying)
-    }
 }
 
 /// Shared-cache markdown thumbnail eliminating uncached `AsyncImage` reloads on feed scroll.
@@ -260,6 +263,7 @@ private struct ThreadMarkdownCachedThumbnail: View {
     private static let maxPixelDimension = 1200
 
     let url: URL
+    let sourceKey: String
     let revision: Int
     let isRetrying: Bool
     let onLoaded: () -> Void
@@ -269,8 +273,11 @@ private struct ThreadMarkdownCachedThumbnail: View {
     @State private var loadedTaskID: String?
     @State private var failedTaskID: String?
 
+    /// A deferred item's file is new for every loader, so its bitmap is kept by source.
     private var cacheKey: String {
-        GoatImageCache.urlCacheKey(for: url, maxPixelDimension: Self.maxPixelDimension)
+        sourceKey.hasPrefix("deferred:")
+            ? "markdown|\(Self.maxPixelDimension)|\(sourceKey)"
+            : GoatImageCache.urlCacheKey(for: url, maxPixelDimension: Self.maxPixelDimension)
     }
 
     private var taskID: String {
@@ -280,20 +287,16 @@ private struct ThreadMarkdownCachedThumbnail: View {
     var body: some View {
         let cached = (loadedTaskID == taskID ? loadedImage : nil)
             ?? (isRetrying ? nil : GoatImageCache.shared.cachedImage(forKey: cacheKey))
-        Group {
-            if let cached {
-                cached.swiftUIImage
-                    .resizable()
-                    .scaledToFit()
-                    .onAppear { onLoaded() }
-            } else if failedTaskID == taskID {
-                ThreadMarkdownImageUnavailableView(retrying: false)
-            } else if isRetrying {
-                ThreadMarkdownImageUnavailableView(retrying: true)
-            } else {
-                ProgressView().padding(24)
-            }
+        let phase: ThreadMarkdownImageSlot.Phase = if let cached {
+            .loaded(cached)
+        } else if failedTaskID == taskID {
+            .failed
+        } else if isRetrying {
+            .retrying
+        } else {
+            .loading
         }
+        ThreadMarkdownImageSlot(phase: phase, onLoaded: onLoaded)
         .task(id: taskID) {
             let key = cacheKey
             if isRetrying {
@@ -331,6 +334,8 @@ private struct ThreadMarkdownCachedThumbnail: View {
 struct ThreadMarkdownImageUnavailableView: View {
     @Environment(\.goatPalette) private var palette
     let retrying: Bool
+    /// Fills the fixed frame of a `ThreadMarkdownImageSlot` instead of taking its own height.
+    var fillsFrame = false
 
     var body: some View {
         Text(ThreadMediaLoader.unavailableLabel(retrying: retrying))
@@ -338,7 +343,7 @@ struct ThreadMarkdownImageUnavailableView: View {
             .foregroundStyle(palette.foregroundMuted.color)
             .multilineTextAlignment(.center)
             .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 120)
+            .frame(maxWidth: .infinity, minHeight: fillsFrame ? nil : 120, maxHeight: fillsFrame ? .infinity : nil)
             .background(ThreadRNFeedStyle.mdCodeBg(for: palette).color)
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairlineColor, lineWidth: GoatTokens.Layout.hairlineWidth))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

@@ -3504,13 +3504,15 @@ const __withheldImageDiagnostic = (shot) => {
   if (obs.privacyCurtainActive === true) reasons.push('privacyCurtainActive');
   if (obs.locked === true) reasons.push('locked');
   if (obs.secureScreenDetected === true) reasons.push('secureScreenDetected');
+  if (obs.flagSecureWindow === true || obs.flagSecureAllowedByHost === true) reasons.push('flagSecureWindow');
+  if (obs.securityMetadataUnavailable === true) reasons.push('securityMetadataUnavailable');
   if (obs.contextMismatch === true) {
     reasons.push(typeof obs.contextMismatchReason === 'string' && obs.contextMismatchReason.length > 0
       ? 'contextMismatch (' + obs.contextMismatchReason + ')'
       : 'contextMismatch');
   }
   return 'Observation withheld its screenshot (imageIncluded: false; '
-    + (reasons.length > 0 ? reasons.join(', ') : 'check privacyCurtainActive, locked, or contextMismatch')
+    + (reasons.length > 0 ? reasons.join(', ') : 'check privacyCurtainActive, flagSecureWindow, locked, or contextMismatch')
     + '); nothing was attached.';
 };
 const __emitImage = (shot) => {

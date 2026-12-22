@@ -573,6 +573,10 @@ async fn run_handler(
             host.bot_notes_change(caller, decode!(args, e, api::BotNotesChangeArgs))
                 .await
         }
+        "bot.proactive_update" => {
+            host.bot_proactive_update(caller, decode!(args, e, api::BotProactiveUpdateArgs))
+                .await
+        }
         "handoff.create" => {
             host.handoff_create(
                 caller,

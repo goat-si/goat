@@ -17,6 +17,9 @@ const MAX_LIMIT: u8 = 100;
 const MAX_PAGES: u8 = 3;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+#[path = "activity_feed_releases.rs"]
+mod releases;
+
 fn valid_part(part: &str) -> bool {
     !part.is_empty()
         && part.len() <= 100
@@ -97,12 +100,12 @@ fn extract_logins_array(value: Option<&Value>) -> Result<Vec<String>, ForgeError
     Ok(out)
 }
 
-fn verify_issue_url(
+/// The path segments after `owner/repo` of a plain `https` web URL on the repository's own forge host.
+fn repository_url_tail(
     host: &str,
     repository: &str,
-    number: u64,
     raw_url: &str,
-) -> Result<(), ForgeError> {
+) -> Result<Vec<String>, ForgeError> {
     let fail = || ForgeError::Transport;
     let url = url::Url::parse(raw_url).map_err(|_| fail())?;
     let expected_host = normalize_destination(host).ok_or_else(fail)?;
@@ -111,27 +114,38 @@ fn verify_issue_url(
         None => url.host_str().unwrap_or_default().to_owned(),
     };
     let (owner, name) = split_repository(repository).ok_or_else(fail)?;
-    let segments: Vec<String> = url
+    let mut segments: Vec<String> = url
         .path_segments()
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
         .map(percent_decode)
         .collect();
-    let same_path = segments.len() == 4
+    let same_repository = segments.len() > 2
         && segments[0].eq_ignore_ascii_case(owner)
-        && segments[1].eq_ignore_ascii_case(name)
-        && segments[2] == "issues"
-        && segments[3] == number.to_string();
+        && segments[1].eq_ignore_ascii_case(name);
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
         || authority.to_ascii_lowercase() != expected_host
-        || !same_path
+        || !same_repository
     {
         return Err(fail());
+    }
+    Ok(segments.split_off(2))
+}
+
+fn verify_issue_url(
+    host: &str,
+    repository: &str,
+    number: u64,
+    raw_url: &str,
+) -> Result<(), ForgeError> {
+    let tail = repository_url_tail(host, repository, raw_url)?;
+    if tail.len() != 2 || tail[0] != "issues" || tail[1] != number.to_string() {
+        return Err(ForgeError::Transport);
     }
     Ok(())
 }
@@ -268,6 +282,13 @@ fn parse_issue(
     ))
 }
 
+/// What the pulls read learned: the harvested rows and the default branch their base names.
+struct PullsPage {
+    items: Vec<Value>,
+    truncated: bool,
+    default_branch: Option<String>,
+}
+
 async fn fetch_pulls(
     cx: &Ctx,
     host: &str,
@@ -275,9 +296,10 @@ async fn fetch_pulls(
     route: &str,
     watermark: Option<DateTime<FixedOffset>>,
     limit: u8,
-) -> Result<(Vec<Value>, bool), ForgeError> {
+) -> Result<PullsPage, ForgeError> {
     let mut by_number: HashMap<u64, (DateTime<FixedOffset>, Value)> = HashMap::new();
     let mut truncated = false;
+    let mut default_branch = None;
     for page in 1..=MAX_PAGES {
         let path = format!(
             "{route}/pulls?state=all&sort=updated&direction=desc&per_page={limit}&page={page}"
@@ -296,6 +318,11 @@ async fn fetch_pulls(
         }
         let body = reply.json().ok_or(ForgeError::Transport)?;
         let rows = body.as_array().ok_or(ForgeError::Transport)?;
+        if default_branch.is_none() {
+            default_branch = rows
+                .iter()
+                .find_map(|row| releases::default_branch_of(row.pointer("/base/repo"), repository));
+        }
         let mut reached_watermark = false;
         for row in rows {
             let (updated_dt, number, item) = parse_pull_request(row, host, repository)?;
@@ -328,10 +355,11 @@ async fn fetch_pulls(
         .map(|(number, (dt, item))| (dt, number, item))
         .collect();
     items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    Ok((
-        items.into_iter().map(|(_, _, item)| item).collect(),
+    Ok(PullsPage {
+        items: items.into_iter().map(|(_, _, item)| item).collect(),
         truncated,
-    ))
+        default_branch,
+    })
 }
 
 async fn fetch_issues(
@@ -413,6 +441,7 @@ pub(crate) async fn rpc_activity_feed(cx: &Ctx, params: &Value) -> Result<Value,
         "prWatermarkIso",
         "issueWatermarkIso",
         "limit",
+        "includeReleasesAndRuns",
         "pauses",
     ];
     if params
@@ -449,13 +478,17 @@ pub(crate) async fn rpc_activity_feed(cx: &Ctx, params: &Value) -> Result<Value,
             .filter(|n| (1..=MAX_LIMIT).contains(n))
             .ok_or(ForgeError::BadRequest)?,
     };
+    let include_releases_and_runs = match params.get("includeReleasesAndRuns") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(include)) => *include,
+        Some(_) => return Err(ForgeError::BadRequest),
+    };
     let shared_wm = opt_rfc3339(params, "watermarkIso")?;
     let pr_wm = opt_rfc3339(params, "prWatermarkIso")?.or(shared_wm);
     let issue_wm = opt_rfc3339(params, "issueWatermarkIso")?.or(shared_wm);
 
     let route = repo_route(repository).ok_or(ForgeError::BadRequest)?;
-    let (pull_requests, prs_truncated) =
-        fetch_pulls(cx, host, repository, &route, pr_wm.map(|(_, dt)| dt), limit).await?;
+    let pulls = fetch_pulls(cx, host, repository, &route, pr_wm.map(|(_, dt)| dt), limit).await?;
     let (issues, issues_truncated) = fetch_issues(
         cx,
         host,
@@ -465,6 +498,18 @@ pub(crate) async fn rpc_activity_feed(cx: &Ctx, params: &Value) -> Result<Value,
         limit,
     )
     .await?;
+    let extras = if include_releases_and_runs {
+        releases::fetch(
+            cx,
+            host,
+            repository,
+            &route,
+            pulls.default_branch.as_deref(),
+        )
+        .await?
+    } else {
+        releases::Extras::default()
+    };
     let viewer_login = cx
         .identity
         .account()
@@ -476,10 +521,12 @@ pub(crate) async fn rpc_activity_feed(cx: &Ctx, params: &Value) -> Result<Value,
         "host": host,
         "repository": repository,
         "viewerLogin": viewer_login,
-        "pullRequests": pull_requests,
+        "pullRequests": pulls.items,
         "issues": issues,
-        "prsTruncated": prs_truncated,
+        "prsTruncated": pulls.truncated,
         "issuesTruncated": issues_truncated,
+        "releases": extras.releases,
+        "workflowRuns": extras.workflow_runs,
     }))
 }
 

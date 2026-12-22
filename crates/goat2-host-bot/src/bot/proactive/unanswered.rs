@@ -90,6 +90,8 @@ impl Page {
 #[derive(Default)]
 pub(super) struct Deadlines {
     not_before: i64,
+    /// Requests opened before this never remind ([Self::set_floor]).
+    floor: i64,
     ordered: BTreeSet<(i64, ThreadId)>,
     pages: HashMap<ThreadId, Page>,
 }
@@ -105,6 +107,11 @@ impl Deadlines {
                 self.changed(&card, now);
             }
         }
+    }
+
+    /// Proactive was first turned on at `baseline`: a request already a day old then is history.
+    pub(super) fn set_floor(&mut self, baseline: i64) {
+        self.floor = baseline.saturating_sub(super::harvester::FIRST_RUN_MS);
     }
 
     pub(super) fn remove(&mut self, id: &ThreadId) {
@@ -154,7 +161,7 @@ impl Deadlines {
             let Some(mut page) = self.pages.remove(&id) else {
                 continue;
             };
-            let result = evaluate(host, store, &id, &mut page, &clock).await;
+            let result = evaluate(host, store, &id, &mut page, self.floor, &clock).await;
             let emitted = match result {
                 Ok(emitted) => emitted,
                 Err(error) => {
@@ -193,6 +200,7 @@ fn scan(
     store: &ProactiveStore,
     id: &ThreadId,
     page: &mut Page,
+    floor: i64,
     now: i64,
 ) -> Result<Vec<ProactiveBriefingItem>, String> {
     let config = host.settings_store().get();
@@ -233,7 +241,7 @@ fn scan(
         .skip(start)
         .take(MAX_ITEMS_PER_BRIEFING)
     {
-        let Some(opened) = opened_ms(&card, req, now) else {
+        let Some(opened) = opened_ms(&card, req, now).filter(|opened| *opened >= floor) else {
             continue;
         };
         if routing::route(host, &decisions::item_id(id, req)).is_some() {
@@ -293,14 +301,16 @@ async fn evaluate(
     store: &ProactiveStore,
     id: &ThreadId,
     page: &mut Page,
+    floor: i64,
     clock: &impl Fn() -> i64,
 ) -> Result<bool, String> {
     let now = clock();
     let start = page.offset;
-    let items = scan(host, store, id, page, now)?;
+    let items = scan(host, store, id, page, floor, now)?;
     if items.is_empty() {
         return Ok(false);
     }
+    let _ticket = goat2_host_core::bot::runtime::BotWrite::admit(host)?;
     let (id_main, bot_thread) = main_target(host)?;
     let bot_id = id_main.as_str();
     let firing_id = format!("unanswered:{}", uuid::Uuid::new_v4().simple());
@@ -319,7 +329,7 @@ async fn evaluate(
     // and policy after it returns, without an await between revalidation and insert.
     let now = clock();
     page.offset = start;
-    let mut fresh = scan(host, store, id, page, now)?;
+    let mut fresh = scan(host, store, id, page, floor, now)?;
     fresh.retain(|item| claimed.contains(&item.cause_key) && items.contains(item));
     if fresh.is_empty() {
         return Ok(false);

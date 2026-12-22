@@ -235,6 +235,12 @@ struct UsageLimitsPane: View {
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
+            if let reason = account.unreadableReason {
+                Text(UsageFormatting.unreadableLimits(reason, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.warning.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(account.windows) { window in
                 let remaining = UsageFormatting.percentLeft(usedPercent: window.usedPercent)
                 let fillInk: Color = remaining <= 10
@@ -580,7 +586,8 @@ struct UsageFleetUsageFold: Sendable, Equatable {
             releaseAt: exhausted.contains { $0.resetsAt == nil } ? nil : exhausted.compactMap(\.resetsAt).max(),
             note: (usage["accountLabel"] as? String).map(UsageFormatting.maskedAccount),
             windows: windows,
-            checkedAt: RFC3339FastParser.parseDate(usage["checkedAt"] as? String)
+            checkedAt: RFC3339FastParser.parseDate(usage["checkedAt"] as? String),
+            unreadableReason: windows.isEmpty ? (usage["statusDetail"] as? String)?.trimmedNonEmpty : nil
         )
         return UsageFleetProviderReading(account: account, isLastKnown: !machineOnline || usage["status"] is String)
     }

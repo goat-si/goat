@@ -27,6 +27,7 @@ goat2-control.workspace = true
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
 goat2-memory.workspace = true
+goat2-mesh.workspace = true
 goat2-secret-redaction.workspace = true
 goat2-host-channels.workspace = true
 goat2-host-core.workspace = true
@@ -57,6 +58,7 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 goat2-host-channels.workspace = true

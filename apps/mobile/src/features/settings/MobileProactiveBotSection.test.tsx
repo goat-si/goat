@@ -139,7 +139,7 @@ import { MobileProactiveBotSection } from "./MobileProactiveBotSection";
 
 const ENV_ID = "env-settings-test" as EnvironmentId;
 
-function setupConnectedSocket(initialSettings: ProactiveBotSettings) {
+function setupConnectedSocket(initialSettings: ProactiveBotSettings | null) {
   const listeners = new Map<string, Set<(event: { type: string; data?: string }) => void>>();
   const socket = {
     readyState: 1,
@@ -219,11 +219,13 @@ function setupConnectedSocket(initialSettings: ProactiveBotSettings) {
   };
   const session = attachTestSocket(socket as never, ENV_ID);
   session.apply(["orchestration:read", "orchestration:operate", "settings:write"]);
-  socket.emit({
-    type: "settings",
-    subId: "sub-settings",
-    settings: { proactiveBot: initialSettings },
-  });
+  if (initialSettings) {
+    socket.emit({
+      type: "settings",
+      subId: "sub-settings",
+      settings: { proactiveBot: initialSettings },
+    });
+  }
   return socket;
 }
 
@@ -246,6 +248,64 @@ describe("MobileProactiveBotSection", () => {
     container.remove();
     resetProactiveClientForTests();
   });
+
+  async function renderSection() {
+    await act(async () => {
+      root.render(
+        <MobileProactiveBotSection environmentId={ENV_ID} computer="Studio" connected canWrite />,
+      );
+    });
+  }
+
+  const toggle = (label: string) =>
+    container.querySelector<HTMLInputElement>(`input[role="switch"][aria-label="${label}"]`);
+  const settingsWrites = () => socketMock.sent.filter((frame) => frame.type === "update_settings");
+
+  it("shows nothing as on and saves nothing before the computer's settings arrive", async () => {
+    const socket = setupConnectedSocket(null);
+    await renderSection();
+
+    for (const label of ["Enable Proactive Bot", "Threads", "GitHub"]) {
+      expect(toggle(label)?.checked).toBe(false);
+      expect(toggle(label)?.disabled).toBe(true);
+    }
+    await act(async () => {
+      toggle("Enable Proactive Bot")?.click();
+    });
+    expect(settingsWrites()).toHaveLength(0);
+
+    // A settings frame without Proactive Bot settings is not a reading either.
+    await act(async () => {
+      socket.emit({ type: "settings", subId: "sub-settings", settings: {} });
+    });
+    expect(toggle("Enable Proactive Bot")?.disabled).toBe(true);
+
+    await act(async () => {
+      socket.emit({
+        type: "settings",
+        subId: "sub-settings",
+        settings: { proactiveBot: { ...DEFAULT_PROACTIVE_BOT_SETTINGS, enabled: true } },
+      });
+    });
+    expect(toggle("Enable Proactive Bot")?.checked).toBe(true);
+    expect(toggle("Enable Proactive Bot")?.disabled).toBe(false);
+  });
+
+  it.each(["card_only", "chat_and_card", "a_later_mode"])(
+    "keeps the delivery mode %s when saving",
+    async (deliveryMode) => {
+      const settings = { ...DEFAULT_PROACTIVE_BOT_SETTINGS, enabled: true, deliveryMode };
+      setupConnectedSocket(settings);
+      await renderSection();
+
+      await act(async () => {
+        toggle("Threads")?.click();
+      });
+
+      expect(settingsWrites()).toHaveLength(1);
+      expect(settingsWrites()[0]?.proactiveBot).toMatchObject({ deliveryMode });
+    },
+  );
 
   it("wires reverse controls, Discord token save/clear, unmute, Run briefing now, and audit log", async () => {
     setupConnectedSocket({

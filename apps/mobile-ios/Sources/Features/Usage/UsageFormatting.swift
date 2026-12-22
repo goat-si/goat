@@ -297,3 +297,10 @@ public struct UsageResetCreditChoice: Sendable, Equatable {
         )
     }
 }
+extension UsageFormatting {
+    /// RN `UsageLimitsPooled.tsx:208-214`.
+    static func unreadableLimits(_ reason: String, locale: Locale) -> String {
+        GoatL10n.isKoreanLocale(locale)
+            ? "GOAT이 이 한도를 읽을 수 없습니다. \(reason)" : "GOAT can't read these limits. \(reason)"
+    }
+}

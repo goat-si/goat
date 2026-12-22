@@ -2,8 +2,8 @@ import SwiftUI
 
 // RN route Decisions (Stack.tsx:708-712, features/decisions/DecisionsRouteScreen.tsx): pending requests one at a time,
 // built from the Inbox port (InboxViewModel focus queue and the kind bodies in InboxRowBodies.swift).
-// Omitted because native carries no such data: the targeted handoff and origin-task routes (:75-86, :116-130), overflow
-// and remote_outdated thread rows (:165-170), per-thread load errors with Retry (:172-189), unlisted approvals (:190-194).
+// Omitted because native carries no such data: the targeted handoff and origin-task routes (:75-86, :116-130) and
+// remote_outdated thread rows (:168-170). InboxFeedGaps.swift has the unreadable threads and unlisted requests.
 
 /// RN count line (DecisionsRouteScreen.tsx:200-205).
 func decisionsCountLine(isPartial: Bool, queueCount: Int) -> String {
@@ -36,6 +36,7 @@ public struct DecisionsRouteScreen: View {
     @Environment(\.locale) private var locale
     @Bindable var workspace: WorkspaceViewModel
     @State private var viewModel = InboxViewModel()
+    @State private var gaps = InboxFeedGapsSummary()
     private let routes: InboxRoutes
 
     public init(workspace: WorkspaceViewModel) {
@@ -72,6 +73,13 @@ public struct DecisionsRouteScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         intro
+                        if case .loaded = workspace.loadState, !gaps.isEmpty {
+                            InboxFeedGapsView(
+                                summary: gaps,
+                                onOpenThread: { routes.openThread($0.threadID, $0.machineID) },
+                                onRetry: retryGaps
+                            )
+                        }
                         stateContent(items: items)
                     }
                     .padding(.horizontal, 16)
@@ -89,6 +97,21 @@ public struct DecisionsRouteScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onDisappear { Task { await viewModel.inboxHidden() } }
+        .onAppear(perform: refreshGaps)
+        .onChange(of: workspace.snapshot) { refreshGaps() }
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in refreshGaps() }
+    }
+
+    private func refreshGaps() {
+        let machines = workspace.snapshot?.machines ?? []
+        let found = (workspace.client as? any InboxFeedGapsReading)?.inboxFeedGaps(environmentIDs: machines.map(\.id)) ?? []
+        let next = InboxFeedGapsSummary(gaps: found, machines: machines, threads: workspace.threads)
+        if next != gaps { gaps = next }
+    }
+
+    private func retryGaps() {
+        (workspace.client as? any InboxFeedGapsReading)?.reloadInboxFeed(environmentIDs: workspace.machines.map(\.id))
+        Task { await workspace.refresh() }
     }
 
     @ViewBuilder
@@ -119,13 +142,16 @@ public struct DecisionsRouteScreen: View {
                 ) { Task { await workspace.refresh() } }
             }
         case .empty:
-            GoatEmptyStateView(
-                symbolName: "checkmark.circle",
-                title: "No pending thread requests",
-                subtitle: "Pending questions and approvals from connected environments will appear here.",
-                actionTitle: nil,
-                onAction: nil
-            )
+            // With gaps the list is not known to be empty.
+            if gaps.isEmpty {
+                GoatEmptyStateView(
+                    symbolName: "checkmark.circle",
+                    title: "No pending thread requests",
+                    subtitle: "Pending questions and approvals from connected environments will appear here.",
+                    actionTitle: nil,
+                    onAction: nil
+                )
+            }
         case .queue:
             if let focus = viewModel.focusedItem(in: items) {
                 current(focus.item, position: focus.position, total: focus.total, items: items)
@@ -142,7 +168,7 @@ public struct DecisionsRouteScreen: View {
             if item.isPaused {
                 muted("Checking this decision before you answer.", size: 14)
             }
-            muted(decisionsCountLine(isPartial: false, queueCount: items.count), size: 14)
+            muted(decisionsCountLine(isPartial: !gaps.isEmpty, queueCount: items.count), size: 14)
             Text(item.threadTitle ?? item.threadID)
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(palette.foreground.color)

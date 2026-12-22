@@ -22,6 +22,17 @@ public struct BotsTabView: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private var onlineMachineIDs: [String] {
+        (workspace.snapshot?.machines ?? []).filter { $0.status == .online }.map(\.id).sorted()
+    }
+
+    private func sendKeptBotMessages() {
+        let online = onlineMachineIDs
+        guard workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
+        GoatBotOutbox.shared.attach(workspace.client)
+        GoatBotOutbox.shared.pumpAll(environmentIDs: online, service: ClientGoatBotFullService(client: workspace.client))
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             header
@@ -47,8 +58,12 @@ public struct BotsTabView: View {
         .onChange(of: workspace.snapshot?.bots) { _, liveBots in
             if let liveBots, !liveBots.isEmpty {
                 viewModel.recordLiveRosterAsync(liveBots)
+                sendKeptBotMessages()
             }
         }
+        // Bot messages kept on this phone go out when their computer is back, also while no chat is open.
+        .onChange(of: onlineMachineIDs, initial: true) { _, _ in sendKeptBotMessages() }
+        .onChange(of: workspace.snapshot?.machines.map(\.id)) { _, _ in sendKeptBotMessages() }
         .task(id: offlinePreloadTaskID) {
             let liveBots = workspace.snapshot?.bots ?? []
             guard liveBots.isEmpty else { return }

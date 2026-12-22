@@ -37,8 +37,8 @@ public protocol ClientStorageServing: AnyObject {
     func clearEnvironment(_ id: String) async throws -> ClientStorageSnapshot
 }
 
-/// The native client reports one device-wide cache breakdown (GoatCoreClientProtocol.loadLibrarySettings), not a
-/// per-environment one, so there are no environment rows; the volatile bytes are the clearable total.
+/// The native client reports one device-wide cache breakdown (GoatCoreClientProtocol.loadLibrarySettings), so there are
+/// no environment rows. The volatile bytes are measured on disk (GoatClientCacheStorage) and are what a clear can free.
 public enum LibraryStorageMapping {
     public static func snapshot(from storage: StorageCacheBreakdown) -> ClientStorageSnapshot {
         ClientStorageSnapshot(
@@ -50,7 +50,8 @@ public enum LibraryStorageMapping {
     }
 }
 
-/// Production storage over the client's library settings and clearVolatileCache.
+/// Production storage over the client's library settings and clearVolatileCache, which deletes the cache files and
+/// measures again, so the size shown after a clear is what is still on disk.
 @MainActor
 public final class LibraryClientStorageService: ClientStorageServing {
     public struct PerEnvironmentClearUnsupported: Error {}

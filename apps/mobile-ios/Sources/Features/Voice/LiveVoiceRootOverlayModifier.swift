@@ -36,6 +36,9 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
                 TapGesture().onEnded { isDictationPillExpanded = false },
                 including: isDictationPillExpanded ? .all : .subviews
             )
+            .onChange(of: openedThread) { _, thread in
+                if let thread, store.presenterID == hostID { store.followOpenedThread(thread) }
+            }
             // The window that shows the controls is going away, also when another window of the app stays open.
             .onChange(of: scenePhase) { _, next in
                 guard next == .background else { return }
@@ -44,6 +47,12 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
                     Task { await session.voice.handleBackgroundTransition() }
                 }
             }
+    }
+
+    /// The thread on screen under any sheet, or nil on other pages: only opening a thread moves a call.
+    private var openedThread: GoatThreadRef? {
+        guard case let .thread(.existing(thread))? = navigator?.path.last else { return nil }
+        return thread
     }
 
     private func mount(_ content: some View) -> some View {
@@ -67,7 +76,7 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
                 regions: regions,
                 colorScheme: colorScheme,
                 isPresentingCall: store.isPresentingCall(from: hostID),
-                hasContent: (store.presenterID == hostID && store.controller != nil)
+                hasContent: (store.presenterID == hostID && store.hasContent)
                     || dictation.floatingSession(hostID: hostID) != nil
             )
             .allowsHitTesting(false)

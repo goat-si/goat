@@ -106,6 +106,8 @@ extension LiveGoatCoreClient {
         notifyTerminalsChanged()
         fileTreeCache.clearEnvironment(id)
         presenceAndPush.clearEnvironment(id)
+        unregisterMediaProxyRoutes(environmentID: id)
+        await GoatClientCacheStorage.live.removeMachineFiles(environmentID: id)
         let replacementHomeID: String? = lock.withLock {
             cachedUsageLedgerByEnv.removeValue(forKey: id)
             cachedPRListPagesByKey.removeAll()

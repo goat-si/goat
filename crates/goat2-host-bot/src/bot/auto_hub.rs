@@ -205,12 +205,14 @@ impl Mesh {
                 *loss = None;
                 return Err("lost Hub reply".into());
             }
+            let current = !destination
+                .bot_services()
+                .auto_hub
+                .legacy_archive
+                .load(std::sync::atomic::Ordering::Relaxed);
             let features = FleetHubFeatures {
-                boards: !destination
-                    .bot_services()
-                    .auto_hub
-                    .legacy_archive
-                    .load(std::sync::atomic::Ordering::Relaxed),
+                boards: current,
+                proactive: current,
             };
             return Ok((
                 serde_json::from_value(response).map_err(|e| e.to_string())?,
@@ -220,20 +222,16 @@ impl Mesh {
         // Boxed because the Pen RPC future is about 25 KB. Inline, every Hub path above it (write
         // admission, the background copy in tick, timer claims) carries it in each of its await
         // slots, and in debug builds that overflowed 2 MiB test and tokio worker stacks.
-        let (response, boards) = Box::pin(fleet_hub_rpc(host, device, req)).await?;
+        let (response, features) = Box::pin(fleet_hub_rpc(host, device, req)).await?;
         Ok((
             serde_json::from_value(response).map_err(|e| e.to_string())?,
-            FleetHubFeatures { boards },
+            features,
         ))
     }
 }
 
 /// What a peer's authenticated Fleet Hub hello carried on that exact RPC.
-#[derive(Clone, Copy)]
-pub(crate) struct FleetHubFeatures {
-    /// board/1: it reads an archive with thread boards.
-    pub(crate) boards: bool,
-}
+pub(crate) use goat2_host_peer::peer::HubFeatures as FleetHubFeatures;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

@@ -5,6 +5,7 @@ use super::{RunNowOutcome, TaskView};
 
 impl From<TaskView> for goat2_contracts::ScheduledTaskView {
     fn from(value: TaskView) -> Self {
+        let public_address = value.webhook_public_address.map(|address| address.0);
         Self {
             routine_mode: value.routine_mode,
             scheduled_task_id: value.scheduled_task_id,
@@ -24,8 +25,10 @@ impl From<TaskView> for goat2_contracts::ScheduledTaskView {
             last_run_error: value.last_run_error,
             run_count: value.run_count,
             last_run_at: value.last_run_at,
-            webhook_url: value.webhook_url,
-            webhook_url_unavailable_reason: value.webhook_url_unavailable_reason,
+            webhook_url_unavailable_reason: value
+                .webhook_url_unavailable_reason
+                .filter(|_| public_address.is_none()),
+            webhook_url: public_address.or(value.webhook_url),
             webhook_signature: value.webhook_signature,
             webhook_signature_secret_ref: value.webhook_signature_secret_ref,
             webhook_auth: value.webhook_auth,

@@ -351,9 +351,8 @@ struct ComposerSlashMenu: View {
                     ),
                     onSelect: { row in
                         if row.id.hasPrefix("skill:") {
-                            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
-                            viewModel.draftText = applied.text
-                            onApplyCursor(applied.cursorUTF16)
+                            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
+                            onApplyCursor(viewModel.applyComposerText(applied.text, cursorUTF16: applied.cursorUTF16))
                             return
                         }
                         guard let command = commands.first(where: { "slash:\($0.name)" == row.id }) else { return }

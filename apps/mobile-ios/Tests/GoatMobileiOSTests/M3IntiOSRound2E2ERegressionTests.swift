@@ -53,7 +53,16 @@ final class M3IntiOSRound2E2ERegressionTests: XCTestCase {
 
         _ = try await client.pairMachine(input: .pairingURI("goat2-native-dev://pair?pen=\(buildSamplePenQrV2Base64URL())"))
         await client.waitForDrainIdle()
-        XCTAssertGreaterThan(counter.value, 0, "Socket connect must post .goatLiveWorkspaceDidChange so WorkspaceViewModel refreshes to .online")
+        // Notices are merged over a short window, so wait for the first one.
+        await waitUntilPolled("Socket connect must post .goatLiveWorkspaceDidChange so WorkspaceViewModel refreshes to .online") {
+            counter.value > 0
+        }
+        // Phones may not call `list_bots` for the paired host; its bots arrive on `subscribe_cards`.
+        bridge.emitInboundFrame(
+            environmentID: "env-demo-mac",
+            socketID: bridge.openedSockets[0].socketID,
+            rawJSON: #"{"type":"bot_changed","bot":{"botId":"goat","name":"GOAT Bot","role":"main","purpose":"Helper"}}"#
+        )
 
         let snap = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(snap.machines.count, 1)

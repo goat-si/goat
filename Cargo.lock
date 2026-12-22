@@ -2124,6 +2124,7 @@ dependencies = [
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-memory",
+ "goat2-mesh",
  "goat2-pen-proto",
  "goat2-secret-redaction",
  "goat2-thread-store",
@@ -2143,6 +2144,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3446,6 +3448,7 @@ dependencies = [
 name = "goat2-pen-cli"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "goat2-engine-api",
  "goat2-pen-discovery",

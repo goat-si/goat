@@ -8,12 +8,15 @@ export interface WebhookAddress {
   readonly note: string | null;
 }
 
+/** Longest address the host stores (crates/goat2-contracts/src/public_webhook_base_url.rs). */
+export const PUBLIC_WEBHOOK_BASE_URL_MAX_LENGTH = 2048;
+
 /**
  * Absolute https URL with a host, no userinfo, no query, no fragment, and no trailing slash.
  * Display only: callers never fetch this value.
  */
 export function parsePublicWebhookBaseUrl(raw: string): string | null {
-  if (raw.length === 0 || raw !== raw.trim()) return null;
+  if (raw.length === 0 || raw.length > PUBLIC_WEBHOOK_BASE_URL_MAX_LENGTH || raw !== raw.trim()) return null;
   if (!raw.startsWith("https://")) return null;
   if (raw.endsWith("/")) return null;
   if (raw.includes("?") || raw.includes("#") || raw.includes("\\") || /\s/.test(raw)) return null;
@@ -32,8 +35,10 @@ export function parsePublicWebhookBaseUrl(raw: string): string | null {
   return raw;
 }
 
+/** The part after /v1/hooks/: the host's own paths keep every segment (id, then a URL token when there is one). */
 function webhookHookId(path: string): string | null {
   const withoutSuffix = path.split("?")[0]?.split("#")[0] ?? "";
+  if (/^\/v1\/hooks\/[^/]+\/[^/]+$/.test(withoutSuffix)) return withoutSuffix.slice("/v1/hooks/".length);
   const segments = withoutSuffix.split("/").filter((segment) => segment.length > 0);
   const last = segments[segments.length - 1];
   if (last === undefined || last.length === 0) return null;

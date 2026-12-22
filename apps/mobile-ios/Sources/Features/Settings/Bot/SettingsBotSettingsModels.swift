@@ -58,6 +58,8 @@ final class SettingsBotChannelsModel {
         case let .testPing(platform, id), let .reconnect(platform, id), let .issueLinkCode(platform, id),
              let .unlinkUser(platform, id, _), let .updateRouting(platform, id, _):
             return "connection:" + linkKey(platform: platform, connectionID: id)
+        case let .setScope(platform, id, _): return "connection:" + linkKey(platform: platform, connectionID: id)
+        case let .setToolOptIns(id, _, _, _): return "connection:" + linkKey(platform: .slack, connectionID: id)
         case let .configureByob(platform, _, _, _, _): return "configure:" + platform.rawValue
         case let .startOAuth(platform, _), let .completeOAuth(platform, _, _): return "connect:" + platform.rawValue
         case let .legacyTestPing(id), let .legacyReconnect(id), let .legacyIssueLinkCode(id),
@@ -81,7 +83,37 @@ final class SettingsBotChannelsModel {
     /// goat2-native-dev returns since its redeploy from goat2 d5287d171323 (issue #6662), so Slack and Discord follow
     /// this check alone.
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
-    var canRetry: Bool { error != nil }
+    var canRetry: Bool {
+        if case .offline = snapshot { return true }
+        return error != nil
+    }
+    /// How soon the list is read again by itself, or nil while nothing on it is about to change: a connection that is
+    /// connecting settles in seconds (TRANSITIONAL_REFRESH_MS, botChannelHostAdapter.ts), a computer comes back whenever.
+    var recheckInterval: Duration? {
+        switch snapshot {
+        case .offline, .noComputer: return .seconds(5)
+        case let .available(_, connections):
+            return connections.contains { ["connecting", "reconnecting"].contains($0.status) } ? .seconds(2) : nil
+        case let .legacySlack(.ready(_, config?)):
+            return ["connecting", "reconnecting"].contains(config.status) ? .seconds(2) : nil
+        default: return nil
+        }
+    }
+    /// Reads the list again while it is about to change. The page restarts this when the interval changes.
+    func followStatus(wait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        while !Task.isCancelled, let interval = recheckInterval {
+            do { try await wait(interval) } catch { return }
+            await recheck()
+        }
+    }
+    /// A quiet read: it keeps link codes and messages, never shows a spinner, and gives way to anything the person does.
+    func recheck() async {
+        guard !busy else { return }
+        let checked = revision
+        guard let next = try? await load(), checked == revision, !busy, snapshot != next else { return }
+        snapshot = next
+        error = nil
+    }
     var showsPlatforms: Bool { if case .available = snapshot { return true }; return false }
     var platforms: [SettingsBotChannelPlatform] { SettingsBotChannelPlatform.allCases }
     var notice: String? {
@@ -202,8 +234,9 @@ final class SettingsBotChannelsModel {
         case .issueLinkCode, .legacyIssueLinkCode: "link"
         case .unlinkUser, .legacyUnlinkUser: "unlink"
         case .updateRouting: "routing"
+        case .setScope: "scope"
         case .configureByob: "byob"
-        case .legacySetToolOptIns: "tools"
+        case .setToolOptIns, .legacySetToolOptIns: "tools"
         case .startOAuth, .completeOAuth: "oauth"
         }
     }
@@ -245,6 +278,17 @@ final class SettingsBotChannelsModel {
                 }
                 completedFeedback = actionFeedback
                 feedbackByAction[key] = actionFeedback
+            case let .ping(ok, message, connection):
+                if let connection { applyPingedConnection(connection) }
+                let shown = message.map(SettingsChannelPresentation.redact)
+                guard ok else {
+                    actionError = shown ?? Self.pingUnanswered(operation)
+                    errorsByAction[key] = actionError
+                    return false
+                }
+                actionFeedback = shown
+                completedFeedback = shown
+                feedbackByAction[key] = shown
             case let .message(message):
                 actionFeedback = SettingsChannelPresentation.redact(message)
                 completedFeedback = actionFeedback
@@ -264,7 +308,7 @@ final class SettingsBotChannelsModel {
             let needsRefresh: Bool
             switch operation {
             case .configureByob: needsRefresh = true
-            case .unlinkUser, .legacyUnlinkUser, .legacySetToolOptIns, .updateRouting:
+            case .unlinkUser, .legacyUnlinkUser, .legacySetToolOptIns, .updateRouting, .setScope, .setToolOptIns:
                 if case .connection = result { needsRefresh = false } else { needsRefresh = true }
             default: needsRefresh = false
             }
@@ -296,6 +340,18 @@ final class SettingsBotChannelsModel {
         } else { connections.append(updated) }
         snapshot = .available(computer: computer, connections: connections)
     }
+    /// A ping answers with the connection alone, so the linked accounts already on screen stay.
+    private func applyPingedConnection(_ pinged: SettingsBotChannelConnection) {
+        guard case let .available(_, existing) = snapshot,
+              let shown = existing.first(where: { $0.id == pinged.id && $0.platform == pinged.platform }) else { return }
+        var updated = pinged
+        updated.linkedUsers = shown.linkedUsers
+        applyConnection(updated)
+    }
+    private static func pingUnanswered(_ operation: SettingsBotChannelOperation) -> String {
+        if case let .testPing(platform, _) = operation { return "\(platform.label) did not answer the ping." }
+        return "Slack did not answer the ping."
+    }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         revision &+= 1
         let requestRevision = revision
@@ -309,8 +365,9 @@ final class SettingsBotChannelsModel {
         } catch {
             guard requestRevision == revision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
-            // Keep generic refresh fallback per SettingsBotRegressionTests.channelRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
-            self.error = "The action could not be completed. Try again."
+            // The computer's own words when it gave any (useMobileBotChannels.ts:137), without tokens. A save whose reload
+            // fails keeps its own general message (SettingsBotRegressionTests).
+            self.error = SettingsChannelPresentation.loadFailure(error)
         }
         loading = false
     }
