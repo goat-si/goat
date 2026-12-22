@@ -196,6 +196,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 onCommentTextChange = { draft = it },
                 attachments = images.attachments,
                 attachmentError = images.errorMessage,
+                isAddingImage = images.isAdding,
                 onPasteImageFromClipboard = images::paste,
                 onAddImage = images::pick,
                 onRemoveAttachment = images::remove,

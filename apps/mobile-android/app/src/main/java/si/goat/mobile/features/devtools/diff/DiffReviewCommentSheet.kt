@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Stable
@@ -69,7 +70,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -304,8 +307,12 @@ internal class ReviewCommentImages(private val context: Context, private val sco
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
+    private var reading by mutableIntStateOf(0)
+
+    /** An image is still being read; a comment added now would go without it. */
+    val isAdding: Boolean get() = reading > 0
     internal var launchPicker: (Int) -> Unit = {}
-    private val adding = Mutex()
+    private var adding = Mutex()
     private var comment = 0
 
     fun paste() = add("pasted-image") { ReviewCommentPasteLogic.readClipboardImagePayloads(context) to null }
@@ -337,14 +344,18 @@ internal class ReviewCommentImages(private val context: Context, private val sco
     /** Starts an empty comment; an image still being read for the last one is dropped. */
     fun clear() {
         comment++
+        adding = Mutex()
+        reading = 0
         attachments = emptyList()
         errorMessage = null
     }
 
     private fun add(namePrefix: String, read: () -> Pair<List<ByteArray>, String?>) {
         val startedFor = comment
+        val turn = adding
+        reading++
         scope.launch {
-            adding.withLock {
+            turn.withLock {
                 val existing = attachments
                 val (result, unread) = withContext(Dispatchers.IO) {
                     val (payloads, unread) = read()
@@ -361,7 +372,7 @@ internal class ReviewCommentImages(private val context: Context, private val sco
                 attachments = attachments + result.attachments.drop(existing.size)
                 errorMessage = result.errorMessage ?: unread
             }
-        }
+        }.invokeOnCompletion { if (startedFor == comment) reading-- }
     }
 }
 
@@ -397,6 +408,7 @@ fun ReviewAddCommentSheetBody(
     allowGeneralComment: Boolean = false,
     attachments: List<ReviewCommentImageAttachment> = emptyList(),
     attachmentError: String? = null,
+    isAddingImage: Boolean = false,
     onPasteImageFromClipboard: (() -> Unit)? = null,
     onAddImage: (() -> Unit)? = null,
     onRemoveAttachment: ((String) -> Unit)? = null,
@@ -605,6 +617,14 @@ fun ReviewAddCommentSheetBody(
                         }
                     }
                 }
+                if (isAddingImage) {
+                    Text(
+                        text = "Adding image...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 if (!attachmentError.isNullOrBlank()) {
                     Text(
                         text = attachmentError,
@@ -625,9 +645,10 @@ fun ReviewAddCommentSheetBody(
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
+                val canSubmit = !isAddingImage && (commentText.isNotBlank() || attachments.isNotEmpty())
                 Button(
-                    onClick = onSubmit,
-                    enabled = commentText.trim().isNotEmpty() || attachments.isNotEmpty(),
+                    onClick = { if (canSubmit) onSubmit() },
+                    enabled = canSubmit,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.primary,
@@ -706,6 +727,7 @@ fun ReviewAddCommentModalSheet(
     allowGeneralComment: Boolean = true,
     attachments: List<ReviewCommentImageAttachment> = emptyList(),
     attachmentError: String? = null,
+    isAddingImage: Boolean = false,
     onPasteImageFromClipboard: (() -> Unit)? = null,
     onAddImage: (() -> Unit)? = null,
     onRemoveAttachment: ((String) -> Unit)? = null,
@@ -733,6 +755,7 @@ fun ReviewAddCommentModalSheet(
             allowGeneralComment = allowGeneralComment,
             attachments = attachments,
             attachmentError = attachmentError,
+            isAddingImage = isAddingImage,
             onPasteImageFromClipboard = onPasteImageFromClipboard,
             onAddImage = onAddImage,
             onRemoveAttachment = onRemoveAttachment,

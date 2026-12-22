@@ -656,6 +656,7 @@ fun DiffViewerScreen(
             allowGeneralComment = true,
             attachments = commentImages.attachments,
             attachmentError = commentImages.errorMessage ?: commentError,
+            isAddingImage = commentImages.isAdding,
             onPasteImageFromClipboard = commentImages::paste,
             onAddImage = commentImages::pick,
             onRemoveAttachment = commentImages::remove,

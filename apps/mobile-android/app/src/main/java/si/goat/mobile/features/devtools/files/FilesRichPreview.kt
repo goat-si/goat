@@ -6,6 +6,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.features.richcontent.markdown.parseMarkdownFileLink
+import si.goat.mobile.features.richcontent.markdown.MARKDOWN_TABLE_DIVIDER
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -659,28 +660,45 @@ private fun fileLinkNavigator(navigator: GoatNavigator, openFile: (String, Int?)
 /** Rewrites the relative paths a Markdown file names so that they start at the workspace folder. */
 internal object WorkspaceMarkdownPaths {
     private val FENCE = Regex("""^\s{0,3}(`{3,}|~{3,})(.*)$""")
+    private val QUOTE = Regex("""^\s{0,3}>""")
+    private val HEADING = Regex("""^\s{0,3}#{1,6}(\s|$)""")
+    private val BLOCK_START = Regex("""^\s{0,3}#{1,6}(\s|$)|^\s*([-*+]|\d{1,9}[.)])\s""")
     // A scheme such as "https:", but not a file position such as "App.kt:12".
     private val SCHEME = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:(?!\d)""")
 
+    /** Reads whole blocks, as the renderer does: a link's label may wrap, but a stray bracket stays within its block. */
     fun rebase(markdown: String, documentPath: String): String {
         val folder = documentPath.trim('/').split('/').dropLast(1).filter { it.isNotEmpty() }
+        val out = mutableListOf<String>()
+        val block = mutableListOf<String>()
+        fun endBlock() {
+            if (block.isNotEmpty()) out += rebaseBlock(block.joinToString("\n"), folder)
+            block.clear()
+        }
         var fence: String? = null
-        return markdown.split("\n").joinToString("\n") { line ->
-            val marker = FENCE.matchEntire(line)
+        var inTable = false
+        val lines = markdown.split("\n")
+        lines.forEachIndexed { index, line ->
+            val marker = FENCE.matchEntire(line.removeSuffix("\r"))
             val open = fence
-            when {
-                open != null -> {
-                    val closes = marker != null && marker.groupValues[1].startsWith(open) && marker.groupValues[2].isBlank()
-                    if (closes) fence = null
-                    line
-                }
-                marker != null && !(marker.groupValues[1][0] == '`' && '`' in marker.groupValues[2]) -> {
-                    fence = marker.groupValues[1]
-                    line
-                }
-                else -> rebaseLine(line, folder)
+            if (open != null) {
+                if (marker != null && marker.groupValues[1].startsWith(open) && marker.groupValues[2].isBlank()) fence = null
+                out += line
+            } else if (marker != null && !(marker.groupValues[1][0] == '`' && '`' in marker.groupValues[2])) {
+                endBlock()
+                fence = marker.groupValues[1]
+                out += line
+            } else {
+                val next = lines.getOrNull(index + 1)?.removeSuffix("\r")
+                inTable = '|' in line && (inTable || (next != null && MARKDOWN_TABLE_DIVIDER.matches(next)))
+                val startsQuote = QUOTE.containsMatchIn(line) && block.lastOrNull()?.let(QUOTE::containsMatchIn) != true
+                if (inTable || startsQuote || line.isBlank() || BLOCK_START.containsMatchIn(line)) endBlock()
+                block += line
+                if (inTable || HEADING.containsMatchIn(line)) endBlock()
             }
         }
+        endBlock()
+        return out.joinToString("\n")
     }
 
     /** The workspace path an image source names, or null for a web, data, home or absolute source. */
@@ -693,7 +711,7 @@ internal object WorkspaceMarkdownPaths {
     private fun isRelative(target: String): Boolean =
         target.isNotBlank() && target[0] !in "#/~\\?" && !SCHEME.containsMatchIn(target)
 
-    private fun rebaseLine(line: String, folder: List<String>): String {
+    private fun rebaseBlock(line: String, folder: List<String>): String {
         if ("](" !in line) return line
         val out = StringBuilder(line.length + 32)
         val openBrackets = ArrayDeque<Boolean>()
@@ -743,7 +761,7 @@ internal object WorkspaceMarkdownPaths {
 
     private fun targetRange(line: String, from: Int): IntRange {
         var start = from
-        while (start < line.length && line[start] == ' ') start++
+        while (start < line.length && line[start].isWhitespace()) start++
         if (line.getOrNull(start) == '<') {
             val close = line.indexOf('>', start)
             if (close > 0) return start + 1 until close

@@ -22,6 +22,8 @@ import androidx.core.content.FileProvider
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -285,6 +287,33 @@ class Beta21DiffReviewP0AndFilesTest {
         assertEquals(1, draft.attachments.size)
     }
 
+    @Test
+    fun p2_87_aCommentWaitsForAnImageThatIsStillBeingRead() {
+        answerDiff()
+        val mayRead = CountDownLatch(1)
+        open(GoatRoute.ThreadReview(ref)) {
+            click("+val two = 2")
+            click("Add image")
+            val request = shadowOf(activity).nextStartedActivityForResult
+            val uri = image(activity, "content://pics/slow")
+            shadowOf(activity.contentResolver).registerInputStreamSupplier(uri) {
+                mayRead.await(10, TimeUnit.SECONDS)
+                ByteArrayInputStream(PNG)
+            }
+            shadowOf(activity).receiveResult(request.intent, Activity.RESULT_OK, Intent().setData(uri))
+            type("Leave a comment...", "See this")
+            click("Comment")
+            assertEquals("nothing is added without the image", "", draft.draftText)
+            assertNotNull("${texts()}", find("Adding image..."))
+            mayRead.countDown()
+            waitFor("the picked image") { texts().any { it.endsWith(".png") } }
+            assertNull("${texts()}", find("Adding image..."))
+            click("Comment")
+        }
+        assertTrue(draft.draftText, "See this" in draft.draftText)
+        assertEquals(1, draft.attachments.size)
+    }
+
     // P1-22 ----------------------------------------------------------------------------------------------------------
 
     @Test
@@ -321,6 +350,25 @@ class Beta21DiffReviewP0AndFilesTest {
         ).forEach { assertEquals(it, rebased(it)) }
         assertEquals("img/my shot.png", WorkspaceMarkdownPaths.workspacePath("img/my%20shot.png?raw=1"))
         assertNull(WorkspaceMarkdownPaths.workspacePath("https://goat.si/a.png"))
+    }
+
+    @Test
+    fun p1_22_aLinkThatWrapsOverLinesIsRebasedWithinItsOwnBlock() {
+        fun rebased(markdown: String) = WorkspaceMarkdownPaths.rebase(markdown, "docs/en/guide.md")
+        assertEquals("See [the long\nlabel](./docs/en/b.md) here", rebased("See [the long\nlabel](b.md) here"))
+        assertEquals("- [the long\n  label](./docs/en/b.md)", rebased("- [the long\n  label](b.md)"))
+        assertEquals("> [the long\n> label](./docs/en/b.md)", rebased("> [the long\n> label](b.md)"))
+        assertEquals("[b](\n./docs/en/b.md)", rebased("[b](\nb.md)"))
+        assertEquals("a `code\nspan [x](b.md)` b", rebased("a `code\nspan [x](b.md)` b"))
+        // A stray backtick does not reach into the next block.
+        listOf("\n\n", "\n- ", "\n> ", "\n# ").forEach { gap ->
+            assertEquals("a `tick${gap}[b](./docs/en/b.md) `", rebased("a `tick${gap}[b](b.md) `"))
+        }
+        assertEquals("# a `\n[b](./docs/en/b.md) `", rebased("# a `\n[b](b.md) `"))
+        val table = "| a ` | b |\n|---|---|\n"
+        assertEquals("$table| [b](./docs/en/b.md) | ` |", rebased("$table| [b](b.md) | ` |"))
+        val windows = "```kt\r\n[fence](b.md)\r\n```\r\n"
+        assertEquals("${windows}[b](./docs/en/b.md)\r\n", rebased("${windows}[b](b.md)\r\n"))
     }
 
     @Test
