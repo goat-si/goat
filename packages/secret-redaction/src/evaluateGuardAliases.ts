@@ -19,6 +19,8 @@ export const SENSITIVE_PROTO_TARGETS: ReadonlySet<string> = new Set([
   "Performance",
 ]);
 export const GET_PROTOTYPE_OF_METHODS: ReadonlySet<string> = new Set(["getPrototypeOf"]);
+/** `Object.create(proto)` reads through to proto, so what it returns is judged as proto. */
+const CREATE_METHODS: ReadonlySet<string> = new Set(["create"]);
 /**
  * Methods whose result may still hold (or be) an element of the container they were called on,
  * including callback results that can hand the element straight back (`map(x => x)`, `reduce((a, x) => x)`).
@@ -34,7 +36,7 @@ const ITERATION_CALLBACK_METHODS: ReadonlySet<string> = new Set([
   "reduceRight", "flatMap", "sort", "toSorted",
 ]);
 const ARRAY_FACTORY_METHODS: ReadonlySet<string> = new Set(["from", "of"]);
-const CONTAINER_CONSTRUCTORS: ReadonlySet<string> = new Set(["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef"]);
+const CONTAINER_CONSTRUCTORS: ReadonlySet<string> = new Set(["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef", "Proxy"]);
 /** Keywords after which `[` or `(` starts a new expression rather than indexing or calling. */
 const EXPRESSION_KEYWORDS: ReadonlySet<string> = new Set([
   "return", "typeof", "void", "delete", "in", "of", "case", "yield", "await", "new", "throw", "else", "do",
@@ -172,11 +174,24 @@ export function findMatchingBracketEnd(tokens: ReadonlyArray<EvalTok>, openBrack
   return findMatchingDelimEnd(tokens, openBracket, "lBracket", "rBracket");
 }
 
+/** The opener of the innermost group holding pos, else -1; closed groups before pos are jumped over. */
+export function findOpeningDelim(tokens: ReadonlyArray<EvalTok>, pos: number): number {
+  const opens = delimIndex(tokens).open;
+  let i = pos - 1;
+  while (i >= 0) {
+    if (isOpener(tokens[i])) return i;
+    const open = isCloser(tokens[i]) ? (opens[i] as number) : i;
+    if (open === -1) return -1;
+    i = open - 1;
+  }
+  return -1;
+}
+
 /**
  * Splits [start, end) at top-level commas, jumping over nested groups. An opener left open inside the
  * range keeps the rest of the range in the current segment.
  */
-function splitTopLevel(
+export function splitTopLevel(
   tokens: ReadonlyArray<EvalTok>,
   start: number,
   end: number,
@@ -375,6 +390,14 @@ function resolveChainAtom(
     return m?.name === "prototype" ? { kind: "perf", cur: m.next } : none;
   }
   if (first.value === "Object" || first.value === "Reflect") {
+    const createParen = first.value === "Object" ? matchMethodAfter(tokens, pos + 1, CREATE_METHODS) : -1;
+    if (createParen !== -1) {
+      const args = splitTopLevelArgs(tokens, createParen);
+      const close = findMatchingParenEnd(tokens, createParen);
+      const proto = args?.[0];
+      if (proto === undefined || close > end) return none;
+      return { kind: classifySpreadableHost(tokens, proto.start, proto.end, aliases), cur: close };
+    }
     const protoParen = matchMethodAfter(tokens, pos + 1, GET_PROTOTYPE_OF_METHODS);
     if (protoParen === -1) return none;
     const close = findMatchingParenEnd(tokens, protoParen);
@@ -467,7 +490,7 @@ export function walkHostChain(
   return stop(kind, cur);
 }
 
-function classifySpreadableHost(
+export function classifySpreadableHost(
   tokens: ReadonlyArray<EvalTok>,
   start: number,
   end: number,

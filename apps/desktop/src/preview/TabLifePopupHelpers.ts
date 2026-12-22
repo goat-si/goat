@@ -32,6 +32,19 @@ export async function navigateManagedPopup(input: {
   );
 }
 
+/** Tells the agent, in the source page's recent alerts, why its new tab or popup did not open. */
+export function noticePopupLimit(
+  webContentsIdOf: (tabId: string) => number | null,
+  dialogs: { recordNotice(webContentsId: number, message: string): void },
+  log: (line: string) => void,
+): (sourceTabId: string, limit: string) => void {
+  return (sourceTabId, limit) => {
+    log(`Refused an agent popup. sourceTabId=${sourceTabId} limit=${limit}`);
+    const id = webContentsIdOf(sourceTabId);
+    if (id !== null) dialogs.recordNotice(id, `[GOAT] The page's new tab or popup was not opened: ${limit}. Close one, then try again.`);
+  };
+}
+
 export function composePopupAttachCleanup(
   disposeDialogs: () => void,
   control: Pick<ControlSessions, "detachControlSession">,

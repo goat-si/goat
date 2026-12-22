@@ -26,6 +26,7 @@ import {
   walkHostChain,
   type HostKind,
 } from "./evaluateGuardAliases.ts";
+import { constantCallTexts, definesEvalMethod, reachesGuardedSink } from "./evaluateGuardSinks.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -72,6 +73,8 @@ const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyD
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
 /** Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`). */
 const CODE_SINK_KEYS: ReadonlySet<string> = new Set(["eval", "Function", "setTimeout", "setInterval", "execScript"]);
+/** Globals that run text or hide a host, refused when a pattern takes them off a window (`const { eval: e } = window`). */
+const HIDDEN_GLOBALS: ReadonlySet<string> = new Set(["eval", "Function", "Proxy"]);
 /** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every string whatever it holds. */
 const MAX_STRING_DEPTH = 2;
 /** How many levels of regular-expression bodies are read as code (a body's own regular expressions are the second); deeper is refused. */
@@ -434,11 +437,24 @@ function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: Re
 }
 
 /**
+ * Whether the `eval` at i is an object's own method: one being defined, or `obj.eval(...)` on a named receiver whose
+ * arguments are all constants that pass this guard as code. The receiver may still be a window under a name the
+ * analysis cannot see (a named frame), so its text is checked as if the global `eval` ran it; anything it cannot read
+ * stays refused. The alias rules refuse `window.eval` whatever it is given.
+ */
+function isMethodNamedEval(tokens: ReadonlyArray<EvalTok>, i: number, regexDepth: number): boolean {
+  if (!isDot(tokens[i - 1])) return definesEvalMethod(tokens, i);
+  if (identAt(tokens, i - 2) === null) return false;
+  const texts = constantCallTexts(tokens, i + 1);
+  return texts !== null && texts.every((text) => !isBlockedAtDepth(text, 0, regexDepth));
+}
+
+/**
  * Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12; mirrors cookie_guard.rs
  * `blocks_without_aliases`). In code: a blocked store read through a member or a constant key on any value but a
  * plain local object, `.navigator.credentials` / `.performance.getEntries*` on any value (`this` and `opener` are
- * windows for the alias analysis), a bare `eval`, `Function` as a value or member, a code-running global by constant
- * key, `import(...)`, a `javascript:` URL, and timers used as values or given anything but a function. Everywhere:
+ * windows for the alias analysis), an `eval` that may be the global one, `Function` as a value or member, a
+ * code-running global by constant key, `import(...)`, a `javascript:` URL, and timers used as values or given anything but a function. Everywhere:
  * `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with text, and every string literal that
  * names a blocked API is read as code itself (MAX_STRING_DEPTH levels).
  */
@@ -469,7 +485,7 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       ) {
         return true;
       }
-      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon") return true;
+      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon" && !isMethodNamedEval(tokens, i, regexDepth)) return true;
       if (
         !inString &&
         tok.value === "Function" &&
@@ -539,6 +555,8 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     isBlockedAt: (pos: number, kind: HostKind) => isSensitiveHostMemberBlocked(tokens, pos, kind),
   };
 
+  if (!inString && reachesGuardedSink(tokens, aliases)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
     const precededByDot = i > 0 && isDot(tokens[i - 1]);
@@ -566,7 +584,8 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
 
     // 2. Dynamic code execution smuggling (`eval(...)`, `Function(...)`, `.constructor(...)`).
     if (tok.kind === "ident" && (tok.value === "eval" || tok.value === "Function") && !precededByDot) {
-      if (tokens[i + 1]?.kind === "lParen") return { blocked: true, reason: COOKIE_BLOCK_REASON };
+      const definition = tok.value === "eval" && definesEvalMethod(tokens, i);
+      if (tokens[i + 1]?.kind === "lParen" && !definition) return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }
     if (tok.kind === "ident" && tok.value === "constructor" && precededByDot && tokens[i + 1]?.kind === "lParen") {
       return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -845,7 +864,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
           sawDynamicOrRest = true;
         } else if (cur.kind === "ident" || cur.kind === "str") {
           if (cur.value === "cookie") sawCookie = true;
-          if (BLOCKED_GLOBAL_PROPS.has(cur.value)) sawGlobalBlocked = true;
+          if (BLOCKED_GLOBAL_PROPS.has(cur.value) || HIDDEN_GLOBALS.has(cur.value)) sawGlobalBlocked = true;
           if (cur.value === "credentials") sawCredentials = true;
           if (BLOCKED_PERF_METHODS.has(cur.value)) sawPerf = true;
         }

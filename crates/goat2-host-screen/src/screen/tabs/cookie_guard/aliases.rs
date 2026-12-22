@@ -79,7 +79,9 @@ const ITERATION_CALLBACK_METHODS: &[&str] = &[
     "toSorted",
 ];
 const ARRAY_FACTORY_METHODS: &[&str] = &["from", "of"];
-const CONTAINER_CONSTRUCTORS: &[&str] = &["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef"];
+const CONTAINER_CONSTRUCTORS: &[&str] = &[
+    "Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef", "Proxy",
+];
 /// Keywords after which `[` or `(` starts a new expression rather than indexing or calling.
 const EXPRESSION_KEYWORDS: &[&str] = &[
     "return",
@@ -393,7 +395,7 @@ pub(super) fn find_matching_brace_end(tokens: &Toks, open_brace: usize) -> Optio
 
 /// Splits [start, end) at top-level commas, jumping over nested groups. An opener left open inside
 /// the range keeps the rest of the range in the current segment.
-fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(usize, usize)> {
+pub(super) fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(usize, usize)> {
     let mut segs = Vec::new();
     let mut seg_start = start;
     let mut i = start;
@@ -416,6 +418,21 @@ fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(usize, usize
     }
     segs.push((seg_start, end));
     segs
+}
+
+/// The opener of the innermost group holding `pos`; closed groups before `pos` are jumped over.
+pub(super) fn find_opening_delim(tokens: &Toks, pos: usize) -> Option<usize> {
+    let mut i = pos;
+    while let Some(at) = i.checked_sub(1) {
+        match tokens.get(at) {
+            Some(EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace) => return Some(at),
+            Some(EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace) => {
+                i = tokens.open_of(at)?
+            }
+            _ => i = at,
+        }
+    }
+    None
 }
 
 pub(super) fn split_top_level_args(
@@ -572,6 +589,19 @@ fn resolve_chain_atom(
         "Document" | "HTMLDocument" => prototype_of(HostKind::Doc),
         "Navigator" => prototype_of(HostKind::Nav),
         "Performance" => prototype_of(HostKind::Perf),
+        "Object" if match_method_after(tokens, pos + 1, &["create"]).is_some() => {
+            // What `Object.create(proto)` returns reads through to proto, so it is judged as proto.
+            let Some(paren) = match_method_after(tokens, pos + 1, &["create"]) else {
+                return none;
+            };
+            let Some(close) = find_matching_paren_end(tokens, paren).filter(|&c| c <= end) else {
+                return none;
+            };
+            match split_top_level_args(tokens, paren).and_then(|args| args.first().copied()) {
+                Some((s, e)) => (classify_spreadable_host(tokens, s, e, aliases), close),
+                None => none,
+            }
+        }
         "Object" | "Reflect" => {
             let Some(proto_paren) = match_method_after(tokens, pos + 1, &["getPrototypeOf"]) else {
                 return none;
@@ -706,7 +736,7 @@ pub(super) fn walk_host_chain(
     stop(kind, cur, false)
 }
 
-fn classify_spreadable_host(
+pub(super) fn classify_spreadable_host(
     tokens: &Toks,
     start: usize,
     end: usize,

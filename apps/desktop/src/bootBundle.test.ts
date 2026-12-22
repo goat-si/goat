@@ -101,8 +101,8 @@ describe("desktop boot bundle", async () => {
 describe("desktop preload bundles", async () => {
   const preloads = await bundlePreloads(false);
 
-  it("builds the three preloads at the paths main.ts and the permission guide load", () => {
-    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs"]);
+  it("builds the four preloads at the paths main.ts and the permission guide load", () => {
+    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs", "preview/popupPreload.cjs"]);
   });
 
   it("emits pure ASCII across every preload bundle", () => {

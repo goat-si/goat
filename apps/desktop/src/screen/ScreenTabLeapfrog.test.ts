@@ -8,7 +8,7 @@ import { GOAT2_BROWSER_PARTITION, type DesktopPreviewDownloadRecord, type Deskto
 import { buildHar, HAR_REDACTED } from "../preview/automation/AutomationHar.ts";
 import { cdpTruthy, partitionMatchesProfile } from "../preview/automation/AutomationLeapfrogActions.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
-import { isUntouchableHost, mergeHeaders, pickRoute, routeGlob } from "../preview/automation/AutomationRoutes.ts";
+import { isUntouchableHost, mergeHeaders, pickRoute, ROUTE_MAX_PER_TAB, routeGlob } from "../preview/automation/AutomationRoutes.ts";
 import { echoPage } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 import { parsePdfOptions, parseRouteSpec, routeHeaderAllowed } from "./ScreenTabLeapfrog.ts";
@@ -42,8 +42,9 @@ function harness(options: { readonly partition?: () => string | null; readonly k
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
   };
+  let devtoolsReadsLeft = Number.POSITIVE_INFINITY;
   const session = {
-    devtoolsOpen: () => false,
+    devtoolsOpen: () => (devtoolsReadsLeft -= 1) < 0,
     onEvent: (listener: (method: string, params: unknown) => void) => (listeners.add(listener), () => listeners.delete(listener)),
     onDetach: () => () => undefined,
     send: async (method: string, params: Record<string, unknown>) => {
@@ -110,6 +111,8 @@ function harness(options: { readonly partition?: () => string | null; readonly k
   return {
     port: ports.portFor(THREAD), sent, opens, closes, navigations, downloads, states, setState,
     now: () => clock,
+    /** DevTools opens after the session was asked about it this many more times. */
+    openDevtoolsAfterReads: (reads: number) => { devtoolsReadsLeft = reads; },
     advanceClock: (ms: number) => { clock += ms; },
     setOnDownloadsPoll: (fn: (() => void) | undefined) => { onDownloadsPoll = fn; },
     emit: (method: string, params: unknown) => { for (const l of [...listeners]) l(method, params); },
@@ -544,4 +547,56 @@ test("a held request released by a clear still passes the egress guard, and a sp
   h.emit("Fetch.requestPaused", { requestId: "once-1", request: { url: "https://app.example.test/once", headers: {} } });
   await waitUntil(() => methods(h).includes("Fetch.disable"), "the spent route's clear");
   assert.deepEqual(h.sent.map((s) => s.method), ["Fetch.failRequest", "Fetch.disable"]);
+});
+
+/** A download record of the harness's tab. */
+const download = (h: ReturnType<typeof harness>, over: Partial<DesktopPreviewDownloadRecord>): DesktopPreviewDownloadRecord => ({
+  id: "dl", url: "https://app.example.test/f", filename: "f.csv", mimeType: "text/csv", savePath: "/tmp/f.csv", totalBytes: 5, receivedBytes: 5,
+  state: "completed", startedAt: h.now(), completedAt: h.now(), webContentsId: 91, ...over,
+});
+const waitDownload = (h: ReturnType<typeof harness>, tabRef: Ref, n: number, request: Record<string, unknown>) =>
+  serveRequest(h.port, reqId(n), { op: "wait_for_download", tabRef, timeoutMs: 0, ...request }, 60_000, () => 0) as Promise<{ value?: { met?: boolean; download?: Record<string, unknown> } }>;
+
+test("a download wait names blob: and data: sources and answers a refused download at once with its reason", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  h.downloads.push(download(h, { id: "b", url: "blob:", filename: "blob.csv" }), download(h, { id: "d", url: "data:", filename: "data.csv" }));
+  assert.equal((await waitDownload(h, tabRef, 2, { urlIncludes: "blob:" })).value?.download?.["url"], "blob:");
+  // The reply's masking shortens every data: URL to its scheme and an ellipsis.
+  assert.match(String((await waitDownload(h, tabRef, 3, { urlIncludes: "data:" })).value?.download?.["url"]), /^data:/u);
+  const refused = { state: "cancelled" as const, savePath: "", receivedBytes: 0, totalBytes: 0, refusedReason: "download_limit" };
+  h.downloads.push(download(h, { id: "r", filename: "over.csv", ...refused }), download(h, { id: "p", filename: "running.csv", state: "progressing", completedAt: null }));
+  assert.equal((await waitDownload(h, tabRef, 4, {})).value?.met, false, "a running download is still worth waiting for");
+  assert.deepEqual((await waitDownload(h, tabRef, 5, { filename: "over" })).value?.download, {
+    filename: "over.csv", path: "", bytes: 0, mimeType: "text/csv", state: "cancelled", url: "https://app.example.test/f", reason: "download_limit",
+  });
+});
+
+test("emulate, route and unroute after an action do not hide the download that action started", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  h.downloads.push(download(h, { id: "in-flight" }));
+  h.advanceClock(1_000);
+  assert.equal((await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: { colorScheme: "dark" } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(h.port, reqId(3), { op: "route", tabRef, route: { pattern: "*/api", action: { kind: "abort" } } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(h.port, reqId(4), { op: "unroute", tabRef }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await waitDownload(h, tabRef, 5, {})).value?.met, true);
+});
+
+test("a route over the tab's limit is refused, not unknown, and a repeat of the request answers the same", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  const add = (n: number) => serveRequest(h.port, reqId(n), { op: "route", tabRef, route: { pattern: "*/r" + n, action: { kind: "abort" } } }, 60_000, () => 0);
+  for (let n = 2; n < 2 + ROUTE_MAX_PER_TAB; n += 1) assert.equal((await add(n)).kind, "ok");
+  assert.deepEqual(reason(await add(100)), ["refused", "params_not_allowed"]);
+  assert.deepEqual(reason(await add(100)), ["refused", "params_not_allowed"]);
+  assert.equal((await serveRequest(h.port, reqId(101), { op: "unroute", tabRef, pattern: "*/r2" }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await add(102)).kind, "ok", "the refusal latched nothing");
+});
+
+test("DevTools that opens while a route is being added refuses it with its own reason", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  h.openDevtoolsAfterReads(1);
+  assert.deepEqual(reason(await serveRequest(h.port, reqId(2), { op: "route", tabRef, route: { pattern: "*", action: { kind: "abort" } } }, 60_000, () => 0)), ["refused", "devtools_open"]);
 });
