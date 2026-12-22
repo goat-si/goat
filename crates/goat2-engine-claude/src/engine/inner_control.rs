@@ -587,6 +587,24 @@ impl Inner {
         Ok(Value::Array(blocks))
     }
 
+    /// Whether the running process was started with launch arguments that turn thinking off and only
+    /// one of the two models allows that: `set_model` cannot change them ([crate::launch]).
+    pub(super) fn thinking_limits_differ(
+        &self,
+        current: &CompiledModel,
+        next: &CompiledModel,
+    ) -> bool {
+        current.mandatory_thinking != next.mandatory_thinking
+            && !self.bot_api_confined
+            && self.strict_mcp_only_tools.is_none()
+            && self.state.lock().is_ok_and(|state| {
+                crate::launch::launch_limits_thinking(
+                    &self.launch.launch_args,
+                    &state.launch_settings,
+                )
+            })
+    }
+
     pub(super) async fn apply_settings(
         self: &Arc<Self>,
         settings: &TurnSettings,
@@ -616,7 +634,8 @@ impl Inner {
         };
         let relaunch = mode != current_mode
             || model.effort != current_model.effort
-            || model.settings != current_model.settings;
+            || model.settings != current_model.settings
+            || self.thinking_limits_differ(&current_model, &model);
         if relaunch {
             // P0-01.8: a reopen writes the session's instructions again (`initialize`). When
             // their memory was withdrawn the reopen is refused here, before the old CLI is

@@ -676,7 +676,7 @@ for line in sys.stdin:
         else:
             resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
                 "models": [
-                    {"value": "gateway/internal-1", "displayName": "Internal 1", "supportsEffort": True, "supportedEffortLevels": ["medium", "max"]}
+                    {"value": "gateway/internal-1", "displayName": "Internal 1", "supportsThinkingOff": False, "supportsEffort": True, "supportedEffortLevels": ["medium", "max"]}
                 ]
             }}}
     elif sub == "get_usage":
@@ -787,6 +787,8 @@ for line in sys.stdin:
             .any(|m| m.slug == "gateway/internal-1")
     );
     assert_eq!(gateway.model_routes, Some(BTreeMap::new()));
+    assert!(gateway.mandatory_thinking.contains("gateway/internal-1"));
+    assert!(bedrock.mandatory_thinking.is_empty());
     let live: Vec<_> = gateway
         .probe
         .models
