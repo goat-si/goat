@@ -105,6 +105,28 @@ describe("form actions through the port", () => {
     h.destroy();
   });
 
+  it("answers a fill whose outcome is not known as unknown, and a missing target as nothing sent", async () => {
+    let status: "unknown_after_effect" | "target_gone" = "unknown_after_effect";
+    const target = { kind: "ref", elementRef: { backendNodeId: 7 } };
+    const fills = [
+      { op: "fill_secret", target, origin: ORIGIN, value: "123456" },
+      { op: "fill_login", target, origin: ORIGIN, password: "pw" },
+      { op: "fill_card", target, origin: ORIGIN, number: "4242" },
+    ];
+    for (const fill of fills) {
+      const h = await setup({ fillSecretField: async () => status, fillLoginFields: async () => status, fillCardFields: async () => status, evaluateExpression: async () => ({ value: 1 }) });
+      status = "target_gone";
+      assert.deepEqual(await h.serve(fill), { kind: "refused", reason: "params_not_allowed" }, fill.op);
+      status = "unknown_after_effect";
+      const outcome = await h.serve(fill);
+      assert.deepEqual([outcome.kind, "reason" in outcome && outcome.reason], ["unknown", "lost_channel"], fill.op);
+      // The page may hold the value, so it stays fenced.
+      const evaluated = await h.serve({ op: "evaluate", expression: "document.title" });
+      assert.notEqual(evaluated.kind, "ok", fill.op);
+      h.destroy();
+    }
+  });
+
   it("uploads through a button within the relay's deadline, and clicks nothing once it has passed", async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), "goat2-forms-port-"));
     try {

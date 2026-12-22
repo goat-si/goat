@@ -11,6 +11,7 @@ import {
   type AutomationRefusal,
   type FillDeliveryResult,
 } from "./AutomationPort.ts";
+import type { FillRefusal } from "./AutomationCredentialFill.ts";
 import type { ActionContext } from "./AutomationActions.ts";
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
@@ -535,11 +536,14 @@ function checkLiveOrigin(state: DesktopPreviewTabState, fallbackUrl: string | nu
 const hashSecret = (parts: ReadonlyArray<string>): string =>
   createHash("sha256").update(parts.join("\u0000")).digest("hex");
 
+const TARGET_GONE_MSG = "The target is no longer on the page. Observe again and pick the field again.";
+
 function mapFillStatus(
-  status: "ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null,
+  status: "ok" | Exclude<FillRefusal, "unknown_after_effect">,
   tabId: string,
 ): AutomationRefusal | null {
   if (status === "ok") return null;
+  if (status === "target_gone") return refusal("params_not_allowed", TARGET_GONE_MSG);
   if (status === "origin_mismatch") return refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.");
   if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested secret control.");
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -639,11 +643,13 @@ export function createSecretFillActions(
           const fillFn = ctx.tabs.fillSecretField;
           if (!fillFn) return ctx.ledger().settle(requestId, refusal("unavailable", "fill_secret is not wired on this desktop build."));
           const status = await fillFn(ref.tabId, target.backendNodeId, value, target.origin, fillKind, target.frameId);
+          if (status === "unknown_after_effect") throw new Error("fill outcome unknown");
           if (status === "ok" || status === "unavailable") await recordPost(status === "unavailable");
           const mapped = mapFillStatus(status, ref.tabId);
           if (mapped) return ctx.ledger().settle(requestId, mapped);
           return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
         } catch {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "fillSecret", ctx.now());
           await recordPost(true);
           return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
         }
@@ -702,6 +708,8 @@ export function createSecretFillActions(
           const fillFn = ctx.tabs.fillLoginFields;
           if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login is not wired on this desktop build.")) };
           const res = await fillFn(ref.tabId, target.backendNodeId, credentials, target.origin, target.frameId);
+          if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
+          if (res === "target_gone") return { receipt: ctx.ledger().settle(requestId, refusal("params_not_allowed", TARGET_GONE_MSG)) };
           if (res === "origin_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
           }
@@ -718,6 +726,7 @@ export function createSecretFillActions(
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
           return { receipt, delivery: res.delivery, filledFields: res.filledFields };
         } catch {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "fill", ctx.now());
           await recordPost(true);
           return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
         }
@@ -777,6 +786,8 @@ export function createSecretFillActions(
           const fillFn = ctx.tabs.fillCardFields;
           if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card is not wired on this desktop build.")) };
           const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId);
+          if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
+          if (res === "target_gone") return { receipt: ctx.ledger().settle(requestId, refusal("params_not_allowed", TARGET_GONE_MSG)) };
           if (res === "origin_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
           }
@@ -793,6 +804,7 @@ export function createSecretFillActions(
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
           return { receipt, delivery: res.delivery, filledFields: res.filledFields };
         } catch {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "fill", ctx.now());
           await recordPost(true);
           return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
         }

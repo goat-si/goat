@@ -210,7 +210,11 @@ async function hasProvenOrigin(session: LiveSession, frameId: string, targetObje
   }
 }
 
-type FillRefusal = "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null;
+/**
+ * target_gone: the element or its frame no longer answers, nothing was typed. unknown_after_effect: the fill started and
+ * its outcome is not known (a page hook threw, or the page or its frame went away on the input), so it may be typed.
+ */
+export type FillRefusal = "field_mismatch" | "origin_mismatch" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
 
 function parseFillOutcome(raw: unknown): DomFillOutcome | "field_mismatch" | "origin_mismatch" {
   if (raw === "origin_mismatch" || raw === "field_mismatch") return raw;
@@ -268,13 +272,12 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         returnByValue: true,
       })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } };
       // The script can throw after a value was written (a page hook on the field): never report that as nothing typed.
-      if (response.exceptionDetails !== undefined) return "unavailable";
+      if (response.exceptionDetails !== undefined) return "unknown_after_effect";
       return { value: response.result?.value };
     } catch {
+      if (started) return "unknown_after_effect";
       if (found.isDestroyed()) return null;
-      if (found.isDevToolsOpened()) return "devtools_open";
-      // Before the script ran nothing was typed and no origin was proved; afterwards the page may hold the value.
-      return started ? "unavailable" : "origin_mismatch";
+      return found.isDevToolsOpened() ? "devtools_open" : "target_gone";
     } finally {
       await release(found, objectId);
     }

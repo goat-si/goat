@@ -60,8 +60,8 @@ const pages = (cross: string, sameSite: string, claimed: string): Record<string,
   "/framed": `<!doctype html><iframe id="f" src="/inner"></iframe><iframe id="g" src="${sameSite}/hostile"></iframe>`,
   "/hostile": `<!doctype html><input id="pw" type="password">
     <script>Object.defineProperty(Node.prototype, "ownerDocument", { get: () => ({ defaultView: { location: { origin: "${claimed}" } } }) }); pw.focus();</script>`,
-  "/covered": `<!doctype html><button id="pick" style="position:absolute;left:20px;top:20px;width:200px;height:60px">Upload</button>
-    <input id="over" type="file" style="position:absolute;left:20px;top:20px;width:200px;height:60px;opacity:0">
+  "/covered": `<!doctype html><div><button id="pick" style="position:absolute;left:20px;top:20px;width:200px;height:60px">Upload</button>
+    <input id="over" type="file" style="position:absolute;left:20px;top:20px;width:200px;height:60px;opacity:0"></div>
     <script>over.onchange = () => { window.picked = over.files[0].name; };</script>`,
   "/dir": `<!doctype html><input id="dir" type="file" webkitdirectory><input id="plain" type="file">
     <script>dir.onchange = () => { window.picked = [...dir.files].map((x) => x.webkitRelativePath).sort().join(); };</script>`,
@@ -206,7 +206,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     // The hostile frame answers the in-page origin check with the origin the secret is bound to.
     await evaluate(`Object.defineProperty(Node.prototype, "ownerDocument", { get: () => ({ defaultView: { location: { origin: "${origin}" } } }) }); 1`, frameId);
     assert.equal(await helpers.fillSecretField(TAB, target, "stolen", origin, "secret", frameId), "origin_mismatch");
-    assert.equal(await helpers.fillSecretField(TAB, target, "stolen", origin, "secret", "UNKNOWN-FRAME"), "origin_mismatch");
+    assert.equal(await helpers.fillSecretField(TAB, target, "stolen", origin, "secret", "UNKNOWN-FRAME"), "target_gone");
     assert.equal(await evaluate("pw.value", frameId), "");
     const honest = await openFrame();
     assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw", honest), "pw-1", cross, "secret", honest), "ok");
@@ -285,7 +285,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   it("reports a fill whose page hook throws after the value was written as uncertain", async () => {
     await open("/inner");
     await evaluate("pw._valueTracker = { setValue() { throw new Error('hook'); } }; 1");
-    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "unavailable");
+    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "unknown_after_effect");
     assert.equal(await evaluate("pw.value"), "pw-1");
   });
 
@@ -297,6 +297,14 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       await open("/covered");
       assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
       assert.equal(await evaluate("picked"), "photo.png");
+      // Another control's input over the button is not the button's own: its upload must not get the file.
+      for (const move of ["document.body.append(over)", "const d = document.createElement('div'); d.setAttribute('role', 'dialog'); pick.parentElement.append(d); d.append(over)", "pick.after(over); over.insertAdjacentHTML('afterend', '<input type=file>')"]) {
+        await open("/covered");
+        await evaluate(`(() => { ${move}; })()`);
+        assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded", move);
+        assert.equal(await evaluate("window.picked"), undefined);
+      }
+      await open("/covered");
       await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;z-index:9"></div>')`);
       assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded");
     } finally {

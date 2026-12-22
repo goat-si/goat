@@ -5,6 +5,7 @@ import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { AgentInputInjectionOptions, RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
+import type { FillRefusal } from "./AutomationCredentialFill.ts";
 import type { FileUploadStatus } from "./FileChooserAndInputs.ts";
 import type { InPageRun } from "./AutomationPageWitness.ts";
 import type { Cookies } from "./pageSecrets.ts";
@@ -105,9 +106,9 @@ export interface AutomationTabSource {
   probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
   /** Read-only pre-click hit test (ClickTargetProbe.ts); point is in the target frame's viewport, else the node's center. */
   probeClickTarget?(runtimeTabId: string, backendNodeId: number, opts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } }): Promise<"visible" | "not_in_viewport" | "occluded" | "unknown" | "devtools_open" | "unavailable" | null>;
-  fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code", frameId?: string): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code", frameId?: string): Promise<"ok" | FillRefusal>;
+  fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
+  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
   listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
   /** Browser 4.1: the registered partition the tab's guest runs in (profile readback), and whether one is registered. */
   guestPartition?(runtimeTabId: string): string | null;

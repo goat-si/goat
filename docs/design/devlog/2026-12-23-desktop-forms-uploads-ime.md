@@ -50,8 +50,8 @@ Observed by reading source at the base commit:
 | The tab's live origin still has to match before a fill | The host binds a secret to it. Frame routing serves frames of that same origin and stops an iframe's node id from resolving in the top document |
 | Every fill resolves its element first, proves that element's origin, then runs on the same object | A pending navigation can swap the page between the check and the fill. The object dies with its page, so the fill fails instead of reaching the next one |
 | The proof reads `self.origin` | In a sandboxed frame `location.origin` still names the site |
-| A fill script that throws answers `unavailable` | The value may already be in the field, so the fence is recorded and the secret is spent |
-| A file input drawn over an upload button takes the button's place in the hit test | Styled upload buttons are often built that way |
+| Once a fill script has started, any failure answers as an unknown effect | The value may already be in the field, for example in a code form that removes itself on the last digit. The fence is recorded and the receipt never says that nothing was sent |
+| A file input drawn over an upload button takes the button's place in the hit test when both sit in one small wrapper with no other file input and no dialog between them | Styled upload buttons are often built that way. Any other input would take the file to another control |
 | An unproved frame origin answers `origin_mismatch` | The host treats that code as "nothing was typed" and gives the one-use secret back |
 | Page hashes are combined with a key in the main process | A keyed prefix on the page's own hash could be undone from one known value |
 | Page is enabled on the iframe's session before its file chooser is armed | Observed on Chrome 157: without it the chooser event never arrives, and the upload ends as an unknown effect |
@@ -99,7 +99,11 @@ Round 1, by a separate Opus 5.6 task on `e93d24e9d9`, found four P1, each reprod
 |---|---|---|
 | A page that a pending navigation brought in could take a secret bound to the previous origin | Yes | Origin proof on the pinned object, for every fill |
 | A sandboxed frame passed the origin proof | No | `self.origin` |
-| A fill that threw after writing was reported as nothing typed | No | `exceptionDetails` answers `unavailable` |
+| A fill that threw after writing was reported as nothing typed | No | An unknown effect in the helper and in the receipt (completed in round 2) |
 | Every upload through a button was refused by the relay, because a monotonic deadline was compared with the wall clock | Yes | `deadlineClock`, checked again right before the click |
 
-Its P2 findings on frame ids, field words, the deadline recheck and covered upload buttons are fixed too. Each P1 has a test that fails without its fix. ROUND_TWO
+Its P2 findings on frame ids, field words, the deadline recheck and covered upload buttons are fixed too. Each P1 has a test that fails without its fix. 
+
+Round 2, on `b75c05a328`, reran every reproduction. The three other P1 were closed. The third was still open one layer up, where the receipt said that nothing was sent. It is fixed for all three fills, with a test on the receipt. Its smaller findings are fixed too: which covering file input counts, a file input disabled by its fieldset, a clearer answer for a missing target, and number fields such as `businessnumber` that had become sensitive.
+
+ROUND_THREE

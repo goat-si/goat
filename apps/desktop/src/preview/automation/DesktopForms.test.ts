@@ -177,9 +177,17 @@ describe("credential fills in frames", () => {
 
   it("never reports a fill that threw as one that typed nothing", async () => {
     const thrown = nestedFrames({}, answering({ exceptionDetails: { text: "Uncaught" }, result: { type: "object" } })).helpers;
-    assert.equal(await thrown.fillSecretField("t", 7, "pw", origin), "unavailable");
-    assert.equal(await thrown.fillLoginFields("t", 7, { password: "pw" }, origin), "unavailable");
-    assert.equal(await thrown.fillCardFields("t", 7, { number: "42" }, origin), "unavailable");
+    assert.equal(await thrown.fillSecretField("t", 7, "pw", origin), "unknown_after_effect");
+    assert.equal(await thrown.fillLoginFields("t", 7, { password: "pw" }, origin), "unknown_after_effect");
+    assert.equal(await thrown.fillCardFields("t", 7, { number: "42" }, origin), "unknown_after_effect");
+    // The page goes away on the input: the script started, so the answer is still unknown.
+    const gone = (when: "before" | "during") => nestedFrames({}, (call) => {
+      if (call.method === "DOM.resolveNode" && call.params["executionContextId"] === undefined && when === "before") throw new Error("No node with given id found");
+      if (call.method === "Runtime.callFunctionOn" && String(call.params["functionDeclaration"]).includes("boundOrigin")) throw new Error("Execution context was destroyed");
+      return answering({})(call);
+    }).helpers;
+    assert.equal(await gone("during").fillSecretField("t", 7, "pw", origin), "unknown_after_effect");
+    assert.equal(await gone("before").fillSecretField("t", 7, "pw", origin), "target_gone");
   });
 });
 

@@ -82,7 +82,10 @@ async function withTabChooserLock<T>(tabKey: string, run: () => Promise<T>): Pro
 
 const COVERING_INPUT_WORLD_NAME = "goat2-covering-file-input";
 
-/** The enabled <input type="file"> drawn over the center of the trigger in its own document, or null. */
+/**
+ * The enabled <input type="file"> drawn over the center of the trigger as part of the same control, or null: both sit in
+ * one small wrapper that holds no other file input, with no dialog between them. Any other file input covers the trigger.
+ */
 async function coveringFileInput(send: FileChooserSession["send"], frameId: string | undefined, triggerNodeId: number): Promise<number | null> {
   const ownFrameId = frameId ?? (await readTopFrameId((method, params) => send(method, params)));
   if (ownFrameId === null) return null;
@@ -102,7 +105,16 @@ async function coveringFileInput(send: FileChooserSession["send"], frameId: stri
         if (!inner || inner === hit) break;
         hit = inner;
       }
-      return hit && hit.tagName === "INPUT" && hit.type === "file" && !hit.disabled ? hit : null;
+      if (!hit || hit.tagName !== "INPUT" || hit.type !== "file" || hit.matches(":disabled")) return null;
+      const isDialog = (el) => el.matches('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[popover]');
+      let wrapper = this;
+      for (let hops = 0; !wrapper.contains(hit); hops += 1) {
+        if (isDialog(wrapper) || hops >= 3) return null;
+        wrapper = wrapper.parentElement;
+        if (!wrapper || wrapper.matches("body,html")) return null;
+      }
+      for (let el = hit, hops = 0; el !== wrapper; el = el.parentElement, hops += 1) if (isDialog(el) || hops >= 3) return null;
+      return wrapper.querySelectorAll('input[type="file"]').length === 1 ? hit : null;
     }`,
     returnByValue: false,
   }).finally(() => send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as { readonly result?: { readonly objectId?: string } } | null;
