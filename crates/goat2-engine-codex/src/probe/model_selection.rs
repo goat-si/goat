@@ -80,10 +80,11 @@ fn parse_gpt_slug(slug: &str) -> Option<ParsedGptSlug> {
 }
 
 /// Choose the default Codex model without downgrading newer flagships:
-/// 1. Rank preferred tiers (`astra` > `sol` > `terra`), picking the highest semver within the
-///    first tier present among non-custom, non-hidden models.
-/// 2. If Codex's own live `isDefault: true` model has a strictly higher GPT major version than
-///    that candidate (e.g. a future `gpt-7-*` flagship), keep Codex's live default.
+/// 1. Rank preferred tiers (`astra` > `sol` > `terra`) within the highest GPT major version
+///    present among non-custom, non-hidden models (picking highest minor within the winning tier).
+/// 2. If Codex's own live `isDefault: true` GPT model has a strictly higher major version than
+///    that candidate (e.g. a future `gpt-7-nova` or `gpt-7-sol` flagship), keep Codex's live
+///    default regardless of tier.
 /// 3. If no preferred tier is present, keep Codex's own `isDefault: true`.
 pub(super) fn preferred_default(
     mut models: Vec<ServerProviderModel>,
@@ -93,27 +94,22 @@ pub(super) fn preferred_default(
         .iter()
         .find(|m| !m.is_custom && m.is_default == Some(true) && !hidden_slugs.contains(&m.slug))
         .and_then(|m| parse_gpt_slug(&m.slug))
-        .filter(|p| p.preferred_tier().is_none())
         .map(|p| p.major);
 
-    let chosen = [
-        PreferredTier::Astra,
-        PreferredTier::Sol,
-        PreferredTier::Terra,
-    ]
-    .into_iter()
-    .find_map(|target_tier| {
-        models
-            .iter()
-            .filter(|m| !m.is_custom && !hidden_slugs.contains(&m.slug))
-            .filter_map(|m| {
-                let parsed = parse_gpt_slug(&m.slug)?;
-                (parsed.preferred_tier() == Some(target_tier))
-                    .then_some((parsed.version_key(), m.slug.as_str()))
-            })
-            .max_by(|(v_a, _), (v_b, _)| v_a.cmp(v_b))
-            .map(|(ver, slug)| (ver.0, slug.to_owned()))
-    });
+    let chosen = models
+        .iter()
+        .filter(|m| !m.is_custom && !hidden_slugs.contains(&m.slug))
+        .filter_map(|m| {
+            let parsed = parse_gpt_slug(&m.slug)?;
+            let tier_rank = match parsed.preferred_tier()? {
+                PreferredTier::Astra => 3u8,
+                PreferredTier::Sol => 2u8,
+                PreferredTier::Terra => 1u8,
+            };
+            Some(((parsed.major, tier_rank, parsed.minor), m.slug.as_str()))
+        })
+        .max_by(|(key_a, _), (key_b, _)| key_a.cmp(key_b))
+        .map(|((major, _, _), slug)| (major, slug.to_owned()));
 
     if let Some((chosen_major, slug)) = chosen {
         // Never downgrade a strictly newer live GPT major generation (e.g. gpt-7-* > gpt-6-*).
@@ -247,34 +243,60 @@ mod tests {
             "gpt-6.4-astra"
         );
 
-        let future_major = preferred_default(
+        let future_major_unlisted = preferred_default(
             vec![mk("gpt-6.3-astra", false), mk("gpt-7-nova", true)],
             &hidden,
         );
         assert_eq!(
-            future_major
+            future_major_unlisted
                 .iter()
                 .find(|m| m.is_default == Some(true))
                 .unwrap()
                 .slug,
             "gpt-7-nova"
         );
-    }
 
-    #[test]
-    fn preserves_sol_over_terra_priority_parity() {
-        let hidden = HashSet::new();
-        let selected = preferred_default(
-            vec![mk("gpt-6.1-terra", true), mk("gpt-5.6-sol", false)],
+        let future_major_preferred_tier = preferred_default(
+            vec![mk("gpt-6-astra", false), mk("gpt-7-sol", true)],
             &hidden,
         );
         assert_eq!(
-            selected
+            future_major_preferred_tier
                 .iter()
                 .find(|m| m.is_default == Some(true))
                 .unwrap()
                 .slug,
-            "gpt-5.6-sol"
+            "gpt-7-sol"
+        );
+    }
+
+    #[test]
+    fn prefers_sol_over_terra_within_same_major_without_downgrading_newer_major() {
+        let hidden = HashSet::new();
+        let same_major = preferred_default(
+            vec![mk("gpt-6.1-terra", true), mk("gpt-6.2-sol", false)],
+            &hidden,
+        );
+        assert_eq!(
+            same_major
+                .iter()
+                .find(|m| m.is_default == Some(true))
+                .unwrap()
+                .slug,
+            "gpt-6.2-sol"
+        );
+
+        let newer_major_live = preferred_default(
+            vec![mk("gpt-6.1-terra", true), mk("gpt-5.6-sol", false)],
+            &hidden,
+        );
+        assert_eq!(
+            newer_major_live
+                .iter()
+                .find(|m| m.is_default == Some(true))
+                .unwrap()
+                .slug,
+            "gpt-6.1-terra"
         );
     }
 }

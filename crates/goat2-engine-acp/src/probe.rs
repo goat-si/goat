@@ -318,7 +318,9 @@ pub async fn probe_instance_with(
     let factory = instance_factory(factory, target)?;
     if factory.flavor().driver() == "antigravity" {
         let mut config = factory.probe_config().clone();
-        if let Some(probe) = antigravity::prepare_probe(&factory, &mut config).await {
+        let skip_spawn = options.skip_heavy_spawn && !options.refresh_models;
+        if !skip_spawn && let Some(probe) = antigravity::prepare_probe(&factory, &mut config).await
+        {
             return Ok(probe);
         }
         let options = options.clone();
@@ -360,14 +362,18 @@ pub async fn probe_instance_full(
     match factory.flavor().driver() {
         "antigravity" => {
             let mut config = config;
-            if let Some(probe) = antigravity::prepare_probe(&factory, &mut config).await {
+            let skip_spawn = options.skip_heavy_spawn && !options.refresh_models;
+            if !skip_spawn
+                && let Some(probe) = antigravity::prepare_probe(&factory, &mut config).await
+            {
                 return Ok(goat2_engine_api::ProbeOutcome {
                     probe,
                     usage: goat2_engine_api::ProbeUsageUpdate::Unchanged,
                 });
             }
             let remaining = antigravity::LOGIN_STATUS_TIMEOUT.saturating_sub(started.elapsed());
-            let identity_changed = !remaining.is_zero()
+            let identity_changed = !skip_spawn
+                && !remaining.is_zero()
                 && antigravity::probe_antigravity_login_status(&factory, &config, remaining).await;
             let probe = {
                 let factory_for_probe = factory.clone();
@@ -399,7 +405,7 @@ pub async fn probe_instance_full(
                 }
             };
             let remaining = PROBE_FULL_ENVELOPE.saturating_sub(started.elapsed());
-            let usage = if remaining < MIN_USAGE_BUDGET {
+            let usage = if skip_spawn || remaining < MIN_USAGE_BUDGET {
                 goat2_engine_api::ProbeUsageUpdate::Unchanged
             } else {
                 crate::usage_antigravity::probe_antigravity_usage(

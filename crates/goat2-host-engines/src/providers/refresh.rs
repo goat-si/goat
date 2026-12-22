@@ -33,6 +33,45 @@ impl Providers {
         Ok(())
     }
 
+    /// Probe only listed instances of `driver` with explicit [ProbeOptions] so installing or
+    /// removing one CLI never forces unrelated providers (e.g. Antigravity's bundle) to refresh.
+    pub async fn refresh_driver_with_options(
+        &self,
+        host: &dyn ProvidersHost,
+        driver: &str,
+        options: ProbeOptions,
+    ) {
+        let targets = {
+            let mut state = self.state.lock().expect("providers");
+            self.begin_driver_refresh_locked(&mut state, driver)
+        };
+        if !targets.is_empty() {
+            self.probe_targets(host, targets, None, options).await;
+        }
+    }
+
+    pub(super) fn begin_driver_refresh_locked(
+        &self,
+        state: &mut State,
+        driver: &str,
+    ) -> Vec<(ProviderInstance, u64)> {
+        let picked: Vec<ProviderInstance> = state
+            .instances
+            .iter()
+            .filter(|i| self.listed(i) && i.driver == driver)
+            .cloned()
+            .collect();
+        picked
+            .into_iter()
+            .map(|i| {
+                let generation = state.gens.entry(i.instance_id.clone()).or_default();
+                *generation += 1;
+                let generation = *generation;
+                (i, generation)
+            })
+            .collect()
+    }
+
     /// The initial probe (a host's first providers subscription), answered as
     /// [Self::refresh_for_command] answers: the first list is published within `answer_within` even
     /// when one provider's check never ends (#5517: a headless macOS host's `goat2 provider list`

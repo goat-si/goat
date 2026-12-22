@@ -260,14 +260,16 @@ impl Providers {
             message: Some(format!("Removed {name} from this machine.")),
         };
         self.record_install(host, &instance.driver, state.clone())?;
-        // Every instance of the driver is checked again (GOAT 1 refreshes them all), in a task.
+        // Every instance of the removed driver is checked again, without forcing unrelated
+        // providers (such as Antigravity's bundle) to spawn a catalog reload.
         let probing = host.clone_host();
+        let removed_driver = instance.driver.clone();
         let task = tokio::spawn(async move {
-            let _ = probing
+            probing
                 .providers()
-                .refresh_with_options(
+                .refresh_driver_with_options(
                     &*probing,
-                    None,
+                    &removed_driver,
                     ProbeOptions::default().with_refresh_models(true),
                 )
                 .await;

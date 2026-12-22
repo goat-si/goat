@@ -185,6 +185,8 @@ pub struct AutoRefreshControl {
     stop_tx: watch::Sender<bool>,
     task: Mutex<Option<tokio::task::AbortHandle>>,
     tracker: Mutex<AutoRefreshTracker>,
+    /// Per-instance single-flight set preventing concurrent auto-refreshes of the same instance.
+    in_flight: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for AutoRefreshControl {
@@ -195,11 +197,42 @@ impl Default for AutoRefreshControl {
             stop_tx,
             task: Mutex::new(None),
             tracker: Mutex::new(AutoRefreshTracker::default()),
+            in_flight: Mutex::new(std::collections::HashSet::new()),
         }
     }
 }
 
+struct InFlightGuard<'a> {
+    control: &'a AutoRefreshControl,
+    instance_id: String,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.control
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.instance_id);
+    }
+}
+
 impl AutoRefreshControl {
+    fn try_acquire_in_flight(&self, instance_id: &str) -> Option<InFlightGuard<'_>> {
+        let mut set = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if set.insert(instance_id.to_owned()) {
+            Some(InFlightGuard {
+                control: self,
+                instance_id: instance_id.to_owned(),
+            })
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn record_probe(&self, instance_id: &str, probe: &ProviderProbeResult, now_ms: u64) {
         self.tracker
             .lock()
@@ -309,6 +342,40 @@ impl Providers {
         self.auto_refresh.stop();
     }
 
+    /// Atomically begin an auto-refresh for `instance_id` ONLY if:
+    /// 1. No other auto-refresh is currently in flight for `instance_id`.
+    /// 2. `state.gens[instance_id]` still matches `expected_gen` (no manual refresh or settings
+    ///    change started after the tick's snapshot).
+    /// 3. `state.row_gens[instance_id]` equals `expected_gen` (no probe is currently in flight).
+    /// 4. The instance is still listed and enabled.
+    ///
+    /// Returns `Some((targets, guard))` when acquired, or `None` without mutating `state.gens`
+    /// when a manual refresh, settings change, or concurrent probe raced ahead.
+    fn try_begin_auto_refresh(
+        &self,
+        instance_id: &str,
+        expected_gen: u64,
+    ) -> Option<(Vec<(ProviderInstance, u64)>, InFlightGuard<'_>)> {
+        let guard = self.auto_refresh.try_acquire_in_flight(instance_id)?;
+        let mut state = self.state.lock().expect("providers");
+        let current_gen = state.gens.get(instance_id).copied().unwrap_or(0);
+        let current_row_gen = state.row_gens.get(instance_id).copied().unwrap_or(0);
+        if current_gen != expected_gen || current_row_gen != expected_gen {
+            return None;
+        }
+        let still_active = state
+            .instances
+            .iter()
+            .any(|i| i.instance_id == instance_id && self.listed(i) && i.enabled);
+        if !still_active {
+            return None;
+        }
+        let targets = self
+            .begin_refresh_locked(&mut state, Some(instance_id))
+            .ok()?;
+        Some((targets, guard))
+    }
+
     /// Execute one auto-refresh evaluation cycle (fast disk stat + targeted re-probes for due
     /// instances only).
     pub(crate) async fn run_auto_refresh_tick(
@@ -316,7 +383,7 @@ impl Providers {
         host: &dyn ProvidersHost,
         stop_rx: &watch::Receiver<bool>,
     ) {
-        let candidates: Vec<(ProviderInstance, ProviderProbeResult)> = {
+        let candidates: Vec<(ProviderInstance, ProviderProbeResult, u64)> = {
             let state = self.state.lock().expect("providers");
             if !state.ready {
                 return;
@@ -326,8 +393,14 @@ impl Providers {
                 .iter()
                 .filter(|i| self.listed(i) && i.enabled)
                 .filter_map(|i| {
+                    let current_gen = state.gens.get(&i.instance_id).copied().unwrap_or(0);
+                    let row_gen = state.row_gens.get(&i.instance_id).copied().unwrap_or(0);
+                    if current_gen != row_gen {
+                        // Another probe is already in flight for this instance.
+                        return None;
+                    }
                     let probe = state.probes.get(&i.instance_id)?.clone();
-                    Some((i.clone(), probe))
+                    Some((i.clone(), probe, current_gen))
                 })
                 .collect()
         };
@@ -337,7 +410,7 @@ impl Providers {
 
         let paths: Vec<Option<String>> = candidates
             .iter()
-            .map(|(_, p)| p.binary_path.clone())
+            .map(|(_, p, _)| p.binary_path.clone())
             .collect();
         let fingerprints = tokio::task::spawn_blocking(move || {
             paths
@@ -349,7 +422,7 @@ impl Providers {
         .unwrap_or_default();
 
         let now_ms = catalog_cache::now_unix_ms();
-        let due: Vec<(String, RefreshDecision)> = {
+        let due: Vec<(String, u64, RefreshDecision)> = {
             let tracker = self
                 .auto_refresh
                 .tracker
@@ -358,18 +431,29 @@ impl Providers {
             candidates
                 .iter()
                 .enumerate()
-                .filter_map(|(idx, (instance, probe))| {
+                .filter_map(|(idx, (instance, probe, expected_gen))| {
                     let fp = fingerprints.get(idx).and_then(|v| v.as_deref());
                     let decision = tracker.evaluate_instance(instance, probe, fp, now_ms)?;
-                    Some((instance.instance_id.clone(), decision))
+                    Some((instance.instance_id.clone(), *expected_gen, decision))
                 })
                 .collect()
         };
 
-        for (instance_id, decision) in due {
+        for (instance_id, expected_gen, decision) in due {
             if *stop_rx.borrow() {
                 break;
             }
+            let Some((targets, _in_flight_guard)) =
+                self.try_begin_auto_refresh(&instance_id, expected_gen)
+            else {
+                tracing::debug!(
+                    target: "goat2_host_engines::providers",
+                    instance = %instance_id,
+                    expected_gen,
+                    "skipping auto-refresh because a newer refresh or settings write is active"
+                );
+                continue;
+            };
             tracing::info!(
                 target: "goat2_host_engines::providers",
                 instance = %instance_id,
@@ -378,8 +462,7 @@ impl Providers {
                 skip_heavy_spawn = decision.skip_heavy_spawn,
                 "auto-refreshing provider catalog"
             );
-            let _ = self
-                .refresh_with_options(host, Some(&instance_id), decision.probe_options())
+            self.probe_targets(host, targets, None, decision.probe_options())
                 .await;
         }
     }
@@ -742,6 +825,89 @@ mod tests {
         assert!(
             weak.upgrade().is_none(),
             "stop_auto_refresh must drop the loop's strong host reference"
+        );
+    }
+
+    #[test]
+    fn auto_refresh_skips_in_flight_manual_refresh_and_driver_refresh_isolates_antigravity() {
+        use goat2_engine_api::EngineFactory;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut factories: std::collections::BTreeMap<String, Arc<dyn EngineFactory>> =
+            std::collections::BTreeMap::new();
+        let dummy: Arc<dyn EngineFactory> = Arc::new(crate::engine::fake::FakeEngine::default());
+        factories.insert("codex".into(), Arc::clone(&dummy));
+        factories.insert("antigravity".into(), dummy);
+        let providers = Providers::open(dir.path(), factories);
+
+        // Seed steady state: both codex and antigravity settled at generation 1.
+        {
+            let mut state = providers.state.lock().unwrap();
+            for i in &mut state.instances {
+                if i.instance_id == "codex" || i.instance_id == "antigravity" {
+                    i.enabled = true;
+                }
+            }
+            state.gens.insert("codex".into(), 1);
+            state.row_gens.insert("codex".into(), 1);
+            state.gens.insert("antigravity".into(), 1);
+            state.row_gens.insert("antigravity".into(), 1);
+        }
+
+        // Case 1: Manual refresh starts for `codex` (bumps gen 1 -> 2 while row_gen stays 1).
+        let manual = providers.begin_refresh(Some("codex")).unwrap();
+        assert_eq!(manual[0].1, 2);
+
+        // Auto-refresh holding stale expected_gen=1 MUST skip without bumping gen 2 -> 3.
+        assert!(providers.try_begin_auto_refresh("codex", 1).is_none());
+        // Even with expected_gen=2, row_gen is still 1 (in flight), so it MUST skip too.
+        assert!(providers.try_begin_auto_refresh("codex", 2).is_none());
+        assert_eq!(
+            providers.state.lock().unwrap().gens.get("codex").copied(),
+            Some(2),
+            "manual refresh generation must not be overwritten"
+        );
+
+        // Case 2: Once settled (row_gen == gen == 2), single-flight acquires once and rejects
+        // concurrent overlap until the guard drops.
+        providers
+            .state
+            .lock()
+            .unwrap()
+            .row_gens
+            .insert("codex".into(), 2);
+        let (targets, guard) = providers
+            .try_begin_auto_refresh("codex", 2)
+            .expect("settled instance acquires auto-refresh");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].1, 3);
+        assert!(
+            providers.try_begin_auto_refresh("codex", 3).is_none(),
+            "in-flight auto-refresh blocks overlapping attempt"
+        );
+        drop(guard);
+
+        // Case 3: Driver-scoped refresh for `codex` (install/remove) MUST NOT touch `antigravity`.
+        let driver_targets = {
+            let mut state = providers.state.lock().unwrap();
+            providers.begin_driver_refresh_locked(&mut state, "codex")
+        };
+        let ids: Vec<&str> = driver_targets
+            .iter()
+            .map(|(i, _)| i.instance_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["codex"]);
+        assert_eq!(
+            providers
+                .state
+                .lock()
+                .unwrap()
+                .gens
+                .get("antigravity")
+                .copied(),
+            Some(1),
+            "installing or removing codex must never bump antigravity generation or trigger its probe"
         );
     }
 }

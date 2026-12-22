@@ -72,7 +72,9 @@ async fn skip_heavy_spawn_prevents_bundle_start_until_refresh_models() {
         server_password: None,
     };
 
-    // Background probe with skip_heavy_spawn=true must NOT spawn the Antigravity bundle.
+    // Background probe with skip_heavy_spawn=true must NOT spawn any Antigravity process
+    // across BOTH `probe_instance_with` and the host's `probe_instance_full` path (no preflight,
+    // no login --status, no catalog bundle, no /usage).
     let skipped = factory
         .probe_instance_with(
             &target,
@@ -83,7 +85,20 @@ async fn skip_heavy_spawn_prevents_bundle_start_until_refresh_models() {
     assert!(skipped.installed);
     assert!(
         !starts.exists(),
-        "skip_heavy_spawn must never spawn the Antigravity bundle"
+        "skip_heavy_spawn probe_instance_with must never spawn Antigravity"
+    );
+
+    let full_skipped = factory
+        .probe_instance_full(
+            &target,
+            &ProbeOptions::default().with_skip_heavy_spawn(true),
+        )
+        .await
+        .unwrap();
+    assert!(full_skipped.probe.installed);
+    assert!(
+        !starts.exists(),
+        "skip_heavy_spawn probe_instance_full must never spawn Antigravity"
     );
 
     // Explicit refresh_models=true (e.g. binary drift or user Refresh) DOES start the catalog check.

@@ -190,7 +190,7 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     e.push(expect(
         json!({"id": 5, "method": "model/list", "params": {"cursor": "page-2"}}),
     ));
-    e.push(emit(json!({"id": 5, "result": {"nextCursor": null, "data": [model("gpt-5.6-sol", false, json!({}))]}})));
+    e.push(emit(json!({"id": 5, "result": {"nextCursor": null, "data": [model("gpt-6.2-sol", false, json!({}))]}})));
     let p = factory(e).probe().await.unwrap();
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
     assert_eq!(p.auth.status, ServerProviderAuthStatus::Authenticated);
@@ -198,8 +198,8 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     assert_eq!(p.auth.label.as_deref(), Some("OpenAI API Key"));
     assert_eq!(p.auth.endpoint.as_deref(), Some("http://127.0.0.1:8080"));
     let slugs: Vec<_> = p.models.iter().map(|m| m.slug.as_str()).collect();
-    assert_eq!(slugs, ["gpt-6.1-terra", "gpt-5.6-sol"]);
-    // v1 PREFERRED_DEFAULT_CODEX_MODELS: gpt-5.6-sol wins over Codex's own isDefault.
+    assert_eq!(slugs, ["gpt-6.1-terra", "gpt-6.2-sol"]);
+    // Same major generation: preferred sol tier wins over Codex's own terra isDefault.
     assert_eq!(p.models[0].is_default, None);
     assert_eq!(p.models[1].is_default, Some(true));
     assert_eq!(p.models[0].name, "GPT-6.1-Terra");

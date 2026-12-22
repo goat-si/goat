@@ -1029,10 +1029,10 @@ pub(super) async fn watch_install(
             if let Some(finished) = &finished {
                 providers.note_install(&driver, finished);
             }
-            let _ = providers
-                .refresh_with_options(
+            providers
+                .refresh_driver_with_options(
                     &*host,
-                    None,
+                    &driver,
                     ProbeOptions::default().with_refresh_models(true),
                 )
                 .await;
