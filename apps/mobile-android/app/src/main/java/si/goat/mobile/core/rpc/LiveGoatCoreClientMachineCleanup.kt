@@ -1,6 +1,7 @@
 package si.goat.mobile.core.rpc
 
 import android.app.Application
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -10,6 +11,7 @@ import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.NewTaskRuntime
 
@@ -49,8 +51,15 @@ internal class LiveGoatCoreClientMachineCleanup(
             val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(machineNodeId(entry), nodeIds) ?: entry.environmentId
             if (owner != environmentId && entry.environmentId != environmentId) continue
             val route = if (owner == environmentId) null else runtime.resolveRouteTarget(owner)?.takeIf { it.transportEnvironmentId != environmentId }
-            if (!bridge.cancelOutboxEntry(entry.entryId, runtime.clockMs())) left += 1
-            else if (route != null && entry.status == OutboxStatus.QUEUED && move(entry, route)) moved += route.transportEnvironmentId
+            if (route == null) {
+                if (!bridge.cancelOutboxEntry(entry.entryId, runtime.clockMs())) left += 1
+            } else if (entry.status != OutboxStatus.QUEUED || isDeliveryUnconfirmed(entry.lastError)) {
+                // It failed or may have arrived. Its thread stays, and there the person sends it again or removes it.
+            } else if (move(entry, HostScopedThreadId.format(owner, entry.threadId), route)) {
+                moved += route.transportEnvironmentId
+            } else {
+                left += 1
+            }
         }
         if (left > 0) GoatCoreLog.w("$left saved messages of a removed computer are left env=$environmentId")
         moved.forEach(::deliver)
@@ -61,18 +70,29 @@ internal class LiveGoatCoreClientMachineCleanup(
         return (payload.optJSONObject("params") ?: payload).optJSONObject("machine")?.optNonNullString("nodeId")
     }
 
-    /** Saves a message again for the way that is left to its computer. It keeps its ids, so that computer takes it once. */
-    private fun move(entry: NativeOutboxEntryRecord, route: LiveGoatCoreClientRuntime.ResolvedRouteTarget): Boolean {
+    /**
+     * Saves a message that did not arrive for the way that is left to its computer, then removes the old one. It gets new
+     * ids: the outbox does not take the id of a message again that it tried to send.
+     */
+    private fun move(entry: NativeOutboxEntryRecord, scopedThreadId: String, route: LiveGoatCoreClientRuntime.ResolvedRouteTarget): Boolean {
+        val bridge = runtime.bridge
         val payload = JSONObject(entry.payloadJson)
         for (part in listOfNotNull(payload.optJSONObject("params") ?: payload, payload.optJSONObject("changeThread"))) {
             val machine = route.remoteMachine
             if (machine == null) part.remove("machine") else part.put("machine", JSONObject().put("nodeId", machine.first).put("name", machine.second))
         }
-        val saved = runtime.bridge.enqueueOutboxMessage(
-            entry.entryId, entry.clientRequestId, route.transportEnvironmentId, entry.threadId, payload.toString(), runtime.clockMs(), entry.kind,
+        val entryId = "outbox-${UUID.randomUUID()}"
+        val saved = bridge.enqueueOutboxMessage(
+            entryId, "crq-${UUID.randomUUID()}", route.transportEnvironmentId, entry.threadId, payload.toString(), runtime.clockMs(), entry.kind,
         )
-        if (!saved) GoatCoreLog.w("A saved message could not take another way env=${route.transportEnvironmentId}")
-        return saved
+        if (!saved) return false
+        if (!bridge.cancelOutboxEntry(entry.entryId, runtime.clockMs())) {
+            bridge.cancelOutboxEntry(entryId, runtime.clockMs())
+            return false
+        }
+        val notices = runtime.outboxSync.notices
+        if (entry.entryId in notices.waiting.value) notices.queued(bridge, entryId, scopedThreadId)
+        return true
     }
 
     private fun deliver(environmentId: String) {

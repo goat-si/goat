@@ -564,25 +564,43 @@ class Beta23Perf20HostAndCoreTest {
     fun removingAHubKeepsMessagesForComputersThatAreStillPaired() = runTest {
         val bridge = QueueBridge()
         val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
-        bridge.fake.outbox += listOf(relayed("studio", studioNode), relayed("third", "thirdnode"))
+        val tried = relayed("tried", studioNode).copy(lastError = "The host is busy")
+        val unsure = relayed("unsure", studioNode).copy(lastError = "socket reconnected before delivery ack")
+        bridge.attempted += listOf(tried.clientRequestId, unsure.clientRequestId)
+        bridge.fake.outbox += listOf(relayed("studio", studioNode), tried, unsure, relayed("third", "thirdnode"))
 
         assertEquals(CoreActionResult.Accepted, client.removeHost(hub))
 
-        val kept = bridge.fake.outbox.single()
-        assertEquals(listOf("outbox-studio", "crq-studio", studio, "thr-studio"), listOf(kept.entryId, kept.clientRequestId, kept.environmentId, kept.threadId))
-        val params = JSONObject(kept.payloadJson).getJSONObject("params")
-        assertEquals("Hi", params.getString("text"))
-        assertFalse("It goes straight to that computer now", params.has("machine"))
+        assertEquals("It may have arrived, so the person decides", listOf(unsure), bridge.fake.outbox.filter { it.environmentId == hub })
+        val moved = bridge.fake.outbox.filter { it.environmentId == studio }
+        assertEquals(listOf("thr-studio", "thr-tried"), moved.map { it.threadId })
+        for (message in moved) {
+            val params = JSONObject(message.payloadJson).getJSONObject("params")
+            assertEquals("Hi", params.getString("text"))
+            assertFalse("It goes straight to that computer now", params.has("machine"))
+        }
+        assertEquals(3, bridge.fake.outbox.size)
     }
 
-    /** Like the Rust outbox: one entry of a thread at a time, a failed one holds the rest, one on its way cannot be cancelled. */
+    @Test
+    fun aMessageThatCannotBeSavedAgainIsNotLostWithItsHub() = runTest {
+        val bridge = QueueBridge()
+        val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
+        bridge.fake.outbox += relayed("studio", studioNode)
+        bridge.canSave = false
+        client.removeHost(hub)
+        assertEquals(listOf("outbox-studio"), bridge.fake.outbox.map { it.entryId })
+    }
+
+    /** Like the Rust outbox: one entry of a thread at a time, a failed one holds the rest, one on its way cannot be cancelled, and the id of one that was tried is not taken again. */
     private class QueueBridge(val fake: FakeNativeClientBridge = FakeNativeClientBridge()) : NativeClientBridge by fake {
         var takeError: Throwable? = null
         var canSave = true
+        val attempted = HashSet<String>()
 
         override fun enqueueOutboxMessage(
             entryId: String, clientRequestId: String, environmentId: String, threadId: String, payloadJson: String, nowMs: Long, kind: NativeOutboxKind,
-        ): Boolean = canSave && fake.enqueueOutboxMessage(entryId, clientRequestId, environmentId, threadId, payloadJson, nowMs, kind)
+        ): Boolean = canSave && clientRequestId !in attempted && fake.enqueueOutboxMessage(entryId, clientRequestId, environmentId, threadId, payloadJson, nowMs, kind)
 
         override fun takeReadyOutboxEntries(environmentId: String, socketGeneration: Long, nowMs: Long, maxEntries: Int): List<NativeOutboxEntryRecord> {
             takeError?.let { throw it }
