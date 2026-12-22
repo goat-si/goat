@@ -41,7 +41,8 @@ class ThreadsKeyboardSelectionTest {
         while (true) {
             main.idleFor(Duration.ofMillis(50))
             if (done() || System.nanoTime() > end) return
-            Thread.sleep(10) // discipline-allow: test-fixed-sleep pause inside a wait that ends at its condition or after 10 s
+            // discipline-allow: test-fixed-sleep pause inside a wait that ends at its condition or after 10 s
+            Thread.sleep(10)
         }
     }
 
