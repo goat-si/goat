@@ -16,8 +16,8 @@ use goat2_control::status::{MemberRole, PauseReason, Writes};
 use goat2_control::store::{MemLogStore, StateMachineStore};
 use goat2_control::wire::{Dialer, StreamTransport, serve_line};
 use goat2_control::{
-    ControlNode, ControlTimings, ControlTransport, NodeConfig, NodeId, RaftRequest, RaftResponse,
-    TransportError,
+    ControlNode, ControlTimings, ControlTransport, NodeConfig, NodeId, PeerRoles, RaftRequest,
+    RaftResponse, TransportError,
 };
 use openraft::async_runtime::WatchReceiver;
 use openraft::{BasicNode, ServerState};
@@ -26,6 +26,9 @@ use turmoil::net::{TcpListener, TcpStream};
 const PORT: u16 = 7070;
 const NAMES: [&str; 3] = ["home", "studio", "epyc"];
 const ALL: [NodeId; 3] = [1, 2, 3];
+
+/// tests/failover_gated.rs runs this file a second time, with paced dials.
+const GATED: bool = module_path!().len() > "failover".len();
 
 /// Running nodes by id, so the test can look at metrics and propose from outside the hosts.
 type Registry = Arc<Mutex<BTreeMap<NodeId, Arc<ControlNode>>>>;
@@ -75,6 +78,14 @@ impl ControlTransport for SimTransport {
             return Err(TransportError::Network("vote reply lost".into()));
         }
         Ok(reply)
+    }
+
+    fn set_peers(&self, roles: &PeerRoles) {
+        self.0.set_peers(roles);
+    }
+
+    fn retry_now(&self, target: NodeId) {
+        self.0.retry_now(target);
     }
 }
 
@@ -149,7 +160,12 @@ impl Cluster<'_> {
                 let folder = folder.clone();
                 async move {
                     let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
-                    let transport = Arc::new(SimTransport(StreamTransport::new(TurmoilDialer)));
+                    let line = if GATED {
+                        StreamTransport::gated(TurmoilDialer, timings, |_| {})
+                    } else {
+                        StreamTransport::new(TurmoilDialer)
+                    };
+                    let transport = Arc::new(SimTransport(line));
                     let (lineage, log, state, seed, campaign) = {
                         let mut p = plan.lock().unwrap();
                         (
