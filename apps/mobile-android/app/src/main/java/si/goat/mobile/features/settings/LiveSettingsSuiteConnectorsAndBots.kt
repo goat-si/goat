@@ -7,7 +7,90 @@ import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.R
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.settings.bot.BotChannelOutcome
+import si.goat.mobile.features.settings.bot.BotProfileDraft
+import si.goat.mobile.features.settings.bot.botHasPatch
+import kotlinx.coroutines.delay
+import si.goat.mobile.features.settings.pages.ComputerThemeChoice
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The live service of the client the app shows now. Preview and demo clients resolve to null, so a settings screen
+ * drawn for them can never send anything to a paired computer.
+ */
+internal object AttachedLiveSettings {
+    @Volatile private var client: WeakReference<GoatCoreClient>? = null
+    @Volatile private var live: WeakReference<LiveSettingsSuiteService>? = null
+
+    val service: LiveSettingsSuiteService?
+        get() = when (val attached = client?.get()) {
+            null -> null
+            is CutoverGatedGoatCoreClient, is HotShellOverlayGoatCoreClient -> live?.get()
+            else -> attached.settingsSuite as? LiveSettingsSuiteService
+        }
+
+    val roster: GoatBotRosterClient? get() = if (service == null) null else client?.get() as? GoatBotRosterClient
+
+    fun register(service: LiveSettingsSuiteService) { live = WeakReference(service) }
+    fun onClientAttached(attached: GoatCoreClient) { client = WeakReference(attached) }
+}
+
+/** Keeps "Use computer theme" across launches: the Rust preference store starts empty every time. */
+internal fun LiveSettingsSuiteService.saveComputerThemeChoiceImpl(follow: Boolean) {
+    localPrefsStore.putToggle(SettingsControlIds.APPEARANCE_SYNC_COMPUTER, follow)
+    preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", follow).toString())
+    ComputerThemeChoice.set(follow)
+}
+
+internal fun LiveSettingsSuiteService.restoreComputerThemeChoiceImpl() {
+    val saved = localPrefsStore.snapshot().first[SettingsControlIds.APPEARANCE_SYNC_COMPUTER] ?: return
+    if (preferencesStore.snapshot().syncHostTheme != saved) {
+        preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", saved).toString())
+    }
+}
+
+internal fun LiveSettingsSuiteService.openBrowserUrl(url: String): Boolean =
+    browserUrlLauncher?.let { runCatching { it(url) }.getOrDefault(false) } ?: contextProvider()?.let { ctx ->
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    } ?: false
+
+/** Starts a channel sign-in. The reloaded snapshot shows a connection only once the computer reports one. */
+internal suspend fun LiveSettingsSuiteService.connectChannelImpl(envId: String?, platformName: String): M4CResult<SettingsSuiteSnapshot> {
+    val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    val platform = SettingsChannelPlatform.entries.firstOrNull { it.name.equals(platformName, ignoreCase = true) }
+        ?: return M4CResult.Failure(M4CServiceError.NotFound("Channel platform"))
+    return when (val started = channels.connect(target, platform)) {
+        is BotChannelOutcome.Ok -> loadSnapshot()
+        is BotChannelOutcome.Failed -> M4CResult.Failure(
+            M4CServiceError.ValidationFailed(started.hostMessage ?: contextProvider()?.getString(started.reason.text) ?: started.reason.name),
+        )
+    }
+}
+
+internal fun LiveSettingsSuiteService.buildUpdateBotProfileCallImpl(
+    envId: String?,
+    mutation: SettingsMutation.UpdateBotProfile,
+): LiveSettingsSuiteService.PlannedHostRpc {
+    val botId = resolvedMainBotId(envId)
+    val instructions = mutation.instructions?.take(LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS)
+    val params = JSONObject().put("botId", botId).put("name", mutation.name).put("purpose", mutation.purpose)
+    instructions?.let { params.put("instructions", it) }
+    return LiveSettingsSuiteService.PlannedHostRpc("update_bot", params) {
+        if (instructions != null) cachedBotInstructionsByKey[botCacheKey(envId, botId)] = instructions
+    }
+}
 
 internal fun LiveSettingsSuiteService.isRemotePoolHubListBotsAllowed(
     transportEnvId: String?,
@@ -37,6 +120,7 @@ internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: Str
     if (!isRemotePoolHubListBotsAllowed(transportEnv, machineRef)) {
         runtime.frames.botRoster.machines.value[envId]?.profiles?.values?.forEach { profile ->
             profile.session.takeIf { it.isNotBlank() }?.let { cachedBotSessionThreadByKey[botCacheKey(envId, profile.entry.id)] = it }
+            profile.instructions?.let { cachedBotInstructionsByKey[botCacheKey(envId, profile.entry.id)] = it }
         }
         if (machineRef == null) hydratedBotEnvs.add(envId)
         return
@@ -63,6 +147,83 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
         cachedBotInstructionsByKey[key] = if (botObj.isNull("instructions")) "" else botObj.optString("instructions", "")
     }
     botObj.optNullableString("sessionThreadId")?.let { cachedBotSessionThreadByKey[key] = it }
+}
+
+private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
+
+/** The client's own words for an unreachable computer are English only, so the translated text replaces them. */
+private fun <T> LiveSettingsSuiteService.translated(envId: String, result: M4CResult<T>): M4CResult<T> =
+    if (result is M4CResult.Failure && result.error is M4CServiceError.Offline && !runtime.isConnected(envId)) {
+        M4CResult.Failure(M4CServiceError.Offline(text(R.string.b21_channels_error_unreachable, "Couldn't reach the computer. Try again.")))
+    } else result
+
+/** The main bot as the live roster has it. Anything the computer has not sent stays null, so the editor cannot replace it. */
+internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: SettingsGoatBotPrefs): BotProfileDraft {
+    val botId = resolvedMainBotId(envId)
+    val profile = runtime.frames.botRoster.machines.value[envId]?.profiles?.get(botId)
+    val entry = profile?.entry
+    // The list a computer relays for its Hub leaves these out (phone_roster.rs trimmed_profile), so there absence is no answer.
+    val full = profile?.takeIf { runtime.isDirectlyConnected(envId) }
+    return BotProfileDraft(
+        name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = full?.instructions, faceKnown = entry != null,
+        avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
+        imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
+        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm,
+    )
+}
+
+/** Saves the changed profile fields and succeeds only when the bot that comes back has them. */
+internal suspend fun LiveSettingsSuiteService.saveMainBotImpl(envId: String, patch: JSONObject): M4CResult<Unit> {
+    val params = JSONObject(patch.toString()).put("botId", resolvedMainBotId(envId))
+    val result = rpcOrFail(envId, "update_bot", params) { raw ->
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+        val bot = root?.optJSONObject("bot") ?: root?.optJSONObject("value")?.optJSONObject("bot")
+        bot?.let { ingestBotObjectImpl(envId, it) }
+        if (bot != null && botHasPatch(bot, patch)) M4CResult.Success(Unit)
+        else M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_bot_not_confirmed, "The computer did not confirm every change.")))
+    }
+    return translated(envId, result)
+}
+
+internal suspend fun LiveSettingsSuiteService.saveHostSettingImpl(envId: String, key: String, value: Any): M4CResult<Unit> =
+    translated(envId, rpcOrFail(envId, "update_settings", JSONObject().put(key, value)) { M4CResult.Success(Unit) })
+
+/** Saves the default machine, then reads the settings back: an older computer accepts the request and ignores it. */
+internal suspend fun LiveSettingsSuiteService.saveDefaultMachineImpl(envId: String, value: String): M4CResult<Unit> {
+    val sent = saveHostSettingImpl(envId, DEFAULT_MACHINE_KEY, value)
+    if (sent !is M4CResult.Success) return sent
+    val subId = runtime.subscribeOnHostWithId("ws:settings:default-machine:$envId:${freshCid()}", envId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_SETTINGS, null)
+    try {
+        repeat(SETTINGS_CONFIRM_POLLS) {
+            if (runtime.frames.hostSettingsFor(envId)?.optString(DEFAULT_MACHINE_KEY) == value) return M4CResult.Success(Unit)
+            delay(SETTINGS_CONFIRM_STEP_MS)
+        }
+    } finally {
+        if (!subId.isNullOrBlank()) runtime.unsubscribeOnHost(envId, subId)
+    }
+    return M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_machine_not_saved, "The computer did not save the setting.")))
+}
+
+internal const val DEFAULT_MACHINE_KEY = "defaultExecutionMachine"
+private const val SETTINGS_CONFIRM_POLLS = 50
+private const val SETTINGS_CONFIRM_STEP_MS = 100L
+
+/** One `proactive_action`. Only the computer this phone is connected to directly answers it. */
+internal suspend fun LiveSettingsSuiteService.proactiveActionImpl(envId: String, action: JSONObject): M4CResult<JSONObject> {
+    if (!runtime.isDirectlyConnected(envId)) {
+        return M4CResult.Failure(M4CServiceError.Offline(text(R.string.b21_proactive_direct_only, "Connect to this computer directly first.")))
+    }
+    // A briefing may take longer than other requests (RN proactiveClient.ts runProactiveAction).
+    val timeoutMs = if (action.optString("action") == "run_now") 30_000L else 15_000L
+    return when (val result = runtime.performCanonicalRpc(envId, "proactive_action", JSONObject().put("action", action), freshCid(), timeoutMs)) {
+        is CoreValueResult.Failure -> translated(envId, result.toM4c())
+        is CoreValueResult.Success -> {
+            val root = runCatching { JSONObject(result.value) }.getOrNull()
+            val answer = root?.optJSONObject("proactive") ?: root?.optJSONObject("value")?.optJSONObject("proactive")
+            if (answer != null) M4CResult.Success(answer)
+            else M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_channels_error_unexpected, "The computer sent an unexpected answer.")))
+        }
+    }
 }
 
 internal suspend fun LiveSettingsSuiteService.applyResetBotSessionImpl(
@@ -329,13 +490,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthLoginImpl(
         val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") }
             ?: return@postConnectorHttp M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
         cachedConnectorOAuthUrlById[connectorId] = authUrl
-        val launched = browserUrlLauncher?.let { runCatching { it(authUrl) }.getOrDefault(false) } ?: contextProvider()?.let { ctx ->
-            runCatching {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrDefault(false)
-        } ?: false
-        if (!launched) {
+        if (!openBrowserUrl(authUrl)) {
             M4CResult.Failure(
                 M4CServiceError.ValidationFailed("Could not open a browser for connector sign-in. Complete OAuth on GOAT Desktop or use the manual callback fallback."),
             )

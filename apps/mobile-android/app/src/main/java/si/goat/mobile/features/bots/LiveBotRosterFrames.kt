@@ -88,9 +88,10 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         chatTabs = chatTabs,
         parsedModel = parseBotModelSelectionJson(modelStr),
         pendingDeferredSwitch = parseBotModelSelectionJson(deferredObj?.toString()),
-        instructions = row.string("instructions"),
+        // The computer leaves empty instructions and a false finalConfirm out, so their absence is an answer.
+        instructions = row.string("instructions").orEmpty(),
         runtimeMode = row.string("runtimeMode"),
-        finalConfirm = if (row.has("finalConfirm") && !row.isNull("finalConfirm")) row.optBoolean("finalConfirm") else null,
+        finalConfirm = row.optBoolean("finalConfirm", false),
         defaultWorkMachineId = row.string("defaultWorkMachineId"),
     )
 }

@@ -13,13 +13,30 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.usage.UsageLimitAccount
+import si.goat.mobile.features.usage.UsageLimitAccountStatus
+import si.goat.mobile.features.usage.UsageLimitGroup
+import si.goat.mobile.features.usage.UsageLimitOriginKind
+import si.goat.mobile.features.usage.UsageLimitWindow
+import si.goat.mobile.features.usage.UsageLimitWindowKind
+import si.goat.mobile.features.usage.UsageProviderKind
+import si.goat.mobile.features.usage.UsageScreenUiState
+import si.goat.mobile.features.usage.UsageTab
 import si.goat.mobile.navigation.LocalWorkspacePaneVisible
 
 // ---- PAR-11: Fleet Usage, Project Clones, Storage Cleanup & Settings live push models ----
@@ -30,6 +47,9 @@ data class FleetUsageMachineSnapshot(
     val state: String,
     val lastSeenAt: String? = null,
     val providerCount: Int = 0,
+    val limitGroups: List<UsageLimitGroup> = emptyList(),
+    /** Groups whose provider reports a `usage.status`, so their windows are the last known ones. */
+    val staleGroupIds: Set<String> = emptySet(),
 )
 
 data class FleetUsageSnapshotEvent(val subId: String, val seq: Long, val machines: List<FleetUsageMachineSnapshot>)
@@ -194,20 +214,130 @@ object SettingsLiveSubscriptionDecoder {
                 val entry = arr.optJSONObject(i) ?: continue
                 val machine = entry.optJSONObject("machine") ?: continue
                 val nodeId = machine.optString("nodeId").trim().ifEmpty { continue }
+                val providers = entry.optJSONArray("providers")
+                val readings = providers.objects().mapNotNull { p -> parseLimitGroup(nodeId, p)?.let { it to p.getJSONObject("usage") } }
                 add(
                     FleetUsageMachineSnapshot(
                         nodeId = nodeId,
                         name = machine.optString("name").ifBlank { nodeId },
                         state = entry.optString("state").ifBlank { "offline" },
                         lastSeenAt = entry.optNonNull("lastSeenAt"),
-                        providerCount = entry.optJSONArray("providers")?.length() ?: 0,
+                        providerCount = providers?.length() ?: 0,
+                        limitGroups = readings.map { it.first },
+                        staleGroupIds = readings.filter { it.second.optNonNull("status") != null }.mapTo(HashSet()) { it.first.id },
                     ),
                 )
             }
         }
 
-    private fun JSONObject.optNonNull(key: String): String? =
-        if (!has(key) || isNull(key)) null else optString(key).trim().ifEmpty { null }
+    /**
+     * One provider reading of a fleet machine (RN UsagePeerLimits.tsx, v1Bridge.ts:64). A reading filed under another
+     * instance, a window without a valid id, label or percentage, and a driver this app has no provider for are dropped.
+     */
+    private fun parseLimitGroup(nodeId: String, provider: JSONObject): UsageLimitGroup? {
+        val usage = provider.optJSONObject("usage") ?: return null
+        val instanceId = provider.optNonNull("instanceId") ?: return null
+        if (usage.optNonNull("providerInstanceId") != instanceId) return null
+        val kind = UsageProviderKind.fromId(provider.optNonNull("driver")) ?: return null
+        val title = provider.optNonNull("displayName") ?: kind.label
+        val windows = usage.optJSONArray("windows").objects().mapNotNull(::parseLimitWindow)
+        // Without an account label the group carries the windows, so the card names the provider only once.
+        val accountLabel = usage.optNonNull("accountLabel")
+        val groupId = "fleet:$nodeId:$instanceId"
+        return UsageLimitGroup(
+            id = groupId,
+            provider = kind,
+            origin = UsageLimitOriginKind.LOGIN,
+            title = title,
+            groupWindows = windows,
+            accounts = if (accountLabel == null) emptyList() else listOf(
+                UsageLimitAccount(
+                    key = groupId,
+                    accountId = instanceId,
+                    environmentId = nodeId,
+                    provider = kind,
+                    displayName = accountLabel,
+                    email = accountLabel,
+                    status = if (windows.isEmpty()) UsageLimitAccountStatus.UNKNOWN else UsageLimitAccountStatus.READY,
+                    observedAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(usage.optNonNull("checkedAt")) ?: 0L,
+                    windows = windows,
+                ),
+            ),
+        )
+    }
+
+    private fun parseLimitWindow(window: JSONObject): UsageLimitWindow? {
+        val used = window.optDouble("usedPercent").takeIf(Double::isFinite) ?: return null
+        return UsageLimitWindow(
+            id = window.optNonNull("id") ?: return null,
+            label = window.optNonNull("label") ?: return null,
+            kind = UsageLimitWindowKind.entries.firstOrNull { it.wireName == window.optString("kind") } ?: UsageLimitWindowKind.OTHER,
+            usedPercent = used.coerceIn(0.0, 100.0),
+            resetsAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(window.optNonNull("resetsAt")),
+            windowDurationMins = window.optInt("windowDurationMins", 0).takeIf { it > 0 },
+        )
+    }
+
+    private fun JSONArray?.objects(): List<JSONObject> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull(::optJSONObject)
+}
+
+private fun JSONObject.optNonNull(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key).trim().ifEmpty { null }
+
+/** A temporary read-only browser login that just started on a paired machine (`temporary_web_session_alert`). */
+data class TemporaryWebSessionAlert(
+    val environmentId: String,
+    val sessionId: String,
+    val origin: String,
+    val browserLabel: String? = null,
+    val ipRegion: String? = null,
+    val expiresAtMs: Long? = null,
+)
+
+/**
+ * The newest web login alert of each machine, read from the live frame state that [bind] attaches, minus the
+ * sessions this phone already revoked. The frame state itself is read-only here, so revoked ids are kept apart.
+ */
+internal object TemporaryWebSessionAlerts {
+    private val source = MutableStateFlow<StateFlow<Map<String, JSONObject>>?>(null)
+    private val retiredSessionIds = MutableStateFlow<Set<String>>(emptySet())
+
+    fun bind(alertsByEnvironment: StateFlow<Map<String, JSONObject>>) {
+        source.value = alertsByEnvironment
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val pending: Flow<List<TemporaryWebSessionAlert>> =
+        source.flatMapLatest { it ?: flowOf(emptyMap()) }.combine(retiredSessionIds) { alerts, retired ->
+            alerts.mapNotNull { (env, alert) -> parse(env, alert) }.filterNot { it.sessionId in retired }
+        }
+
+    /** The machine whose alert named [sessionId]; a revoke must go to that machine. */
+    fun environmentOf(sessionId: String): String? =
+        source.value?.value.orEmpty().entries.firstOrNull { it.value.optNonNull("sessionId") == sessionId }?.key
+
+    /** Drops [environmentId]'s alert after the host confirmed that its session is revoked. */
+    fun retire(environmentId: String?, revoked: (String) -> Boolean) {
+        val sessionId = source.value?.value?.get(environmentId)?.optNonNull("sessionId") ?: return
+        if (revoked(sessionId)) retiredSessionIds.update { it + sessionId }
+    }
+
+    private fun parse(environmentId: String, alert: JSONObject): TemporaryWebSessionAlert? {
+        return TemporaryWebSessionAlert(
+            environmentId = environmentId,
+            sessionId = alert.optNonNull("sessionId") ?: return null,
+            origin = alert.optNonNull("origin") ?: return null,
+            browserLabel = alert.optNonNull("browserLabel"),
+            ipRegion = alert.optNonNull("ipRegion"),
+            expiresAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(alert.optNonNull("expiresAt")),
+        )
+    }
+
+    internal fun resetForTesting() {
+        source.value = null
+        retiredSessionIds.value = emptySet()
+    }
 }
 
 /** Reactive store tracking live fleet usage, project clones, storage cleanup, phones, and client settings per environment. */
@@ -226,6 +356,26 @@ object SettingsLiveSubscriptionStore {
 
     private val _appearanceByEnv = MutableStateFlow<Map<String, JSONObject>>(emptyMap())
     val appearanceByEnv: StateFlow<Map<String, JSONObject>> = _appearanceByEnv.asStateFlow()
+
+    private val appearancePushes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Reads a computer's appearance into [appearanceByEnv]. A push that lands during the read may be newer than the
+     * answer, so it reads again (RN appearanceMethods.ts goat2AppearanceFeed). False when the computer gave no answer.
+     */
+    suspend fun refreshAppearance(environmentId: String, read: suspend () -> JSONObject?): Boolean {
+        repeat(MAX_APPEARANCE_READS) {
+            val pushes = appearancePushes[environmentId]
+            val answer = read() ?: return false
+            if (appearancePushes[environmentId] == pushes) {
+                _appearanceByEnv.update { it + (environmentId to answer) }
+                return true
+            }
+        }
+        return true
+    }
+
+    private const val MAX_APPEARANCE_READS = 3
 
     private val _keybindingsByEnv = MutableStateFlow<Map<String, JSONArray>>(emptyMap())
     val keybindingsByEnv: StateFlow<Map<String, JSONArray>> = _keybindingsByEnv.asStateFlow()
@@ -267,6 +417,7 @@ object SettingsLiveSubscriptionStore {
         }
         return when (frame.optString("type")) {
             "appearance_updated" -> {
+                appearancePushes.merge(environmentId, 1, Int::plus)
                 frame.optJSONObject("appearance")?.let { app -> _appearanceByEnv.update { it + (environmentId to app) } }
                 true
             }
@@ -291,6 +442,8 @@ object SettingsLiveSubscriptionStore {
             else -> false
         }
     }
+
+    fun clearFleetUsage(environmentId: String) = _fleetUsageByEnv.update { it - environmentId }
 
     fun clearEnvironment(environmentId: String) {
         _fleetUsageByEnv.update { it - environmentId }
@@ -333,8 +486,11 @@ data class SettingsLiveSubscriptionSnapshot(
 /**
  * Lifecycle-bound host subscription controller for `subscribe_fleet_usage` and
  * `subscribe_project_clones`. Unsubscribes cleanly on [stop] so hidden Settings screens never spin CPU.
+ *
+ * With a [fleetUsageScope] it follows only fleet usage, under its own scope so an overlapping screen that closes
+ * never ends it, and it drops the stored readings around each subscription so an old one never looks current.
  */
-internal class SettingsLiveSubscriptionController {
+internal class SettingsLiveSubscriptionController(private val fleetUsageScope: String? = null) {
     private var activeRpc: LiveViewHostRpc? = null
     private val subsByEnv = LinkedHashMap<String, Pair<String?, String?>>()
 
@@ -361,11 +517,18 @@ internal class SettingsLiveSubscriptionController {
                 fleetSub?.let { runCatching { liveRpc.unsubscribeLiveViewTopic(envId, it) } }
                 cloneSub?.let { runCatching { liveRpc.unsubscribeLiveViewTopic(envId, it) } }
             }
+            dropOwnReadings(envId)
         }
         for (envId in normalized) {
             if (envId !in subsByEnv) {
-                val fleetSub = liveRpc.subscribeLiveViewTopicWithId("fleet-usage:$envId", envId, TOPIC_SUBSCRIBE_FLEET_USAGE, null)
-                val cloneSub = liveRpc.subscribeLiveViewTopicWithId("project-clones:$envId", envId, TOPIC_SUBSCRIBE_PROJECT_CLONES, null)
+                dropOwnReadings(envId)
+                val fleetScope = fleetUsageScope.orEmpty() + "fleet-usage:$envId"
+                val fleetSub = liveRpc.subscribeLiveViewTopicWithId(fleetScope, envId, TOPIC_SUBSCRIBE_FLEET_USAGE, null)
+                val cloneSub = if (fleetUsageScope == null) {
+                    liveRpc.subscribeLiveViewTopicWithId("project-clones:$envId", envId, TOPIC_SUBSCRIBE_PROJECT_CLONES, null)
+                } else {
+                    null
+                }
                 if (fleetSub != null || cloneSub != null) subsByEnv[envId] = fleetSub to cloneSub
             }
         }
@@ -376,10 +539,15 @@ internal class SettingsLiveSubscriptionController {
             for ((envId, subs) in subsByEnv) {
                 subs.first?.let { runCatching { rpc.unsubscribeLiveViewTopic(envId, it) } }
                 subs.second?.let { runCatching { rpc.unsubscribeLiveViewTopic(envId, it) } }
+                dropOwnReadings(envId)
             }
         }
         subsByEnv.clear()
         activeRpc = null
+    }
+
+    private fun dropOwnReadings(environmentId: String) {
+        if (fleetUsageScope != null) SettingsLiveSubscriptionStore.clearFleetUsage(environmentId)
     }
 
     companion object {
@@ -393,6 +561,7 @@ internal fun BindSettingsLiveSubscriptions(
     environmentIds: List<String>,
     active: Boolean = true,
     liveRpc: LiveViewHostRpc? = LiveSettingsSuiteRuntimeBindings.liveViewHttp,
+    fleetUsageScope: String? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val paneVisible = LocalWorkspacePaneVisible.current
@@ -407,7 +576,7 @@ internal fun BindSettingsLiveSubscriptions(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val effectiveActive = active && paneVisible && lifecycleStarted
-    val controller = remember { SettingsLiveSubscriptionController() }
+    val controller = remember { SettingsLiveSubscriptionController(fleetUsageScope) }
     LaunchedEffect(controller, liveRpc, environmentIds, effectiveActive) {
         if (effectiveActive && environmentIds.isNotEmpty()) controller.start(liveRpc, environmentIds) else controller.stop()
     }
@@ -420,4 +589,50 @@ fun rememberSettingsLiveSubscriptionSnapshot(): State<SettingsLiveSubscriptionSn
     val fleetUsage by SettingsLiveSubscriptionStore.fleetUsageByEnv.collectAsStateWithLifecycle()
     val clones by SettingsLiveSubscriptionStore.clonesByEnv.collectAsStateWithLifecycle()
     return remember { derivedStateOf { SettingsLiveSubscriptionSnapshot(fleetUsage, clones) } }
+}
+
+/** Follows `subscribe_fleet_usage` while Usage > Remaining is open and returns [state] with the live limits in place. */
+@Composable
+internal fun rememberWithLiveFleetUsage(state: UsageScreenUiState, coreClient: GoatCoreClient): UsageScreenUiState {
+    // Only connected hosts: a subscribe without a socket is lost, and coming back online must subscribe again.
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val onlineHosts = workspace.hosts.filter { it.isOnline }.map { it.id }.toSet()
+    BindSettingsLiveSubscriptions(
+        environmentIds = state.fleetUsageHosts().filter { it in onlineHosts },
+        liveRpc = coreClient as? LiveViewHostRpc,
+        fleetUsageScope = "usage-screen:",
+    )
+    val live by SettingsLiveSubscriptionStore.fleetUsageByEnv.collectAsStateWithLifecycle()
+    // Another screen can store readings too, so an offline host's are left out here and not only cleared.
+    return remember(state, live, onlineHosts) { state.withLiveFleetUsage(live.filterKeys { it in onlineHosts }) }
+}
+
+/**
+ * Paired hosts that relay the machines in scope while Remaining is open (RN UsageRouteScreen.tsx:177). Machines
+ * without a reading count too, because the subscription is what brings their first one.
+ */
+internal fun UsageScreenUiState.fleetUsageHosts(): List<String> =
+    if (tab == UsageTab.LIMITS) visiblePeers.map { it.viaEnvironmentId }.distinct() else emptyList()
+
+/** Puts each relayed machine's live limits (`subscribe_fleet_usage`) on the peer that the same host relays. */
+internal fun UsageScreenUiState.withLiveFleetUsage(
+    liveByHost: Map<String, Map<String, FleetUsageMachineSnapshot>>,
+): UsageScreenUiState {
+    val current = snapshot ?: return this
+    val peers = current.peers.map { peer ->
+        val reading = liveByHost[peer.viaEnvironmentId]?.get(peer.nodeId) ?: return@map peer
+        val lastKnown = !peer.online || reading.state != "online"
+        peer.copy(
+            // The card marks a whole machine, so on a live one each old provider reading says so on its own windows.
+            limitGroups = reading.limitGroups.map { if (!lastKnown && it.id in reading.staleGroupIds) it.labelledLastKnown() else it },
+            stale = lastKnown,
+        )
+    }
+    return if (peers == current.peers) this else copy(snapshot = current.copy(peers = peers))
+}
+
+private fun UsageLimitGroup.labelledLastKnown(): UsageLimitGroup {
+    val suffix = if (Locale.getDefault().language == "ko") "마지막 확인" else "Last known"
+    fun List<UsageLimitWindow>.marked() = map { it.copy(label = "${it.label} \u00b7 $suffix") }
+    return copy(groupWindows = groupWindows.marked(), accounts = accounts.map { it.copy(windows = it.windows.marked()) })
 }
