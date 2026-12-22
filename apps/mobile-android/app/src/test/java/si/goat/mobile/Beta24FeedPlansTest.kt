@@ -302,6 +302,7 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
             // Find waits for the typing to stop on the real clock, which the looper does not move.
             val deadline = System.nanoTime() + 10_000_000_000
             while (findContaining("Far end.") == null && System.nanoTime() < deadline) {
+                // discipline-allow: test-fixed-sleep one step of a poll with a deadline; the typing delay runs on the real clock
                 Thread.sleep(50)
                 relaid()
             }
