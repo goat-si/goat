@@ -80,8 +80,9 @@ fn wait_both_pools_committed(
 
 /// Wait until a conversation write has been stuck behind an external SQLite lock for 100 ms.
 ///
-/// The active count rises just before SQLite runs `BEGIN IMMEDIATE`. A lifecycle call that lands right then
-/// cancels the write and really closes the pool, so it cannot show an unfinished drain.
+/// The active count rises just before SQLite runs `BEGIN IMMEDIATE`. An interrupt that lands while SQLite
+/// starts that statement can end the write at once and really close the pool. Once SQLite waits for the lock,
+/// interrupts have no effect until the busy timeout ends, which is the unfinished drain these tests need.
 fn wait_conversation_write_stuck(handle: &NativeClientHandle) -> bool {
     use std::time::{Duration, Instant};
 

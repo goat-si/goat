@@ -29,8 +29,9 @@ Baseline `51d82f5052` (`goat2`, 2026-12-22). Paths below are pinned to it.
    apps never passed through it.
 4. **Tests use real page saves** (lane). They now check that a page saved before suspension or shutdown can be read back, that
    a save while suspended is refused, and that delayed card writes land in order while a newer page stays in place.
-5. **Two suspension tests wait until the write is stuck** (lane). The active count rises just before `BEGIN IMMEDIATE`, so an
-   expiry that landed right then cancelled the write and really closed the pool. The old fragment write mostly hid this.
+5. **Two suspension tests wait until the write is stuck** (lane). The active count rises just before `BEGIN IMMEDIATE`. An
+   interrupt that lands while SQLite starts that statement can end the write at once and really close the pool. Inferred:
+   the old fragment write mostly hid this.
 
 ## Active Branches/SHAs
 
@@ -53,6 +54,8 @@ Observed on Linux with `CARGO_INCREMENTAL=0`.
   flaky.
 - `scripts/disk-preflight.sh`: exit 1. Free disk was 208 GB, but the machine has no kache and no OpenSSL development files.
   The coordinator approved crate-scoped runs on it.
+- Independent review of `d73f215fcd`: PASS, no P0, P1 or P2, three P3 notes. The follow-up commit only changes comments and
+  this entry.
 
 NOT RUN: `pnpm check:ratchets` (no `node_modules` in this worktree), native library builds, iOS and Android app tests, and
 simulator or emulator checks.
@@ -60,6 +63,9 @@ simulator or emulator checks.
 ## Open Gaps
 
 - Both apps need rebuilt native libraries before users get this fix.
+- P3 from the review: the saved page is the last page the app fetched. A reply streamed after that fetch is missing on a
+  cold open until the network answers.
+- P3 from the review: the ordering test checks only the final card title, so it would not notice a dropped older card write.
 - A row already overwritten by a fragment stays that way until the app saves that thread's page again.
 - `goat2-client-core` still builds `PersistDeltaDirective` for every `text_append`
   (`crates/goat2-client-core/src/pipeline/runtime/frames.rs:129`), and nothing in production reads it now. Removing it is a
