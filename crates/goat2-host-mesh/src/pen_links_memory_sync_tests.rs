@@ -42,6 +42,8 @@ enum Far {
     Says(&'static str),
     /// Takes the request and never answers.
     Hangs,
+    /// Upgrades the request, says hello and closes: its sync is on, and the round fails.
+    AcceptsThenCloses,
     /// A running host: its memory route.
     Host(tokio::sync::mpsc::UnboundedSender<PeerIo>),
 }
@@ -104,6 +106,14 @@ impl PeerTransport for NetTransport {
                 let far = net.far.lock().unwrap().get(&to).cloned();
                 match far {
                     None => {}
+                    Some(Far::AcceptsThenCloses) => {
+                        let io = peer_io(request, server);
+                        let mut ws = tokio_tungstenite::accept_async(io).await.unwrap();
+                        let PeerHello { hello, machine } = hello(&device(&to));
+                        let text = serde_json::to_string(&HostFrame::MeshHello { hello, machine });
+                        let _ = ws.send(Message::Text(text.unwrap().into())).await;
+                        let _ = ws.close(None).await;
+                    }
                     Some(Far::Hangs) => std::future::pending().await,
                     Some(Far::Says(answer)) => {
                         let _ = server.write_all(answer.as_bytes()).await;
@@ -619,6 +629,100 @@ async fn a_parked_machine_logs_once_when_parked_and_once_when_it_leaves() {
     me.person_syncs(Some(A)).await;
     run_for(SOON).await;
     assert_eq!(lines("memory sync tries this machine again"), 1, "left");
+}
+
+/// It serves but cannot open a session to us, so only our own try can find out that its sync is on now.
+#[tokio::test(start_paused = true)]
+async fn a_parked_machine_that_accepts_a_session_is_tried_again_after_five_seconds() {
+    let me = alone_with(DISABLED);
+    me.write("first").await;
+    run_for(SOON).await;
+    me.net.put(A, Far::AcceptsThenCloses);
+    run_for(HOUR + 6 * MINUTE).await;
+    assert_eq!(me.dials(A), 2, "the hourly try");
+    run_for(MINUTE).await;
+    me.write("second").await;
+    run_for(SOON).await;
+    assert_eq!(me.dials(A), 3, "an ordinary wait of 5 s");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_hourly_try_is_repeated_soon_and_the_machine_still_shows_its_sync_as_off() {
+    let me = alone_with(DISABLED);
+    me.write("first").await;
+    run_for(SOON).await;
+    let parked = me.shown(A).await;
+    me.net.far.lock().unwrap().clear();
+    run_for(HOUR + 6 * MINUTE).await;
+    assert_eq!(me.dials(A), 2, "the hourly try");
+    assert_eq!(me.shown(A).await, parked);
+    run_for(5 * MINUTE).await;
+    assert_eq!(me.dials(A), 3, "after the longest ordinary wait");
+    run_for(HOUR).await;
+    assert!(me.dials(A) <= 3 + 12, "{} dials", me.dials(A));
+    assert_eq!(me.shown(A).await, parked);
+}
+
+/// Pen comes back before GOAT does, so the one early dial fails. GOAT then starts and opens a session to us.
+#[tokio::test(start_paused = true)]
+async fn an_inbound_session_ends_an_ordinary_wait() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A], true);
+    me.serve(A, false);
+    for _ in 0..9 {
+        me.write("first").await;
+        run_for(5 * MINUTE).await;
+    }
+    me.set_online(A, false);
+    run_for(MINUTE).await;
+    me.set_online(A, true);
+    run_for(Duration::from_secs(20)).await;
+    let other = Host::start(&net, A, &[ME], true);
+    other.serve(ME, false);
+    other.write("started").await;
+    run_for(SOON).await;
+    assert!(me.has("started").await, "its session reached us");
+    me.write("late").await;
+    run_for(SOON).await;
+    assert!(other.has("late").await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_machine_that_came_back_shows_its_error_again() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A], true);
+    for _ in 0..5 {
+        me.write("first").await;
+        run_for(MINUTE).await;
+    }
+    let failed = me.shown(A).await;
+    assert_eq!(failed.0, MemorySyncPeerState::Error);
+    // The first return is dialed at once. The second one waits.
+    for _ in 0..2 {
+        me.set_online(A, false);
+        me.write("away").await;
+        run_for(SOON).await;
+        assert_eq!(me.shown(A).await.1.as_deref(), Some("peer is offline"));
+        me.set_online(A, true);
+        run_for(SOON).await;
+        assert_eq!(me.shown(A).await, failed);
+    }
+}
+
+/// Nothing asks for a round while it is away.
+#[tokio::test(start_paused = true)]
+async fn a_short_offline_time_without_a_round_still_dials_at_once_on_return() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A], true);
+    me.write("first").await;
+    run_for(Duration::from_secs(1)).await;
+    me.set_online(A, false);
+    run_for(Duration::from_secs(1)).await;
+    let returned = Instant::now();
+    me.set_online(A, true);
+    run_for(Duration::from_secs(1)).await;
+    assert_eq!(me.dials(A), 2);
+    assert_eq!(net.last_dial(ME, A), returned);
 }
 
 /// Half an hour with a machine that is up, one with sync off, one offline and one that flaps without answering.

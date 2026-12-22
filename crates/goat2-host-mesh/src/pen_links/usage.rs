@@ -1,6 +1,6 @@
 //! Host usage, peer access and memory sync.
 
-use super::memory_backoff::Turn;
+use super::memory_backoff::{Now, Turn};
 use super::*;
 
 /// The refusal of a peer whose Memory Sync is off. The app matches this text.
@@ -428,26 +428,20 @@ impl PenLinks {
             );
             return crate::memory::links::PeerSyncOutcome::Failed("peer is offline".to_owned());
         }
-        let turn = backoff().turn(pen_node_id, incarnation, tokio::time::Instant::now());
-        let left = match turn {
-            Turn::Dial => None,
-            Turn::Wait(left) => Some(left),
-            Turn::Parked(left, show) => {
-                if let Some((state, reason)) = show {
-                    let _ = memory
-                        .set_peer_state(
-                            device_id.to_owned(),
-                            Some(pen_node_id.to_owned()),
-                            Some(peer_name.to_owned()),
-                            state,
-                            Some(reason),
-                        )
-                        .await;
-                }
-                Some(left)
-            }
+        let show_row = |(state, reason): super::memory_backoff::Shown| {
+            memory.set_peer_state(
+                device_id.to_owned(),
+                Some(pen_node_id.to_owned()),
+                Some(peer_name.to_owned()),
+                state,
+                Some(reason),
+            )
         };
-        if let Some(left) = left {
+        let turn = backoff().turn(pen_node_id, incarnation, Now::read());
+        if let Turn::Wait(left, row) = turn {
+            if let Some(row) = row {
+                let _ = show_row(row).await;
+            }
             tracing::debug!(
                 target: "goat2_host_mesh::pen_links",
                 node = %pen_node_id,
@@ -476,7 +470,11 @@ impl PenLinks {
             )
             .await
             {
-                Ok(s) => s,
+                Ok(s) => {
+                    // Only a machine whose sync is on accepts, so what happens to this round is an ordinary failure.
+                    backoff().end_park(pen_node_id, "it accepted a session");
+                    s
+                }
                 Err(super::card_source::MemorySyncDialError::RemoteDisabled) => {
                     let msg = REMOTE_SYNC_DISABLED.to_owned();
                     let _ = memory
@@ -569,7 +567,12 @@ impl PenLinks {
                 }
             }
         };
-        let now = tokio::time::Instant::now();
+        let now = Now::read();
+        const UNSUPPORTED: &str = "remote host does not advertise memory_sync/1";
+        let error = match &outcome {
+            crate::memory::links::PeerSyncOutcome::Failed(error) => error,
+            _ => UNSUPPORTED,
+        };
         // The 1st, 2nd, 4th, 8th, ... failure in a row is a warning; the rest are debug lines.
         let failures = match &outcome {
             crate::memory::links::PeerSyncOutcome::Synced => {
@@ -587,14 +590,21 @@ impl PenLinks {
                 }
                 0
             }
-            _ => backoff().failed(pen_node_id, incarnation, now),
+            _ => {
+                let (failures, still_parked) =
+                    backoff().failed(pen_node_id, incarnation, now, error);
+                if let Some(row) = still_parked {
+                    let _ = show_row(row).await;
+                }
+                failures
+            }
         };
         let warn = failures.is_power_of_two();
         match &outcome {
             crate::memory::links::PeerSyncOutcome::Synced
             | crate::memory::links::PeerSyncOutcome::Refused(_) => {}
             crate::memory::links::PeerSyncOutcome::Unsupported => {
-                let msg = "remote host does not advertise memory_sync/1".to_owned();
+                let msg = UNSUPPORTED.to_owned();
                 let _ = memory
                     .set_peer_state(
                         device_id.to_owned(),
@@ -639,7 +649,7 @@ impl PenLinks {
                 .unwrap_or_else(|p| p.into_inner())
         };
         for pen_node_id in round.opened_to_us() {
-            backoff().end_park(pen_node_id, "it opened a session to us");
+            backoff().end(pen_node_id, "it opened a session to us");
         }
         let mut peers: Vec<(String, String, String)> = self
             .bound_members()

@@ -9,11 +9,12 @@
 //!   that comes back is dialed at once and a flapping one still gets a bounded number of dials.
 //! - A peer that answered that its sync is off, or refused us with a plain 403, is parked and tried once an hour.
 //!   Reconnects and offline times say nothing about its setting, so they do not end the park. When it turns sync on it
-//!   dials us, which does. The hourly try is for a peer that cannot reach us.
+//!   dials us, which does. The hourly try is for a peer that cannot reach us. A try that does not reach the peer is
+//!   repeated after 5 minutes, and one that it accepts ends the park, whatever becomes of the round.
 //!
-//! Joining the mesh again and a person asking end both.
+//! An authorized memory session the peer opens to us, joining the mesh again and a person asking end both.
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use goat2_contracts::MemorySyncPeerState;
 use tokio::time::Instant;
@@ -30,31 +31,58 @@ pub(super) struct Incarnation {
     pub(super) conn_gen: u64,
 }
 
-struct Park {
-    state: MemorySyncPeerState,
-    reason: String,
-    /// The peer's row shows the refusal (an offline time replaces it).
-    shown: bool,
+/// The time on both clocks. The monotonic one can stop while the machine sleeps, and the wall clock can be set back.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Now {
+    pub(super) awake: Instant,
+    pub(super) wall: SystemTime,
 }
+
+impl Now {
+    pub(super) fn read() -> Self {
+        Self {
+            awake: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+}
+
+impl std::ops::Add<Duration> for Now {
+    type Output = Self;
+
+    fn add(self, d: Duration) -> Self {
+        Self {
+            awake: self.awake + d,
+            wall: self.wall + d,
+        }
+    }
+}
+
+/// What the peer's row in the app shows while it waits.
+pub(super) type Shown = (MemorySyncPeerState, String);
 
 struct Wait {
     at: Incarnation,
     failures: u32,
-    until: Instant,
+    /// Over as soon as either clock reaches it, so sleep counts and a wall clock set back cannot make it longer.
+    until: Now,
     /// The peer was seen offline since its last dial.
     was_offline: bool,
     /// When a new connection or a return last cut the wait short.
     cut_short: Option<Instant>,
-    park: Option<Park>,
+    parked: bool,
+    /// The refusal of a parked peer, or the last failure.
+    row: Shown,
+    /// An offline time may have replaced [Self::row] in the app.
+    row_lost: bool,
 }
 
 /// What a round may do with a peer now.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Turn {
     Dial,
-    Wait(Duration),
-    /// Parked for this long. The state and reason are set when the peer's row has to show them again.
-    Parked(Duration, Option<(MemorySyncPeerState, String)>),
+    /// Wait this long. The row is set when the app has to show it again.
+    Wait(Duration, Option<Shown>),
 }
 
 #[derive(Default)]
@@ -68,39 +96,46 @@ pub(super) fn delay(failures: u32) -> Duration {
 }
 
 impl MemorySyncBackoff {
-    pub(super) fn turn(&mut self, node: &str, at: Incarnation, now: Instant) -> Turn {
+    pub(super) fn turn(&mut self, node: &str, at: Incarnation, now: Now) -> Turn {
         self.forget_older(node, at);
         let Some(wait) = self.0.get_mut(node) else {
             return Turn::Dial;
         };
-        let left = wait.until.saturating_duration_since(now);
+        let awake_left = wait.until.awake.saturating_duration_since(now.awake);
+        let wall_left = wait.until.wall.duration_since(now.wall);
+        let left = awake_left.min(wall_left.unwrap_or_default());
         if left.is_zero() {
             return Turn::Dial;
         }
-        if let Some(park) = &mut wait.park {
-            let show = !std::mem::replace(&mut park.shown, true);
-            return Turn::Parked(left, show.then(|| (park.state, park.reason.clone())));
-        }
         let new_contact = wait.was_offline || wait.at.conn_gen != at.conn_gen;
-        if new_contact && wait.cut_short.is_none_or(|last| now >= last + CAP) {
-            wait.cut_short = Some(now);
+        let may_cut = wait.cut_short.is_none_or(|last| now.awake >= last + CAP);
+        if new_contact && may_cut && !wait.parked {
+            wait.cut_short = Some(now.awake);
             return Turn::Dial;
         }
-        Turn::Wait(left)
+        let row_lost = std::mem::take(&mut wait.row_lost);
+        Turn::Wait(left, row_lost.then(|| wait.row.clone()))
     }
 
-    /// Records a failed round and returns how many failed in a row. A parked peer that could not be reached stays
-    /// parked: nothing new is known about its setting.
-    pub(super) fn failed(&mut self, node: &str, at: Incarnation, now: Instant) -> u32 {
-        let wait = self.dialed(node, at, now);
+    /// Records a failed round. Returns how many failed in a row, and for a peer that stays parked the refusal its row
+    /// keeps showing: a try that did not reach it says nothing new about its setting.
+    pub(super) fn failed(
+        &mut self,
+        node: &str,
+        at: Incarnation,
+        now: Now,
+        error: &str,
+    ) -> (u32, Option<Shown>) {
+        let row = (MemorySyncPeerState::Error, error.to_owned());
+        let wait = self.dialed(node, at, now, row.clone());
         wait.failures = wait.failures.saturating_add(1);
-        let next = if wait.park.is_some() {
-            PARKED
-        } else {
-            delay(wait.failures)
-        };
-        wait.until = now + next;
-        wait.failures
+        if wait.parked {
+            wait.until = now + CAP;
+            return (wait.failures, Some(wait.row.clone()));
+        }
+        wait.row = row;
+        wait.until = now + delay(wait.failures);
+        (wait.failures, None)
     }
 
     /// Parks a peer that refused, and returns whether it was not parked before.
@@ -108,32 +143,27 @@ impl MemorySyncBackoff {
         &mut self,
         node: &str,
         at: Incarnation,
-        now: Instant,
+        now: Now,
         state: MemorySyncPeerState,
         reason: &str,
     ) -> bool {
-        let wait = self.dialed(node, at, now);
+        let row = (state, reason.to_owned());
+        let wait = self.dialed(node, at, now, row.clone());
+        wait.row = row;
         wait.until = now + PARKED;
-        let park = Park {
-            state,
-            reason: reason.to_owned(),
-            shown: true,
-        };
-        wait.park.replace(park).is_none()
+        !std::mem::replace(&mut wait.parked, true)
     }
 
     pub(super) fn seen_offline(&mut self, node: &str) {
         if let Some(wait) = self.0.get_mut(node) {
             wait.was_offline = true;
-            if let Some(park) = &mut wait.park {
-                park.shown = false;
-            }
+            wait.row_lost = true;
         }
     }
 
     /// Ends the peer's wait or park.
     pub(super) fn end(&mut self, node: &str, why: &str) {
-        if self.0.remove(node).is_some_and(|wait| wait.park.is_some()) {
+        if self.0.remove(node).is_some_and(|wait| wait.parked) {
             // A warning like the line that parked it, so the default log shows both ends.
             tracing::warn!(target: "goat2_host_mesh::pen_links", node = %node, why, "memory sync tries this machine again");
         }
@@ -141,7 +171,7 @@ impl MemorySyncBackoff {
 
     /// Ends the peer's park and leaves an ordinary wait alone.
     pub(super) fn end_park(&mut self, node: &str, why: &str) {
-        if self.0.get(node).is_some_and(|wait| wait.park.is_some()) {
+        if self.0.get(node).is_some_and(|wait| wait.parked) {
             self.end(node, why);
         }
     }
@@ -153,7 +183,7 @@ impl MemorySyncBackoff {
         }
     }
 
-    fn dialed(&mut self, node: &str, at: Incarnation, now: Instant) -> &mut Wait {
+    fn dialed(&mut self, node: &str, at: Incarnation, now: Now, row: Shown) -> &mut Wait {
         self.forget_older(node, at);
         let wait = self.0.entry(node.to_owned()).or_insert(Wait {
             at,
@@ -161,10 +191,13 @@ impl MemorySyncBackoff {
             until: now,
             was_offline: false,
             cut_short: None,
-            park: None,
+            parked: false,
+            row,
+            row_lost: false,
         });
         wait.at = at;
         wait.was_offline = false;
+        wait.row_lost = false;
         wait
     }
 }
@@ -190,70 +223,115 @@ mod tests {
         assert_eq!(delay(u32::MAX), CAP);
     }
 
+    const OFF: MemorySyncPeerState = MemorySyncPeerState::Disabled;
+
+    fn fail(backoff: &mut MemorySyncBackoff, at: Incarnation, now: Now) -> u32 {
+        backoff.failed("peer", at, now, "no answer").0
+    }
+
+    fn waits(d: Duration) -> Turn {
+        Turn::Wait(d, None)
+    }
+
     #[test]
     fn a_failed_peer_waits_and_a_new_connection_continues_its_row() {
-        let now = Instant::now();
+        let now = Now::read();
         let mut backoff = MemorySyncBackoff::default();
         assert_eq!(backoff.turn("peer", AT, now), Turn::Dial);
-        assert_eq!(backoff.failed("peer", AT, now), 1);
-        assert_eq!(backoff.turn("peer", AT, now), Turn::Wait(FIRST));
+        assert_eq!(fail(&mut backoff, AT, now), 1);
+        assert_eq!(backoff.turn("peer", AT, now), waits(FIRST));
         assert_eq!(backoff.turn("other", AT, now), Turn::Dial, "per peer");
         let now = now + FIRST;
         assert_eq!(backoff.turn("peer", AT, now), Turn::Dial);
-        assert_eq!(backoff.failed("peer", AT, now), 2);
+        assert_eq!(fail(&mut backoff, AT, now), 2);
         assert_eq!(backoff.turn("peer", RECONNECTED, now), Turn::Dial, "once");
-        assert_eq!(backoff.failed("peer", RECONNECTED, now), 3);
+        assert_eq!(fail(&mut backoff, RECONNECTED, now), 3);
         let again = Incarnation { conn_gen: 9, ..AT };
-        assert_eq!(backoff.turn("peer", again, now), Turn::Wait(4 * FIRST));
+        assert_eq!(backoff.turn("peer", again, now), waits(4 * FIRST));
         backoff.seen_offline("peer");
-        assert_eq!(backoff.turn("peer", again, now), Turn::Wait(4 * FIRST));
+        let error = (MemorySyncPeerState::Error, "no answer".to_owned());
+        let shown_again = Turn::Wait(4 * FIRST, Some(error));
+        assert_eq!(backoff.turn("peer", again, now), shown_again);
+        assert_eq!(backoff.turn("peer", again, now), waits(4 * FIRST));
         assert_eq!(backoff.turn("peer", REJOINED, now), Turn::Dial);
-        assert_eq!(backoff.failed("peer", REJOINED, now), 1, "a new row");
+        assert_eq!(fail(&mut backoff, REJOINED, now), 1, "a new row");
         backoff.end("peer", "test");
         assert_eq!(backoff.turn("peer", REJOINED, now), Turn::Dial);
     }
 
     #[test]
     fn a_wait_can_be_cut_short_again_after_five_minutes() {
-        let mut now = Instant::now();
+        let mut now = Now::read();
         let mut backoff = MemorySyncBackoff::default();
         for _ in 0..8 {
-            backoff.failed("peer", AT, now);
+            fail(&mut backoff, AT, now);
         }
         backoff.seen_offline("peer");
         assert_eq!(backoff.turn("peer", AT, now), Turn::Dial);
-        now += Duration::from_secs(10);
-        backoff.failed("peer", AT, now);
+        now = now + Duration::from_secs(10);
+        fail(&mut backoff, AT, now);
         backoff.seen_offline("peer");
-        now += Duration::from_secs(289);
-        assert!(matches!(backoff.turn("peer", AT, now), Turn::Wait(_)));
-        now += Duration::from_secs(1);
+        now = now + Duration::from_secs(289);
+        assert!(matches!(backoff.turn("peer", AT, now), Turn::Wait(..)));
+        now = now + Duration::from_secs(1);
         assert_eq!(backoff.turn("peer", AT, now), Turn::Dial);
     }
 
     #[test]
-    fn a_park_outlives_connections_offline_times_and_failed_tries() {
-        let now = Instant::now();
+    fn a_park_outlives_connections_and_offline_times() {
+        let now = Now::read();
         let mut backoff = MemorySyncBackoff::default();
-        let off = MemorySyncPeerState::Disabled;
-        assert!(backoff.refused("peer", AT, now, off, "off"));
-        let parked = Turn::Parked(PARKED, None);
-        assert_eq!(backoff.turn("peer", RECONNECTED, now), parked);
+        assert!(backoff.refused("peer", AT, now, OFF, "off"));
+        assert_eq!(backoff.turn("peer", RECONNECTED, now), waits(PARKED));
         backoff.seen_offline("peer");
-        let shown_again = Turn::Parked(PARKED, Some((off, "off".to_owned())));
+        let shown_again = Turn::Wait(PARKED, Some((OFF, "off".to_owned())));
         assert_eq!(backoff.turn("peer", RECONNECTED, now), shown_again);
-        assert_eq!(backoff.turn("peer", RECONNECTED, now), parked);
+        assert_eq!(backoff.turn("peer", RECONNECTED, now), waits(PARKED));
         let now = now + PARKED;
         assert_eq!(backoff.turn("peer", RECONNECTED, now), Turn::Dial);
-        backoff.failed("peer", RECONNECTED, now);
-        assert_eq!(backoff.turn("peer", RECONNECTED, now), parked);
-        assert!(!backoff.refused("peer", RECONNECTED, now, off, "off"));
+        assert!(!backoff.refused("peer", RECONNECTED, now, OFF, "off"));
         assert_eq!(backoff.turn("peer", REJOINED, now), Turn::Dial);
-        assert!(backoff.refused("peer", REJOINED, now, off, "off"));
+        assert!(backoff.refused("peer", REJOINED, now, OFF, "off"));
+    }
+
+    #[test]
+    fn a_try_that_misses_a_parked_peer_is_repeated_soon_and_an_accepted_one_ends_the_park() {
+        let now = Now::read();
+        let mut backoff = MemorySyncBackoff::default();
+        backoff.refused("peer", AT, now, OFF, "off");
+        let now = now + PARKED;
+        let stays = Some((OFF, "off".to_owned()));
+        assert_eq!(backoff.failed("peer", AT, now, "no answer"), (1, stays));
+        assert_eq!(backoff.turn("peer", AT, now), waits(CAP), "still parked");
+        let now = now + CAP;
+        assert_eq!(backoff.turn("peer", AT, now), Turn::Dial);
+        backoff.end_park("peer", "it accepted a session");
+        assert_eq!(backoff.failed("peer", AT, now, "closed"), (1, None));
+        assert_eq!(backoff.turn("peer", AT, now), waits(FIRST));
         backoff.end_park("peer", "test");
-        assert_eq!(backoff.turn("peer", REJOINED, now), Turn::Dial);
-        backoff.failed("peer", REJOINED, now);
-        backoff.end_park("peer", "test");
-        assert_eq!(backoff.turn("peer", REJOINED, now), Turn::Wait(FIRST));
+        let still = backoff.turn("peer", AT, now);
+        assert_eq!(still, waits(FIRST), "an ordinary wait stays");
+    }
+
+    #[test]
+    fn a_park_counts_sleep_and_a_clock_set_back_cannot_make_it_longer() {
+        let start = Now::read();
+        let mut backoff = MemorySyncBackoff::default();
+        backoff.refused("peer", AT, start, OFF, "off");
+        let minute = Duration::from_secs(60);
+        let asleep = |wall: Duration| Now {
+            awake: start.awake + minute,
+            wall: start.wall + wall,
+        };
+        let left = backoff.turn("peer", AT, asleep(PARKED - minute));
+        assert_eq!(left, waits(minute), "slept 58 minutes");
+        assert_eq!(backoff.turn("peer", AT, asleep(PARKED)), Turn::Dial);
+        let set_back = |awake: Duration| Now {
+            awake: start.awake + awake,
+            wall: start.wall - 24 * PARKED,
+        };
+        let left = backoff.turn("peer", AT, set_back(minute));
+        assert_eq!(left, waits(PARKED - minute));
+        assert_eq!(backoff.turn("peer", AT, set_back(PARKED)), Turn::Dial);
     }
 }
