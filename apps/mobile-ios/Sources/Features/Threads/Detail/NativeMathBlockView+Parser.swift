@@ -322,6 +322,9 @@ struct NativeMathParser {
             let isStarred = peek == "*"
             if isStarred { position += 1 }
             let operatorName = try readTextGroup()
+            guard !operatorName.contains(where: { "^_{}".contains($0) }) else {
+                throw NativeMathUnsupported("Unsupported operator name")
+            }
             try countNode()
             return .run(operatorName, upright, isStarred ? .limitFunction : .function)
         case "left":
@@ -391,6 +394,9 @@ struct NativeMathParser {
                 text.append(escaped == "," ? "\u{2009}" : escaped)
                 position += 1
                 continue
+            case "$":
+                // Math inside text.
+                throw NativeMathUnsupported("Unsupported math in text")
             case "{":
                 braces += 1
                 guard braces <= NativeMathLimits.maxNestingDepth else { throw NativeMathUnsupported("Nested too deeply") }
@@ -488,9 +494,11 @@ struct NativeMathParser {
 
     private var startsLineBreak: Bool { peek == "\\" && peek(1) == "\\" }
 
-    /// A row end and its optional extra space, as in "\\[4pt]". Any other bracket opens the next row, as in "\\ [A] = 1".
+    /// A row end, its optional star and its optional extra space, as in "\\*[4pt]". Any other bracket opens the next row,
+    /// as in "\\ [A] = 1".
     private mutating func consumeLineBreak() throws {
         position += 2
+        if peek == "*" { position += 1 }
         skipBlanks()
         guard peek == "[", let close = (1...16).first(where: { peek($0) == "]" }),
               Self.isLength(String(source[(position + 1)..<(position + close)]))

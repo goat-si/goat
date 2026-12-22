@@ -151,6 +151,14 @@ final class Build23SizeOptMathL10nTests: XCTestCase {
         XCTAssertEqual(try Self.size("argmax", box), 20)
     }
 
+    func testMarkupInsideTextIsNeverDrawnAsLetters() throws {
+        for tex in [#"\text{if $x>0$}"#, #"\operatorname{x_i}"#, #"\operatorname{{Var}}"#, #"\operatorname{a^b}"#] {
+            XCTAssertNil(NativeMathFormula.make(tex, size: 18), tex)
+        }
+        XCTAssertEqual(try Self.texts(#"\text{costs \$5 {net}}"#), ["costs $5 {net}"])
+        for row in [#"a \\* b"#, #"a \\*[4pt] b"#] { XCTAssertEqual(try Self.texts(row), ["a", "b"], row) }
+    }
+
     /// Without braces an argument is one token, as in TeX.
     func testAnArgumentWithoutBracesIsOneToken() throws {
         let power = try Self.layout("x^12")
