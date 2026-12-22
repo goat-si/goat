@@ -10,6 +10,7 @@
 //! or text, and no `redaction_refused` that would blank the person's own sign-in page.
 
 use super::outcome::{fits_value_budget, ok_value, refused};
+use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind, PresenceLeaseError};
 use super::tab::{Controller, DEFAULT_VIEWPORT, OpError, TabHandle};
 use base64::Engine as _;
 use goat2_contracts::{
@@ -50,6 +51,63 @@ pub(crate) fn allowed_during_takeover(op: &str, request: &Map<String, Value>) ->
         op,
         "human_take_control" | "human_release_control" | "human_input"
     ) || (op == "live_frame" && request.get("allowHumanOwner") == Some(&Value::Bool(true)))
+}
+
+/// Lease holder of the person using live view. The live-view hub admits one viewer per tab
+/// (screen/live_control.rs) and its requests carry no viewer id, so one name is enough here.
+const LIVE_VIEW_HOLDER: &str = "live-view";
+
+/// Takes or renews the person's presence lease before one of their ops runs. Taking control ends an
+/// agent's lease; input renews the person's own, or takes it again when it ran out while they still
+/// hold the tab (`held`).
+pub(crate) fn hold_presence(
+    leases: &BrowserPresenceLeaseRegistry,
+    thread: &str,
+    tab_id: &str,
+    op: &str,
+    held: bool,
+) -> Result<(), PresenceLeaseError> {
+    if op != "human_take_control" && !(op == "human_input" && held) {
+        return Ok(());
+    }
+    let now = std::time::Instant::now();
+    if let Some(lease) = leases.active_lease_at(thread, tab_id, now)
+        && lease.holder_id == LIVE_VIEW_HOLDER
+    {
+        return leases
+            .renew_at(thread, tab_id, lease.lease_id, LIVE_VIEW_HOLDER, None, now)
+            .map(|_| ());
+    }
+    leases
+        .acquire_for_person_at(
+            thread,
+            tab_id,
+            LIVE_VIEW_HOLDER,
+            LeaseOwnerKind::HumanRemote,
+            now,
+        )
+        .map(|_| ())
+}
+
+/// Ends the person's presence lease once they gave the tab back, or when taking it failed.
+pub(crate) fn settle_presence(
+    leases: &BrowserPresenceLeaseRegistry,
+    thread: &str,
+    tab_id: &str,
+    op: &str,
+    outcome: &Value,
+) {
+    let ok = outcome.get("kind").and_then(Value::as_str) == Some("ok");
+    let over = (op == "human_release_control" && ok) || (op == "human_take_control" && !ok);
+    if !over {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if let Some(lease) = leases.active_lease_at(thread, tab_id, now)
+        && lease.holder_id == LIVE_VIEW_HOLDER
+    {
+        let _ = leases.release_at(thread, tab_id, lease.lease_id, LIVE_VIEW_HOLDER, now);
+    }
 }
 
 /// Serves live_frame and the human_* ops.

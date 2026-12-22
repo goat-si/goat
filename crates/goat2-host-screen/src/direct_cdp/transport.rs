@@ -104,6 +104,11 @@ pub enum TransportEvent {
     TabRemoved {
         external_tab_id: i64,
     },
+    /// This many events never arrived. The control, detach, dialog and tab states among them follow
+    /// as ordinary events; everything else known about the pages is stale.
+    EventsLost {
+        missed: u64,
+    },
 }
 
 /// Abstract CDP command transport shared between headless Chromium and Chrome MV3 extension.

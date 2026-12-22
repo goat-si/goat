@@ -128,6 +128,7 @@ pub(super) async fn open_tab_request(
         external_tab_id,
         request_id: request_id.to_owned(),
         deadline,
+        frame: None,
     };
     let opened = ops_nav::open_navigate(&handle, url).await;
     if opened.get("kind").and_then(Value::as_str) != Some("ok") {

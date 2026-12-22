@@ -23,6 +23,7 @@ use super::auth::{
     VerifiedSession, begin_handshake, bridge_token_path, complete_handshake, generate_epoch,
     parse_pre_auth_frame, validate_hello, write_fresh_bridge_secret,
 };
+use super::event_bus::{EventBus, ReconciledEvents};
 use super::framing::{
     ChunkFrame, ChunkReassembler, FramingError, encode_host_outbound_frames, read_frame_async,
     write_frame_async,
@@ -90,7 +91,7 @@ impl ChromeBridgeError {
 }
 
 /// Detach reason surfaced by the Chrome MV3 extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChromeDetachReason {
     CanceledByUser,
@@ -215,7 +216,7 @@ struct BrokerInner {
     sessions: StdMutex<HashMap<String, ActiveSession>>,
     instance_to_profile: StdMutex<HashMap<String, String>>,
     next_req_id: AtomicU64,
-    events: broadcast::Sender<ChromeBridgeEvent>,
+    events: EventBus,
 }
 
 /// Clonable handle to a running [`ChromeBridgeBroker`].
@@ -245,9 +246,15 @@ impl ChromeBridgeBrokerHandle {
         &self.endpoint_display
     }
 
-    /// Subscribe to unsolicited Chrome extension events.
+    /// Subscribe to unsolicited Chrome extension events. A receiver that falls behind loses events;
+    /// a consumer that keeps tab state uses [Self::subscribe_reconciled].
     pub fn subscribe_events(&self) -> broadcast::Receiver<ChromeBridgeEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// Subscribe to events with the state changes of `profile_key`'s tabs restored after a lag.
+    pub fn subscribe_reconciled(&self, profile_key: &str) -> ReconciledEvents {
+        self.inner.events.subscribe_reconciled(profile_key)
     }
 
     /// Snapshot all currently authenticated Chrome profiles.
@@ -459,7 +466,6 @@ impl ChromeBridgeBroker {
         let mut listener = IpcListener::bind(data_dir)
             .map_err(|e: IpcError| ChromeBridgeError::Startup(e.to_string()))?;
         let endpoint_display = listener.endpoint_display();
-        let (events_tx, _) = broadcast::channel(256);
         let inner = Arc::new(BrokerInner {
             epoch: generate_epoch(),
             host_version: host_version.into(),
@@ -468,7 +474,7 @@ impl ChromeBridgeBroker {
             sessions: StdMutex::new(HashMap::new()),
             instance_to_profile: StdMutex::new(HashMap::new()),
             next_req_id: AtomicU64::new(1),
-            events: events_tx,
+            events: EventBus::new(),
         });
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_inner = inner.clone();
@@ -725,7 +731,7 @@ async fn run_authenticated_session(
         let _ = old.cancel_tx.send(Some("replaced_by_newer_connection"));
         fail_all_pending(&old.pending);
     }
-    let _ = inner.events.send(ChromeBridgeEvent::ProfileConnected(info));
+    inner.events.emit(ChromeBridgeEvent::ProfileConnected(info));
 
     let (mut ipc_read, mut ipc_write) = tokio::io::split(stream);
     // Dedicated reader task ensures `read_frame_async` is never cancelled mid-frame by `select!`.
@@ -846,7 +852,7 @@ async fn run_authenticated_session(
     };
     fail_all_pending(&pending);
     if was_current {
-        let _ = inner.events.send(ChromeBridgeEvent::ProfileDisconnected {
+        inner.events.emit(ChromeBridgeEvent::ProfileDisconnected {
             profile_key,
             reason: disconnect_reason,
         });
@@ -952,7 +958,7 @@ async fn handle_inbound_message(
                 msg.get("tabId").and_then(Value::as_i64),
                 msg.get("method").and_then(Value::as_str),
             ) {
-                let _ = inner.events.send(ChromeBridgeEvent::CdpEvent {
+                inner.events.emit(ChromeBridgeEvent::CdpEvent {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     session_id: msg
@@ -972,7 +978,7 @@ async fn handle_inbound_message(
                     Some("target_closed") => ChromeDetachReason::TargetClosed,
                     _ => ChromeDetachReason::TransportLost,
                 };
-                let _ = inner.events.send(ChromeBridgeEvent::CdpDetach {
+                inner.events.emit(ChromeBridgeEvent::CdpDetach {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     reason,
@@ -981,7 +987,7 @@ async fn handle_inbound_message(
         }
         "human.yield" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::HumanYield {
+                inner.events.emit(ChromeBridgeEvent::HumanYield {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     reason: msg
@@ -998,14 +1004,14 @@ async fn handle_inbound_message(
         }
         "human.resume" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::HumanResume {
+                inner.events.emit(ChromeBridgeEvent::HumanResume {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                 });
             }
         }
         "download.event" => {
-            let _ = inner.events.send(ChromeBridgeEvent::DownloadEvent {
+            inner.events.emit(ChromeBridgeEvent::DownloadEvent {
                 profile_key: profile_key.to_owned(),
                 tab_id: msg.get("tabId").and_then(Value::as_i64),
                 download_id: msg
@@ -1029,7 +1035,7 @@ async fn handle_inbound_message(
         }
         "tab.updated" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::TabUpdated {
+                inner.events.emit(ChromeBridgeEvent::TabUpdated {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     url: msg.get("url").and_then(Value::as_str).map(str::to_owned),
@@ -1048,7 +1054,7 @@ async fn handle_inbound_message(
         }
         "tab.removed" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::TabRemoved {
+                inner.events.emit(ChromeBridgeEvent::TabRemoved {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                 });

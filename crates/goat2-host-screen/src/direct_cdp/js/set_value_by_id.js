@@ -24,7 +24,8 @@
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
     var el = typeof WeakRef === "function" && ref instanceof WeakRef ? ref.deref() : ref;
-    if (!el || !el.isConnected) {
+    // A removed same-origin frame keeps its elements connected to a document nobody sees.
+    if (!el || !el.isConnected || (el.ownerDocument && !el.ownerDocument.defaultView)) {
       reg.idToEl.delete(id);
       if (el) reg.elToId.delete(el);
       return null;

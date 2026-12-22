@@ -705,14 +705,18 @@ impl PairKeyStore {
         let mut entries = HashMap::new();
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {
-                let raw = read_secret_file_checked(&path)?;
-                if let Ok(disk) = serde_json::from_str::<PairStoreDisk>(&raw) {
-                    for (k, v) in disk.pairs {
-                        if let Ok(secret) = BridgeSecret::from_base64url(&v) {
-                            entries.insert(k, secret);
-                        }
-                    }
+                let (readable, intact) = parse_pair_store(&path)?;
+                if !intact {
+                    // The next pairing rewrites this file, which would erase every pairing in it
+                    // for good. Refuse to start unless the original is safely out of the way.
+                    let kept = set_aside_corrupt(&path)?;
+                    tracing::warn!(
+                        backup = %kept.display(),
+                        recovered = readable.len(),
+                        "chrome bridge pairing store is corrupt; kept the original aside, profiles missing from it must pair again"
+                    );
                 }
+                entries = readable;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(AuthError::Io(err)),
@@ -751,6 +755,58 @@ impl PairKeyStore {
         let json = serde_json::to_string(&disk).map_err(|_| AuthError::InvalidSecret)?;
         write_secret_file_atomic(parent, &self.path, &json)
     }
+}
+
+/// Reads the pairing store: its usable pairs, and whether every part of the file could be read.
+fn parse_pair_store(path: &Path) -> Result<(HashMap<String, BridgeSecret>, bool), AuthError> {
+    let raw = match read_secret_file_checked(path) {
+        Ok(raw) => raw,
+        // Not UTF-8, so not JSON either.
+        Err(AuthError::Io(err)) if err.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok((HashMap::new(), false));
+        }
+        Err(err) => return Err(err),
+    };
+    let Ok(disk) = serde_json::from_str::<PairStoreDisk>(&raw) else {
+        return Ok((HashMap::new(), false));
+    };
+    let stored = disk.pairs.len();
+    let pairs: HashMap<String, BridgeSecret> = disk
+        .pairs
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, BridgeSecret::from_base64url(&value).ok()?)))
+        .collect();
+    let intact = pairs.len() == stored;
+    Ok((pairs, intact))
+}
+
+/// Most corrupt pairing stores kept side by side; past that the store refuses to load.
+const MAX_CORRUPT_BACKUPS: usize = 16;
+
+/// Moves a corrupt pairing store to `<name>.corrupt` (then `.corrupt.1`, ...) with one rename, so its
+/// bytes and 0600 mode survive and an earlier backup is never replaced.
+fn set_aside_corrupt(path: &Path) -> Result<PathBuf, AuthError> {
+    for n in 0..MAX_CORRUPT_BACKUPS {
+        let suffix = if n == 0 {
+            ".corrupt".to_owned()
+        } else {
+            format!(".corrupt.{n}")
+        };
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let backup = PathBuf::from(name);
+        match std::fs::symlink_metadata(&backup) {
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::rename(path, &backup)?;
+                return Ok(backup);
+            }
+            Err(err) => return Err(AuthError::Io(err)),
+        }
+    }
+    Err(AuthError::Io(std::io::Error::other(
+        "too many corrupt pairing store backups",
+    )))
 }
 
 fn write_secret_file_atomic(dir: &Path, target: &Path, contents: &str) -> Result<(), AuthError> {

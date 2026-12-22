@@ -57,6 +57,34 @@ fn tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
     }
 }
 
+/// The tab whose log ring takes a Runtime or Network event of this session: the tab's own session, or
+/// a child frame or worker at an address agents may read (nothing masks what a payment or sign-in
+/// frame prints, so its events are dropped).
+fn log_tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
+    let session = session?;
+    let blocked_hosts = (browser.policy)().blocked_hosts;
+    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    match state.sessions.get(session)? {
+        SessionRole::Tab(tab) => Some(tab.clone()),
+        SessionRole::Child {
+            tab: Some(tab),
+            worker_url,
+            ..
+        } => {
+            let frame_url = state
+                .tabs
+                .get(tab)?
+                .frame_sessions
+                .iter()
+                .find(|(_, child)| child.as_str() == session)
+                .and_then(|(frame, _)| state.frames.url.get(frame));
+            let url = frame_url.or(worker_url.as_ref()).map(String::as_str);
+            super::oopif::is_logged_child(url, &blocked_hosts).then(|| tab.clone())
+        }
+        SessionRole::Child { tab: None, .. } => None,
+    }
+}
+
 /// The tab owning this main or child OOPIF session, if any.
 fn tab_of_session_or_child(browser: &Browser, session: Option<&str>) -> Option<String> {
     let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -183,7 +211,11 @@ pub(super) fn handle_with_target(
             }
         }
         "Page.frameDetached" => {
-            if let Some(frame) = str_at(params, "/frameId") {
+            // A "swap" is the frame moving to a process of its own: its child session has just
+            // attached and takes over, so nothing about the frame is gone.
+            if let Some(frame) = str_at(params, "/frameId")
+                && str_at(params, "/reason") != Some("swap")
+            {
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
             }
@@ -255,8 +287,11 @@ pub(super) fn handle_with_target(
         }
         // The tab's console, exceptions and requests for logs (ops_logs.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
-            if let Some(tab) = tab_of_session(browser, session) {
-                browser.with_tab(&tab, |t| t.logs.record(method, params));
+            if let Some(tab) = log_tab_of_session(browser, session) {
+                browser.with_tab(&tab, |t| {
+                    let child = session.filter(|s| *s != t.session_id);
+                    t.logs.record_from(child, method, params);
+                });
                 if matches!(
                     method,
                     "Runtime.consoleAPICalled" | "Runtime.exceptionThrown"
@@ -450,6 +485,11 @@ fn on_attached(
             entry
                 .frame_sessions
                 .insert(target_id.clone(), child.clone());
+            // A frame that loaded before we attached sends no frameNavigated for that document.
+            if let Some(url) = str_at(params, "/targetInfo/url").filter(|url| !url.is_empty()) {
+                let parent = str_at(params, "/targetInfo/parentFrameId");
+                state.frames.navigated(&target_id, url, parent);
+            }
         }
         state.sessions.insert(
             child.clone(),
@@ -496,6 +536,11 @@ fn on_attached(
                 }),
             )
             .await;
+            // The tab's own session has these on for headless tabs only (browser.rs setup_session).
+            if external_tab_id.is_none() {
+                let _ = call("Runtime.enable", json!({})).await;
+                let _ = call("Network.enable", json!({})).await;
+            }
         }
         let _ = call(
             "Target.setAutoAttach",
@@ -519,20 +564,21 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) else {
         return;
     };
-    if parent.is_some() || entry.main_frame_id != frame {
+    if parent.is_some() {
         return;
+    }
+    if entry.main_frame_id != frame {
+        // The first main-frame navigation an external tab reports also names its real main frame.
+        if entry.external_tab_id.is_none() {
+            return;
+        }
+        entry.main_frame_id = frame.to_owned();
     }
     let cross_document = entry.loader_id != loader;
     entry.url = url.to_owned();
     if cross_document {
         entry.loader_id = loader;
-        entry.doc_generation += 1;
-        entry.surface_generation += 1;
-        entry.world = None;
-        entry.pierced_closed_nodes.clear();
-        entry.pending_file_chooser = None;
-        entry.screenshot_scale = None;
-        entry.paint_state.mark_unpainted();
+        entry.invalidate_document();
     }
     entry.changed.notify_waiters();
 }

@@ -2,8 +2,7 @@
 
 use super::browser::{Browser, SessionRole};
 use super::lifecycle::{ExternalTabSummary, LifecycleError};
-use super::socks::{EgressProxy, ProxyConfig};
-use super::tab::{Context, Controller, TabEntry, TabLifecycleState};
+use super::tab::{Context, Controller, TabEntry, TabLifecycleState, UNRESOLVED_MAIN_FRAME};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ impl Browser {
     /// `claim_user_tab`) into this `Browser`'s shared `direct_cdp` tab table.
     ///
     /// Idempotent when the same `(thread_key, external_tab_id)` is already registered.
-    pub(crate) async fn register_external_tab(
+    pub(crate) fn register_external_tab(
         &self,
         thread_key: &str,
         tab_id: String,
@@ -48,21 +47,13 @@ impl Browser {
         let context = match existing_context {
             Some(ctx) => ctx,
             None => {
-                let proxy = EgressProxy::start(ProxyConfig {
-                    allow_loopback: self.egress.allow_loopback,
-                    authorize_loopback: None,
-                    policy: self.policy.clone(),
-                    lookup: None,
-                })
-                .await
-                .map_err(|_| "unavailable")?;
                 let ctx_id = format!("chrome-ctx:{thread_key}");
                 let ctx = Arc::new(Context {
                     id: ctx_id.clone(),
                     thread_key: thread_key.to_owned(),
                     ephemeral: false,
                     grants: super::guard::LoopbackGrants::default(),
-                    _proxy: proxy,
+                    _proxy: None,
                 });
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state
@@ -91,7 +82,7 @@ impl Browser {
                 lifecycle_state: TabLifecycleState::DetachedIdle,
                 must_look_again: false,
                 frame_sessions: HashMap::new(),
-                main_frame_id: "main".to_owned(),
+                main_frame_id: UNRESOLVED_MAIN_FRAME.to_owned(),
                 context,
                 url: summary.url.clone(),
                 title: summary.title.clone(),
@@ -115,6 +106,7 @@ impl Browser {
                 emulation: None,
                 world: None,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),

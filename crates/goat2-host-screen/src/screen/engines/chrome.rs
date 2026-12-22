@@ -24,7 +24,7 @@ use goat2_contracts::screen_relay::{
 };
 use goat2_contracts::{BrowserEngine, EngineDiagnosis, EngineDiagnosisState, ThreadId};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -32,6 +32,7 @@ use crate::chrome_bridge::broker::{
     ChromeBridgeBrokerHandle, ChromeBridgeError, ChromeBridgeEvent, ChromeDetachReason,
     ConnectedProfileInfo,
 };
+use crate::chrome_bridge::event_bus::BridgeDelivery;
 use crate::chrome_bridge::installer::{self, BridgeChannel, InstallEnv};
 use crate::direct_cdp::browser::Browser;
 use crate::direct_cdp::egress::AgentPolicy;
@@ -39,6 +40,7 @@ use crate::direct_cdp::lifecycle::{
     ChromeExtensionLifecycle, ExternalTabSummary, LifecycleError, TabLifecycleAdapter,
 };
 use crate::direct_cdp::port::{DirectCdpConfig, DirectCdpTabPort};
+use crate::direct_cdp::presence_lease::PRESENCE_LEASE_CONFLICT_CODE;
 use crate::direct_cdp::transport::{
     CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason, TransportEvent,
 };
@@ -222,20 +224,12 @@ impl ChromeExtensionEngine {
             profile_key.clone(),
         ));
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let mut broker_rx = broker.subscribe_events();
+        let mut deliveries = broker.subscribe_reconciled(&profile_key);
         let bridge_profile = profile_key.clone();
         let event_bridge = tokio::spawn(async move {
-            loop {
-                match broker_rx.recv().await {
-                    Ok(ev) => {
-                        if let Some(mapped) = map_broker_event(&bridge_profile, ev)
-                            && events_tx.send(mapped).is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
+            while let Some(delivery) = deliveries.next().await {
+                if !forward_delivery(&bridge_profile, delivery, &events_tx) {
+                    break;
                 }
             }
         });
@@ -450,6 +444,28 @@ impl ChromeExtensionEngine {
             Ok(pair) => pair,
             Err(send) => return send,
         };
+        // One Chrome tab has one tab id whichever thread claims it: another thread that is driving
+        // it right now keeps it until it stops (its lease ends with its turn or runs out).
+        let leases = runtime.port.presence_leases();
+        let minted_tab_id = format_tab_id(&info.profile_key, external_tab_id);
+        let already_ours = runtime
+            .browser
+            .with_tab(&minted_tab_id, |t| t.thread_key == thread_key.as_str())
+            == Some(true);
+        let lease = match leases.acquire_shared_tab(thread_key.as_str(), &minted_tab_id) {
+            Ok(lease) => lease,
+            Err(conflict) => return refused_reason(map_wire_code(conflict.wire_code())),
+        };
+        let give_back = || {
+            if !already_ours {
+                let _ = leases.release(
+                    thread_key.as_str(),
+                    &minted_tab_id,
+                    lease.lease_id,
+                    thread_key.as_str(),
+                );
+            }
+        };
         let summary = match runtime
             .lifecycle
             .claim_user_tab_with_origin(
@@ -463,7 +479,10 @@ impl ChromeExtensionEngine {
             .await
         {
             Ok(summary) => summary,
-            Err(err) => return map_lifecycle_error(err, true),
+            Err(err) => {
+                give_back();
+                return map_lifecycle_error(err, true);
+            }
         };
         // Defense-in-depth: even if claimTab omitted expectedUrl/expectedOrigin (or raced a
         // navigation), check summary.url against blocked_browser_hosts BEFORE registering or
@@ -483,6 +502,7 @@ impl ChromeExtensionEngine {
                     Instant::now() + Duration::from_secs(2),
                 )
                 .await;
+            give_back();
             return refused_reason(ScreenTabRefusalReason::BlockedHost);
         }
         self.register_and_reply(thread_key, &info, &runtime, summary, false)
@@ -498,11 +518,12 @@ impl ChromeExtensionEngine {
         agent_owned: bool,
     ) -> TabSend {
         let minted_tab_id = format_tab_id(&info.profile_key, summary.external_tab_id);
-        let (generation, tab_id) = match runtime
-            .browser
-            .register_external_tab(thread_key.as_str(), minted_tab_id, &summary, agent_owned)
-            .await
-        {
+        let (generation, tab_id) = match runtime.browser.register_external_tab(
+            thread_key.as_str(),
+            minted_tab_id,
+            &summary,
+            agent_owned,
+        ) {
             Ok(pair) => pair,
             Err("tab_limit") => return refused_reason(ScreenTabRefusalReason::TabLimit),
             Err(_) => return refused_reason(ScreenTabRefusalReason::Unavailable),
@@ -703,6 +724,9 @@ impl ExternalTabEngine for ChromeExtensionEngine {
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         for rt in runtimes {
+            rt.port
+                .presence_leases()
+                .release_agent_thread(thread_key.as_str());
             if !rt.transport.is_closed() {
                 let _ = rt
                     .lifecycle
@@ -747,6 +771,31 @@ fn format_profile_labels(profiles: &[ConnectedProfileInfo]) -> String {
         .map(|p| p.profile_label.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Hands one delivery to the profile's browser; false once that browser is gone. After a gap the
+/// browser first learns that events were lost, then the latest state of each tab among them.
+fn forward_delivery(
+    profile_key: &str,
+    delivery: BridgeDelivery,
+    events: &mpsc::UnboundedSender<TransportEvent>,
+) -> bool {
+    let missed_states = match delivery {
+        BridgeDelivery::Event(event) => {
+            return map_broker_event(profile_key, event)
+                .is_none_or(|mapped| events.send(mapped).is_ok());
+        }
+        BridgeDelivery::Gap { missed, replay } => {
+            if events.send(TransportEvent::EventsLost { missed }).is_err() {
+                return false;
+            }
+            replay
+        }
+    };
+    missed_states
+        .into_iter()
+        .filter_map(|event| map_broker_event(profile_key, event))
+        .all(|mapped| events.send(mapped).is_ok())
 }
 
 fn map_broker_event(profile_key: &str, event: ChromeBridgeEvent) -> Option<TransportEvent> {
@@ -858,6 +907,7 @@ fn map_wire_code(code: &str) -> ScreenTabRefusalReason {
         "devtools_open" => ScreenTabRefusalReason::DevtoolsOpen,
         "tab_closed" => ScreenTabRefusalReason::TabClosed,
         "tab_limit" => ScreenTabRefusalReason::TabLimit,
+        PRESENCE_LEASE_CONFLICT_CODE => ScreenTabRefusalReason::Unknown(code.to_owned()),
         "disconnected" => ScreenTabRefusalReason::Disconnected,
         "timeout" | "expired" => ScreenTabRefusalReason::Expired,
         "file_access_not_enabled" => ScreenTabRefusalReason::FileAccessNotEnabled,

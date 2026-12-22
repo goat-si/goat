@@ -134,7 +134,7 @@ const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
     "passauth.co.kr",
 ];
 
-const SENSITIVE_HOST_LABELS: &[&str] = &[
+pub(crate) const SENSITIVE_HOST_LABELS: &[&str] = &[
     "auth", "oauth", "login", "signin", "sso", "idp", "identity", "passkey", "pay", "payment",
     "payments", "checkout", "billing", "pg", "card", "vault", "cert",
 ];

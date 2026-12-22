@@ -1,0 +1,362 @@
+//! Frames in the observation and as op targets, against a real Chromium: same-origin frames through the
+//! page walk, cross-origin ones (`localhost` inside `127.0.0.1`, another site) through their own session.
+
+use super::super::test_support::*;
+use super::*;
+use crate::direct_cdp::DirectCdpTabPort;
+use crate::screen::relay::TabSend;
+use goat2_contracts::screen_relay::ScreenTabOutcome;
+use std::sync::Arc;
+
+#[test]
+fn sign_in_payment_consent_and_captcha_frames_are_fenced() {
+    let blocked = vec!["blocked.test".to_owned()];
+    for url in [
+        "https://accounts.google.com/o/oauth2",
+        "https://js.stripe.com/v3/",
+        "https://www.google.com/recaptcha/api2/anchor?k=1",
+        "https://newassets.hcaptcha.com/x",
+        "https://challenges.cloudflare.com/turnstile",
+        "https://secure.pay.example.com/frame",
+        "https://shop.example.com/Checkout.html?x=1",
+        "https://example.com/app/login.php",
+        "https://example.com/start?client_id=a&response_type=code",
+        "https://www.blocked.test/",
+        "https://user:pw@example.com/",
+        "about:blank",
+        "data:text/html,hi",
+        "",
+    ] {
+        assert!(is_fenced_frame_url(url, &blocked), "{url}");
+    }
+    for url in [
+        "https://widget.example.com/embed",
+        "https://example.com/payload/authors?q=login",
+        "http://localhost:8080/player",
+    ] {
+        assert!(!is_fenced_frame_url(url, &blocked), "{url}");
+    }
+}
+
+fn map_of(frames: &[(&str, Option<&str>, &str, bool)]) -> FrameMap {
+    let mut map = FrameMap {
+        main: "main".into(),
+        nodes: HashMap::new(),
+        sessions: HashMap::new(),
+    };
+    for (id, parent, url, own_session) in frames {
+        map.nodes.insert(
+            (*id).into(),
+            FrameNode {
+                parent: parent.map(str::to_owned),
+                url: (*url).into(),
+                loader: format!("L-{id}"),
+                session_root: None,
+            },
+        );
+        if *own_session {
+            map.sessions.insert((*id).into(), format!("S-{id}"));
+        }
+    }
+    map
+}
+
+#[test]
+fn a_frame_is_admitted_only_when_every_frame_above_it_is() {
+    let map = map_of(&[
+        ("main", None, "https://login.example.com/", false),
+        ("ok", Some("main"), "https://widget.test/", true),
+        ("blank", Some("main"), "about:blank", false),
+        ("in-blank", Some("blank"), "https://widget.test/", true),
+        ("pay", Some("main"), "https://js.stripe.com/", true),
+        ("in-pay", Some("pay"), "https://widget.test/", true),
+        ("orphan", Some("unknown"), "https://widget.test/", true),
+        ("d2", Some("ok"), "https://a.test/", true),
+        ("d3", Some("d2"), "https://a.test/", true),
+        ("d4", Some("d3"), "https://a.test/", true),
+        ("d5", Some("d4"), "https://a.test/", true),
+        ("d6", Some("d5"), "https://a.test/", true),
+    ]);
+    let admitted = |frame: &str| map.admit(frame, &[]).is_some();
+    assert!(admitted("ok") && admitted("in-blank") && admitted("d5"));
+    for frame in ["pay", "in-pay", "orphan", "d6", "missing"] {
+        assert!(!admitted(frame), "{frame}");
+    }
+}
+
+#[test]
+fn an_element_id_never_outlives_its_frame_document() {
+    let scope = |loader: &str| FrameScope {
+        frame_id: "F".into(),
+        session_id: "S".into(),
+        loader_id: loader.into(),
+    };
+    let mut frames = OopifFrames::default();
+    let first = frames.slot_for(&scope("one"));
+    assert_eq!(frames.slot_for(&scope("one")), first);
+    let second = frames.slot_for(&scope("two"));
+    assert_ne!(first, second);
+    assert!(!frames.slots.contains_key(&first));
+    frames.clear();
+    assert!(frames.slot_for(&scope("two")) > second);
+}
+
+const MAIN: &str = r##"<!doctype html><title>main</title><body style="margin:0">
+<h1>Main heading</h1>
+<iframe id="same" src="/inner" style="position:absolute;left:40px;top:100px;width:400px;height:220px;border:5px solid;padding:3px"></iframe>
+<iframe id="widget" src="__CROSS__/widget" style="position:absolute;left:500px;top:100px;width:420px;height:300px;border:4px solid;padding:6px"></iframe>
+<iframe id="fenced" src="__CROSS__/login" style="position:absolute;left:40px;top:500px;width:300px;height:200px"></iframe>
+<iframe id="far" src="__CROSS__/far" style="position:absolute;left:40px;top:4000px;width:300px;height:200px"></iframe>
+</body>"##;
+const INNER: &str = r##"<!doctype html><body style="margin:0">
+<button style="position:absolute;left:10px;top:20px;width:80px;height:30px" onclick="this.textContent='inner clicked'">Inner go</button>
+<textarea aria-label="Inner note" oninput="document.getElementById('echo').textContent='lines ' + this.value.split('\n').length" style="position:absolute;left:10px;top:60px"></textarea>
+<p id="echo" style="position:absolute;left:10px;top:150px">-</p>
+<iframe src="/nested" style="position:absolute;left:200px;top:10px;width:150px;height:100px;border:2px solid"></iframe></body>"##;
+const NESTED: &str = r##"<!doctype html><body style="margin:0">
+<button style="position:absolute;left:5px;top:5px" onclick="this.textContent='nested clicked'">Nested go</button></body>"##;
+const WIDGET: &str = r##"<!doctype html><body style="margin:0">
+<button style="position:absolute;left:10px;top:20px;width:80px;height:30px" onclick="this.textContent='widget clicked ' + event.isTrusted">Widget go</button>
+<input aria-label="Widget name" style="position:absolute;left:10px;top:60px">
+<input aria-label="Widget file" type="file" style="position:absolute;left:10px;top:90px" onchange="document.getElementById('out').textContent='got ' + this.files[0].name">
+<input type="password" value="w1dget-pass" style="position:absolute;left:10px;top:120px">
+<a href="/login" style="position:absolute;left:10px;top:150px">Widget sign in</a>
+<p id="out" style="position:absolute;left:10px;top:180px">no file</p>
+<script>console.log('widget ready w1dget-pass')</script></body>"##;
+const LOGIN: &str = r##"<!doctype html><body><button>Fenced button</button>
+<script>console.log('fenced frame log')</script></body>"##;
+const FAR: &str = r##"<!doctype html><body><button onclick="this.textContent='far clicked'">Far go</button></body>"##;
+
+async fn frames_page() -> Server {
+    let route: Route = Arc::new(|path| {
+        let body = match path {
+            "/inner" => INNER,
+            "/nested" => NESTED,
+            "/widget" => WIDGET,
+            "/login" => LOGIN,
+            "/far" => FAR,
+            _ => MAIN,
+        };
+        // Only the main page embeds the cross-site address, handed over in its query.
+        let cross = path.split_once("?cross=").map_or("", |(_, port)| port);
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            body.replace("__CROSS__", &format!("http://localhost:{cross}")),
+        )
+    });
+    Server::start(route).await
+}
+
+async fn observe(port: &DirectCdpTabPort, tab: &Value) -> Value {
+    ok_parts(send(port, json!({"op": "observe", "tabRef": tab})).await)
+        .1
+        .unwrap()
+}
+
+fn find<'a>(observed: &'a Value, label: &str) -> Option<&'a Value> {
+    observed["elements"].as_array().unwrap().iter().find(|e| {
+        [&e["name"], &e["text"]]
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains(label)))
+    })
+}
+
+fn ref_of(observed: &Value, label: &str) -> Value {
+    let element = find(observed, label).unwrap_or_else(|| panic!("no {label} in {observed}"));
+    json!({"kind": "ref", "elementRef": {
+        "frameId": element["frameId"], "backendNodeId": element["backendNodeId"]
+    }})
+}
+
+/// Observes until an element with this label shows up (frames load on their own time).
+async fn observe_until(port: &DirectCdpTabPort, tab: &Value, label: &str) -> Value {
+    let last = tokio::sync::Mutex::new(Value::Null);
+    let shown = eventually(|| async {
+        let observed = observe(port, tab).await;
+        let found = find(&observed, label).is_some();
+        *last.lock().await = observed;
+        found
+    })
+    .await;
+    let last = last.into_inner();
+    assert!(shown, "{label} never appeared: {last}");
+    last
+}
+
+async fn act(port: &DirectCdpTabPort, mut request: Value, tab: &Value) -> ScreenTabOutcome {
+    request["tabRef"] = tab.clone();
+    send(port, request).await
+}
+
+#[tokio::test]
+async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
+    let Some(port) = port_or_skip() else { return };
+    let server = frames_page().await;
+    let tab = open(&port, &server.url(&format!("/?cross={}", server.port))).await;
+    observe_until(&port, &tab, "Nested go").await;
+    let seen = observe_until(&port, &tab, "Widget go").await;
+
+    // Boxes are in the tab's viewport: frame position + border + padding + the element's own.
+    for (label, x, y) in [
+        ("Inner go", 40 + 5 + 3 + 10, 100 + 5 + 3 + 20),
+        ("Nested go", 48 + 200 + 2 + 5, 108 + 10 + 2 + 5),
+        ("Widget go", 500 + 4 + 6 + 10, 100 + 4 + 6 + 20),
+    ] {
+        let bounds = &find(&seen, label).unwrap()["bounds"];
+        assert_eq!(
+            (bounds["x"].as_f64(), bounds["y"].as_f64()),
+            (Some(f64::from(x)), Some(f64::from(y))),
+            "{label}"
+        );
+    }
+
+    // The fenced frame shows only as an omission, its content nowhere; the widget's password neither.
+    let whole = seen.to_string();
+    assert!(!whole.contains("Fenced button") && !whole.contains("w1dget-pass"));
+    let omitted: Vec<&Value> = seen["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["omitted"] == "cross_origin")
+        .collect();
+    assert_eq!(omitted.len(), 1, "{}", seen["frames"]);
+    let widget_frame = find(&seen, "Widget go").unwrap()["frameId"].clone();
+    assert!(
+        seen["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["frameId"] == widget_frame
+                && f["url"].as_str().is_some_and(|u| u.ends_with("/widget")))
+    );
+
+    // Clicks land inside each kind of frame.
+    for (label, after) in [
+        ("Inner go", "inner clicked"),
+        ("Nested go", "nested clicked"),
+        ("Widget go", "widget clicked true"),
+        ("Far go", "far clicked"),
+    ] {
+        let seen = observe_until(&port, &tab, label).await;
+        let clicked = act(
+            &port,
+            json!({"op": "click", "target": ref_of(&seen, label)}),
+            &tab,
+        )
+        .await;
+        ok_parts(clicked);
+        observe_until(&port, &tab, after).await;
+    }
+
+    // Typing: into a same-origin frame's textarea (a line break stays one), and into the widget.
+    let seen = observe(&port, &tab).await;
+    for (label, text) in [("Inner note", "one\ntwo"), ("Widget name", "Ada")] {
+        ok_parts(
+            act(
+                &port,
+                json!({"op": "type_text", "target": ref_of(&seen, label), "text": text}),
+                &tab,
+            )
+            .await,
+        );
+    }
+    let seen = observe(&port, &tab).await;
+    for label in ["Inner note", "Widget name"] {
+        assert_eq!(
+            find(&seen, label).unwrap()["field"]["filled"],
+            true,
+            "{label}"
+        );
+    }
+    assert!(
+        find(&seen, "lines 2").is_some(),
+        "the line break arrived: {seen}"
+    );
+    // A role selector finds a frame's element as well.
+    ok_parts(
+        act(
+            &port,
+            json!({"op": "set_value", "target": {"kind": "selector", "selector": "role=textbox[name=\"Widget name\"]"}, "text": ""}),
+            &tab,
+        )
+        .await,
+    );
+    let seen = observe(&port, &tab).await;
+    assert_eq!(
+        find(&seen, "Widget name").unwrap()["field"]["filled"],
+        false
+    );
+
+    // Upload into the widget.
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("report.txt");
+    std::fs::write(&file, "report").unwrap();
+    let request = json!({"op": "upload", "tabRef": tab, "target": ref_of(&seen, "Widget file"), "files": [file]});
+    match port
+        .send(
+            &thread(),
+            serde_json::from_value(request).unwrap(),
+            soon(),
+            &[base.path().to_path_buf()],
+        )
+        .await
+    {
+        TabSend::Answered(outcome) => ok_parts(outcome),
+        other => panic!("not answered: {other:?}"),
+    };
+    observe_until(&port, &tab, "got report.txt").await;
+
+    // The widget's console line is in the tab's logs, masked; the fenced frame's is not.
+    let (_, logs) = ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);
+    let logs = logs.unwrap().to_string();
+    assert!(logs.contains("widget ready"), "{logs}");
+    assert!(
+        !logs.contains("w1dget-pass") && !logs.contains("fenced frame log"),
+        "{logs}"
+    );
+
+    // A walker id of the main document paired with the child frame's id hits nothing.
+    let mixed = json!({"kind": "ref", "elementRef": {"frameId": widget_frame, "backendNodeId": 1}});
+    let refused = act(&port, json!({"op": "click", "target": mixed}), &tab).await;
+    assert_eq!(refusal(refused), "field_mismatch");
+
+    // The widget moves on to a sign-in page: its elements disappear and old refs are refused.
+    let seen = observe(&port, &tab).await;
+    let old = ref_of(&seen, "widget clicked");
+    ok_parts(
+        act(
+            &port,
+            json!({"op": "click", "target": ref_of(&seen, "Widget sign in")}),
+            &tab,
+        )
+        .await,
+    );
+    let gone = eventually(|| async {
+        let refused = act(&port, json!({"op": "click", "target": old}), &tab).await;
+        matches!(refused, ScreenTabOutcome::Refused { .. })
+    })
+    .await;
+    assert!(gone, "an old ref still reached the frame");
+    assert!(
+        !observe(&port, &tab)
+            .await
+            .to_string()
+            .contains("Fenced button")
+    );
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn frames_share_one_element_budget() {
+    let Some(port) = port_or_skip() else { return };
+    let server = frames_page().await;
+    let tab = open(&port, &server.url(&format!("/?cross={}", server.port))).await;
+    observe_until(&port, &tab, "Widget go").await;
+    let limited = json!({"op": "observe", "tabRef": tab, "limits": {"elements": 6}});
+    let (_, seen) = ok_parts(send(&port, limited).await);
+    let seen = seen.unwrap();
+    assert_eq!(seen["elements"].as_array().unwrap().len(), 6);
+    assert_eq!(seen["truncated"], true);
+    port.shutdown().await;
+}

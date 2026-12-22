@@ -1,0 +1,750 @@
+//! Cross-origin iframes that run in their own process (OOPIFs): which ones an agent may see, how
+//! their elements join the tab's observation, and how an op on one of those elements reaches the
+//! frame's own CDP session.
+//!
+//! A frame is admitted only when its own URL and every frame between it and the tab's main frame
+//! are ordinary http(s) pages: sign-in, consent, payment, CAPTCHA, password-manager and blocked
+//! origins stay the `cross_origin` omission they were (is_fenced_frame_url). The check runs again
+//! before every op, against the browser's current frame tree. Anything that cannot be read or
+//! proven leaves that one frame omitted and never fails the tab's own observation.
+
+use super::pierce::{SENSITIVE_HOST_LABELS, is_sensitive_origin};
+use super::redact::is_sensitive_subframe_url;
+use super::tab::{FrameScope, OpError, TabHandle};
+use futures_util::future::join_all;
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// Element ids of admitted frames start here, above the walker's own ids and the closed-shadow ids.
+pub(crate) const OOPIF_ID_OFFSET: u64 = 2_000_000_000;
+/// Ids per frame document: `OOPIF_ID_OFFSET + slot * SLOT_SPAN + the walker's id in that frame`.
+const SLOT_SPAN: u64 = 1_000_000;
+/// Frames read in one observation.
+const MAX_FRAMES: usize = 16;
+/// Frame levels below the main frame, as in observe.js.
+const MAX_FRAME_DEPTH: usize = 5;
+/// Child sessions whose frame tree is read at all; a page with more keeps the rest omitted.
+const MAX_SESSIONS: usize = 64;
+/// Frames smaller than this on screen (tracking pixels) are not read.
+const MIN_EDGE: f64 = 10.0;
+/// How long one observation may spend on child frames, so a hung frame cannot hold the tab.
+const COLLECT_BUDGET: Duration = Duration::from_secs(4);
+/// How long one child session may take to answer its frame tree.
+const TREE_BUDGET: Duration = Duration::from_secs(1);
+
+const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
+
+/// Path parts that mark a sign-in, consent, payment or CAPTCHA page on an ordinary host.
+const SENSITIVE_PATH_PARTS: &[&str] = &[
+    "3ds",
+    "3dsecure",
+    "authorize",
+    "captcha",
+    "checkout",
+    "consent",
+    "hcaptcha",
+    "log-in",
+    "login",
+    "oauth",
+    "oauth2",
+    "oidc",
+    "pay",
+    "payment",
+    "payments",
+    "recaptcha",
+    "saml",
+    "sign-in",
+    "signin",
+    "sso",
+    "turnstile",
+];
+
+/// Whether a child frame at `url` stays closed to agents.
+pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
+    if is_sensitive_origin(url, blocked_hosts) || is_sensitive_subframe_url(url) {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return true;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    if host
+        .split('.')
+        .any(|label| SENSITIVE_HOST_LABELS.contains(&label))
+    {
+        return true;
+    }
+    let sensitive_path = parsed.path().split('/').any(|part| {
+        let stem = part.split('.').next().unwrap_or_default();
+        SENSITIVE_PATH_PARTS.contains(&stem.to_ascii_lowercase().as_str())
+    });
+    let has = |wanted: &str| parsed.query_pairs().any(|(key, _)| key == wanted);
+    sensitive_path || (has("client_id") && has("response_type"))
+}
+
+/// A frame without an address of its own; it runs with its parent's origin.
+fn inherits_parent(url: &str) -> bool {
+    url.is_empty() || url.starts_with("about:blank") || url.starts_with("about:srcdoc")
+}
+
+/// One observed frame document.
+#[derive(Debug)]
+struct Slot {
+    scope: FrameScope,
+    /// The walker's ids of the elements an op may address; sensitive fields are never among them.
+    admitted: HashSet<u64>,
+}
+
+/// The child frames of a tab whose elements were handed out.
+#[derive(Debug, Default)]
+pub(crate) struct OopifFrames {
+    /// Slot numbers are never reused on a tab, so an old element id cannot name a newer element.
+    next_slot: u64,
+    slots: HashMap<u64, Slot>,
+}
+
+impl OopifFrames {
+    /// The page changed: no element id handed out before is valid any more.
+    pub(crate) fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    fn slot_for(&mut self, scope: &FrameScope) -> u64 {
+        if let Some((slot, _)) = self.slots.iter().find(|(_, s)| s.scope == *scope) {
+            return *slot;
+        }
+        // A frame that swapped its document or session keeps no older slot.
+        self.slots.retain(|_, s| s.scope.frame_id != scope.frame_id);
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.slots.insert(
+            slot,
+            Slot {
+                scope: scope.clone(),
+                admitted: HashSet::new(),
+            },
+        );
+        slot
+    }
+}
+
+struct FrameNode {
+    parent: Option<String>,
+    url: String,
+    loader: String,
+    /// Root frame of the child session this document belongs to; None for the tab's own session.
+    session_root: Option<String>,
+}
+
+/// The tab's frame tree as the browser reports it now, across the tab's own and child sessions.
+struct FrameMap {
+    main: String,
+    nodes: HashMap<String, FrameNode>,
+    /// Root frame id -> child session id.
+    sessions: HashMap<String, String>,
+}
+
+fn add_tree(
+    nodes: &mut HashMap<String, FrameNode>,
+    tree: &Value,
+    session_root: Option<&str>,
+) -> Option<String> {
+    let mut stack = vec![tree];
+    let mut root = None;
+    while let Some(node) = stack.pop() {
+        let frame = &node["frame"];
+        let Some(id) = frame["id"].as_str() else {
+            continue;
+        };
+        root.get_or_insert_with(|| id.to_owned());
+        nodes.insert(
+            id.to_owned(),
+            FrameNode {
+                parent: frame["parentId"].as_str().map(str::to_owned),
+                url: frame["url"].as_str().unwrap_or_default().to_owned(),
+                loader: frame["loaderId"].as_str().unwrap_or_default().to_owned(),
+                session_root: session_root.map(str::to_owned),
+            },
+        );
+        stack.extend(node["childFrames"].as_array().into_iter().flatten());
+    }
+    root
+}
+
+impl FrameMap {
+    async fn read(handle: &TabHandle) -> Option<Self> {
+        let mut roots: Vec<(String, String)> = handle
+            .with_tab(|t| t.frame_sessions.clone())?
+            .into_iter()
+            .collect();
+        if roots.is_empty() {
+            return None;
+        }
+        roots.sort_unstable();
+        roots.truncate(MAX_SESSIONS);
+        let main_tree = handle.cdp("Page.getFrameTree", json!({})).await.ok()?;
+        let child_trees = join_all(roots.iter().map(|(frame, _)| async move {
+            // A hung frame is left out; it must not cost the frames that answer.
+            let tree = handle.cdp_frame(frame, "Page.getFrameTree", json!({}));
+            tokio::time::timeout(TREE_BUDGET, tree).await.ok()?.ok()
+        }))
+        .await;
+        let mut nodes = HashMap::new();
+        let main = add_tree(&mut nodes, &main_tree["frameTree"], None)?;
+        let mut sessions = HashMap::new();
+        for ((frame, session), tree) in roots.into_iter().zip(child_trees) {
+            let Some(tree) = tree else { continue };
+            if add_tree(&mut nodes, &tree["frameTree"], Some(&frame)).as_deref()
+                == Some(frame.as_str())
+            {
+                sessions.insert(frame, session);
+            }
+        }
+        {
+            let state = handle
+                .browser
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for frame in sessions.keys() {
+                if let Some(node) = nodes.get_mut(frame)
+                    && node.parent.is_none()
+                {
+                    node.parent = state.frames.parent.get(frame).cloned();
+                }
+            }
+        }
+        Some(Self {
+            main,
+            nodes,
+            sessions,
+        })
+    }
+
+    /// The scope for ops in the child session rooted at `frame`, or None when the frame or a frame
+    /// above it is fenced, unknown or too deep.
+    fn admit(&self, frame: &str, blocked_hosts: &[String]) -> Option<FrameScope> {
+        let session_id = self.sessions.get(frame)?.clone();
+        let own = self.nodes.get(frame)?;
+        if is_fenced_frame_url(&own.url, blocked_hosts) {
+            return None;
+        }
+        let mut current = own.parent.as_deref()?;
+        for _ in 0..MAX_FRAME_DEPTH {
+            if current == self.main {
+                return Some(FrameScope {
+                    frame_id: frame.to_owned(),
+                    session_id,
+                    loader_id: own.loader.clone(),
+                });
+            }
+            let node = self.nodes.get(current)?;
+            if !inherits_parent(&node.url) && is_fenced_frame_url(&node.url, blocked_hosts) {
+                return None;
+            }
+            current = node.parent.as_deref()?;
+        }
+        None
+    }
+
+    /// Root frame of the session that holds the `<iframe>` element of `frame` (None: the tab's own).
+    fn owner_session(&self, frame: &str) -> Option<Option<String>> {
+        let parent = self.nodes.get(frame)?.parent.as_deref()?;
+        Some(self.nodes.get(parent)?.session_root.clone())
+    }
+}
+
+/// Where an `<iframe>` element shows its document, measured in the session that holds the element.
+/// `this` is the element; same-origin frames around it are followed up to that session's viewport.
+/// Null when it is gone, hidden, or scaled unevenly (its content cannot be placed then).
+const FRAME_BOX_FN: &str = "function () { \
+var reg = globalThis.__goat2_isolated_reg__; \
+var id = reg && reg.elToId instanceof WeakMap ? reg.elToId.get(this) : undefined; \
+if (id === undefined || !this.isConnected) return null; \
+function box(el) { \
+  var win = el.ownerDocument && el.ownerDocument.defaultView; \
+  if (!win) return null; \
+  var style = win.getComputedStyle(el); \
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || parseFloat(style.opacity || '1') === 0) return null; \
+  var r = el.getBoundingClientRect(); \
+  if (!el.offsetWidth || !el.offsetHeight) return null; \
+  var sx = r.width / el.offsetWidth, sy = r.height / el.offsetHeight; \
+  if (Math.abs(sx - sy) > 0.02) return null; \
+  var pl = parseFloat(style.paddingLeft) || 0, pt = parseFloat(style.paddingTop) || 0; \
+  var pr = parseFloat(style.paddingRight) || 0, pb = parseFloat(style.paddingBottom) || 0; \
+  return { win: win, scale: sx, x: r.left + (el.clientLeft + pl) * sx, y: r.top + (el.clientTop + pt) * sx, width: (el.clientWidth - pl - pr) * sx, height: (el.clientHeight - pt - pb) * sx }; \
+} \
+var b = box(this); \
+if (!b) return null; \
+var clip = { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height }; \
+var win = b.win, x = b.x, y = b.y, scale = b.scale, width = b.width, height = b.height; \
+for (var depth = 0; depth < 8; depth += 1) { \
+  clip = { left: Math.max(clip.left, 0), top: Math.max(clip.top, 0), right: Math.min(clip.right, win.innerWidth), bottom: Math.min(clip.bottom, win.innerHeight) }; \
+  var outer = null; \
+  try { outer = win.frameElement; } catch (e) { outer = null; } \
+  if (!outer) return { id: id, x: x, y: y, scale: scale, width: width, height: height, clip: clip }; \
+  var o = box(outer); \
+  if (!o) return null; \
+  x = o.x + x * o.scale; y = o.y + y * o.scale; scale *= o.scale; width *= o.scale; height *= o.scale; \
+  clip = { left: o.x + clip.left * o.scale, top: o.y + clip.top * o.scale, right: o.x + clip.right * o.scale, bottom: o.y + clip.bottom * o.scale }; \
+  win = o.win; \
+} \
+return null; }";
+
+/// Maps a frame document's viewport onto the tab's.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    x: f64,
+    y: f64,
+    scale: f64,
+    /// left, top, right, bottom of the visible part, in tab viewport pixels.
+    clip: Option<[f64; 4]>,
+}
+
+const MAIN_PLACEMENT: Placement = Placement {
+    x: 0.0,
+    y: 0.0,
+    scale: 1.0,
+    clip: None,
+};
+
+impl Placement {
+    /// The placement of a frame whose [FRAME_BOX_FN] answer was measured inside `self`.
+    fn inner(&self, measured: &Value) -> Option<Self> {
+        let at = |pointer: &str| {
+            measured
+                .pointer(pointer)
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite())
+        };
+        let (width, height) = (at("/width")? * self.scale, at("/height")? * self.scale);
+        if width < MIN_EDGE || height < MIN_EDGE {
+            return None;
+        }
+        let mut clip = [
+            self.x + at("/clip/left")? * self.scale,
+            self.y + at("/clip/top")? * self.scale,
+            self.x + at("/clip/right")? * self.scale,
+            self.y + at("/clip/bottom")? * self.scale,
+        ];
+        if let Some(outer) = self.clip {
+            clip = [
+                clip[0].max(outer[0]),
+                clip[1].max(outer[1]),
+                clip[2].min(outer[2]),
+                clip[3].min(outer[3]),
+            ];
+        }
+        Some(Self {
+            x: self.x + at("/x")? * self.scale,
+            y: self.y + at("/y")? * self.scale,
+            scale: at("/scale")? * self.scale,
+            clip: Some(clip),
+        })
+    }
+}
+
+/// A session whose document is already part of the observation.
+struct Observed {
+    handle: TabHandle,
+    placement: Placement,
+    /// Walker id of an `<iframe>` element in this session -> its index in the observation's frames.
+    owners: HashMap<u64, usize>,
+}
+
+fn owners_of(frames: &[Value], offset: usize) -> HashMap<u64, usize> {
+    frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((f["ownerBackendNodeId"].as_u64()?, offset + i)))
+        .collect()
+}
+
+/// Finds the frame's `<iframe>` element in `parent`: its frames index and placement.
+async fn locate(parent: &Observed, frame_id: &str) -> Option<(usize, Placement)> {
+    let on = &parent.handle;
+    let owner = on
+        .cdp("DOM.getFrameOwner", json!({"frameId": frame_id}))
+        .await
+        .ok()?;
+    let context = on.world().await.ok()?;
+    let resolved = on
+        .cdp(
+            "DOM.resolveNode",
+            json!({"backendNodeId": owner["backendNodeId"], "executionContextId": context}),
+        )
+        .await
+        .ok()?;
+    let object = resolved["object"]["objectId"].as_str()?;
+    let measured = on
+        .cdp(
+            "Runtime.callFunctionOn",
+            json!({"objectId": object, "functionDeclaration": FRAME_BOX_FN, "returnByValue": true}),
+        )
+        .await;
+    let _ = on
+        .cdp("Runtime.releaseObject", json!({"objectId": object}))
+        .await;
+    let measured = measured.ok()?;
+    let measured = &measured["result"]["value"];
+    let index = *parent.owners.get(&measured["id"].as_u64()?)?;
+    Some((index, parent.placement.inner(measured)?))
+}
+
+/// Every sensitive value the frame's document (and its same-origin frames) holds, plus its cookies
+/// when the browser is external. None when the list may be incomplete.
+async fn frame_secrets(on: &TabHandle) -> Option<Vec<String>> {
+    let swept = on.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    if swept["complete"] != true {
+        return None;
+    }
+    let mut values: Vec<String> = swept["values"]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    // A headless tab's cookies are read for its whole browser context (ops.rs cookie_values).
+    if on.external_tab_id.is_some() {
+        let cookies = on.cdp("Network.getCookies", json!({})).await.ok()?;
+        values.extend(
+            cookies["cookies"]
+                .as_array()?
+                .iter()
+                .filter_map(|c| c["value"].as_str().map(str::to_owned)),
+        );
+    }
+    Some(values)
+}
+
+struct FrameRead {
+    raw: Value,
+    secrets: Vec<String>,
+}
+
+async fn read_frame(
+    on: &TabHandle,
+    frame_id: &str,
+    placement: Placement,
+    query: Option<&Value>,
+    max_elements: usize,
+    blocked_hosts: &[String],
+) -> Option<FrameRead> {
+    let mut opts = json!({
+        "maxElements": max_elements,
+        "frameId": frame_id,
+        "offsetX": placement.x,
+        "offsetY": placement.y,
+        "scale": placement.scale,
+    });
+    if let Some([left, top, right, bottom]) = placement.clip {
+        opts["clip"] = json!({"left": left, "top": top, "right": right, "bottom": bottom});
+    }
+    if let Some(query) = query {
+        opts["query"] = query.clone();
+    }
+    let raw = on
+        .call_world(super::scripts::OBSERVE_FN, &[opts])
+        .await
+        .ok()?;
+    // The document that answered decides: the frame may have navigated since it was admitted.
+    if is_fenced_frame_url(raw["url"].as_str()?, blocked_hosts) {
+        return None;
+    }
+    let secrets = frame_secrets(on).await?;
+    Some(FrameRead { raw, secrets })
+}
+
+/// Rewrites one frame's elements to tab-wide ids and admits the non-sensitive ones for ops.
+fn publish_ids(handle: &TabHandle, scope: &FrameScope, elements: &mut Vec<Value>) {
+    let slot = handle.with_tab(|t| {
+        let slot = t.oopif.slot_for(scope);
+        if let Some(entry) = t.oopif.slots.get_mut(&slot) {
+            for element in elements.iter() {
+                let Some(local) = element["backendNodeId"].as_u64() else {
+                    continue;
+                };
+                if element["sensitive"] == true || local >= SLOT_SPAN {
+                    entry.admitted.remove(&local);
+                } else {
+                    entry.admitted.insert(local);
+                }
+            }
+        }
+        slot
+    });
+    let Some(slot) = slot else {
+        elements.clear();
+        return;
+    };
+    elements.retain_mut(|element| {
+        let public = |value: &Value| {
+            value
+                .as_u64()
+                .filter(|local| *local < SLOT_SPAN)
+                .map(|local| OOPIF_ID_OFFSET + slot * SLOT_SPAN + local)
+        };
+        let Some(id) = public(&element["backendNodeId"]) else {
+            return false;
+        };
+        element["parentBackendNodeId"] = json!(public(&element["parentBackendNodeId"]));
+        element["backendNodeId"] = json!(id);
+        true
+    });
+}
+
+/// Adds the elements of every admitted child frame to `raw` (the main frame's walk) and answers the
+/// secret values those frames hold. Frames that are fenced, tiny, hidden or unreadable keep their
+/// `cross_origin` entry. `max_elements` is the budget all frames share.
+pub(crate) async fn merge_frames(
+    handle: &TabHandle,
+    raw: &mut Value,
+    query: Option<&Value>,
+    max_elements: usize,
+) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if handle.with_tab(|t| t.frame_sessions.is_empty()) != Some(false) {
+        return secrets;
+    }
+    let until = handle.deadline.min(Instant::now() + COLLECT_BUDGET);
+    let Ok(Some(map)) = tokio::time::timeout_at(until, FrameMap::read(handle)).await else {
+        return secrets;
+    };
+    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
+    let mut waiting: Vec<(FrameScope, Option<String>)> = map
+        .sessions
+        .keys()
+        .filter_map(|frame| Some((map.admit(frame, &blocked_hosts)?, map.owner_session(frame)?)))
+        .collect();
+    let mut observed: HashMap<Option<String>, Observed> = HashMap::new();
+    let main_frames = raw["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    observed.insert(
+        None,
+        Observed {
+            handle: handle.clone(),
+            placement: MAIN_PLACEMENT,
+            owners: owners_of(main_frames, 0),
+        },
+    );
+    let mut frames_left = MAX_FRAMES;
+    // One pass per frame level: a frame can be placed once the session holding its element is.
+    for _ in 0..MAX_FRAME_DEPTH {
+        let (ready, later): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|(_, owner)| observed.contains_key(owner));
+        waiting = later;
+        if ready.is_empty() || frames_left == 0 {
+            break;
+        }
+        let mut found: Vec<(FrameScope, usize, Placement)> =
+            join_all(ready.into_iter().map(|(scope, owner)| {
+                let parent = &observed[&owner];
+                async move {
+                    let (index, placement) =
+                        tokio::time::timeout_at(until, locate(parent, &scope.frame_id))
+                            .await
+                            .ok()??;
+                    Some((scope, index, placement))
+                }
+            }))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        // Document order, so the frame and element limits cut the same frames every time.
+        found.sort_by_key(|(_, index, _)| *index);
+        found.truncate(frames_left);
+        frames_left -= found.len();
+        let used = raw["elements"].as_array().map_or(0, Vec::len);
+        let budget = max_elements.saturating_sub(used).max(1);
+        let reads = join_all(found.into_iter().map(|(scope, index, placement)| {
+            let on = handle.scoped(scope.clone());
+            let blocked_hosts = &blocked_hosts;
+            async move {
+                let read = tokio::time::timeout_at(
+                    until,
+                    read_frame(
+                        &on,
+                        &scope.frame_id,
+                        placement,
+                        query,
+                        budget,
+                        blocked_hosts,
+                    ),
+                )
+                .await
+                .ok()??;
+                Some((on, scope, index, placement, read))
+            }
+        }))
+        .await;
+        for (on, scope, index, placement, read) in reads.into_iter().flatten() {
+            let FrameRead {
+                raw: mut child,
+                secrets: values,
+            } = read;
+            handle.with_tab(|t| super::ops::remember_secrets(t, &values));
+            secrets.extend(values);
+            let mut elements = match child["elements"].take() {
+                Value::Array(elements) => elements,
+                _ => Vec::new(),
+            };
+            let child_frames = match child["frames"].take() {
+                Value::Array(frames) => frames,
+                _ => Vec::new(),
+            };
+            publish_ids(handle, &scope, &mut elements);
+            let mut dropped = child["omittedCap"].as_u64().unwrap_or(0);
+            let Some(all) = raw["elements"].as_array_mut() else {
+                return secrets;
+            };
+            let room = max_elements.saturating_sub(all.len());
+            dropped += elements.len().saturating_sub(room) as u64;
+            all.extend(elements.into_iter().take(room));
+            raw["omittedCap"] = json!(raw["omittedCap"].as_u64().unwrap_or(0) + dropped);
+            let Some(frames) = raw["frames"].as_array_mut() else {
+                return secrets;
+            };
+            if let Some(entry) = frames.get_mut(index) {
+                *entry = json!({
+                    "frameId": scope.frame_id,
+                    "parentFrameId": entry["parentFrameId"],
+                    "url": child["url"],
+                });
+            }
+            // The child's first entry is the frame itself.
+            let nested = child_frames.get(1..).unwrap_or_default();
+            let owners = owners_of(nested, frames.len());
+            frames.extend(nested.iter().cloned());
+            observed.insert(
+                Some(scope.frame_id),
+                Observed {
+                    handle: on,
+                    placement,
+                    owners,
+                },
+            );
+        }
+    }
+    secrets
+}
+
+/// Reads the sensitive values of every child frame whose log lines are kept (see
+/// [is_logged_child]) into the tab's seen secrets. False when a frame could not be read, so its log
+/// lines cannot be masked.
+pub(crate) async fn sweep_secrets(handle: &TabHandle) -> bool {
+    let Some(sessions) = handle.with_tab(|t| t.frame_sessions.len()) else {
+        return false;
+    };
+    if sessions == 0 {
+        return true;
+    }
+    let Some(map) = FrameMap::read(handle).await else {
+        return false;
+    };
+    if sessions > map.sessions.len() {
+        return false;
+    }
+    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
+    let swept = join_all(
+        map.sessions
+            .keys()
+            .filter_map(|frame| map.admit(frame, &blocked_hosts))
+            .map(|scope| {
+                let on = handle.scoped(scope);
+                async move { frame_secrets(&on).await }
+            }),
+    )
+    .await;
+    let mut complete = true;
+    for values in swept {
+        match values {
+            Some(values) => {
+                handle.with_tab(|t| super::ops::remember_secrets(t, &values));
+            }
+            None => complete = false,
+        }
+    }
+    complete
+}
+
+fn refused_target() -> Value {
+    super::outcome::refused("field_mismatch")
+}
+
+/// The handle and element id an op on `id` uses: the tab itself for its own elements, the frame's
+/// session for an element of an admitted child frame. The frame is checked again against the
+/// browser's current frame tree, so a frame that navigated, detached or became fenced since the
+/// observation is refused before anything is sent to it.
+pub(crate) async fn localize(handle: &TabHandle, id: u64) -> Result<(TabHandle, u64), Value> {
+    let Some(at) = id.checked_sub(OOPIF_ID_OFFSET) else {
+        return Ok((handle.clone(), id));
+    };
+    let (slot, local) = (at / SLOT_SPAN, at % SLOT_SPAN);
+    let known = handle
+        .with_tab(|t| {
+            t.oopif
+                .slots
+                .get(&slot)
+                .filter(|s| s.admitted.contains(&local))
+                .map(|s| s.scope.clone())
+        })
+        .flatten()
+        .ok_or_else(refused_target)?;
+    let map = FrameMap::read(handle).await.ok_or_else(refused_target)?;
+    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
+    match map.admit(&known.frame_id, &blocked_hosts) {
+        Some(current) if current == known => Ok((handle.scoped(known), local)),
+        Some(_) => Err(refused_target()),
+        None if map.sessions.contains_key(&known.frame_id) => {
+            Err(super::outcome::refused("redaction_refused"))
+        }
+        None => Err(refused_target()),
+    }
+}
+
+/// Whether a ref target names a child frame but not one of that frame's own element ids. The number
+/// would otherwise be looked up in the main document and hit an unrelated element.
+pub(crate) fn names_foreign_element(handle: &TabHandle, request: &Map<String, Value>) -> bool {
+    ["target", "from", "to"].iter().any(|key| {
+        let Some(element) = request.get(*key).and_then(|t| t.get("elementRef")) else {
+            return false;
+        };
+        let (Some(frame), Some(id)) = (
+            element["frameId"].as_str(),
+            element["backendNodeId"].as_u64(),
+        ) else {
+            return false;
+        };
+        id < OOPIF_ID_OFFSET
+            && handle.with_tab(|t| t.frame_sessions.contains_key(frame)) == Some(true)
+    })
+}
+
+/// Whether log events of this child session may be kept: only a frame (or worker) at a known,
+/// unfenced address, since nothing masks what a payment or sign-in frame prints.
+pub(crate) fn is_logged_child(url: Option<&str>, blocked_hosts: &[String]) -> bool {
+    url.is_some_and(|url| !is_fenced_frame_url(url, blocked_hosts))
+}
+
+/// Whether the browser's latest word on a scoped frame still allows talking to it.
+pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<(), OpError> {
+    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
+    let state = handle
+        .browser
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !state.sessions.contains_key(&scope.session_id) {
+        return Err(OpError::Failed);
+    }
+    match state.frames.url.get(&scope.frame_id) {
+        Some(url) if is_fenced_frame_url(url, &blocked_hosts) => Err(OpError::Failed),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[path = "oopif_tests.rs"]
+mod tests;
