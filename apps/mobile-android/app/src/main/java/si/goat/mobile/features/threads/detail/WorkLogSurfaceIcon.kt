@@ -112,10 +112,13 @@ internal fun rememberToolDetail(itemId: String): TurnItemDetailMeta? {
     return detail
 }
 
-/** The step's real icon once it has loaded, and the glyph of its surface (or [glyph]) until then and when there is none. */
+/**
+ * The step's real icon once it has loaded, and the glyph of its surface (or [glyph]) until then and when there is none.
+ * A [failed] step keeps the glyph, because its red tint is how the row shows the failure.
+ */
 @Composable
-internal fun WorkLogSurfaceIcon(run: ScreenRunMeta, glyph: ThreadWorkGlyph, color: Color, loader: WorkLogSurfaceIconLoader = WorkLogSurfaceIconLoader.Shared) {
-    val iconHash = run.primaryTarget?.iconHash
+internal fun WorkLogSurfaceIcon(run: ScreenRunMeta, glyph: ThreadWorkGlyph, color: Color, failed: Boolean, loader: WorkLogSurfaceIconLoader = WorkLogSurfaceIconLoader.Shared) {
+    val iconHash = run.primaryTarget?.iconHash?.takeUnless { failed }
     val scope = LocalRichContentScope.current
     var image by remember(iconHash) { mutableStateOf(loader.cached(iconHash)) }
     LaunchedEffect(iconHash, scope?.host, scope?.environmentId) {

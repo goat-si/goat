@@ -42,6 +42,8 @@ internal data class TurnItemDetailMeta(
     val viewedImagePaths: List<String> = emptyList(),
     /** The image file the call itself named, for an agent that answers a read with text only. */
     val namedImagePath: String? = null,
+    /** The full output was read and holds no image, so a row that comes back does not ask again. */
+    val outputHasNoImages: Boolean = false,
 ) {
     val shownImagePath: String? get() = viewedImagePaths.firstOrNull() ?: namedImagePath
 
@@ -127,11 +129,12 @@ internal object TurnItemRichMetadataStore {
         bumpRevision()
     }
 
-    /** Image paths found in the full output of [rawId], read after the feed item. */
-    fun recordViewedImages(rawId: String, paths: List<String>) = synchronized(lock) {
+    /** What the full output of [rawId], read after the feed item, says about images: viewed [paths], or [none] at all. */
+    fun recordViewedImages(rawId: String, paths: List<String>, none: Boolean) = synchronized(lock) {
         val meta = itemDetails[rawId] ?: itemDetails[normalizeItemId(rawId)] ?: return@synchronized
-        if (paths.isEmpty() || meta.viewedImagePaths == paths) return@synchronized
-        itemDetails[meta.itemId] = meta.copy(viewedImagePaths = paths)
+        val updated = meta.copy(viewedImagePaths = paths.ifEmpty { meta.viewedImagePaths }, outputHasNoImages = none)
+        if (updated == meta) return@synchronized
+        itemDetails[meta.itemId] = updated
         bumpRevision()
     }
 

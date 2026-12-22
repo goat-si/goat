@@ -4,27 +4,15 @@ import android.app.Application
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
@@ -33,11 +21,6 @@ import java.lang.reflect.Proxy
 import java.security.MessageDigest
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,12 +32,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowLooper
 import org.w3c.dom.Element
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
@@ -264,16 +245,24 @@ class Beta22ToolsMediaTextSizeTablesTest {
         }
     }
 
+    @Test
+    fun aFailedStepKeepsItsRedGlyph() {
+        val host = FakeHost()
+        withScreen({ Feed(rowsOf(screenStep("tab", "github.com", "click", status = "failed", iconHash = "a".repeat(64)))) }, host = host) { it.settle() }
+        assertEquals("no icon replaces the glyph", emptyList<String>(), host.iconRequests)
+    }
+
     // ---- IA1-12: live command output ----
 
     @Test
     fun aCollapsedRunningCommandShowsItsThreeNewestLines() {
         val output = "one\ntwo\n\u001b[32mthree\u001b[0m\n\n 10%\r 90%\nfive\n"
         withScreen({ Feed(rowsOf(command("c1", ToolCallStatus.RUNNING, output))) }) { screen ->
-            assertTrue("${screen.texts()}", screen.has("three\n 90%\nfive"))
+            val shown = screen.texts()
+            assertTrue("$shown", shown.containsAll(listOf("three", " 90%", "five")) && "two" !in shown)
         }
         withScreen({ Feed(rowsOf(command("c1", ToolCallStatus.SUCCEEDED, output))) }) { screen ->
-            assertFalse("a finished command stays one line", screen.has("three\n 90%\nfive"))
+            assertFalse("a finished command stays one line", screen.has("five"))
         }
     }
 
@@ -289,6 +278,45 @@ class Beta22ToolsMediaTextSizeTablesTest {
             val grown = screen.outputScroll()
             assertTrue(grown.max > first.max)
             assertEquals("follows the output", grown.max, grown.value)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longLinesNeverHideTheNewestLine() {
+        val output = listOf("a", "b", "c").joinToString("\n") { "$it " + "wide words ".repeat(40) }
+        withScreen({ Feed(rowsOf(command("c1", ToolCallStatus.RUNNING, output))) }) { screen ->
+            val lines = screen.texts().filter { "wide words" in it }
+            assertEquals(listOf("a", "b", "c"), lines.map { it.take(1) })
+            for (line in lines) assertEquals(1, screen.textLayout(line).lineCount)
+        }
+    }
+
+    @Test
+    fun outputKeepsFollowingAfterATouchAndStaysWhereTheReaderScrolled() {
+        val rows = mutableStateOf(rowsOf(command("c1", ToolCallStatus.RUNNING, lines(200)), expanded = true))
+        fun grow(count: Int) { rows.value = rowsOf(command("c1", ToolCallStatus.RUNNING, lines(count)), expanded = true) }
+        val shown = mutableStateOf(true)
+        withScreen({
+            val saved = rememberSaveableStateHolder()
+            if (shown.value) saved.SaveableStateProvider("row") { Feed(rows.value) }
+        }) { screen ->
+            screen.dragOutput(-60f) { grow(230); screen.settle() }
+            grow(260)
+            screen.settle()
+            screen.outputScroll().let { assertEquals("follows again after a touch at the end", it.max, it.value) }
+
+            screen.dragOutput(60f) {}
+            val place = screen.outputScroll().value
+            assertTrue("the reader scrolled up", place < screen.outputScroll().max)
+            grow(300)
+            screen.settle()
+            assertEquals("stays with the reader", place, screen.outputScroll().value)
+            shown.value = false
+            screen.settle()
+            shown.value = true
+            screen.settle()
+            assertEquals("stays when the row comes back", place, screen.outputScroll().value)
         }
     }
 
@@ -344,9 +372,10 @@ class Beta22ToolsMediaTextSizeTablesTest {
             "bell\u0007" to "bell",
         )
         for ((raw, plain) in cases) assertEquals(raw, plain, ThreadLiveCommandOutput.plainText(raw))
-        assertEquals("c\nd\ne", ThreadLiveCommandOutput.tail("a\nb\nc\n\nd\n  \ne\n"))
-        assertEquals("line 9998\nline 9999\nline 10000", ThreadLiveCommandOutput.tail(lines(10_000)))
-        assertEquals("", ThreadLiveCommandOutput.tail("\n\n"))
+        assertEquals(listOf("c", "d", "e"), ThreadLiveCommandOutput.tail("a\nb\nc\n\nd\n  \ne\n"))
+        assertEquals(listOf("line 9998", "line 9999", "line 10000"), ThreadLiveCommandOutput.tail(lines(10_000)))
+        assertEquals(emptyList<String>(), ThreadLiveCommandOutput.tail("\n\n"))
+        assertEquals("a line longer than the scan still shows", 1, ThreadLiveCommandOutput.tail("x".repeat(20_000) + "\n").size)
     }
 
     @Test
@@ -444,6 +473,28 @@ class Beta22ToolsMediaTextSizeTablesTest {
         withScreen({ Feed(rows) }, host = opened) { screen ->
             screen.settleUntil { opened.loadedSources.isNotEmpty() }
             assertEquals("the opened row shows the image", listOf("/work/shots/page.png"), opened.loadedSources)
+        }
+    }
+
+    @Test
+    fun aViewWithoutAnImageIsReadOnceAndMixedOutputShowsBothImages() {
+        val step = parseTool(viewedImage("view_image"))
+        val host = FakeHost(turnItem = turnItem(JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "<svg/>")))))
+        val feed = withMediaGenRows(settledRows(step, open = false), settledSource(step))
+        repeat(2) {
+            withScreen({ Feed(feed) }, host = host) { screen ->
+                screen.settleUntil { screen.has("Preview unavailable") }
+            }
+        }
+        assertEquals("a row that comes back does not ask again", 1, host.turnItemRequests.size)
+
+        val stored = JSONObject().put("type", "image").put("attachmentId", "att-1").put("mimeType", "image/png")
+        val viewed = JSONObject().put("type", "image_omitted").put("viewedImagePath", "/work/b.png")
+        val both = parseTool(viewedImage("view_image").put("outputOmitted", false).put("output", JSONObject().put("content", JSONArray().put(stored).put(viewed))))
+        val mixed = FakeHost()
+        withScreen({ Feed(withMediaGenRows(settledRows(both, open = false), settledSource(both))) }, host = mixed) { screen ->
+            screen.settleUntil { mixed.loadedAttachments.isNotEmpty() && mixed.loadedSources.isNotEmpty() }
+            assertEquals(listOf("att-1") to listOf("/work/b.png"), mixed.loadedAttachments.distinct() to mixed.loadedSources.distinct())
         }
     }
 
@@ -656,9 +707,9 @@ class Beta22ToolsMediaTextSizeTablesTest {
         content: @Composable () -> Unit,
         navigator: GoatNavigator = navigator(),
         host: GoatRichContentHost = FakeHost(),
-        block: (Screen) -> Unit,
+        block: (Beta22TestScreen) -> Unit,
     ) {
-        val screen = Screen {
+        val screen = Beta22TestScreen {
             GoatNativeTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                     ProvideRichContent(RichContentScope(host, env, "parent", "Mac")) { content() }
@@ -670,111 +721,6 @@ class Beta22ToolsMediaTextSizeTablesTest {
             block(screen)
         } finally {
             screen.close()
-        }
-    }
-
-    private class OutputScroll(val value: Float, val max: Float, val heightDp: Float)
-
-    /** Owns its frame clock: Compose's shared one goes stale when many Robolectric classes run in one JVM. */
-    private class Screen(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val activity = controller.get()
-        private val frameClock = BroadcastFrameClock()
-        private val job = Job()
-        private val scope = CoroutineScope(job + Dispatchers.Unconfined + frameClock)
-        private val recomposer = Recomposer(scope.coroutineContext)
-        private var frameNanos = 0L
-
-        init {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-            activity.setContentView(
-                ComposeView(activity).apply {
-                    setParentCompositionContext(recomposer)
-                    setContent(content)
-                },
-            )
-        }
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            frameNanos += 16_000_000L
-            frameClock.sendFrame(frameNanos)
-            ShadowLooper.idleMainLooper()
-            nodes()
-        }
-
-        /** Bounded: work on a background dispatcher finishes between frames. */
-        fun settleUntil(done: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!done() && System.nanoTime() < deadline) {
-                settle()
-                Thread.yield()
-            }
-            settle()
-        }
-
-        fun close() {
-            recomposer.cancel()
-            job.cancel()
-            controller.pause().stop().destroy()
-        }
-
-        private fun nodes(): List<SemanticsNode> {
-            val owners = mutableListOf<ViewRootForTest>()
-            fun walk(view: View) {
-                if (view is ViewRootForTest) owners += view
-                if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-            walk(activity.window.decorView)
-            return owners.flatMap { owner ->
-                owner.measureAndLayoutForTest()
-                owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-            }
-        }
-
-        private fun SemanticsNode.shows(label: String) =
-            config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
-                config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
-
-        private fun find(label: String) = nodes().firstOrNull { it.shows(label) }
-
-        fun has(label: String) = find(label) != null
-
-        fun count(label: String) = nodes().count { it.shows(label) }
-
-        fun aspectOf(label: String): Float = find(label)!!.boundsInRoot.let { it.width / it.height }
-
-        fun texts(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
-
-        fun fontSize(label: String): Float = textLayout(label).layoutInput.style.fontSize.value
-
-        fun textLayout(label: String): TextLayoutResult {
-            val node = nodes().firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
-            assertNotNull("No text $label in ${texts()}", node)
-            val results = mutableListOf<TextLayoutResult>()
-            node!!.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(results)
-            return results.single()
-        }
-
-        fun heightOf(tex: String): Float = nodes().single { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { tex in it }
-        }.boundsInRoot.height
-
-        /** The scroll area around the command output, not the feed's own list. */
-        fun outputScroll(): OutputScroll {
-            val node = nodes().first { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> "line 199" in text.text } }
-            val area = generateSequence(node) { it.parent }.first { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
-            val range = area.config[SemanticsProperties.VerticalScrollAxisRange]
-            return OutputScroll(range.value(), range.maxValue(), area.boundsInRoot.height / activity.resources.displayMetrics.density)
-        }
-
-        fun click(label: String) {
-            val node = find(label)
-            assertNotNull("No node labelled $label in ${texts()}", node)
-            val target = generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
-            assertNotNull("$label is not clickable", target)
-            target!!.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
         }
     }
 }

@@ -178,7 +178,7 @@ internal fun ThreadItemImages(itemId: String, meta: TurnItemDetailMeta?, fallbac
     var fetchedPaths by remember(itemId) { mutableStateOf(emptyList<String>()) }
     val attachments = meta?.attachments.orEmpty().ifEmpty { fetched }
     val paths = meta?.viewedImagePaths.orEmpty().ifEmpty { fetchedPaths }
-    val known = attachments.isNotEmpty() || paths.isNotEmpty() || (meta != null && !meta.outputOmitted)
+    val known = attachments.isNotEmpty() || paths.isNotEmpty() || (meta != null && (!meta.outputOmitted || meta.outputHasNoImages))
     LaunchedEffect(itemId, operations, threadKey, attempt, known) {
         if (!known && operations != null && threadKey != null) {
             loading = true
@@ -186,9 +186,9 @@ internal fun ThreadItemImages(itemId: String, meta: TurnItemDetailMeta?, fallbac
                 is CoreValueResult.Success -> {
                     val output = FileChangeInlineDiffExtractor.unwrapTurnItemJson(answer.value).opt("output")
                     fetchedPaths = Beta18TurnItemHelpers.collectViewedImagePaths(output)
-                    TurnItemRichMetadataStore.recordViewedImages(itemId, fetchedPaths)
                     TurnItemLazyDetailStore.put(itemId, TurnItemLazyDetailExtractor.extractFromTurnItemResponse(answer.value))
                     fetched = loadedImages(itemId)
+                    TurnItemRichMetadataStore.recordViewedImages(itemId, fetchedPaths, none = fetched.isEmpty() && fetchedPaths.isEmpty())
                     failed = false
                 }
                 is CoreValueResult.Failure -> failed = true
@@ -197,8 +197,10 @@ internal fun ThreadItemImages(itemId: String, meta: TurnItemDetailMeta?, fallbac
         loading = false
     }
     when {
-        attachments.isNotEmpty() -> if (drawAttachments) WorkLogOutputImages(attachments)
-        paths.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { paths.forEach { WorkLogViewedImage(it) } }
+        attachments.isNotEmpty() || paths.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (drawAttachments && attachments.isNotEmpty()) WorkLogOutputImages(attachments)
+            paths.forEach { WorkLogViewedImage(it) }
+        }
         loading && !known -> MediaNote(stringResource(R.string.b22_tools_media_loading))
         fallbackPath != null -> WorkLogViewedImage(fallbackPath)
         else -> MediaUnavailable(onRetry = if (failed) ({ attempt++ }) else null)

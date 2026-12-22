@@ -1,6 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -13,11 +15,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** Terminal output as plain text (iOS `ThreadLiveCommandOutput`, `ThreadRunningToolRowView.swift`). */
@@ -65,9 +72,8 @@ internal object ThreadLiveCommandOutput {
     }
 
     /** The newest lines that hold text. */
-    fun tail(raw: String, maxLines: Int = PREVIEW_LINES): String {
-        val from = if (raw.length <= PREVIEW_SOURCE_CHARS) 0 else raw.indexOf('\n', raw.length - PREVIEW_SOURCE_CHARS) + 1
-        return plainText(raw.substring(from)).lineSequence().filter { it.isNotBlank() }.toList().takeLast(maxLines).joinToString("\n")
+    fun tail(raw: String, maxLines: Int = PREVIEW_LINES): List<String> {
+        return plainText(raw.takeLast(PREVIEW_SOURCE_CHARS)).lineSequence().filter { it.isNotBlank() }.toList().takeLast(maxLines)
     }
 
     /** The index after the escape sequence at [start]; the end of the text when its rest has not arrived yet. */
@@ -104,18 +110,20 @@ internal fun ThreadLiveOutputPreview(output: String) {
     val preview = remember(output) { ThreadLiveCommandOutput.tail(output) }
     if (preview.isEmpty()) return
     val colors = GoatTheme.colors
-    Text(
-        text = preview,
-        style = ThreadWorkLogMetrics.DetailStyle,
-        color = colors.foregroundMuted,
-        maxLines = ThreadLiveCommandOutput.PREVIEW_LINES,
-        overflow = TextOverflow.Ellipsis,
+    Column(
         modifier = Modifier
+            .semantics(mergeDescendants = true) {}
             .fillMaxWidth()
             .padding(start = ThreadWorkLogMetrics.DetailIndent, end = 4.dp, bottom = 6.dp)
             .background(colors.groupedCard.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
-    )
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        // One row per line, so a long line cannot push out the newest one.
+        preview.forEach { line ->
+            Text(line, style = ThreadWorkLogMetrics.DetailStyle, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** A command's output in its own capped scroll area. While the command runs it stays at the newest line until the reader scrolls up. */
@@ -124,13 +132,24 @@ internal fun ThreadCommandOutputBlock(output: String, running: Boolean, modifier
     val text = remember(output) { ThreadLiveCommandOutput.plainText(output).trimEnd() }
     if (text.isBlank()) return
     val scroll = rememberScrollState(if (running) Int.MAX_VALUE else 0)
-    var following by remember { mutableStateOf(running) }
+    // Saved with the scroll position, so a row that leaves the feed and comes back stays where the reader left it.
+    var following by rememberSaveable { mutableStateOf(running) }
     if (running) {
         LaunchedEffect(scroll) {
-            snapshotFlow { scroll.maxValue }.collect { end -> if (following) scroll.scrollTo(end) }
-        }
-        LaunchedEffect(scroll) {
-            snapshotFlow { scroll.value to scroll.isScrollInProgress }.collect { (value, moving) -> if (moving) following = value >= scroll.maxValue }
+            var last = scroll.value
+            snapshotFlow { Triple(scroll.value, scroll.maxValue, scroll.isScrollInProgress) }.collect { (value, end, moving) ->
+                if (moving) {
+                    if (value != last) following = value >= end
+                } else if (following && value < end) {
+                    try {
+                        scroll.scrollTo(end)
+                    } catch (_: CancellationException) {
+                        // The reader touched the output first. Only the end of this effect may stop the following.
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
+                last = value
+            }
         }
     }
     val colors = GoatTheme.colors

@@ -170,7 +170,7 @@ internal fun ThreadWorkActivityRow(
                     label = label,
                     labelColor = if (activity.isUsageLimit) colors.warning else colors.foregroundMuted,
                     live = live && !expanded,
-                    icon = screenRun?.let { run -> { WorkLogSurfaceIcon(run, glyph, glyphColor) } },
+                    icon = screenRun?.let { run -> { WorkLogSurfaceIcon(run, glyph, glyphColor, failed) } },
                 )
             }
             if (copied) ThreadCopiedNote()
