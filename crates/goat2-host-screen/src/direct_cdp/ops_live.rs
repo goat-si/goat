@@ -255,6 +255,8 @@ async fn take_control(handle: &TabHandle) -> Value {
     let held = handle.with_tab(|t| {
         t.live.active = true;
         t.controller = Controller::Human;
+        // The person sees the real page: no mocked answers, nothing held.
+        t.routes.clear();
     });
     if held.is_none() {
         return refused("tab_closed");

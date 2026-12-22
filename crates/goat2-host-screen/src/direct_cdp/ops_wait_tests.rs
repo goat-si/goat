@@ -1,6 +1,5 @@
 use super::*;
 use crate::direct_cdp::test_support::*;
-use goat2_contracts::screen_relay::ScreenTabOutcome;
 use std::sync::Arc;
 
 #[test]
@@ -75,15 +74,6 @@ async fn waits_and_verifies_against_a_real_page() {
     assert_eq!(
         refusal(send(&port, json!({"op": "wait_for", "tabRef": tab, "condition": {"target": {"kind": "selector", "selector": "[data-token^=\"a\"]"}}})).await),
         "params_not_allowed"
-    );
-    let unsupported = send(
-        &port,
-        json!({"op": "wait_for_function", "tabRef": tab, "expression": "true"}),
-    )
-    .await;
-    assert!(
-        matches!(unsupported, ScreenTabOutcome::Refused { .. }),
-        "{unsupported:?}"
     );
     port.shutdown().await;
 }

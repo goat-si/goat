@@ -104,6 +104,12 @@ pub(crate) struct TabEntry {
     pub(crate) live: super::ops_live::LiveState,
     /// Console messages, exceptions and failed requests, redacted when read (ops_logs.rs).
     pub(crate) logs: super::ops_logs::LogBuffer,
+    /// HTTP and WebSocket record, and the open requests networkIdle waits for (network_record.rs).
+    pub(crate) network: super::network_record::NetworkRecorder,
+    /// What the agent's routes do with matching requests (ops_routes.rs).
+    pub(crate) routes: super::ops_routes::TabRoutes,
+    /// Downloads the tab started, and their private folder (ops_download.rs).
+    pub(crate) downloads: super::ops_download::TabDownloads,
     /// Private copies of uploaded files the page may still read, removed with the tab (ops_upload.rs).
     pub(crate) uploads: super::ops_upload::TabUploads,
     /// Set when a page opened this tab (popup.rs).
@@ -148,6 +154,8 @@ impl TabEntry {
     /// Transition into bounded COOP/process-swap `Reattaching` state without destroying the tab.
     #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn enter_reattaching(&mut self, deadline: Instant) {
+        // Interception ended with the session, so its routes did too.
+        self.routes.clear();
         self.surface_generation = self.surface_generation.saturating_add(1);
         self.world = None;
         self.frame_sessions.clear();
@@ -175,6 +183,7 @@ impl TabEntry {
     /// Yield tab control to the user (`canceled_by_user`, trusted click, Take over, drag-out).
     #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn mark_user_in_control(&mut self, reason: impl Into<String>) {
+        self.routes.clear();
         self.controller = Controller::Human;
         self.lifecycle_state = TabLifecycleState::UserInControl {
             reason: reason.into(),
@@ -185,6 +194,7 @@ impl TabEntry {
     /// Mark that user DevTools took over the tab (never compete with DevTools).
     #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn mark_devtools_open(&mut self) {
+        self.routes.clear();
         self.lifecycle_state = TabLifecycleState::DevtoolsOpen;
         self.changed.notify_waiters();
     }

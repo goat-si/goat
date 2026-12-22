@@ -402,7 +402,7 @@ impl DirectCdpTabPort {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
+        let Ok(guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
         let (
@@ -501,7 +501,10 @@ impl DirectCdpTabPort {
             return refused("user_in_control");
         }
         let effecting = outcome::is_effecting(op);
-        if (op == "close" || (effecting && op != "keep"))
+        // Clearing routes only gives the page back its own answers: it is never held up, so routes cannot
+        // outlive the cell that made them.
+        let clears_routes = op == "unroute";
+        if (op == "close" || (effecting && op != "keep" && !clears_routes))
             && let Err(conflict) = self.inner.presence_leases.check_interactive(
                 thread,
                 tab_id,
@@ -537,7 +540,7 @@ impl DirectCdpTabPort {
                 Err(err) => refused(err.wire_code()),
             };
         }
-        if effecting && op != "claim" && op != "keep" {
+        if effecting && op != "claim" && op != "keep" && !clears_routes {
             if controller == Controller::Human {
                 return refused("user_in_control");
             }
@@ -548,6 +551,16 @@ impl DirectCdpTabPort {
                 return refused("stale_generation");
             }
         }
+        // What the agent does next may start requests and downloads: networkIdle and download waits look
+        // from here on.
+        if effecting && !matches!(op, "claim" | "keep" | "route" | "unroute" | "emulate") {
+            browser.with_tab(tab_id, |t| {
+                t.network.touch(Instant::now());
+                t.downloads.note_action(Instant::now());
+            });
+        }
+        // A download wait may last minutes: it runs beside the tab's other calls.
+        let _guard = (op != "wait_for_download").then_some(guard);
         let (_fence, _fence_guard) = browser.call_fences.start(request_id);
         let handle = TabHandle {
             browser: browser.clone(),

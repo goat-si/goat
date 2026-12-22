@@ -128,12 +128,19 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   (`tab.locator("form").getByTestId("submit")`) and act with `click`, `type`, `fill`, `press`, `hover`, `select`,
   `text()` and `count()`; `.first()`, `.nth(i)` and `.filter({ hasText })` narrow a match. `getByText` picks the
   innermost element holding the text.
+- `await tab.waitFor({ load: "networkIdle" })` waits until the page has loaded and its main frame and own origin had no
+  open request for half a second. Workers, event streams, media and pings do not count. A page that keeps polling never
+  gets there: wait for its text or an element instead.
 - `await tab.waitForFunction("window.app?.ready === true", { timeoutMs: 5000 })` polls a read-only expression until
   it is truthy. The browser refuses any side effect (`evaluation_failed`), cookie reads are refused before anything
   runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
   it read is refused afterwards.
 - `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
-  answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait.
+  answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait. Only
+  `state: "completed"` has a file. Programs (`.exe`, `.sh`, `.dmg`, ...) and files over 100 MiB are never kept. The
+  headless browser answers those with `state: "blocked_executable"` or `"too_large"` and removes its files when the tab
+  closes, so copy what you need first. In an attached Chrome tab the download is only seen while a wait runs: start the
+  wait together with the click (`Promise.all`).
 - `await screen.openTab({ url, profileId: "work" })` opens the tab in a browser profile the person already set up;
   `{ url, incognito: true }` opens a throwaway in-memory profile of that tab alone: two incognito tabs share no cookie
   or storage, and its data is wiped when it closes. The desktop confirms the profile before the page loads and closes
@@ -150,4 +157,4 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   ends; `tab.unroute(pattern?)` removes routes. The newest route wins and a held request always goes on. Sign-in and
   payment hosts (and their parent domains) are never routed (`blocked_host`); setting or removing cookie, credential,
   Origin, Referer, Sec-* and transport headers, and url rewrites are refused. Every request a route lets go passes the
-  egress checks again.
+  egress checks again. A tab holds at most 32 routes (`route_limit`), and all of them end when a person takes the tab.

@@ -253,13 +253,44 @@ pub(super) fn handle_with_target(
                 });
             }
         }
-        // The tab's console, exceptions and requests for logs (ops_logs.rs).
+        "Browser.downloadWillBegin" if session.is_none() => {
+            super::ops_download::on_begin(browser, params);
+        }
+        "Browser.downloadProgress" if session.is_none() => {
+            super::ops_download::on_progress(browser, params);
+        }
+        // Headless tabs announce downloads on the browser session too; only attached Chrome tabs need
+        // this one, for the URL their extension's report leaves out.
+        "Page.downloadWillBegin" => {
+            if let Some(tab) = tab_of_session(browser, session) {
+                browser.with_tab(&tab, |t| {
+                    if t.external_tab_id.is_some() {
+                        super::ops_download::on_external_begin(t, params);
+                    }
+                });
+            }
+        }
+        // The tab's console, exceptions and requests (ops_logs.rs, network_record.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if let Some(tab) = tab_of_session(browser, session) {
-                browser.with_tab(&tab, |t| t.logs.record(method, params));
+                browser.with_tab(&tab, |t| {
+                    t.logs.record(method, params);
+                    if method.starts_with("Network.") {
+                        let page = super::network_record::PageFacts {
+                            main_frame_id: &t.main_frame_id,
+                            url: &t.url,
+                            external: t.external_tab_id.is_some(),
+                        };
+                        let at = chrono::Utc::now().timestamp_millis();
+                        t.network.record(method, params, &page, at, Instant::now());
+                    }
+                });
+                // What the page logs or sends may be a field value it clears next.
                 if matches!(
                     method,
-                    "Runtime.consoleAPICalled" | "Runtime.exceptionThrown"
+                    "Runtime.consoleAPICalled"
+                        | "Runtime.exceptionThrown"
+                        | "Network.webSocketFrameSent"
                 ) {
                     super::ops_logs::sweep_after_log(browser, &tab);
                 }
@@ -285,11 +316,49 @@ fn on_request_paused(
             None => CdpTarget::browser(),
         },
     };
-    let frame_id = str_at(params, "/frameId");
-    let is_document = str_at(params, "/resourceType") == Some("Document");
     let is_browser_level = session.is_none()
         && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
-    let allowed = match str_at(params, "/request/url") {
+    let allowed = guard_allows(browser, session, is_browser_level, params);
+    // A route only changes the answer to a request the guard allowed (ops_routes.rs).
+    if allowed
+        && let Some(session) = session
+        && let Some(matched) = super::ops_routes::claim(browser, session, params)
+    {
+        let (browser, session, params) = (browser.clone(), session.to_owned(), params.clone());
+        tokio::spawn(async move {
+            let still_allowed = || guard_allows(&browser, Some(&session), false, &params);
+            super::ops_routes::answer(&browser, &reply_target, &params, matched, still_allowed)
+                .await;
+        });
+        return;
+    }
+    let (method, verdict) = if allowed {
+        ("Fetch.continueRequest", json!({"requestId": request_id}))
+    } else {
+        (
+            "Fetch.failRequest",
+            json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
+        )
+    };
+    let browser = browser.clone();
+    tokio::spawn(async move {
+        let _ = browser
+            .call_target(&reply_target, method, verdict, Instant::now() + CALL_BUDGET)
+            .await;
+    });
+}
+
+/// The egress guard's decision for one paused request. Anything it does not positively know fails.
+fn guard_allows(
+    browser: &Browser,
+    session: Option<&str>,
+    is_browser_level: bool,
+    params: &Value,
+) -> bool {
+    let request_id = str_at(params, "/requestId").unwrap_or_default();
+    let frame_id = str_at(params, "/frameId");
+    let is_document = str_at(params, "/resourceType") == Some("Document");
+    match str_at(params, "/request/url") {
         None => false,
         Some(_) if is_browser_level => {
             // Browser-level Fetch fence event (catches sandboxed `srcdoc` and early OOPIFs).
@@ -310,6 +379,10 @@ fn on_request_paused(
                 None => (None, None, None),
             };
             let entry = tab.as_ref().and_then(|t| state.tabs.get(t));
+            // An attached Chrome tab's frames may predate the attach: an unknown one is judged as the page.
+            let attached_page = entry
+                .filter(|t| t.external_tab_id.is_some())
+                .map(|t| t.url.clone());
             let context = entry
                 .map(|t| t.context.clone())
                 .or_else(|| context_id.and_then(|id| state.contexts.get(&id).cloned()));
@@ -319,10 +392,13 @@ fn on_request_paused(
             let decision = match (role.is_some(), context) {
                 (true, Some(context)) => {
                     let is_main_frame = matches!(role, Some(SessionRole::Tab(_)))
-                        && entry.is_some_and(|t| Some(t.main_frame_id.as_str()) == frame_id);
+                        && (entry.is_some_and(|t| Some(t.main_frame_id.as_str()) == frame_id)
+                            || (attached_page.is_some()
+                                && frame_id.is_some_and(|f| !state.frames.parent.contains_key(f))));
                     let frame_url = frame_id
                         .and_then(|f| state.frames.url.get(f).cloned())
-                        .or(worker_url);
+                        .or(worker_url)
+                        .or(attached_page);
                     let parent_url =
                         frame_id.and_then(|f| state.frames.parent_url(f).map(str::to_owned));
                     let effective_parent = super::fetch_fence::effective_child_document_parent(
@@ -351,25 +427,9 @@ fn on_request_paused(
             state.remember_hop(request_id, url);
             decision
         }
-        Some(_) => {
-            // Unknown external tab/session: fail closed.
-            false
-        }
-    };
-    let (method, verdict) = if allowed {
-        ("Fetch.continueRequest", json!({"requestId": request_id}))
-    } else {
-        (
-            "Fetch.failRequest",
-            json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
-        )
-    };
-    let browser = browser.clone();
-    tokio::spawn(async move {
-        let _ = browser
-            .call_target(&reply_target, method, verdict, Instant::now() + CALL_BUDGET)
-            .await;
-    });
+        // Unknown external tab/session: fail closed.
+        Some(_) => false,
+    }
 }
 
 fn on_attached(
@@ -525,6 +585,9 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let cross_document = entry.loader_id != loader;
     entry.url = url.to_owned();
     if cross_document {
+        entry
+            .network
+            .document_changed(loader.as_deref(), Instant::now());
         entry.loader_id = loader;
         entry.doc_generation += 1;
         entry.surface_generation += 1;

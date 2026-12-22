@@ -133,7 +133,7 @@ pub(crate) fn effective_child_document_parent<'a>(
 
 /// Resolves `(owning_tab_id, is_main_frame, frame_url, parent_frame_url)` for a `frameId`
 /// intercepted at the browser root (`session_id == None`).
-fn resolve_browser_frame(
+pub(crate) fn resolve_browser_frame(
     state: &State,
     frame_id: Option<&str>,
 ) -> (Option<String>, bool, Option<String>, Option<String>) {

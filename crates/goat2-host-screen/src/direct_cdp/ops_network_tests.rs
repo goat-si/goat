@@ -1,0 +1,200 @@
+use super::*;
+use crate::direct_cdp::network_record::scrub_preview;
+use crate::direct_cdp::test_support::*;
+use futures_util::{SinkExt as _, StreamExt as _};
+use std::sync::Arc;
+use tokio_tungstenite::tungstenite::Message;
+
+#[test]
+fn a_known_value_cut_off_at_the_end_of_a_preview_is_masked() {
+    let secret = format!("cookie-value-{}", "z".repeat(600));
+    let mask = ReplyMask::new(vec![secret.clone(), "abc".to_owned()]);
+    let payload = format!("{} {secret}", "x".repeat(200));
+    let preview = scrub_preview(&payload);
+    assert!(preview.cut && preview.text.contains("cookie-value-"));
+    let shown = mask.preview(&preview);
+    assert!(!shown.contains("cookie"), "{shown}");
+    assert!(shown.starts_with("xxxx"));
+    // The same value as a JSON string, where a quote in it is escaped.
+    let quoted = format!("a\"b-{}", "q".repeat(600));
+    let mask = ReplyMask::new(vec![quoted.clone()]);
+    let payload = serde_json::to_string(&json!({"m": quoted})).unwrap();
+    let shown = mask.preview(&scrub_preview(&payload));
+    assert!(!shown.contains("b-qqqq"), "{shown}");
+    // Whole short frames are only masked where the value is.
+    let mask = ReplyMask::new(vec!["hello-world".to_owned()]);
+    assert_eq!(mask.preview(&scrub_preview("say hell")), "say hell");
+}
+
+#[test]
+fn id_like_path_segments_are_one_endpoint() {
+    for (path, wanted) in [
+        ("/users/42/posts", "/users/:id/posts"),
+        ("/o/0b7d9f1e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "/o/:id"),
+        ("/blob/deadbeefdeadbeef", "/blob/:id"),
+        ("/k/abcdefghijklmnopqrstuvwx", "/k/:id"),
+        ("/api/v2/search", "/api/v2/search"),
+        ("/", "/"),
+    ] {
+        assert_eq!(endpoint_path(path), wanted);
+    }
+}
+
+#[test]
+fn replies_drop_the_oldest_entries_until_they_fit() {
+    let entries: Vec<Value> = (0..200)
+        .map(|n| json!({"seq": n, "url": "u".repeat(100_000)}))
+        .collect();
+    let reply = fit(entries, |e, cut| json!({"entries": e, "truncated": cut}));
+    assert_eq!(reply["value"]["truncated"], true);
+    let kept = reply["value"]["entries"].as_array().unwrap();
+    assert!(!kept.is_empty() && kept.len() < 200);
+    assert_eq!(kept.last().unwrap()["seq"], 199);
+    assert!(fits_value_budget(&reply["value"]));
+}
+
+const PAGE: &str = r#"<html><head><title>Shop</title></head><body>
+<input type="password" id="pw" value="hunter2-field"><script>
+localStorage.setItem('cart', 'secret-cart-value');
+window.done = (async () => {
+  await fetch('/api/user/42?token=query-secret');
+  await fetch('/api/user/43');
+  await fetch('/missing').catch(() => 0);
+  await fetch('/path/cookie-secret-1/x');
+  const ws = new WebSocket('ws://127.0.0.1:WSPORT/feed?ticket=ws-secret');
+  await new Promise((r) => { ws.onopen = r; });
+  ws.send(JSON.stringify({password: 'typed-secret', note: 'hello', field: document.getElementById('pw').value}));
+  await new Promise((r) => { ws.onmessage = r; });
+  window.ready = true;
+})();
+</script></body></html>"#;
+
+#[tokio::test]
+async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
+    let Some(port) = port_or_skip() else { return };
+    let sockets = page_listener().await;
+    let page = PAGE.replace("WSPORT", &sockets.local_addr().unwrap().port().to_string());
+    tokio::spawn(async move {
+        let (stream, _) = sockets.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let _ = ws.next().await;
+        let _ = ws.send(Message::text("echo cookie-secret-1")).await;
+        while ws.next().await.is_some() {}
+    });
+    let server = Server::start(Arc::new(move |path| {
+        let set_cookie = ("Set-Cookie".to_owned(), "sid=cookie-secret-1".to_owned());
+        match path {
+            "/" => ("text/html".to_owned(), vec![set_cookie], page.clone()),
+            "/missing" => {
+                let status = (":status".to_owned(), "404 Not Found".to_owned());
+                ("text/plain".to_owned(), vec![status], "no".to_owned())
+            }
+            _ => (
+                "application/json".to_owned(),
+                Vec::new(),
+                r#"{"body":"body-secret"}"#.to_owned(),
+            ),
+        }
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let ready = json!({"op": "wait_for_function", "tabRef": tab, "expression": "window.ready === true", "timeoutMs": 15000});
+    assert_eq!(ok_parts(send(&port, ready).await).1.unwrap()["met"], true);
+    let read = |op: &str, query: Value| {
+        let mut request = json!({"op": op, "tabRef": tab});
+        if op != "analyze" {
+            request["query"] = query;
+        }
+        let reply = send(&port, request);
+        async { ok_parts(reply.await).1.unwrap() }
+    };
+
+    let failed = read("network", json!({"failedOnly": true, "url": "/missing"})).await;
+    assert_eq!(failed["matched"], 1, "{failed}");
+    let entry = &failed["entries"][0];
+    assert_eq!(
+        (&entry["status"], &entry["resourceType"]),
+        (&json!(404), &json!("fetch"))
+    );
+    let newest = read(
+        "network",
+        json!({"url": "/api/", "method": "get", "limit": 1}),
+    )
+    .await;
+    assert_eq!(
+        (
+            &newest["matched"],
+            newest["entries"].as_array().unwrap().len()
+        ),
+        (&json!(2), 1)
+    );
+    assert!(
+        newest["entries"][0]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/api/user/43")
+    );
+    // A filter for a masked value finds nothing: it cannot be used to guess one.
+    let guess = read("network", json!({"url": "cookie-secret"})).await;
+    assert_eq!(guess["matched"], 0);
+
+    let sent = read("ws_frames", json!({"direction": "sent"})).await;
+    let preview = sent["entries"][0]["preview"].as_str().unwrap();
+    assert!(preview.contains("hello"), "{preview}");
+    let received = read("ws_frames", json!({"direction": "received"})).await;
+    assert!(
+        received["entries"][0]["preview"]
+            .as_str()
+            .unwrap()
+            .starts_with("echo ")
+    );
+
+    let har = read("export_har", json!({"url": "/api/"})).await;
+    let entry = &har["har"]["log"]["entries"][0];
+    assert_eq!(har["har"]["log"]["version"], "1.2");
+    assert_eq!(
+        entry["request"]["queryString"],
+        json!([{"name": "token", "value": ""}])
+    );
+    assert_eq!(entry["response"]["status"], 200);
+    assert_eq!(
+        (&entry["request"]["cookies"], &entry["response"]["cookies"]),
+        (&json!([]), &json!([]))
+    );
+
+    let analysis = read("analyze", json!({})).await;
+    assert_eq!(analysis["page"]["title"], "Shop");
+    let rest = analysis["endpoints"]["rest"][0]["paths"]
+        .as_array()
+        .unwrap();
+    let user = rest.iter().find(|p| p["path"] == "/api/user/:id").unwrap();
+    assert_eq!(
+        (&user["count"], &user["methods"]),
+        (&json!(2), &json!(["GET"]))
+    );
+    assert_eq!(analysis["storageKeys"]["local"]["keys"], json!(["cart"]));
+    assert_eq!(analysis["failures"]["count"], 1);
+    assert_eq!(analysis["endpoints"]["websocket"][0]["sent"], 1);
+
+    let everything = [
+        read("network", json!({"limit": 200})).await,
+        read("ws_frames", json!({"limit": 200})).await,
+        read("export_har", json!({})).await,
+        analysis,
+    ];
+    for reply in everything {
+        let reply = reply.to_string();
+        for secret in [
+            "query-secret",
+            "cookie-secret",
+            "ws-secret",
+            "typed-secret",
+            "hunter2-field",
+            "body-secret",
+            "secret-cart-value",
+        ] {
+            assert!(!reply.contains(secret), "{secret}: {reply}");
+        }
+    }
+    port.shutdown().await;
+}

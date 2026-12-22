@@ -46,7 +46,8 @@ fn encode(s: &str, form: bool) -> String {
     }
     out
 }
-fn forms(s: &str) -> Vec<String> {
+/// Every spelling a value may appear in: raw, percent-encoded, form-encoded and as a JSON string.
+pub(crate) fn forms(s: &str) -> Vec<String> {
     let mut out = vec![s.to_string(), encode(s, false), encode(s, true)];
     if let Ok(json) = serde_json::to_string(s)
         && json.len() >= 2
