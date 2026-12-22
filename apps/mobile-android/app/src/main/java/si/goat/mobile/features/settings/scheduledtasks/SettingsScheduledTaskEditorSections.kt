@@ -27,10 +27,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.settings.AttachedLiveSettings
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -203,7 +203,7 @@ internal fun botRoutineName(task: ScheduledTaskRecord?, botByThread: Map<String,
 @Composable
 private fun attachedBotsByThread(environmentId: String?): Map<String, String> {
     val roster = AttachedLiveSettings.service?.runtime?.frames?.botRoster ?: return emptyMap()
-    val machines by roster.machines.collectAsState()
+    val machines by roster.machines.collectAsStateWithLifecycle()
     return machines[environmentId]?.profiles?.values.orEmpty().flatMap { bot ->
         (listOf(bot.session) + bot.chatTabs.map { it.threadId }).map { it to bot.entry.name }
     }.toMap()

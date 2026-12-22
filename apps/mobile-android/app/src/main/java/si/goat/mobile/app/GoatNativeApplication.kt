@@ -214,7 +214,9 @@ class GoatNativeApplication : Application() {
             UnifiedMediaCache.initCacheDir(this@GoatNativeApplication.cacheDir)
             // Warm-ups only: each screen reads its store itself when one of these could not run.
             runCatching { FleetSelectionStore.preload(this@GoatNativeApplication) }
+                .onFailure { GoatCoreLog.w("FleetSelectionStore preload skipped: ${it.javaClass.simpleName}") }
             runCatching { ThreadsFilterStore.preload(this@GoatNativeApplication) }
+                .onFailure { GoatCoreLog.w("ThreadsFilterStore preload skipped: ${it.javaClass.simpleName}") }
         }
         registerNetworkRetryCallback()
         scheduleLegacySecureStoreMigration()
