@@ -390,7 +390,7 @@ class LiveGoatCoreClient private constructor(
             lastForegroundSurface = surface
             runCatching { bridge.setActiveSurface(surface, clockMs()) }
             ensureRemoteProvidersForEnvironment(scoped.environmentId)
-            runtime.ensureThreadSubscribed(scoped)
+            runtime.subscribeForScreen(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
         runtime.evictIdleThreadFlowsIfNeeded()

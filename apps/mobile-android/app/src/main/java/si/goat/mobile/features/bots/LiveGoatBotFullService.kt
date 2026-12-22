@@ -198,7 +198,7 @@ internal class LiveGoatBotFullService(
         if (!runtime.isDirectlyConnected(transport)) return
         val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
         if (!route.isRemoteHub) {
-            runtime.ensureThreadSubscribed(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
+            runtime.subscribeForScreen(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
         } else if (subscribedRemoteThreadSockets.put(scopedKey, socketId) != socketId) {
             val subParams = JSONObject().put("threadId", rawTid).withRoute(route, runtime, includeExpectedPoolOwner = false)
             runtime.subscribeOnHost("bot-thread:$scopedKey", transport, LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD, subParams)

@@ -287,6 +287,36 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
+    fun aThreadCoveredWhileItsComputerWasOfflineGoesOnUpdatingToo() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { req ->
+            if (req.method == "read_page") true to """{"lines":[{"v":1,"seq":4,"at":"2026-12-20T10:00:00Z","type":"input.accepted","text":"Earlier"}]}""" else false to "offline"
+        }
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 1_797_768_000_000L },
+        )
+        val runtime = client.runtime
+        fun connect(socket: String, epoch: Long, up: Boolean = true) =
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-b", socketId = socket, connected = up, attachmentEpoch = epoch, revision = epoch))
+        fun subscribed() = "env-b::t1" in runtime.subscribedThreads
+
+        client.observeThread("env-b::t1")
+        assertFalse("Opened offline", subscribed())
+        runtime.clearActiveThreadPresence("env-b", "t1")
+        connect("sock-1", 1L)
+        runtime.setActiveThreadPresence("env-b", "t1")
+        assertTrue("Back from the page above, now online", subscribed())
+
+        connect("sock-1", 1L, up = false)
+        runtime.clearActiveThreadPresence("env-b", "t1")
+        runtime.setActiveThreadPresence("env-b", "t1")
+        runtime.clearActiveThreadPresence("env-b", "t1")
+        connect("sock-2", 2L)
+        runtime.setActiveThreadPresence("env-b", "t1")
+        assertTrue("Also after a return while it was offline", subscribed())
+    }
+
+    @Test
     fun aBotChatThatWasCoveredKeepsItsOwnSubscriptionAndPages() = runTest(UnconfinedTestDispatcher()) {
         val bridge = FakeNativeClientBridge()
         var pages = 0
@@ -308,7 +338,7 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("A second one would show every streamed word twice", 1, subscriptions())
 
         runtime.threadFlows["env-b::near"] = MutableStateFlow(runtime.defaultThreadSnapshot("env-b::near"))
-        runtime.ensureThreadSubscribed(HostScopedThreadId("env-b", "near"), loadInitialPage = false)
+        runtime.subscribeForScreen(HostScopedThreadId("env-b", "near"), loadInitialPage = false)
         coverAndReturn("near")
         assertEquals("It goes on from its last line", 3, subscriptions())
         assertEquals("Its older pages stay", 0, pages)

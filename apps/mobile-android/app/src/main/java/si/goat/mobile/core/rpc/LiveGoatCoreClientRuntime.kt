@@ -89,11 +89,8 @@ internal class LiveGoatCoreClientRuntime(
     internal val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
     internal val subscribedThreads = ConcurrentHashMap.newKeySet<String>()
 
-    /** Whether each subscribed thread also loads its newest page. A bot chat loads its own pages. */
-    internal val threadLoadsPage = ConcurrentHashMap<String, Boolean>()
-
-    /** Threads that gave up their subscription because another page covered them, with their [threadLoadsPage]. */
-    internal val coveredThreads = ConcurrentHashMap<String, Boolean>()
+    /** Threads a screen asked for, and whether each also loads its newest page. See [subscribeForScreen]. */
+    internal val screenThreads = ConcurrentHashMap<String, Boolean>()
     internal val threadSubIdsByScopedId = ConcurrentHashMap<String, Pair<String, String>>()
     internal val threadFlowLruLock = Any()
     internal val threadFlowLru = LinkedHashMap<String, Long>(32, 0.75f, true)
@@ -277,6 +274,17 @@ internal class LiveGoatCoreClientRuntime(
     fun touchThreadFlow(scopedId: String) = LiveGoatCoreClientRuntimeRouting.touchThreadFlow(this, scopedId)
     fun evictIdleThreadFlowsIfNeeded(maxEntries: Int = MAX_CACHED_THREAD_FLOWS) =
         LiveGoatCoreClientRuntimeRouting.evictIdleThreadFlowsIfNeeded(this, maxEntries)
+    /**
+     * Subscribes a thread for a screen and remembers that, also while its computer is offline. When a page that covered the
+     * screen closes, `setActiveThreadPresence` subscribes again. A bot chat loads its own pages, and a bot behind a Hub has
+     * a subscription of its own, so it is not remembered here.
+     */
+    fun subscribeForScreen(scoped: HostScopedThreadId, loadInitialPage: Boolean = true) {
+        if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
+        screenThreads[scoped.compositeId] = loadInitialPage
+        ensureThreadSubscribed(scoped, loadInitialPage)
+    }
+
     fun ensureThreadSubscribed(scoped: HostScopedThreadId, loadInitialPage: Boolean = true) =
         LiveGoatCoreClientRuntimeRouting.ensureThreadSubscribed(this, scoped, loadInitialPage)
     fun unsubscribeThread(environmentId: String, rawThreadId: String) =
