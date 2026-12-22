@@ -481,6 +481,8 @@ final class Build25ThreadListInboxTests: XCTestCase {
                 // discipline-allow: test-fixed-sleep layout settles before an opt-in render; no child process or deadline
                 try? await Task.sleep(for: .milliseconds(900))
                 let png = UIGraphicsImageRenderer(size: window.bounds.size).pngData { window.layer.render(in: $0.cgContext) }
+                func hasFocus(_ view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: hasFocus) }
+                XCTAssertFalse(hasFocus(window), "\(name) must not open the keyboard by itself")
                 window.isHidden = true
                 try png.write(to: directory.appendingPathComponent("\(name)-\(language).png"))
             }

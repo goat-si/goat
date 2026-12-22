@@ -158,6 +158,7 @@ struct ThreadOrganizeSheetHeader: View {
     @Environment(\.goatPalette) private var palette
     let title: String
     var subtitle: String?
+    var subtitleLineLimit = 1
     let closeLabel: String
     let onClose: () -> Void
 
@@ -172,7 +173,7 @@ struct ThreadOrganizeSheetHeader: View {
                     Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
+                        .lineLimit(subtitleLineLimit)
                 }
             }
             Spacer(minLength: 8)

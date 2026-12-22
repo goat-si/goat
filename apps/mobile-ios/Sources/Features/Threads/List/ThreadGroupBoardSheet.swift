@@ -28,7 +28,7 @@ struct ThreadGroupBoardSheet: View {
         }
         VStack(spacing: 0) {
             ThreadOrganizeSheetHeader(
-                title: (current ?? group).displayTitle(locale: language), subtitle: board?.summary(language),
+                title: (current ?? group).displayTitle(locale: language), subtitle: board?.summary(language), subtitleLineLimit: 3,
                 closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
             )
             List {
@@ -133,7 +133,7 @@ struct ThreadGroupBoardSheet: View {
                     Text(isStopping ? text("Stopping…", "중지 중…") : stopLabel(member))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(palette.danger.color)
-                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

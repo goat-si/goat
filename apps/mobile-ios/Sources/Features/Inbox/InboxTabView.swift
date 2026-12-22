@@ -97,7 +97,8 @@ public struct InboxTabView: View {
                             .padding(.horizontal, 16)
                         let showsFilters = inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count)
                         if showsFilters || !viewModel.searchQuery.isEmpty {
-                            ThreadsSearchField(text: $viewModel.searchQuery, placeholder: InboxSearchCopy.placeholder(effectiveLocale))
+                            ThreadsSearchField(text: $viewModel.searchQuery, placeholder: InboxSearchCopy.placeholder(effectiveLocale),
+                                               focusesOnAppear: false)
                                 .padding(.bottom, -8)
                                 .accessibilityIdentifier("inbox-search")
                         }

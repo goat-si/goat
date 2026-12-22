@@ -198,6 +198,8 @@ struct ThreadsSearchField: View {
     @Binding var text: String
     /// Nil reads "Search threads".
     var placeholder: String?
+    /// False where the field is always on screen, so the keyboard waits for a tap.
+    var focusesOnAppear = true
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -235,6 +237,6 @@ struct ThreadsSearchField: View {
             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 8)
-        .onAppear { focused = true }
+        .onAppear { if focusesOnAppear { focused = true } }
     }
 }
