@@ -428,6 +428,7 @@ fn awareness_capsule_icon_extreme_timestamps_and_pr_watch_filtering() {
         started_at_ms: Some(-10),
         completed_at_ms: None,
         updated_at_ms: 0,
+        child_kind: None,
     };
     let row = resolve_agent_sheet_row(&extreme_agent, "env-1", &BTreeMap::new(), i64::MAX);
     assert!(row.elapsed_label.is_some());
@@ -440,6 +441,7 @@ fn awareness_capsule_icon_extreme_timestamps_and_pr_watch_filtering() {
         description: None,
         child_thread_id: Some("c1".into()),
         waiting: true,
+        child_kind: None,
     }];
     let bg_wait = project_background_work_rollup(&subagent_waiting, &[], false).expect("rollup");
     assert_eq!(bg_wait.primary_icon, "hourglass");
@@ -452,6 +454,7 @@ fn awareness_capsule_icon_extreme_timestamps_and_pr_watch_filtering() {
         description: None,
         child_thread_id: Some("c1".into()),
         waiting: false,
+        child_kind: None,
     }];
     let bg_run = project_background_work_rollup(&subagent_running, &[], false).expect("rollup");
     assert_eq!(bg_run.primary_icon, "terminal");
@@ -464,6 +467,7 @@ fn awareness_capsule_icon_extreme_timestamps_and_pr_watch_filtering() {
         description: None,
         child_thread_id: None,
         waiting: false,
+        child_kind: None,
     }];
     let bg_unnamed = project_background_work_rollup(&unnamed_bg, &[], false).expect("unnamed");
     assert_eq!(bg_unnamed.capsule_label, bg_unnamed.title);
@@ -497,4 +501,199 @@ fn awareness_capsule_icon_extreme_timestamps_and_pr_watch_filtering() {
     assert!(bg_pr.waiting);
     assert_eq!(bg_pr.rows[0].label, "PR #2 review");
     assert_eq!(bg_pr.primary_icon, "eye");
+}
+
+fn history_request(query: &str) -> HistorySearchRequestInput {
+    serde_json::from_value(serde_json::json!({
+        "reqId": "req",
+        "clientRequestId": "creq",
+        "query": query
+    }))
+    .expect("request")
+}
+
+#[test]
+fn failed_history_response_settles_failed_instead_of_searching_or_empty() {
+    let mut engine = ConversationFindEngine::new();
+    let failures = [
+        "",
+        "not json",
+        "{}",
+        r#"{"searchThreads":{"matches":"oops"}}"#,
+        // Rows that cannot be read are a broken answer, never "no results".
+        r#"{"searchThreads":{"matches":[{"title":"no id"}],"total":1}}"#,
+        r#"{"type":"error","code":"timeout","message":"Search timed out"}"#,
+    ];
+    for raw in failures {
+        // Earlier hits must not survive a failure either.
+        let seeded = engine
+            .begin_history_search(&history_request("alpha"), true)
+            .expect("seed");
+        engine
+            .apply_history_search_response(
+                seeded.generation,
+                r#"{"searchThreads":{"matches":[{"threadId":"t1"}],"total":1}}"#,
+                &Default::default(),
+            )
+            .expect("seed applies");
+        assert_eq!(engine.history_state().hits.len(), 1);
+
+        let ticket = engine
+            .begin_history_search(&history_request("beta"), true)
+            .expect("ticket");
+        let result =
+            engine.apply_history_search_response(ticket.generation, raw, &Default::default());
+        assert!(result.is_err(), "{raw:?} must be reported as a failure");
+        let state = engine.history_state();
+        assert_eq!(state.status, HistorySearchStatus::Failed, "{raw:?}");
+        assert!(state.hits.is_empty(), "{raw:?}");
+        assert!(
+            state.error_message.is_some_and(|m| !m.trim().is_empty()),
+            "{raw:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_find_in_thread_response_settles_failed_and_drops_the_old_result() {
+    let mut engine = ConversationFindEngine::new();
+    let request: FindInThreadRequestInput = serde_json::from_value(serde_json::json!({
+        "reqId": "f1", "threadId": "thr-1", "query": "deploy"
+    }))
+    .expect("request");
+    for raw in [
+        "{}",
+        r#"{"threadFindMatches":{"matches":[{"occurrence":0}],"total":1}}"#,
+        r#"{"type":"command_result","ok":false,"error":{"code":"timeout","message":"Timed out"}}"#,
+    ] {
+        let seeded = engine.begin_find_in_thread(&request).expect("seed");
+        engine
+            .apply_find_in_thread_response(
+                seeded.generation,
+                r#"{"threadFindMatches":{"threadId":"thr-1","matches":[],"total":0}}"#,
+            )
+            .expect("empty result is a success");
+        assert_eq!(
+            engine.find_in_thread_state().status,
+            HistorySearchStatus::Done
+        );
+
+        let ticket = engine.begin_find_in_thread(&request).expect("ticket");
+        assert!(
+            engine
+                .apply_find_in_thread_response(ticket.generation, raw)
+                .is_err()
+        );
+        let state = engine.find_in_thread_state();
+        assert_eq!(state.status, HistorySearchStatus::Failed, "{raw:?}");
+        assert!(state.result.is_none(), "{raw:?}");
+        assert!(state.error_message.is_some(), "{raw:?}");
+    }
+}
+
+#[test]
+fn unavailable_hosts_and_late_error_calls_keep_the_search_outcome_exact() {
+    let mut engine = ConversationFindEngine::new();
+    let ticket = engine
+        .begin_history_search(&history_request("alpha"), true)
+        .expect("ticket");
+    let raw = r#"{"searchThreads":{"matches":[],"total":0,
+        "unavailableHosts":[{"host":"mac-mini","name":"Mac Mini","reason":"timed_out"}]}}"#;
+    engine
+        .apply_history_search_response(ticket.generation, raw, &Default::default())
+        .expect("partial answer applies");
+    let state = engine.history_state();
+    assert_eq!(state.status, HistorySearchStatus::Done);
+    assert_eq!(state.unavailable_hosts[0].name, "Mac Mini");
+    assert_eq!(state.unavailable_hosts[0].reason, "timed_out");
+
+    // iOS reports the thrown error back; that must not replace the host's own message or code.
+    let ticket = engine
+        .begin_history_search(&history_request("beta"), true)
+        .expect("ticket");
+    let raw = r#"{"ok":false,"error":{"code":"timeout","message":"Search timed out"}}"#;
+    let error = engine
+        .apply_history_search_response(ticket.generation, raw, &Default::default())
+        .expect_err("host error");
+    assert_eq!(error.host_code(), Some("timeout"));
+    engine.apply_history_search_error(ticket.generation, "generic".into(), false);
+    let state = engine.history_state();
+    assert_eq!(state.status, HistorySearchStatus::Failed);
+    assert_eq!(state.error_message.as_deref(), Some("Search timed out"));
+    assert_eq!(state.error_code.as_deref(), Some("timeout"));
+    assert!(state.unavailable_hosts.is_empty());
+
+    // The next search starts without the old failure.
+    engine
+        .begin_history_search(&history_request("gamma"), true)
+        .expect("ticket");
+    let state = engine.history_state();
+    assert_eq!((state.error_message, state.error_code), (None, None));
+}
+
+#[test]
+fn subthread_rows_are_named_and_never_offer_the_subagent_stop() {
+    let mut item: BackgroundWorkItemInput = serde_json::from_value(serde_json::json!({
+        "taskId": "s1", "kind": "subagent", "label": "Lane R5",
+        "childThreadId": "c1", "childKind": "launched_subthread"
+    }))
+    .expect("item");
+    let rollup =
+        project_background_work_rollup(std::slice::from_ref(&item), &[], false).expect("rollup");
+    assert_eq!(rollup.rows[0].child_kind, AgentChildKind::Subthread);
+    assert_eq!(rollup.rows[0].kind_label, "Subthread");
+    assert_eq!(rollup.rows[0].child_thread_id.as_deref(), Some("c1"));
+    let mut subagent = item.clone();
+    subagent.child_kind = None;
+    // A command never runs in a child thread, whatever the client says.
+    item.kind = BackgroundWorkKind::Command;
+    let rollup = project_background_work_rollup(&[item.clone(), subagent], &[], false);
+    let rows = rollup.expect("rollup").rows;
+    assert_eq!(rows[0].child_kind, AgentChildKind::Subagent);
+    assert_eq!(rows[1].child_kind, AgentChildKind::None);
+    item.kind = BackgroundWorkKind::Subagent;
+    let mut second = item.clone();
+    second.child_kind = Some(AgentChildKind::Subagent);
+    let rollup = project_background_work_rollup(&[item, second], &[], false).expect("rollup");
+    assert_eq!(rollup.title, "Running 1 subagent and 1 subthread");
+
+    let mut agent: AgentSnapshotInput = serde_json::from_value(serde_json::json!({
+        "id": "a1", "threadId": "t1", "status": "running", "origin": "app_owned",
+        "childThreadId": "c1", "updatedAtMs": 1
+    }))
+    .expect("agent");
+    assert!(resolve_agent_stop_target(&agent).is_some());
+    agent.child_kind = Some(AgentChildKind::Subthread);
+    assert!(resolve_agent_stop_target(&agent).is_none());
+    let row = resolve_agent_sheet_row(&agent, "env", &BTreeMap::new(), 2);
+    assert_eq!(row.open_hint, "Opens this subthread");
+}
+
+#[test]
+fn fleet_draft_send_gate_names_what_it_starts_and_never_defers() {
+    let gate = |connected: bool, selectable: Option<bool>, fleet: bool, kind: &str| {
+        let input: NewTaskSendGateInput = serde_json::from_value(serde_json::json!({
+            "draftId": "d", "hasProject": true, "text": "go", "attachmentCount": 0,
+            "failedAttachmentCount": 0, "pendingFleetAttachmentCount": 0, "isFleetDraft": fleet,
+            "isCloneBlocking": false, "isSubmitting": false, "isVoiceRecording": false,
+            "isCheckingOut": false, "hydrationFailed": false,
+            "isEnvironmentConnected": connected, "canOperate": true, "workspaceMode": "local",
+            "isGitRepository": true, "hasEffectiveSelection": true,
+            "fleetMachineSelectable": selectable, "childKind": kind
+        }))
+        .expect("gate input");
+        resolve_new_task_send_gate(&input)
+    };
+    assert!(gate(true, None, true, "none").allowed);
+    // A local draft still queues offline.
+    assert!(gate(false, None, false, "none").allowed);
+    for (connected, selectable) in [(false, None), (true, Some(false))] {
+        let blocked = gate(connected, selectable, true, "subthread");
+        assert!(!blocked.allowed);
+        assert_eq!(blocked.block_code, Some(NewTaskSendBlockCode::FleetOffline));
+        assert_eq!(
+            blocked.block_reason.as_deref(),
+            Some("Reconnect to start a subthread on this machine.")
+        );
+    }
 }

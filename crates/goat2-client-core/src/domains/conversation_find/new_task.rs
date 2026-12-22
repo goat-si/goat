@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::awareness::AgentChildKind;
+
 const PERSISTENCE_MODE_OPTION_ID: &str = "persistenceMode";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -201,6 +203,14 @@ pub struct NewTaskDraftNormalized {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTaskSendGateInput {
+    /// What the draft starts: a thread of its own, a subagent or a launched subthread.
+    #[serde(default)]
+    pub child_kind: AgentChildKind,
+    #[serde(default)]
+    pub fleet_machine_label: Option<String>,
+    /// False when the fleet reports the machine as not selectable. Absent means not known.
+    #[serde(default)]
+    pub fleet_machine_selectable: Option<bool>,
     pub draft_id: String,
     pub has_project: bool,
     pub text: String,
@@ -222,11 +232,25 @@ pub struct NewTaskSendGateInput {
     pub unavailable_reason: Option<NewTaskUnavailableModelReason>,
 }
 
+/// Stable code beside `block_reason`, so clients localize without matching English text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewTaskSendBlockCode {
+    CloneInProgress,
+    Submitting,
+    BranchRequired,
+    FleetOffline,
+    AttachmentFailed,
+    AttachmentUploading,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTaskSendGate {
     pub allowed: bool,
     pub block_reason: Option<String>,
+    pub block_code: Option<NewTaskSendBlockCode>,
+    pub child_kind: AgentChildKind,
 }
 
 /// Canonical display label for a provider instance (`apps/mobile/src/lib/modelOptions.ts:74-86`).
@@ -694,34 +718,57 @@ pub fn normalize_new_task_draft(input: &NewTaskDraftNormalizeInput) -> NewTaskDr
 /// Evaluates the NewTask composer send gate and visible block reason (`NewTaskDraftViewModel.swift`
 /// + `NewTaskSendGate.kt`).
 pub fn resolve_new_task_send_gate(input: &NewTaskSendGateInput) -> NewTaskSendGate {
-    let attachment_block = if input.attachment_count > 0 {
-        if input.failed_attachment_count > 0 {
-            Some("Retry or remove the failed attachment".to_owned())
-        } else if input.is_fleet_draft && input.pending_fleet_attachment_count > 0 {
-            Some("Uploading attachments…".to_owned())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    use NewTaskSendBlockCode as Code;
+    let noun = input.child_kind.noun();
     let branch_missing = input
         .branch
         .as_deref()
         .map(str::trim)
         .is_none_or(str::is_empty);
+    // A fleet draft starts on its machine at once and is never queued on this device.
+    let fleet_offline = input.is_fleet_draft
+        && (!input.is_environment_connected || input.fleet_machine_selectable == Some(false));
 
-    let block_reason = if input.is_clone_blocking {
-        Some("Wait for the project clone to finish.".to_owned())
+    let block = if input.is_clone_blocking {
+        Some((
+            Code::CloneInProgress,
+            "Wait for the project clone to finish.".to_owned(),
+        ))
     } else if input.is_submitting {
-        Some("Starting the thread…".to_owned())
+        Some((Code::Submitting, format!("Starting the {noun}…")))
     } else if input.workspace_mode == NewTaskWorkspaceMode::Worktree
         && (branch_missing || !input.is_git_repository)
     {
-        Some("Choose a base branch before creating a worktree.".to_owned())
+        Some((
+            Code::BranchRequired,
+            "Choose a base branch before creating a worktree.".to_owned(),
+        ))
+    } else if fleet_offline {
+        let machine = input
+            .fleet_machine_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or("this machine");
+        Some((
+            Code::FleetOffline,
+            format!("Reconnect to start a {noun} on {machine}."),
+        ))
+    } else if input.attachment_count > 0 && input.failed_attachment_count > 0 {
+        Some((
+            Code::AttachmentFailed,
+            "Retry or remove the failed attachment".to_owned(),
+        ))
+    } else if input.attachment_count > 0
+        && input.is_fleet_draft
+        && input.pending_fleet_attachment_count > 0
+    {
+        Some((
+            Code::AttachmentUploading,
+            "Uploading attachments…".to_owned(),
+        ))
     } else {
-        attachment_block
+        None
     };
 
     let interaction_locked = input.is_submitting
@@ -737,13 +784,16 @@ pub fn resolve_new_task_send_gate(input: &NewTaskSendGateInput) -> NewTaskSendGa
         && !input.is_clone_blocking
         && !interaction_locked
         && may_operate
-        && block_reason.is_none()
+        && block.is_none()
         && input.has_effective_selection
         && has_content
         && model_available;
 
+    let (block_code, block_reason) = block.unzip();
     NewTaskSendGate {
         allowed,
         block_reason,
+        block_code,
+        child_kind: input.child_kind,
     }
 }

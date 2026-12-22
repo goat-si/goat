@@ -519,6 +519,9 @@ fn new_task_normalizer_resolves_sticky_fallback_effort_and_send_gate() {
         is_git_repository: true,
         has_effective_selection: true,
         unavailable_reason: None,
+        child_kind: AgentChildKind::None,
+        fleet_machine_label: None,
+        fleet_machine_selectable: None,
     });
     assert!(!gate.allowed);
     assert_eq!(
@@ -565,6 +568,7 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
             started_at_ms: Some(1_000),
             completed_at_ms: None,
             updated_at_ms: 1_500,
+            child_kind: None,
         },
         AgentSnapshotInput {
             id: "ag-1".into(),
@@ -587,6 +591,7 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
             started_at_ms: Some(2_000),
             completed_at_ms: None,
             updated_at_ms: 2_500,
+            child_kind: None,
         },
         AgentSnapshotInput {
             id: "ag-2".into(),
@@ -609,6 +614,7 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
             started_at_ms: Some(2_100),
             completed_at_ms: Some(4_600),
             updated_at_ms: 4_600,
+            child_kind: None,
         },
     ];
     let mut host_envs = BTreeMap::new();
@@ -622,6 +628,7 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
             description: None,
             child_thread_id: Some("ignored-non-subagent".into()),
             waiting: false,
+            child_kind: None,
         },
         BackgroundWorkItemInput {
             task_id: "sub-1".into(),
@@ -630,6 +637,7 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
             description: None,
             child_thread_id: Some("thr-child-1".into()),
             waiting: false,
+            child_kind: None,
         },
     ];
     let pr_watches = vec![BackgroundWorkPrWatchInput {
