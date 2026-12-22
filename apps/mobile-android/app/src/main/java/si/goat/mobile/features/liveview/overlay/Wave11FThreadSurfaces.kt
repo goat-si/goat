@@ -692,7 +692,7 @@ fun Wave11FDictationControl(
     if (draftStore != null) {
         // The shell's draft store outlives this screen, so the session keeps its draft when the thread is left
         // and the edge pill finishes it (RN ThreadComposer.tsx:385-398, useVoiceInputController.ts:42-50).
-        val binding = remember(ownerKey, draftStore) { surfaces.storeVoiceDraftBinding(draftStore) }
+        val binding = remember(ownerKey, surfaces.scopedThreadKey, draftStore) { surfaces.storeVoiceDraftBinding(draftStore) }
         VoiceInputBar(
             ownerKey = ownerKey,
             draft = binding,

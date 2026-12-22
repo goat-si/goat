@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings.pages
 
 import android.os.Build
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -204,7 +205,8 @@ internal fun ComputerThemedApp(client: GoatCoreClient, preferences: AppPreferenc
     val phoneHasOwnTheme = preferences.activeThemeId(darkTheme) != AppPreferences.DEFAULT_THEME_ID ||
         preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)
     val tokens = remember(appearance, darkTheme, phoneHasOwnTheme) { computerThemeTokens(appearance, darkTheme, phoneHasOwnTheme) }
-    CompositionLocalProvider(LocalGoatColors provides (tokens ?: LocalGoatColors.current)) {
+    val colors = tokens ?: LocalGoatColors.current
+    CompositionLocalProvider(LocalGoatColors provides colors, LocalContentColor provides colors.foreground) {
         MaterialTheme(
             colorScheme = tokens?.toMaterialColorScheme() ?: MaterialTheme.colorScheme,
             typography = MaterialTheme.typography,

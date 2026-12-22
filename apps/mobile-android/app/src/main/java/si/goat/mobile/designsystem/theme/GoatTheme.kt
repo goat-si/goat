@@ -2,6 +2,7 @@ package si.goat.mobile.designsystem.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -75,6 +76,8 @@ internal fun ProvideGoatTheme(tokens: GoatColorTokens, content: @Composable () -
     val typeScale = remember(activeLocale, appearance) { GoatType.scaleForLocale(activeLocale, appearance) }
     CompositionLocalProvider(
         LocalGoatColors provides tokens,
+        // Material leaves this black, so an icon without its own tint would vanish in Dark.
+        LocalContentColor provides tokens.foreground,
         LocalGoatType provides typeScale,
         LocalGoatTextAppearance provides appearance,
     ) {

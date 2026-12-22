@@ -49,6 +49,7 @@ import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
+import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
@@ -168,6 +169,7 @@ class MainActivity : FragmentActivity() {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK -> true
             }
+            SideEffect { applySystemBarAppearance(window, darkTheme) }
 
             val workspaceContent: @Composable () -> Unit = {
                 ComputerThemedApp(client, preferences, darkTheme) {
