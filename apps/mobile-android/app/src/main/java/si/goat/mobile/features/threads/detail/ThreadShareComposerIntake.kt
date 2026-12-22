@@ -610,6 +610,10 @@ object ShareIntentIntake {
                 }
             }
         }
+        if (sizeBytes <= 0L) {
+            // Some apps leave the size out. Asking the file keeps one that is too large from being taken and then failing on Send.
+            sizeBytes = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull()?.coerceAtLeast(0L) ?: 0L
+        }
         val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "shared-file"
         return (displayName ?: fallbackName) to sizeBytes
     }

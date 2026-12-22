@@ -540,6 +540,29 @@ class Beta24PRsIssuesAttachTest {
         assertTrue(IncomingShareIntentInbox.pending().isEmpty())
     }
 
+    /** An app that shares a file without naming its size. */
+    class SilentProvider : android.content.ContentProvider() {
+        override fun onCreate() = true
+        override fun query(uri: Uri, columns: Array<out String>?, where: String?, args: Array<out String>?, order: String?) = null
+        override fun getType(uri: Uri) = "video/mp4"
+        override fun insert(uri: Uri, values: android.content.ContentValues?) = null
+        override fun delete(uri: Uri, where: String?, args: Array<out String>?) = 0
+        override fun update(uri: Uri, values: android.content.ContentValues?, where: String?, args: Array<out String>?) = 0
+        override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor = android.os.ParcelFileDescriptor.open(
+            File(context!!.cacheDir, uri.lastPathSegment!!), android.os.ParcelFileDescriptor.MODE_READ_ONLY,
+        )
+    }
+
+    @Test
+    fun ap11_aFileWhoseAppDoesNotNameItsSizeIsMeasured() {
+        java.io.RandomAccessFile(File(context.cacheDir, "silent.mp4"), "rw").use { it.setLength(30L * 1024 * 1024) }
+        org.robolectric.Robolectric.setupContentProvider(SilentProvider::class.java, "com.example.silent")
+        val intent = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, Uri.parse("content://com.example.silent/silent.mp4"))
+        val destination = ShareIntentIntake.routeShareIntent(context, intent, null, { env, id -> "$env::$id" }, null)
+        assertEquals(ShareIntentIntake.RouteDestination.REJECTED, destination)
+        assertEquals("'silent.mp4' exceeds the 25 MB attachment limit.", ShadowToast.getTextOfLatestToast())
+    }
+
     @Test
     @Config(qualifiers = "ko")
     fun ap11_theReasonIsInThePersonsLanguage() {
