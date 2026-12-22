@@ -244,7 +244,7 @@ class InboxQueueViewModel(
         if (sideChats != null && command != null && onOpenThread != null) {
             perform(live.id) {
                 when (val opened = sideChats.open(live, command.prompt)) {
-                    is InboxSideChatResult.Refused -> CoreActionResult.Rejected(opened.message)
+                    is InboxSideChatResult.Refused -> CoreActionResult.Rejected(opened.message, reason = opened.reason)
                     is InboxSideChatResult.Opened -> {
                         putDraft(live, command.question.id, draft(live, command.question).copy(custom = ""))
                         onOpenThread(opened.threadId)

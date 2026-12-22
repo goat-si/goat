@@ -81,7 +81,7 @@ private class ComposerDraftTarget(
         val file = newAttachmentFile()
         val candidate = CandidateAttachmentInput(
             id = "att-zip-${UUID.randomUUID()}",
-            name = File(name).name.ifBlank { "file" },
+            name = attachmentName(name),
             uriString = Uri.fromFile(file).toString(),
             mimeType = mimeType,
             sizeBytes = bytes.size.toLong(),
@@ -106,6 +106,14 @@ private class ComposerDraftTarget(
         return error
     }
 
+    /** A host refuses names over 255 characters, so a longer one is cut before its extension. */
+    private fun attachmentName(path: String): String {
+        val name = File(path).name.ifBlank { "file" }
+        if (name.length <= MAX_NAME_LENGTH) return name
+        val extension = name.substringAfterLast('.', "").takeIf { it.length in 1..MAX_EXTENSION_LENGTH }?.let { ".$it" }.orEmpty()
+        return name.take(MAX_NAME_LENGTH - extension.length) + extension
+    }
+
     /** Named by id, since a name from an archive can be too long for a file. Device backups leave this folder out. */
     private fun newAttachmentFile(): File {
         val root = File(context.noBackupFilesDir, "composer-attachments")
@@ -115,6 +123,9 @@ private class ComposerDraftTarget(
     }
 
     private companion object {
+        const val MAX_NAME_LENGTH = 255
+        const val MAX_EXTENSION_LENGTH = 16
+
         /** Sent files are not needed again; a draft older than this loses its ZIP files. */
         const val KEEP_ATTACHMENTS_MS = 30L * 24 * 60 * 60 * 1000
     }

@@ -21,11 +21,13 @@ internal const val OLDER_APPROVAL_AGE_MS: Long = 5 * 60_000L
  * Whether the host refused because the request's machine runs an older GOAT 2 (`remote_outdated`).
  *
  * The native client hands over the code and message of a refusal but not its reason (crates/goat2-client-ffi
- * ingest/parser.rs `RawErrorObj`), so the refusal is also known by the host's own sentence, which it does not translate
- * (crates/goat2-host-core/src/mcp/remote_dispatch/ui_control.rs:46-56,65-79).
+ * ingest/parser.rs `RawErrorObj`), so the refusal is also known by the start of the host's own sentences, which it does
+ * not translate (crates/goat2-host-core/src/mcp/remote_dispatch/ui_control.rs:46-79,140-160).
  */
 internal fun isMachineOutdated(reason: String?, message: String): Boolean =
-    reason == "remote_outdated" || reason == "failed_precondition" && message.startsWith("Update GOAT 2 on ")
+    reason == "remote_outdated" || reason == "failed_precondition" && OUTDATED_SENTENCES.any(message::startsWith)
+
+private val OUTDATED_SENTENCES = listOf("Update GOAT 2 on ", "Update the remote machine to ")
 
 /** Threads a host left out of its inbox because it could not read them (`InboxUnreadable`). [total] can exceed the named ones. */
 internal data class InboxUnreadableThreads(val threadIds: List<String>, val total: Int)

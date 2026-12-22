@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -231,6 +232,13 @@ class ThreadsViewModel(
     )
 
     init {
+        scope.launch {
+            // Pages loaded for the previous grouping's project say nothing about this one's.
+            ThreadProjectGroupingSetting.mode.drop(1).collect {
+                resetSettledPaging(clearIndexCache = true)
+                refreshIndexPageScope()
+            }
+        }
         scope.launch {
             coreClient.workspace
                 .map { snapshot ->

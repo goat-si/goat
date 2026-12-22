@@ -66,8 +66,9 @@ internal fun GoatNavigator.openInboxThread(scopedThreadId: String) {
 /** Opens a side chat once it exists, unless the person has gone to another page meanwhile. */
 internal fun GoatNavigator.inboxSideChatOpener(): ((threadId: String) -> Unit)? {
     if (!canOpen(GoatRouteName.Thread)) return null
-    val origin = topRoute
-    return { threadId -> if (topRoute == origin) openInboxThread(threadId) }
+    val route = topRoute
+    val tab = selectedTab
+    return { threadId -> if (topRoute == route && selectedTab == tab) openInboxThread(threadId) }
 }
 
 /** Opens the machine's own page, where its update is, or the machine list for one this phone is not paired with. */

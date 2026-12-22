@@ -13,7 +13,7 @@ internal data class InboxSideChatCommand(val question: InboxQuestion, val prompt
 
 internal sealed interface InboxSideChatResult {
     data class Opened(val threadId: String) : InboxSideChatResult
-    data class Refused(val message: String) : InboxSideChatResult
+    data class Refused(val message: String, val reason: String? = null) : InboxSideChatResult
 }
 
 /** Opens a thread's side chat from the Inbox and Decisions, as its composer does (RN decisionInboxSideChat.ts:13-55). */
@@ -44,11 +44,11 @@ internal class InboxSideChats private constructor(
         val existing = newestSideChat(environmentId, item.threadId)
         if (existing != null) {
             val sent = if (prompt == null) CoreActionResult.Accepted else core.sendMessage(existing, prompt)
-            return refusal(sent)?.let(InboxSideChatResult::Refused) ?: InboxSideChatResult.Opened(existing)
+            return refusal(sent)?.let { InboxSideChatResult.Refused(it, reasonOf(sent)) } ?: InboxSideChatResult.Opened(existing)
         }
         val (result, created) = actions.createSideChat(core.threadKey(environmentId, item.threadId), prompt)
         val message = refusal(result) ?: if (created.isNullOrBlank()) "Could not open side chat." else null
-        return if (message == null) InboxSideChatResult.Opened(requireNotNull(created)) else InboxSideChatResult.Refused(message)
+        return if (message == null) InboxSideChatResult.Opened(requireNotNull(created)) else InboxSideChatResult.Refused(message, reasonOf(result))
     }
 
     private fun newestSideChat(environmentId: String, threadId: String): String? {
@@ -61,6 +61,8 @@ internal class InboxSideChats private constructor(
 
     private fun ThreadListItemMetadata.isSideChatOf(rawParent: String): Boolean =
         sideChatOfThreadId?.let { HostScopedThreadId.parse(it).threadId } == rawParent
+
+    private fun reasonOf(result: CoreActionResult): String? = (result as? CoreActionResult.Rejected)?.reason
 
     private fun refusal(result: CoreActionResult): String? = when (result) {
         CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null

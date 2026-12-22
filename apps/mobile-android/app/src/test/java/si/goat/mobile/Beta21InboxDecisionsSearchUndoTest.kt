@@ -430,6 +430,13 @@ class Beta21InboxDecisionsSearchUndoTest {
         assertEquals(setOf("s"), actions.actions.value.outdated)
         actions.handoff(handoff, InboxHandoffAction.OPENED)
         assertEquals(setOf("s", "h"), actions.actions.value.outdated)
+        // The host words these two refusals differently (ui_control.rs:140-160).
+        client.secretResult = CoreActionResult.Rejected("Update the remote machine to answer its secret requests from here", reason = "failed_precondition")
+        client.handoffResult = CoreActionResult.Rejected("Update the remote machine to change its threads from here", reason = "failed_precondition")
+        listOf("s", "h").forEach(actions::clearError)
+        actions.secret(secret, InboxSecretReply.Decline())
+        actions.handoff(handoff, InboxHandoffAction.OPENED)
+        assertEquals(setOf("s", "h"), actions.actions.value.outdated)
         client.secretResult = CoreActionResult.Rejected("The value is not allowed.", reason = "failed_precondition")
         actions.secret(secret, InboxSecretReply.Decline())
         assertEquals("Another refusal is not about the machine", setOf("h"), actions.actions.value.outdated)
@@ -462,6 +469,16 @@ class Beta21InboxDecisionsSearchUndoTest {
             screen.awaitText("No pending thread requests")
             assertFalse(screen.texts().contains("Some decisions could not be loaded."))
         }
+    }
+
+    @Test
+    fun aSideChatRefusedByAnOutdatedMachineIsRecognised() = runTest(UnconfinedTestDispatcher()) {
+        val item = question("a")
+        val client = Client(items = listOf(item)).apply { sideChatResult = OUTDATED to null }
+        val actions = InboxQueueViewModel(client, backgroundScope)
+        actions.custom(item, item.questions.single(), "/side")
+        actions.submit(item) {}
+        assertEquals(setOf("a"), actions.actions.value.outdated)
     }
 
     // ---- P2-09: Inbox text search ----
@@ -629,6 +646,9 @@ class Beta21InboxDecisionsSearchUndoTest {
             awaitEquals("Every workspace is its own project", 4) { labels().size }
             val options = viewModel.uiState.value.availableProjects
             awaitEquals("A project key of another mode shows all projects", 3) { titles().size }
+            awaitEquals("Paging starts again for all projects", true) {
+                client.indexRequests.lastOrNull()?.let { it.searchQuery.isNullOrEmpty() && it.projectKey == null } == true
+            }
             viewModel.updateSearchQuery("work")
             awaitEquals("The host searches all projects too", listOf<String?>(null)) {
                 client.indexRequests.filter { it.searchQuery == "work" }.map { it.projectKey }
