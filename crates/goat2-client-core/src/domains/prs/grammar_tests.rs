@@ -554,7 +554,8 @@ fn branch() -> GitActionContext {
 #[test]
 fn git_quick_action_follows_the_checkout() {
     use GitQuickAction::{Blocked, OpenPullRequest, Pull, Run};
-    let cases: [(fn(&mut GitActionContext), GitQuickAction); 19] = [
+    type Case = (fn(&mut GitActionContext), GitQuickAction);
+    let cases: [Case; 19] = [
         (|git| git.is_busy = true, Blocked(GitActionBlock::Busy)),
         (
             |git| git.has_branch = false,
