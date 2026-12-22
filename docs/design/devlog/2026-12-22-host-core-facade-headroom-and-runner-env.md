@@ -83,6 +83,11 @@ On Linux x86_64, rustc 1.95, `CARGO_BUILD_JOBS=2`, `RUST_TEST_THREADS=2`.
 - `check-ci-cache-policy.test.ts` with `signpath-workflows.test.ts`: 27 of 28. "split cross-build" also fails on the base here,
   because rustup has no default toolchain on this VM.
 
+After merging `goat2` `84ee147b17` (no conflicts): `cargo check --workspace --locked --all-targets` exit 0 with no warnings,
+`pnpm check:ratchets` pass (`host-core-src-lines` 86,940), and the nine crates' unit tests plus `ws_host`,
+`server_host_json`, `remote_dispatch_pen2`, `pen_supervisor`, `pen_supervisor_public` and `thread_actions`: 4,339 passed,
+0 failed, 5 ignored. Clippy and the full integration run are from before the merge.
+
 NOT RUN: Windows and macOS builds and tests, the workflows on a lidge runner, `lane=full`.
 
 `scripts/disk-preflight.sh` refuses this VM (no kache, no `libssl-dev`). The builds ran as the lane brief asked.
