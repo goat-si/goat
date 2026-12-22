@@ -47,8 +47,9 @@ read-only path, which must not be renamed or removed).
 - `.git` file: the file itself. If its git folder or common folder is inside a writable root, the same
   names there.
 - No `.git`: `.git` itself, so no repository can be created at the root.
-- A writable root that is itself a git folder gets the git rules. Other roots also get `.goat2`, `.claude`
-  and `.cursor`.
+- Every writable root gets `.goat2`, `.claude` and `.cursor` and its `.git` entry. A root that looks like a git folder also gets
+  the git rules for its own files. Only a root inside a folder named `.git` skips the first set, because a program can make its
+  workspace look like a git folder.
 - Symlinks: for every protected name, each link and its final target (when writable) are read-only, and the
   target's parents are pinned. A dangling link is refused.
 - Pins cover every folder from a protected path up to the outermost writable root, including inner roots.
@@ -95,8 +96,10 @@ because the kernel rules always cover the whole folder.
 `workflow.run` takes `filesystemAsk` and `allowLocalPorts`. With `filesystemAsk`, the gate has no full-access bypass
 and no "always allow". Paths are resolved before asking. The card lists every resolved path, access and port, and says
 that write includes read. The approval is bound to a full SHA-256 over length-prefixed fields including
-`clientRequestId`, so another call needs another approval. The launcher opens an approved path without following
-symlinks and refuses it if it no longer resolves to itself.
+`clientRequestId`, so another call needs another approval. A path that resolves elsewhere between the request and
+the approval is denied. The launcher opens an approved path without following symlinks and refuses it if it no longer
+resolves to itself. No rule may name a path anywhere inside a git folder or an agent settings folder, except managed worktrees
+under `.goat2/worktrees`.
 
 D9. **Output**: `stream_redact.rs` takes literal secrets and a redaction function. It emits only up to a line end
 that is at least one window (longest secret, minimum 4096 bytes) before the end of the buffer, and only if redacting both
@@ -112,6 +115,10 @@ D11. The four git calls above get `safe.bareRepository=explicit`, as an argument
 D12. An approved path stays listed in `filesystem_ask` next to its entry in `read_paths` or `write_paths`. That is how the
 launcher knows to refuse symlinks in every part of it and to build the Landlock rule from the descriptor it checked.
 
+D13. Found while testing: git never worked in the Linux sandbox, because `/dev/null` was read-only and project scripts
+could not read `/dev/urandom`. Landlock now allows writing `/dev/null` where the policy lists it, and project scripts may read
+`/dev/urandom`. The macOS profile already allowed both.
+
 ## Audit
 
 Round 1 (independent reviewer, 2026-12-22): FAIL, two P0 and eight P1. Folded: invalid `.git` (pins, existing git
@@ -123,6 +130,16 @@ launcher replaces itself with the program and the host tracks that process.
 Round 2 (same reviewer): GO-WITH-FIXES. The four git calls became D11, the limits below were corrected, and the
 report-only points on capabilities, placeholder parents and approved paths were folded in.
 
+Diff review, round 1 (another independent reviewer, 2026-12-22): FAIL, two P0 and two P1, all fixed:
+
+- P0: a planted `HEAD` and `objects` at a writable root switched its protection off at the next launch. Now part of D1.
+- P0: the crate did not compile for Windows, because helpers used by the bubblewrap planner were exported on Unix only.
+- P1: a path swapped for a symlink during the approval wait moved the grant to the new target. Now part of D8.
+- P1: ask rules could name files inside agent settings folders, `.git/info` and `.git/worktrees`. Now part of D8.
+
+From its report-only points: a missing write path is an error again and is not created, a linked `objects` folder counts, macOS
+matches existing names without regard to case too, and redaction work no longer grows with the square of a long line.
+
 ## File change map
 
 | File | Change |
@@ -130,10 +147,11 @@ report-only points on capabilities, placeholder parents and approved paths were 
 | `goat2-sandbox/src/workspace_protect.rs` (new, + tests) | resolver, refusal of protected write roots, scratch checks |
 | `goat2-sandbox/src/linux/protect_ns.rs` (new) | placeholders, namespace, mounts |
 | `goat2-sandbox/src/linux.rs`, `linux/bwrap.rs`, `linux/bwrap_exec.rs` | call it, overlays, byte paths without `.to_str()`, canonical non-UTF-8 home masks |
-| `goat2-sandbox/src/macos.rs`, `windows.rs`, `windows_wfp.rs` | D2, D6, D7 |
+| `goat2-sandbox/src/macos_workspace.rs` (new), `macos.rs`, `windows.rs`, `windows_wfp.rs` | D2, D6, D7 |
 | `goat2-sandbox/src/policy.rs`, `policy/ask.rs` (new), `exec_approval.rs`, `safety_gate.rs`, `credentials.rs` | D7, D8, D10 |
 | `goat2-sandbox/src/stream_redact.rs` (new, + tests) | D9 |
 | `goat2-host-projects/src/{sandbox,sandbox_capture,workflow_sandbox}.rs` | scratch paths, ports, ask grants, streaming redaction |
+| `goat2-host-projects/src/workflow_access.rs` (new) | which asked paths a workflow may get |
 | `goat2-host-control-runtime/src/control/exec_approval.rs` | turn approval outcome into grants |
 | `goat2-engine-claude/src/project_mcp.rs`, `goat2-host-assets/src/files/ignore_rules.rs`, `goat2-host-forge/src/forge/{host/gh_cli.rs,native/providers/gitlab/checkout.rs}` | D11 |
 | `goat2-host-ports`, `goat2-host-mcp-dispatch`, `goat2-host-mcp-catalog` (`workflow.run`) | `filesystemAsk`, `allowLocalPorts`, always-ask gate |
@@ -152,7 +170,14 @@ Known limits, recorded for the owner:
 - New `.git/worktrees/<entry>` folders are protected from the next launch. `core.hooksPath` folders and included config
   files inside the worktree stay writable, like any other source file.
 
+- `mv` of a folder such as `.git/objects` out of `.git` falls back to copy and delete, so its content moves although the folder stays.
+  A program could always delete those files.
+- An approved folder that may be written gets the same placeholders as a workspace.
 - `git branch -m`, `git config` and `git worktree remove` fail inside the sandbox.
+
+- A nested repository in the workspace is not protected. A host `git status` that descends into it can run its `core.fsmonitor`.
+- A symlink inside a protected hooks or settings folder can point at a file the program may write.
+- A program that makes more than 512 `.git/worktrees` entries causes later launches to be refused until they are removed.
 
 Out of scope: submodule git folders (`.git/modules`), nested repositories, a Linux port forwarder, Windows ACL
 writing, and removing placeholders.
@@ -181,8 +206,38 @@ NOT RUN here: any macOS or Windows kernel enforcement.
 
 ## Verification Proofs
 
-Pending.
+All on Linux 6.12 x86_64, git 2.43, 2026-12-22.
+
+| Check | Result |
+|---|---|
+| Baseline `cargo test -p goat2-sandbox` on `0d6a765007` | 102 passed |
+| `cargo test -p goat2-sandbox` | 139 passed |
+| `tests/workspace_protect.rs` with the protection call removed | 8 of the 11 tests at that time fail, so the attacks work without it |
+| Real bubblewrap 0.9.0 through `goat2-sandbox-exec --use-bwrap`, twice on one repository | 11 attacks refused, `git add` and `commit` work |
+| The four git calls of D11 before and after the change | 4 fail, then 4 pass |
+| Diff review fixes: the new tests before and after | look-alike git folder, missing write path, ask rules and swapped path each fail, then pass |
+| `cargo test -p goat2-host-projects` | 162 passed, 2 ignored |
+| Before the diff review fixes: `goat2-host-mcp`, `goat2-host-mcp-catalog`, `goat2-host-ports`, `goat2-host-control-runtime` | 360, 36, 557 and 17 passed |
+| Before the diff review fixes: live host `part2_mcp_events_policy_sandbox` and `sandbox_launch` | 6 and 6 passed |
+| `cargo check -p goat2-sandbox --all-targets` for `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` and `aarch64-unknown-linux-gnu` | no errors or warnings. Types only, nothing was linked or run |
+| `check-layers.py --manifests`, `check-regex-linear.ts`, `check-ratchets.ts` | pass, no cap raised |
+| `cargo clippy --all-targets -- -D warnings` for every changed crate, `cargo fmt --all -- --check` | pass |
+
+NOT RUN:
+
+- Seatbelt enforcement on macOS. The profile text is tested, including the case-insensitive regex and `file-write-unlink` rules,
+  but no macOS kernel has loaded it. A profile that macOS cannot parse would refuse every sandboxed launch, so run
+  `cargo test -p goat2-sandbox` on a Mac before merging.
+- Any test on Windows or aarch64 Linux. Only the types of this crate were checked there, and no host crate was.
+- The refusal path of the write tests on a host whose AppArmor blocks user namespaces. A seccomp filter stands in for it.
+- `cxc` loop state and receipts: the command is not installed on this machine.
 
 ## Open Gaps
 
-Pending.
+1. Owner decision: hosts that block unprivileged user namespaces refuse sandboxed runs that write to a workspace. An AppArmor
+   profile with `userns,` for `goat2-sandbox-exec` would lift that on Ubuntu, and lidge would then run the write tests in full.
+2. Owner decision: accept the known limits above, first of all the `.git/config` one. Setting `core.fsmonitor=false` in the worktree git
+   runner would keep GOAT itself out of it, at the cost of ignoring a person's fsmonitor there.
+3. Windows path ACLs, once the sandbox starts AppContainer processes.
+4. Submodule git folders (`.git/modules`) and nested repositories in the workspace.
+5. A loopback forwarder for `allow_local_ports` on Linux.
