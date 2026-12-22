@@ -2,7 +2,7 @@
 // (⌘/Ctrl+Enter generates), a fixed row of option chips that open small menus, and Generate. Shape and resolution share
 // one Size chip and one popover whose size never changes with the model (PHIL-04). Without a key for the chosen model it
 // offers one action, Connect API key.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { mediaAspect, mediaModelKey, mediaModelRouteKind } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { modShortcutLabel } from "../../ui-state/shortcuts.ts";
@@ -201,29 +201,27 @@ export function MediaPromptBar({
   /**
    * The menu opens above the chip that opened it, kept inside the bar, takes focus once, and follows the chip while the
    * row changes under it (the model loads, the row scrolls). The chip is found in the bar's DOM, not in the chip ref
-   * map: React may detach and attach a chip's ref in the same commit that attaches this one.
+   * map: React may detach and attach a chip's ref in the same commit that attaches this one. A new render may run it
+   * again (cleanup first): placing again is harmless and focus moves only when it is not already inside.
    */
-  const placeMenu = useCallback(
-    (el: HTMLDivElement | null): (() => void) | undefined => {
-      if (!el || !box || !menu) return undefined;
-      const place = () => {
-        const opener = box.querySelector<HTMLElement>('.ms-capsule-foot [data-media-chip="' + (menu === "add" ? "reference" : menu) + '"]') ?? chips.current.get(menu);
-        const offset = opener ? opener.getBoundingClientRect().left - box.getBoundingClientRect().left : 0;
-        el.style.left = Math.max(0, Math.min(offset, box.clientWidth - el.offsetWidth)) + "px";
-      };
-      const row = box.querySelector<HTMLElement>(".ms-capsule-chips");
-      const stop = row ? watchChipRow(row, [box, el], place) : observeResize([box, el], place);
-      place();
-      if (!el.contains(document.activeElement)) focusPopover(el);
-      return stop;
-    },
-    [box, menu],
-  );
+  const placeMenu = (el: HTMLDivElement | null): (() => void) | undefined => {
+    if (!el || !box || !menu) return undefined;
+    const place = () => {
+      const opener = box.querySelector<HTMLElement>('.ms-capsule-foot [data-media-chip="' + (menu === "add" ? "reference" : menu) + '"]') ?? chips.current.get(menu);
+      const offset = opener ? opener.getBoundingClientRect().left - box.getBoundingClientRect().left : 0;
+      el.style.left = Math.max(0, Math.min(offset, box.clientWidth - el.offsetWidth)) + "px";
+    };
+    const row = box.querySelector<HTMLElement>(".ms-capsule-chips");
+    const stop = row ? watchChipRow(row, [box, el], place) : observeResize([box, el], place);
+    place();
+    if (!el.contains(document.activeElement)) focusPopover(el);
+    return stop;
+  };
 
   return (
     <div className="ms-dock" ref={setBox} data-media-prompt-bar="">
       {menu ? (
-        <div className="ms-menu" data-media-menu={menu} style={{ left: 0 }} ref={placeMenu}>
+        <div key={menu} className="ms-menu" data-media-menu={menu} ref={placeMenu}>
           {menuBody}
         </div>
       ) : null}

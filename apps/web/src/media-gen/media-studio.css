@@ -1035,6 +1035,7 @@ html.dark .ms-capsule {
   bottom: calc(100% + 8px);
   box-shadow: var(--goat2-overlay-shadow);
   box-sizing: border-box;
+  left: 0;
   max-height: 320px;
   max-width: 100%;
   min-width: min(220px, 100%);
