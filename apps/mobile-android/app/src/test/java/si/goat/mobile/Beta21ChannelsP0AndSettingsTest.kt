@@ -494,6 +494,24 @@ class Beta21ChannelsP0AndSettingsTest {
         assertEquals("run_now", sent.getJSONObject("action").getString("action"))
     }
 
+    @Test
+    fun proactiveSaveKeepsAChangeMadeOnTheComputerMeanwhile() = runTest {
+        var host = defaultProactiveSettings()
+        val saves = mutableListOf<JSONObject>()
+        val controller = ProactiveBotController(
+            ENV, this, read = { host }, save = { saves += it; M4CResult.Success(Unit) }, action = { M4CResult.Success(JSONObject()) },
+        )
+        controller.load()
+        testScheduler.advanceUntilIdle()
+        host = defaultProactiveSettings().put("morningBriefingTime", "07:15")
+        for (key in listOf("enabled", "paused")) {
+            controller.update { put(key, true) }
+            testScheduler.advanceUntilIdle()
+        }
+        assertEquals("07:15", saves.last().getString("morningBriefingTime"))
+        assertTrue("The first change stays although no new reading came", saves.last().getBoolean("enabled"))
+    }
+
     // ---- P2-79: GOAT Bot routines ----
 
     @Test

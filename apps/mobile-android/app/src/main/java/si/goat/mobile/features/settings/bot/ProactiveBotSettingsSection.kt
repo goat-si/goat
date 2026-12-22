@@ -100,7 +100,7 @@ internal class ProactiveBotController(
         private set
 
     fun load() = run {
-        settings = read()
+        settings = readChanged() ?: settings
         loaded = true
         if (settings != null) {
             perform(JSONObject().put("action", "get_status"))
@@ -136,8 +136,18 @@ internal class ProactiveBotController(
         error = message
     }
 
+    private var lastReading: String? = null
+
+    /** The computer's settings when they differ from the last reading, else null. */
+    private suspend fun readChanged(): JSONObject? {
+        val reading = read() ?: return null
+        val text = reading.toString()
+        return reading.takeIf { text != lastReading }.also { lastReading = text }
+    }
+
+    /** Applies [change] to the newest settings: saving replaces the whole object, so an old copy would undo others' edits. */
     private fun replace(change: (JSONObject) -> JSONObject) = run {
-        val next = change(settings ?: return@run)
+        val next = change(readChanged() ?: settings ?: return@run)
         when (val saved = save(next)) {
             is M4CResult.Success -> settings = next
             is M4CResult.Failure -> error = saved.error.message
