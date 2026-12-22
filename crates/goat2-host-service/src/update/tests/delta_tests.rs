@@ -228,6 +228,54 @@ fn a_cached_base_and_a_signed_patch_replace_the_archive_download() {
     }
 }
 
+/// A custom feed may publish its sums under another name. It then has no place for a delta manifest, and
+/// updates by full download as it did before deltas.
+#[test]
+fn a_feed_with_another_sums_name_downloads_the_full_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let (keypair, key_path) = generate_ed25519_keypair(dir.path(), "release");
+    let served = mirror(|addr| {
+        let mut routes = nightly_release(dir.path(), addr, NEW, &keypair);
+        let feed = String::from_utf8(routes[0].1.clone())
+            .unwrap()
+            .replace("/SHA256SUMS", "/checksums.txt");
+        let sums = format!(
+            "{}  {}\n{}  host-nightly.json\n",
+            digest(&dir.path().join(asset())).unwrap(),
+            asset(),
+            hex(feed.as_bytes())
+        );
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(keypair.sign(sums.as_bytes()));
+        let folder = format!("/goat-si/goat2-releases/releases/download/{NEW}");
+        routes[0].1 = feed.into_bytes();
+        routes.push((format!("{folder}/checksums.txt"), sums.into_bytes()));
+        routes.push((
+            format!("{folder}/checksums.txt.sig"),
+            signature.into_bytes(),
+        ));
+        routes
+    });
+    let opts = options(dir.path(), feed_url(&served), Some(key_path));
+    assert_eq!(stage_and_publish(&opts).unwrap().version, NEW);
+    let requests = served.requests.lock().unwrap().clone();
+    assert!(requests.iter().any(|path| path.ends_with(&asset())));
+    assert!(!requests.iter().any(|path| path.contains("delta-manifest")));
+}
+
+#[test]
+fn the_opt_out_is_read_from_its_variable_and_routed_from_its_flag() {
+    for on in ["1", "true", " TRUE "] {
+        assert!(delta_apply::disables_delta(on), "{on:?}");
+    }
+    for off in ["", "0", "false", "yes"] {
+        assert!(!delta_apply::disables_delta(off), "{off:?}");
+    }
+    assert!(crate::service::updater::has_archive_update_args(&[
+        "--no-delta".to_owned()
+    ]));
+}
+
 type Edit = fn(&mut Setup);
 
 #[test]

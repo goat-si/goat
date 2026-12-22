@@ -18,8 +18,12 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// Whether [DISABLE_DELTA_ENV] turns delta updates off.
 #[must_use]
 pub fn delta_disabled_by_env() -> bool {
-    std::env::var(DISABLE_DELTA_ENV)
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+    std::env::var(DISABLE_DELTA_ENV).is_ok_and(|value| disables_delta(&value))
+}
+
+/// Whether `value` of [DISABLE_DELTA_ENV] means off (Desktop: deltasDisabled in deltaOta.ts).
+pub(super) fn disables_delta(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true")
 }
 
 /// Whether a patch from `current` to `target` can exist: a release only patches forward from earlier
@@ -61,7 +65,7 @@ pub(super) fn rebuild_archive(request: &DeltaRequest<'_>, archive: &Path) -> Res
     }
     let refuse = |why: String| {
         format!(
-            "refusing the delta update: {why}. To update with the full signed archive instead, pass --no-delta or set {DISABLE_DELTA_ENV}=1"
+            "refusing the delta update: {why}. To update with the full signed archive instead, set {DISABLE_DELTA_ENV}=1 (goat2-host update also takes --no-delta)"
         )
     };
     let fall_back = |error: &DeltaError| {

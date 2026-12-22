@@ -23,6 +23,11 @@ import { writeFileAtomic } from "./writeFileAtomic.ts";
 export { DeltaFallback } from "./g2dt.ts";
 export { DeltaSecurityError } from "./deltaManifest.ts";
 
+/** GOAT2_UPDATE_DISABLE_DELTA, read like goat2-host does (disables_delta in update/delta_apply.rs). */
+export function deltasDisabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  return /^(?:1|true)$/iu.test((env["GOAT2_UPDATE_DISABLE_DELTA"] ?? "").trim());
+}
+
 /** In the update cache: which cached installers belong to releases that publish deltas. */
 export const DELTA_BASE_RECORD = ".delta-base.json";
 

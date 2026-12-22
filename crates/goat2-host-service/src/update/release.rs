@@ -245,16 +245,15 @@ impl DownloadedRelease {
         keys: &[Vec<u8>],
         trust: &pq::Trust,
     ) -> Result<(), String> {
-        if !options.no_delta {
-            let (platform, asset) =
-                release_source::host_platform().ok_or("unsupported platform")?;
+        let (platform, asset) = release_source::host_platform().ok_or("unsupported platform")?;
+        // Sums published under another name (a custom feed) leave no place for a delta manifest.
+        let manifest_url =
+            release_file_beside(&self.sums_url, &format!("delta-manifest-{platform}.json"));
+        if let (false, Ok(manifest_url)) = (options.no_delta, manifest_url) {
             let versions = options.prefix.join("versions");
             let request = delta_apply::DeltaRequest {
                 prefix: &options.prefix,
-                manifest_url: &release_file_beside(
-                    &self.sums_url,
-                    &format!("delta-manifest-{platform}.json"),
-                )?,
+                manifest_url: &manifest_url,
                 current,
                 version: &self.version,
                 platform: &platform,

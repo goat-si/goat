@@ -24,6 +24,7 @@ import {
   createElectronUpdaterAdapter,
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
+import { deltasDisabled } from "./deltaOta.ts";
 import type { InPlaceUpdateDeps, PreparedUpdateHandle } from "./applyVerifiedUpdate.ts";
 import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync, releaseSwapLock } from "./swapBootGuard.ts";
 import type { StagingSubPhase } from "./updateMachine.ts";
@@ -490,8 +491,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const adapter = createElectronUpdaterAdapter({
     currentVersion: options.appVersion,
     ...(options.log !== undefined ? { log: options.log } : {}),
-    // The same opt-out as goat2-host update (update/delta_apply.rs DISABLE_DELTA_ENV).
-    disableDeltas: /^(?:1|true)$/iu.test((env["GOAT2_UPDATE_DISABLE_DELTA"] ?? "").trim()),
+    disableDeltas: deltasDisabled(env),
     cacheDir,
     feedBaseUrl,
     isPackaged: options.isPackaged,

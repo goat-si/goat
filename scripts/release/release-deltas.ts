@@ -4,7 +4,7 @@
  * (crates/goat2-host-service/src/update/delta_apply.rs) and Desktop (apps/desktop/src/updates/deltaOta.ts). The earlier
  * archives come verified from fetch-prior-releases.ts. SHA256SUMS lists every file written here.
  */
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -84,6 +84,15 @@ export interface WriteReleaseDeltasInput extends ReleaseIdentity {
   readonly ed25519PublicKeysPem: readonly string[];
   readonly mldsa65: Mldsa65Signing | undefined;
   readonly log?: (line: string) => void;
+  readonly freeBytes?: (dir: string) => Promise<number>;
+}
+
+/** Left on the disk after a patch and the file rebuilt from it. */
+const PATCH_RESERVE_BYTES = 1024 ** 3;
+
+export async function freeDiskBytes(dir: string): Promise<number> {
+  const disk = await statfs(dir);
+  return disk.bavail * disk.bsize;
 }
 
 /** Writes every useful patch and the signed manifests; answers the file names written. */
@@ -117,6 +126,11 @@ export async function writeReleaseDeltas(input: WriteReleaseDeltasInput): Promis
           }
           const name = validateSafeAssetFileName(`${file}.from-${prior.tag}.g2dt`);
           const patchPath = join(input.dir, name);
+          // A full disk would fail the release, and a release does not need its patches.
+          if ((await (input.freeBytes ?? freeDiskBytes)(input.dir)) < patch.length + target.length + PATCH_RESERVE_BYTES) {
+            log(`delta skipped: ${label}: not enough free disk space`);
+            continue;
+          }
           await writeFile(patchPath, patch);
           const delta: DeltaDescriptor = {
             baseSha256,

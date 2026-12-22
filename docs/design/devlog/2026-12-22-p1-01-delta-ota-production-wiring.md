@@ -66,8 +66,8 @@ cache root, version folder or archive stops the update with the path and the `--
 With deltas disabled nothing is stored.
 
 D6. **Opt-out.** `goat2-host update --no-delta` or `GOAT2_UPDATE_DISABLE_DELTA=1`. The variable covers
-`goat2 update apply` and automatic updates: `FORWARDED_ENV` in `service/updater_fence.rs` passes it to
-the transient Linux unit that runs an automatic update.
+`goat2 update apply` and automatic updates: the host reads it and starts the updater with `--no-delta`,
+because neither a transient systemd unit nor a one-shot Windows task inherits the host's environment.
 
 D7. **One TypeScript implementation.** `apps/desktop/src/updates/g2dt.ts` (format and streaming
 applier) and `apps/desktop/src/updates/deltaManifest.ts` (validation, canonical bytes, signature
@@ -100,7 +100,7 @@ redirect, and a recorded base that is a symlink or not a regular file. `download
 
 D10. **Desktop base retention.** A verified installer is kept after installation only when its own
 release published a manifest with a patch for that installer. The disk cost (about 430 MB) then starts
-only on channels that really ship patches. `updates/delta-base.json` records version, file name and
+only on channels that really ship patches. `updates/.delta-base.json` records version, file name and
 digest. All three prune sites keep the recorded installer of the running version, so it survives the
 download of a newer one that is not installed yet. The next start after an installation drops it. A
 manifest read only to decide retention never fails the update.
@@ -189,6 +189,12 @@ streams have the same SHA-256. Encoding took 31 s and applying 2.7 s with Node 2
 Plan audit round 2 (same reviewer): PASS, no open P0 or P1. Its P2 notes on keeping two base records,
 the Windows one-shot task's opt-out and an interrupted full download were taken into the build.
 
+Diff review round 1 (a second independent reviewer) of `c921bc5854`: no way found to get an unsigned or
+altered manifest or patch accepted. One P1, on the host stopping when the manifest cannot be fetched,
+is behavior the requirements ask for (gap 2). Fixed after it: a custom feed whose sums have another name
+could no longer update (the new test failed first), patches are skipped when the disk is short, a Desktop
+test ties its ML-DSA-65 key to the committed file, and the opt-out has tests.
+
 ## Verification Proofs
 
 Linux x64, Node 26.12.1, on the implementation commit's tree unless a line says otherwise:
@@ -197,9 +203,9 @@ Linux x64, Node 26.12.1, on the implementation commit's tree unless a line says 
 |---|---|
 | Clippy, `goat2-host-kit`, `goat2-host-service`, `goat2-host-cli`, all targets, warnings denied | exit 0 |
 | `cargo test -p goat2-host-kit --lib delta_ota` | 11 passed |
-| `cargo test -p goat2-host-service --lib -- update` | 388 passed, 1 ignored |
+| `cargo test -p goat2-host-service --lib -- update` | 390 passed, 1 ignored |
 | `cargo fmt --all --check`, `check-layers.py --manifests` | exit 0 |
-| Desktop `src/updates` tests and `tsc` | 358 passed, 1 skipped, `tsc` exit 0 |
+| Desktop `src/updates` tests and `tsc` | 360 passed, 1 skipped, `tsc` exit 0 |
 | `scripts/release` tests | 287 passed, 9 skipped, 1 failed (below) |
 
 - The failing release test is `signpath-workflows.test.ts`, "split cross-build". It replaces `HOME`, and
@@ -210,7 +216,7 @@ Linux x64, Node 26.12.1, on the implementation commit's tree unless a line says 
   found `os-side-effect-apis` at 2 of 0 and unsorted translation keys. Both came from this change and
   are fixed: the rule's analyzer reports nothing for the file and the translation tests pass 7 of 7.
   Every other ratchet was within its cap. No cap or allowlist changed.
-- The same review found that Desktop accepted `https://[::ffff:0.0.0.0]/`, which the Rust reader refuses.
+- Comparing the two URL checks showed that Desktop accepted `https://[::ffff:0.0.0.0]/`, which the Rust reader refuses.
   The new test failed on that address before the fix.
 
 NOT RUN: `react-compiler-bailouts`, `react-compiler-unlisted-bailouts` (no React source changed).
@@ -222,3 +228,14 @@ NOT RUN: macOS and Windows, live update of an installed app, the release workflo
    Linux host archive with `gzip --rsyncable` gives 65.3%. Diffing the uncompressed tar gives
    149,814,364 bytes, 50.9% of the full download, with 2,965,281 ops (limit 1,000,000) and a different
    reconstruction contract. Packaging is outside this lane.
+2. Decision for the owner: a delta manifest answered with anything but 200 or 404 (a 403 from a mirror, a
+   503, a body over 256 KiB) stops a host update and names the opt-out. The requirements ask for this.
+   Desktop, for which they name no rule, downloads the full installer. The diff review would fall back on
+   both, because a server that can answer 500 can also answer 404.
+3. The 256 MiB patch limit would still exclude the measured macOS and Windows Desktop patches if only the
+   70% rule changed. The Windows installer is at about 92% of the 512 MiB file limit.
+4. A new manifest field or `schemaVersion` must use a new file name: older clients refuse unknown ones and
+   stop the update. A server that answers a missing manifest with a 200 HTML page has the same effect.
+5. Desktop shows no progress while a patch downloads and is applied.
+6. No test covers the line that hands the variable to the automatic updater's command line
+   (`service/auto_update_detached.rs`). Its two halves, reading the value and passing the flag, are tested.

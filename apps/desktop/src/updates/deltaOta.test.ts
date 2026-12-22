@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { createG2dtPatch } from "../../../../scripts/release/binary-delta.ts";
 import {
-  DELTA_MANIFEST_MLDSA65_CONTEXT, deltaManifestPayload, parseDeltaManifest, serializeDeltaManifest, type UnsignedDeltaManifest,
+  DELTA_MANIFEST_MLDSA65_CONTEXT, RELEASE_MLDSA65_PUBLIC_KEY_PEM, deltaManifestPayload, parseDeltaManifest, serializeDeltaManifest, type UnsignedDeltaManifest,
 } from "./deltaManifest.ts";
-import { DELTA_BASE_RECORD } from "./deltaOta.ts";
+import { DELTA_BASE_RECORD, deltasDisabled } from "./deltaOta.ts";
 import { createElectronUpdaterAdapter, type ElectronUpdaterAdapterOptions } from "./ElectronUpdaterAdapter.ts";
 import { parseDeltaFromManifest } from "./legacyDeltaG2d1.ts";
 import { createCanonicalManifestPayload } from "./updateIntegrity.ts";
@@ -297,6 +297,20 @@ function legacyPatch(base: Buffer, target: Buffer): Buffer {
   length.writeUInt32BE(header.length);
   return gzipSync(Buffer.concat([Buffer.from("G2D1"), length, header, target.subarray(prefix)]));
 }
+
+test("the opt-out variable is read like goat2-host reads it", () => {
+  for (const on of ["1", "true", " TRUE "]) assert.equal(deltasDisabled({ GOAT2_UPDATE_DISABLE_DELTA: on }), true, on);
+  for (const off of [undefined, "", "0", "false", "yes"]) assert.equal(deltasDisabled({ GOAT2_UPDATE_DISABLE_DELTA: off }), false, off);
+});
+
+test("the built-in ML-DSA-65 key is the one the release commits", async () => {
+  const committed = new URL("../../../../crates/goat2-host-service/src/update/release-mldsa65-public-key.pem", import.meta.url);
+  const pem = await readFile(committed, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  assert.equal(RELEASE_MLDSA65_PUBLIC_KEY_PEM, pem);
+});
 
 test("a delta url follows the policy of its Rust reader", () => {
   const manifest = (at: string) => ({

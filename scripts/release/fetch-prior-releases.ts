@@ -7,13 +7,13 @@
 // never stops the new release.
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rm, statfs } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { SHA256SUMS_MLDSA65_SIG_FILE, verifyMlDsa65Base64 } from "./mldsa65.ts";
 import { compareSemverVersions } from "./publish-release.ts";
-import { deltaTargets, priorAssetName, type ReleaseIdentity } from "./release-deltas.ts";
+import { deltaTargets, freeDiskBytes, priorAssetName, type ReleaseIdentity } from "./release-deltas.ts";
 import {
   GOAT2_RELEASES_REPO, isMainModule, parseReleaseTag, parseSha256Sums, shortShaOf, validateReleaseChannel, verifyEd25519Base64,
 } from "./release-types.ts";
@@ -96,7 +96,7 @@ async function downloadText(release: Release, name: string, repo: string, fetchI
 /** Downloads into `<outDir>/<tag>/`; answers the files kept, as `<tag>/<name>`. */
 export async function fetchPriorReleases(options: FetchPriorReleasesOptions): Promise<string[]> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const freeBytes = options.freeBytes ?? (async (dir: string) => { const fs = await statfs(dir); return fs.bavail * fs.bsize; });
+  const freeBytes = options.freeBytes ?? freeDiskBytes;
   const warn = options.warn ?? ((line: string) => process.stdout.write(`::warning::${line}\n`));
   const identity: ReleaseIdentity = { channel: options.channel, version: options.version, shortSha: shortShaOf(options.sha) };
   await mkdir(options.outDir, { recursive: true });

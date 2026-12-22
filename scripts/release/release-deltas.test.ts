@@ -131,6 +131,9 @@ test("patches and one signed manifest per platform are written, Windows included
     }
     await put(join(baseDir, priorTag(4)), desktop(priorVersion(4), "win-x64-setup.exe"), exe.subarray(0, 40_000));
     const log: string[] = [];
+    assert.deepEqual(await writeReleaseDeltas({ ...deltaInput(dir, baseDir), freeBytes: async () => 1024 ** 3, log: (line) => log.push(line) }), []);
+    assert.equal(log.filter((line) => line.endsWith("not enough free disk space")).length, 4);
+    log.length = 0;
     const written = await writeReleaseDeltas({ ...deltaInput(dir, baseDir), log: (line) => log.push(line) });
     assert.deepEqual(written, [
       ...[4, 3, 2].map((day) => `${zip}.from-${priorTag(day)}.g2dt`), `${installer}.from-${priorTag(4)}.g2dt`, "delta-manifest-windows-x64.json",
