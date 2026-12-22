@@ -43,9 +43,11 @@ internal class LiveGoatCoreClientOutboxSync(
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
     /** Threads that show a saved page the computer has not confirmed: its oldest line, and whether older ones exist. */
     private val savedWindows = ConcurrentHashMap<String, SavedWindow>()
-    private class SavedWindow(val oldestSeq: Long?, val hasMore: Boolean)
+    private class SavedWindow(val oldestSeq: Long?, val hasMore: Boolean, val itemIds: Set<String>)
     private val pages = LiveThreadPageCache(bridge)
-    internal val openLoader = LiveThreadOpenLoader(this, pages, clockMs)
+    private val coverage = frames.coverage
+    internal val openLoader = LiveThreadOpenLoader(this, pages, coverage, clockMs)
+    private val savedPageLock = Any()
 
     internal val notices = LiveGoatCoreClientOutboxNotices()
     /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
@@ -63,6 +65,7 @@ internal class LiveGoatCoreClientOutboxSync(
         oldestSeqByThread.remove(scopedThreadId)
         hasMoreHistoryByThread.remove(scopedThreadId)
         savedWindows.remove(scopedThreadId)
+        coverage.forget(scopedThreadId)
         ThreadOpenStore.forget(scopedThreadId)
     }
 
@@ -213,8 +216,8 @@ internal class LiveGoatCoreClientOutboxSync(
         if (cur?.hasLoadedHistory != true || cur.items.isEmpty()) showSavedPage(scoped, transportEnv = null)
     }
 
-    /** Shows what this phone saved, unless messages are there already. */
-    internal fun showSavedPage(scoped: HostScopedThreadId, transportEnv: String?): Boolean {
+    /** Shows what this phone saved, unless messages are there already. Two can ask at once, and the second must not undo the first. */
+    internal fun showSavedPage(scoped: HostScopedThreadId, transportEnv: String?): Boolean = synchronized(savedPageLock) {
         if (scoped.environmentId.isBlank() || scoped.threadId.isBlank()) return false
         if (!threadFlows[scoped.compositeId]?.value?.items.isNullOrEmpty()) return false
         val saved = pages.load(scoped.environmentId, scoped.threadId) ?: return false
@@ -250,6 +253,8 @@ internal class LiveGoatCoreClientOutboxSync(
         page: ParsedThreadPage,
         rawJson: String?,
         fromBaselineCache: Boolean,
+        /** The newest line this phone had when it asked for the page. What came later came live, and the page can lack it. */
+        knownBefore: Long = Long.MAX_VALUE,
     ): AppliedPage {
         val projectNames = frames.projectsForEnvironment(scoped.environmentId)
             .associate { it.id to it.title }
@@ -298,8 +303,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
             }
         }
-        val knownNewest = latestSeqByThread[scoped.compositeId] ?: 0L
+        val knownNewest = coverage.newestJoined(scoped.compositeId)
         val savedWindow = if (fromBaselineCache) null else savedWindows.remove(scoped.compositeId)
+        if (!fromBaselineCache) coverage.page(scoped.compositeId, page.maxSeq, isFirstConfirmed = savedWindow != null)
         if (page.maxSeq > 0L) {
             // A saved page can come from a log that was written anew since. Its higher numbers would hide every new line.
             if (savedWindow != null) latestSeqByThread[scoped.compositeId] = page.maxSeq
@@ -310,7 +316,7 @@ internal class LiveGoatCoreClientOutboxSync(
         // Older rows stay only when nothing is missing in between. Saved ones must share a message with the page.
         val reachesBack = oldest != null && when {
             fromBaselineCache -> false
-            savedWindow != null -> threadFlows[scoped.compositeId]?.value?.items.orEmpty().any { (it.seq ?: 0L) > 0L && it.id in freshIds }
+            savedWindow != null -> savedWindow.itemIds.any { it in freshIds }
             else -> knownNewest >= oldest - 1
         }
         val prevOldest = if (!reachesBack) null else if (savedWindow != null) savedWindow.oldestSeq else oldestLoadedSeqByThread[scoped.compositeId]
@@ -375,7 +381,8 @@ internal class LiveGoatCoreClientOutboxSync(
             if (fromBaselineCache) appliedBaseline = true
             val base = current ?: defaultThreadSnapshot(scoped.compositeId)
             // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
-            val mergedItems = if (hadOlderPages) ThreadPageMerge.items(page, base.items, freshIds, nextIsStreaming, scoped.threadId) else page.items
+            val mergedItems = if (hadOlderPages) ThreadPageMerge.items(page, base.items, freshIds, nextIsStreaming, scoped.threadId)
+            else ThreadPageMerge.arrivedMeanwhile(page, base.items, freshIds, knownBefore) + page.items
             val nextHasMore = if (hadOlderPages) olderHasMore else pageHasMore
             val nextModels = if (isRemotePeer) models else models.ifEmpty { base.availableModels }
             val nextSelection = if (rawSelection.modelId.isNotBlank()) {
@@ -420,8 +427,33 @@ internal class LiveGoatCoreClientOutboxSync(
                 loadError = null,
             )
         }
-        if (appliedBaseline) savedWindows[scoped.compositeId] = SavedWindow(oldest, pageHasMore)
+        if (appliedBaseline) {
+            savedWindows[scoped.compositeId] = SavedWindow(oldest, pageHasMore, freshIds)
+            coverage.page(scoped.compositeId, page.maxSeq, isFirstConfirmed = false)
+        }
         return AppliedPage(isShown = !fromBaselineCache || appliedBaseline, keptOlder = hadOlderPages)
+    }
+
+    /** Puts a page into the middle of the thread, where a replay left lines out. */
+    internal fun mergeMissingPage(scoped: HostScopedThreadId, page: ParsedThreadPage) {
+        for (item in page.items) {
+            item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
+            item.attachments.forEach { frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, it.id) }
+        }
+        updateThread(scoped.compositeId) { current ->
+            current.copy(
+                items = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.items, page.items.asReversed()),
+                runBoundaries = ThreadPageMerge.olderRuns(current.runBoundaries, page.runBoundaries, current.isStreaming, clockMs()),
+            )
+        }
+    }
+
+    /** Lets go of the rows up to line [after]. Everything before line [before] comes with "Load earlier". */
+    internal fun dropRowsBefore(scoped: HostScopedThreadId, after: Long, before: Long) {
+        oldestSeqByThread[scoped.compositeId] = before
+        oldestLoadedSeqByThread[scoped.compositeId] = before
+        hasMoreHistoryByThread[scoped.compositeId] = true
+        updateThread(scoped.compositeId) { current -> current.copy(items = current.items.filterNot { (it.seq ?: 0L) in 1L..after }, hasMoreHistory = true) }
     }
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = loadOlderPage(resolveScopedThreadId(threadId), DEFAULT_PAGE_LIMIT)

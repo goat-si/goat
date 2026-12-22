@@ -463,9 +463,14 @@ internal object ThreadSheetActionHelper {
     ): String? {
         val envId = si.goat.mobile.core.models.HostScopedThreadId.parse(threadId).environmentId
         val snapBefore = coreClient.observeThread(threadId).value
-        val isLive = resolveLiveThreadRuntime(coreClient) != null
+        val live = resolveLiveThreadRuntime(coreClient)
+        val isLive = live != null
         val needsReconnect = (!isLive && coreClient.workspace.value.isOffline) || snapBefore?.isOffline == true
-        if (isLive && !needsReconnect) return null
+        if (live != null && !needsReconnect) {
+            // The app's own client keeps one flow per thread, so looking at it again asks for nothing.
+            live.ensureThreadSubscribed(live.resolveScopedThreadId(threadId), loadInitialPage = true)
+            return null
+        }
         var reconnectOutcome: CoreActionResult? = null
         if (needsReconnect) {
             reconnectOutcome = if (envId.isNotBlank()) {

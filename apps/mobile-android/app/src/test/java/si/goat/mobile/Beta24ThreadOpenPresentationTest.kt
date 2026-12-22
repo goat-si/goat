@@ -32,7 +32,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveThreadOpenLoader
 import si.goat.mobile.core.rpc.LiveThreadPageCache
-import si.goat.mobile.core.rpc.withoutKnownTurns
+import si.goat.mobile.core.rpc.LiveThreadCoverage
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -236,6 +236,14 @@ class Beta24ThreadOpenPresentationTest {
         assertEquals("A person may still call one that", "Thread", threadDisplayTitle("Thread", card.copy(title = "Thread"), null, null, null))
     }
 
+    @Test
+    fun aRetryThatOnlyStartsIsNoUpdateYet() {
+        val announcer = ThreadLinkAnnouncer()
+        assertEquals(ThreadLinkAnnouncer.Announcement.STALE, announcer.next(ThreadLinkState.STALE, isCurrent = false))
+        assertNull(announcer.next(ThreadLinkState.QUIET, isCurrent = false))
+        assertEquals(ThreadLinkAnnouncer.Announcement.UPDATED, announcer.next(ThreadLinkState.QUIET, isCurrent = true))
+    }
+
     // ---- Saved pages and replays ----
 
     @Test
@@ -256,8 +264,11 @@ class Beta24ThreadOpenPresentationTest {
     @Test
     fun onlyKnownTurnsAreLeftOutOfAReplay() {
         val lines = listOf("run.started" to 5L, "item.completed" to 6L, "run.finished" to 7L, "run.started" to 11L).map { (type, seq) -> JSONObject().put("type", type).put("seq", seq) }
-        assertEquals(listOf(6L, 11L), lines.withoutKnownTurns(10).map { it.getLong("seq") })
-        assertEquals(4, lines.withoutKnownTurns(0).size)
+        fun applied(known: Long) = mutableListOf<Long>().also { seqs ->
+            LiveThreadCoverage().apply { page("t", known, isFirstConfirmed = true) }.accept("t", lines, null, 0L) { fresh -> seqs += fresh.map { it.getLong("seq") } }
+        }
+        assertEquals(listOf(6L, 11L), applied(known = 10))
+        assertEquals(4, applied(known = 0).size)
     }
 
     // ---- Words ----

@@ -277,10 +277,10 @@ internal fun ThreadLinkAnnouncements(link: ThreadLinkPresentation) {
         ThreadLinkAnnouncer.Announcement.OFFLINE to withMachine(R.string.b24o_say_offline, link.machine),
         ThreadLinkAnnouncer.Announcement.UPDATED to stringResource(R.string.b24o_say_updated),
     )
-    LaunchedEffect(link.state) {
+    LaunchedEffect(link.state, link.isCurrent) {
         // A load that ends before its skeleton shows is not worth a word.
         if (link.state == ThreadLinkState.LOADING) delay(ThreadOpenTiming.SKELETON_MS)
-        announcer.next(link.state)?.let { words[it] }?.let { @Suppress("DEPRECATION") view.announceForAccessibility(it) }
+        announcer.next(link.state, link.isCurrent)?.let { words[it] }?.let { @Suppress("DEPRECATION") view.announceForAccessibility(it) }
     }
 }
 

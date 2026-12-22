@@ -22,6 +22,10 @@ internal object ThreadPageMerge {
         return rows
     }
 
+    /** Newest first: rows that came live after the page was asked for, when the thread had [knownBefore] as its newest line. */
+    fun arrivedMeanwhile(page: ParsedThreadPage, shown: List<ThreadFeedItem>, freshIds: Set<String>, knownBefore: Long): List<ThreadFeedItem> =
+        shown.filter { row -> (row.seq ?: 0L) > maxOf(page.maxSeq, knownBefore) && row.id !in freshIds }
+
     /** Oldest first. A turn that began before the page keeps its start, and only the last one can still run. */
     fun runs(page: List<ThreadRunBoundary>, shown: List<ThreadRunBoundary>, isStreaming: Boolean, nowMs: Long): List<ThreadRunBoundary> {
         val known = shown.associateBy { it.runId }
@@ -32,6 +36,27 @@ internal object ThreadPageMerge {
             val stillRuns = isStreaming && onPage.isEmpty() && index == before.lastIndex
             if (run.finishedAtEpochMs != null || stillRuns) run else run.copy(finishedAtEpochMs = nowMs)
         } + onPage
+    }
+
+    /**
+     * Completes [shown] with what older lines say about their turns, oldest first. It starts no turn and ends none that runs: only the
+     * last turn can still be open, and only while the thread streams.
+     */
+    fun olderRuns(shown: List<ThreadRunBoundary>, older: List<ThreadRunBoundary>, isStreaming: Boolean, nowMs: Long): List<ThreadRunBoundary> {
+        val byId = LinkedHashMap<String, ThreadRunBoundary>()
+        shown.forEach { byId[it.runId] = it }
+        for (run in older) {
+            val known = byId[run.runId]
+            byId[run.runId] = if (known == null) run else known.copy(
+                startedAtEpochMs = known.startedAtEpochMs ?: run.startedAtEpochMs, finishedAtEpochMs = known.finishedAtEpochMs ?: run.finishedAtEpochMs,
+            )
+        }
+        val sorted = byId.values.sortedBy { it.startedAtEpochMs ?: it.finishedAtEpochMs ?: Long.MAX_VALUE }
+        return sorted.mapIndexed { index, run ->
+            val next = sorted.getOrNull(index + 1)
+            if (run.finishedAtEpochMs != null || (next == null && isStreaming)) run
+            else run.copy(finishedAtEpochMs = next?.startedAtEpochMs ?: nowMs)
+        }
     }
 
     private fun ThreadFeedItem.isRunning() = isStreaming || toolCall?.status == ToolCallStatus.RUNNING

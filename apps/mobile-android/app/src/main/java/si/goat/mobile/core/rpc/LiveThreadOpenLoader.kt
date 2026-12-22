@@ -5,7 +5,10 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,10 +48,15 @@ internal class RpcPatience(val maxMs: Long, private val isReceiving: () -> Boole
 internal class LiveThreadOpenLoader(
     private val sync: LiveGoatCoreClientOutboxSync,
     private val pages: LiveThreadPageCache,
+    private val coverage: LiveThreadCoverage,
     private val clockMs: () -> Long,
 ) {
-    /** A thread between the tap and its subscription. Leaving it in the meantime takes [wanted] back. */
-    private class Opening { var wanted = true }
+    /** A thread between the tap and its subscription, over one connection. Leaving it in the meantime takes [wanted] back. */
+    private class Opening(val socketId: String?) {
+        var wanted = true
+        var isOver = false
+        @Volatile var job: Job? = null
+    }
 
     /** One read of the newest page. Whoever asks meanwhile shares it. [again] asks for one more, however many asked. */
     private class Flight {
@@ -65,6 +73,7 @@ internal class LiveThreadOpenLoader(
 
     fun attach(rt: LiveGoatCoreClientRuntime) {
         runtime = rt
+        coverage.onHole = { key, hole -> rt.scope.launch { fillHole(sync.resolveScopedThreadId(key), hole) } }
     }
 
     /** True while the newest messages were never confirmed by the computer, or the last try to do so failed. */
@@ -74,21 +83,40 @@ internal class LiveThreadOpenLoader(
     fun open(rt: LiveGoatCoreClientRuntime, scoped: HostScopedThreadId, subscribe: () -> Unit) {
         attach(rt)
         val key = scoped.compositeId
-        val opening = Opening()
-        openings.putIfAbsent(key, opening)?.let { running ->
-            synchronized(running) { running.wanted = true }
-            return
-        }
-        ThreadSyncStore.launchTracked(rt.scope, key) {
-            val outcome = try {
-                load(scoped, again = false)
-            } finally {
-                openings.remove(key, opening)
+        val opening = Opening(socketId(scoped))
+        while (true) {
+            val running = openings.putIfAbsent(key, opening) ?: break
+            val joins = synchronized(running) {
+                if (running.isOver) return@synchronized false
+                // Over a connection that is gone no answer comes any more.
+                running.wanted = running.socketId == opening.socketId
+                running.wanted
             }
-            val follows = synchronized(opening) { opening.wanted.also { if (it) subscribe() } }
-            val before = outcome.olderBefore
-            if (follows && before != null) rt.scope.launch { fillOlder(scoped, before) }
+            if (joins) return
+            openings.remove(key, running)
+            running.job?.cancel()
         }
+        opening.job = ThreadSyncStore.launchTracked(rt.scope, key) {
+            var before: Long? = null
+            try {
+                before = load(scoped, again = false).olderBefore
+            } finally {
+                // A cancelled load has nobody to subscribe for: another one took its place, or the client ends.
+                val isActive = currentCoroutineContext().isActive
+                val follows = synchronized(opening) {
+                    opening.isOver = true
+                    openings.remove(key, opening)
+                    (opening.wanted && isActive).also { if (it) subscribe() }
+                }
+                if (!follows) before = null
+            }
+            before?.let { rt.scope.launch { fillOlder(scoped, it) } }
+        }
+    }
+
+    private fun socketId(scoped: HostScopedThreadId): String? {
+        val transport = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null }).first ?: return null
+        return runtime?.attachedSockets?.get(transport)?.socketId
     }
 
     /** Nobody looks at the thread any more. The page still loads, for the cache, and nothing is subscribed. */
@@ -114,7 +142,10 @@ internal class LiveThreadOpenLoader(
             }
             var outcome: Outcome? = null
             try {
+                val socket = socketId(scoped)
                 outcome = read(scoped)
+                // The connection was replaced under the question. The new one was not asked yet.
+                if (!outcome.isFresh && socket != null && socketId(scoped).let { it != null && it != socket }) outcome = read(scoped)
             } finally {
                 flights.remove(key, mine)
                 mine.done.complete(outcome)
@@ -127,6 +158,7 @@ internal class LiveThreadOpenLoader(
     private suspend fun read(scoped: HostScopedThreadId): Outcome {
         val key = scoped.compositeId
         val startedAt = clockMs()
+        val knownBefore = coverage.newest(key)
         val (transport, machine) = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
         if (transport != null && machine != null) sync.onEnsureRemoteProviders?.invoke(transport, machine)
         val cachedMs = if (sync.showSavedPage(scoped, transport)) clockMs() - startedAt else null
@@ -138,7 +170,7 @@ internal class LiveThreadOpenLoader(
         val outcome = when (result) {
             is CoreValueResult.Success -> {
                 bytes = result.value.toByteArray(Charsets.UTF_8).size
-                accept(scoped, transport, result.value)
+                accept(scoped, transport, result.value, knownBefore)
             }
             is CoreValueResult.Failure -> {
                 fail(scoped, result)
@@ -152,14 +184,16 @@ internal class LiveThreadOpenLoader(
     /** A read_page with the patience a slow connection needs. */
     suspend fun readPage(transport: String?, params: JSONObject): CoreValueResult<String> {
         val rt = runtime ?: return sync.performRead(transport, params)
+        val socket = transport?.let { rt.attachedSockets[it]?.socketId }
         val patience = RpcPatience(PAGE_MAX_TIMEOUT_MS) {
             val lastFrame = transport?.let { rt.lastInboundFrameMsByEnv[it] } ?: 0L
-            clockMs() - lastFrame <= RECEIVING_WINDOW_MS
+            // Frames on another connection say nothing about an answer on this one.
+            clockMs() - lastFrame <= RECEIVING_WINDOW_MS && transport?.let { rt.attachedSockets[it]?.socketId } == socket
         }
         return withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
     }
 
-    private fun accept(scoped: HostScopedThreadId, transport: String?, raw: String): Outcome {
+    private fun accept(scoped: HostScopedThreadId, transport: String?, raw: String, knownBefore: Long): Outcome {
         val key = scoped.compositeId
         sync.readPageFullParseCount.incrementAndGet()
         val page = try {
@@ -170,7 +204,7 @@ internal class LiveThreadOpenLoader(
             fail(scoped, CoreValueResult.Failure("read_page answer: ${error::class.simpleName}"))
             return Outcome(isFresh = false)
         }
-        val keptOlder = sync.applyLoadedThreadPage(scoped, transport, page, raw, fromBaselineCache = false).keptOlder
+        val keptOlder = sync.applyLoadedThreadPage(scoped, transport, page, raw, fromBaselineCache = false, knownBefore = knownBefore).keptOlder
         pages.saveNewest(scoped.environmentId, scoped.threadId, page.maxSeq.takeIf { it > 0L } ?: sync.latestSeq(key), raw, clockMs())
         ThreadOpenStore.confirmed(key, clockMs())
         return Outcome(isFresh = true, olderBefore = page.oldestSeq?.takeIf { page.hasMore && it > 1L && !keptOlder })
@@ -188,6 +222,48 @@ internal class LiveThreadOpenLoader(
 
     private suspend fun fillOlder(scoped: HostScopedThreadId, before: Long) {
         sync.loadOlderPage(scoped, limit = FILL_LINES, onlyBefore = before) { raw -> pages.saveOlder(scoped.environmentId, scoped.threadId, raw) }
+    }
+
+    /**
+     * Brings in the lines a replay left out, newest first and under the messages that show. A long absence leaves out more than is
+     * worth loading. Then the older rows go, and "Load earlier" continues from there without a break.
+     */
+    private suspend fun fillHole(scoped: HostScopedThreadId, hole: LiveThreadCoverage.Hole) {
+        val key = scoped.compositeId
+        var before = hole.before
+        var parts = 0
+        var failures = 0
+        while (coverage.isOpen(key, hole)) {
+            if (before <= hole.after + 1) {
+                coverage.close(key, hole)
+                return
+            }
+            if (parts == MAX_HOLE_PARTS) {
+                if (coverage.close(key, hole)) sync.dropRowsBefore(scoped, hole.after, before)
+                return
+            }
+            val (transport, machine) = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+            val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", HOLE_LINES)
+            machine?.let { params.put("machine", it) }
+            val result = readPage(transport, params)
+            val page = (result as? CoreValueResult.Success)?.let { runCatching { LiveGoatCoreClientProjections.parseThreadPage(it.value) }.getOrNull() }
+            if (page == null) {
+                failures += 1
+                if (failures == MAX_HOLE_FAILURES) {
+                    // Open, so that the next newest page replaces the rows it does not reach.
+                    if (coverage.isOpen(key, hole)) fail(scoped, result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer"))
+                    return
+                }
+                delay(1_000L * failures)
+                continue
+            }
+            failures = 0
+            parts += 1
+            if (!coverage.isOpen(key, hole)) return
+            sync.mergeMissingPage(scoped, page)
+            val oldest = page.oldestSeq
+            before = if (page.hasMore && oldest != null && oldest < before) oldest else 0L
+        }
     }
 
     /** What a report from a slow phone needs. Nothing here names a thread or repeats what was said in it. */
@@ -208,6 +284,9 @@ internal class LiveThreadOpenLoader(
     internal companion object {
         const val FIRST_PAGE_LINES = 30
         const val FILL_LINES = 70
+        const val HOLE_LINES = 200
+        const val MAX_HOLE_PARTS = 3
+        private const val MAX_HOLE_FAILURES = 5
         const val PAGE_TIMEOUT_MS = 30_000L
         const val PAGE_MAX_TIMEOUT_MS = 60_000L
         /** On a slow link a single frame can take several seconds. */
@@ -226,16 +305,4 @@ internal class LiveThreadOpenLoader(
             else -> ThreadLoadProblem.HOST_ERROR
         }
     }
-}
-
-/**
- * Replayed lines without the starts and ends of turns this phone already knows ([knownSeq] is its newest line). A replay repeats
- * the turns before the newest page and comes in several parts, and a turn that starts closes every other open one. An old turn in
- * the first part would so end the one that runs now.
- */
-internal fun List<JSONObject>.withoutKnownTurns(knownSeq: Long): List<JSONObject> {
-    if (knownSeq <= 0L) return this
-    fun isKnown(line: JSONObject) = line.optLong("seq", 0L) in 1L..knownSeq &&
-        line.optString("type").let { it.equals("run.started", ignoreCase = true) || it.equals("run.finished", ignoreCase = true) }
-    return if (none(::isKnown)) this else filterNot(::isKnown)
 }

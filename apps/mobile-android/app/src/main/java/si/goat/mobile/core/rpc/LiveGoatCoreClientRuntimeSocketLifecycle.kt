@@ -490,6 +490,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 // Its messages come first, as when it is opened. The live subscription follows once they are there.
                 if (!replaceSubscriptions && threadScope != null && rt.screenThreads[threadScope] == true && rt.outboxSync.needsPage(threadScope)) {
                     rt.rpcCoordinator.removeScope(id, sub.scopeId)
+                    // A connection that takes the place of a working one leaves these, and the thread would count as subscribed.
+                    rt.subscribedThreads.remove(threadScope)
+                    rt.threadSubIdsByScopedId.remove(threadScope)
                     threadsWithoutPage += threadScope
                     continue
                 }
@@ -502,6 +505,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                         .put("includeRemote", includeRemoteForSocket).toString()
                 } else sub.paramsJson
                 val fallbackId = sub.subscriptionId ?: sub.scopeId.ifBlank { "${sub.topic}:$id" }
+                if (threadScope != null) rt.frames.coverage.subscribes(threadScope, hasCursor = effectiveCursor != null)
                 val olderId = if (replaceSubscriptions) rt.rpcCoordinator.subscriptionIdForScope(id, sub.scopeId) else null
                 val dispatchedSubId = rt.sendSubscriptionFrame(attached, sub.scopeId, sub.topic, effectiveParamsJson, effectiveCursor, fallbackId)
                 if (olderId != null && dispatchedSubId != null && olderId != dispatchedSubId) {

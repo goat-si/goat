@@ -442,6 +442,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
         if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv) || !rt.isConnected(scoped.environmentId)) return
         if (rt.subscribedThreads.add(scoped.compositeId)) {
             val savedCursor = rt.frames.threadCursorFor(scoped.compositeId)
+            rt.frames.coverage.subscribes(scoped.compositeId, hasCursor = savedCursor != null)
             val params = JSONObject().apply {
                 put("threadId", scoped.threadId)
                 machineRef?.let { put("machine", it) }

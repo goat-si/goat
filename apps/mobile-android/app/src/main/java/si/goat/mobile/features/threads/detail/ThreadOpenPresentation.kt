@@ -27,6 +27,8 @@ data class ThreadLinkPresentation(
     val state: ThreadLinkState = ThreadLinkState.QUIET,
     val machine: String? = null,
     val savedAtMs: Long? = null,
+    /** The computer confirmed what shows, and nothing is on its way. */
+    val isCurrent: Boolean = true,
 )
 
 /** How long the newest page is on its way. */
@@ -128,7 +130,8 @@ internal fun threadLinkPresentation(environmentId: String, thread: ThreadDetailS
     // Messages the computer confirmed stay current while it is connected, so they are as old as the connection's end.
     val lostAt = if (record?.isUnconfirmed == true || signals.link == ThreadLink.UP) null else ThreadLinkClock.downSince(environmentId)
     val name = thread?.environmentName?.trim()?.takeIf { it.isNotEmpty() && it != environmentId && it != UNNAMED_HOST }
-    return ThreadLinkPresentation(signals.label, name, lostAt ?: record?.savedAtMs)
+    val isCurrent = signals.link == ThreadLink.UP && signals.load == ThreadLoadAge.NONE && record?.isUnconfirmed != true && record?.problem == null
+    return ThreadLinkPresentation(signals.label, name, lostAt ?: record?.savedAtMs, isCurrent)
 }
 
 private const val UNNAMED_HOST = "Host"
@@ -139,13 +142,14 @@ internal class ThreadLinkAnnouncer {
 
     private var last: Announcement? = null
 
-    fun next(state: ThreadLinkState): Announcement? {
+    /** A load that only starts says nothing for a moment too. Not [isCurrent], that is no update yet. */
+    fun next(state: ThreadLinkState, isCurrent: Boolean = true): Announcement? {
         val now = when (state) {
             ThreadLinkState.LOADING -> Announcement.LOADING
             ThreadLinkState.SLOW -> Announcement.SLOW
             ThreadLinkState.STALE -> Announcement.STALE
             ThreadLinkState.OFFLINE -> Announcement.OFFLINE
-            ThreadLinkState.QUIET -> Announcement.UPDATED.takeIf { last != null && last != Announcement.UPDATED }
+            ThreadLinkState.QUIET -> Announcement.UPDATED.takeIf { isCurrent && last != null && last != Announcement.UPDATED }
             ThreadLinkState.FAILED -> { last = null; null } // The focus moves to the reason instead.
             ThreadLinkState.SYNCING, ThreadLinkState.RECONNECTING, ThreadLinkState.SIGN_IN -> null
         }
