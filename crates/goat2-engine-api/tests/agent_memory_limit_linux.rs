@@ -175,6 +175,11 @@ async fn runaway_command() {
     let agent_score = file(agent.id(), "oom_score_adj");
     let mut sibling = sleeper();
     let limit = MemoryLimit::ToolOf(agent_scope.clone());
+    // Below the score under test even where the runner's own is 500 (allowed down to its minimum).
+    let lower_score = |pid: u32| {
+        let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), "0");
+    };
+    lower_score(sibling.id());
     let sibling_placement = agent_memory_limit::place(sibling.id(), &limit);
     let sibling_scope = sibling_placement.wait().await.expect("the sibling's scope");
 
@@ -189,6 +194,7 @@ async fn runaway_command() {
         .process_group(0);
     let mut runaway =
         goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).expect("sh starts");
+    lower_score(runaway.id());
     let runaway_placement = agent_memory_limit::place(runaway.id(), &limit);
     let scope = runaway_placement.wait().await.expect("the command's scope");
     assert!(scope.unit().starts_with("goat2-tool-"), "{scope:?}");

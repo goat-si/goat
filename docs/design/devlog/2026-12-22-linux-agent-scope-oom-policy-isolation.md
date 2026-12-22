@@ -28,6 +28,9 @@ Baseline: origin/goat2 `4875288b9f` (2026-12-22). Work class C3 (engine API type
 - Plan audit (`anthropic/claude-sonnet-5-6` high, on the first plan): **GO-WITH-FIXES**, 2 blockers, both folded
   in. (a) A tool scope without its agent's scope must be bound to the host service (decision 3). (b) The tests
   could pass without making a scope (decision 7).
+- Diff review (same reviewer, on `187fdc908d`): **GO-WITH-FIXES**, 1 blocker, in a test. GitHub's runners start jobs
+  with `oom_score_adj` 500, so a test that expected to raise a new child to 500 would fail there. The helper now takes
+  the target, and the scope tests lower the score first. The P2 findings are under Open Gaps.
 
 ## Decisions
 1. **Explicit policy on agent scopes.** `OOMPolicy=continue` and `ManagedOOMPreference=avoid`. A manager that calls
@@ -48,9 +51,11 @@ Baseline: origin/goat2 `4875288b9f` (2026-12-22). Work class C3 (engine API type
    agent's scope) and `GOAT2_TOOL_MEMORY_HIGH` (unset or `off`: none). As with the agent settings, an invalid value
    makes limits `Unavailable` for agents too, with the variable named. `GOAT2_AGENT_MEMORY_MAX=off` turns off both.
 6. **OOM score.** After placing, `oom_score_adj` 500 is written for the command and for what it already started,
-   checked by start time and scope membership. A higher score is kept. No `pre_exec`.
+   checked by start time and scope membership. A higher score is kept. No `pre_exec`. In the agent's scope (decision
+   4) only the command's first process is raised.
 7. **Tests that need scopes can insist on them.** `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1` turns a missing user manager
-   from a skip into a failure.
+   from a skip into a failure in the integration test and the terminal test. The unit tests in `imp/tests.rs` still
+   skip.
 8. **Release ends the command's task.** `supervise` in `client_terminals.rs` lost the release message when it
    interrupted a running command and kept the child until the session ended. It now remembers it.
 9. **Diagnostics.** `oomPolicy` (`continue`, or `kill` when the check scope's `memory.oom.group` is 1),
@@ -69,7 +74,8 @@ Baseline: origin/goat2 `4875288b9f` (2026-12-22). Work class C3 (engine API type
 
 ## Verification Proofs
 On a Linux machine with systemd 255 and cgroup v2. The machine boots without systemd, so a private `systemd --user`
-ran in its own cgroup with a 3G cap, and `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1` was set. Working tree on `4875288b9f`:
+ran in its own cgroup with a 3G cap, and `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1` was set. Fix commit `187fdc908d` plus the test
+fix after its review:
 
 - `cargo test --locked -p goat2-engine-api --lib agent_memory_limit::` -> 19 passed.
 - `cargo test --locked -p goat2-engine-api --test agent_memory_limit_linux -- --nocapture` -> 2 passed. With a 64M
@@ -80,8 +86,22 @@ ran in its own cgroup with a 3G cap, and `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1` wa
   `host_diagnostics_tests` is the file name and matches no test.
 - Red -> green: without `BindsTo`/`PartOf` the integration test failed ("the command outlived its agent's scope").
   With the old `supervise` loop the terminal test failed ("the released terminal left a process behind").
+- 50 runs of the integration, `agent_memory_limit::imp` and terminal tests with `RUST_TEST_THREADS=4` and four busy
+  loops -> 0 failures. `an_unresponsive_manager_never_holds_up_a_start` (not changed in what it checks) was left out.
+- The unit and integration tests also pass from a shell with `oom_score_adj` 500.
+- `cargo clippy -p goat2-engine-api -p goat2-engine-acp -p goat2-host-diagnostics --all-targets --locked -- -D warnings`,
+  `cargo fmt --check`, `pnpm check:ratchets` and `scripts/check-layers.py --manifests` -> exit 0. No line changed in
+  `crates/goat2-host-core/src` or `crates/goat2-host/src`.
+
+NOT RUN: macOS and Windows builds. A systemd without `OOMPolicy` on scopes (a fake `busctl` stands in for it).
+systemd-oomd choosing a command's scope. A real host as a user service (the stop order was checked with a scratch
+service).
 
 ## Open Gaps
+- P2: when systemd accepts a tool scope but needs more than 1 s to move the command, the command goes to the agent's
+  scope and the late scope has no owner. It ends with the agent's scope, later than the terminal's release.
+- P2: in the fallback to the agent's scope, processes the command had already started keep their OOM score.
+- P2: no test covers raising the score of processes a command had already started.
 - An aggregate budget for an agent and all its commands (a shared parent slice) is not part of this change.
 - Commands an agent starts itself, without `terminal/create`, are its descendants and stay in the agent's scope.
 - P3: `last_fallback` keeps only the latest reason, so a manager that refuses every tool scope shows only as a low

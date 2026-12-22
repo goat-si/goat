@@ -415,13 +415,17 @@ fn the_reported_oom_policy_follows_the_check() {
 #[test]
 fn the_oom_score_is_only_raised() {
     let mut child = sleeper();
-    assert!(raise_oom_score(child.id()));
-    assert_eq!(oom_score(child.id()), TOOL_OOM_SCORE_ADJ);
-    std::fs::write(format!("/proc/{}/oom_score_adj", child.id()), "900").unwrap();
-    assert!(!raise_oom_score(child.id()));
-    assert_eq!(oom_score(child.id()), 900);
+    // CI runners start their jobs with a raised score, which the child inherits.
+    let inherited = oom_score(child.id());
+    let target = inherited + (1000 - inherited) / 2;
+    assert!(target > inherited, "no room above {inherited}");
+    assert!(raise_oom_score(child.id(), target));
+    assert_eq!(oom_score(child.id()), target);
+    assert!(!raise_oom_score(child.id(), target));
+    assert!(!raise_oom_score(child.id(), inherited));
+    assert_eq!(oom_score(child.id()), target);
     let _ = (child.kill(), child.wait());
-    assert!(!raise_oom_score(child.id()));
+    assert!(!raise_oom_score(child.id(), 1000));
 }
 
 /// Where a command goes when it cannot get a scope bound to its agent: into the agent's scope when
@@ -437,6 +441,8 @@ async fn a_command_without_its_own_scope_still_gets_a_limit() {
     let busctl = real.busctl.clone().unwrap();
     let mut children = [sleeper(), sleeper(), sleeper(), sleeper()];
     let [agent, refused, off, orphan] = &children;
+    // Below the score under test even where the runner's own is 500 (allowed down to its minimum).
+    let _ = std::fs::write(format!("/proc/{}/oom_score_adj", refused.id()), "0");
     let (scope, _) = real
         .adopt(agent.id(), start_time(agent.id()))
         .unwrap_or_else(|failure| panic!("{}", failure.reason));

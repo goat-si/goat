@@ -394,7 +394,7 @@ impl Probe {
             Ok(outside) => {
                 // It shares the agent's limit after all: at least be the first one killed there.
                 if same_process(pid, start_time) {
-                    raise_oom_score(pid);
+                    raise_oom_score(pid, TOOL_OOM_SCORE_ADJ);
                 }
                 set_last_fallback(format!("a command shares its agent's scope: {refused}"));
                 Ok((agent.clone(), outside, false))
@@ -612,15 +612,15 @@ fn processes() -> Vec<(u32, u32, i32)> {
         .collect()
 }
 
-/// Raise `pid`'s `oom_score_adj` to [TOOL_OOM_SCORE_ADJ] unless it is that high already. Best effort: the
-/// process may be gone or belong to another user. True when it was raised.
-fn raise_oom_score(pid: u32) -> bool {
+/// Raise `pid`'s `oom_score_adj` to `target` unless it is that high already. Best effort: the process may
+/// be gone or belong to another user. True when it was raised.
+fn raise_oom_score(pid: u32, target: i32) -> bool {
     let file = format!("/proc/{pid}/oom_score_adj");
     std::fs::read_to_string(&file)
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok())
-        .is_some_and(|score| score < TOOL_OOM_SCORE_ADJ)
-        && std::fs::write(&file, TOOL_OOM_SCORE_ADJ.to_string()).is_ok()
+        .is_some_and(|score| score < target)
+        && std::fs::write(&file, target.to_string()).is_ok()
 }
 
 /// [raise_oom_score] for the command `root` and everything it started before that (later processes
@@ -631,7 +631,7 @@ fn raise_oom_scores(scope: &AgentScope, root: u32, start_time: Option<u64>) {
     if !same_process(root, start_time) {
         return;
     }
-    raise_oom_score(root);
+    raise_oom_score(root, TOOL_OOM_SCORE_ADJ);
     // A process not raised yet may start another one meanwhile: look again while there are any.
     for _ in 0..3 {
         let mut raised = false;
@@ -640,7 +640,7 @@ fn raise_oom_scores(scope: &AgentScope, root: u32, start_time: Option<u64>) {
             if cgroup_of(pid).is_some_and(|path| path.ends_with(&suffix))
                 && same_process(pid, started)
             {
-                raised |= raise_oom_score(pid);
+                raised |= raise_oom_score(pid, TOOL_OOM_SCORE_ADJ);
             }
         }
         if !raised {
