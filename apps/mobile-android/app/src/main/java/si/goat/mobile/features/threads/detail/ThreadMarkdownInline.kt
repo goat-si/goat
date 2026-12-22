@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.features.threads.composer.appendComposerInlineHighlightedText
 
 internal const val MAX_INLINE_NESTING_DEPTH = 4
 
@@ -281,6 +282,7 @@ internal fun buildInlineMarkdownPresentation(
     raw: String,
     colors: GoatColorTokens,
     onOpenThreadLink: ((String) -> Unit)? = null,
+    highlightComposerTokens: Boolean = false,
 ): InlineMarkdownPresentation {
     val tokens = parseInlineMarkdownTokens(raw)
     val externalLinkStyles = TextLinkStyles(
@@ -296,7 +298,15 @@ internal fun buildInlineMarkdownPresentation(
     )
     val chips = mutableListOf<ThreadRefChipSpec>()
     val annotated = buildAnnotatedString {
-        appendInlineTokens(tokens, colors, externalLinkStyles, threadRefLinkStyles, onOpenThreadLink, chips)
+        appendInlineTokens(
+            tokens = tokens,
+            colors = colors,
+            externalLinkStyles = externalLinkStyles,
+            threadRefLinkStyles = threadRefLinkStyles,
+            onOpenThreadLink = onOpenThreadLink,
+            chips = chips,
+            highlightComposerTokens = highlightComposerTokens,
+        )
     }
     return InlineMarkdownPresentation(annotated = annotated, threadChips = chips)
 }
@@ -308,9 +318,18 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
     threadRefLinkStyles: TextLinkStyles,
     onOpenThreadLink: ((String) -> Unit)?,
     chips: MutableList<ThreadRefChipSpec>,
+    highlightComposerTokens: Boolean = false,
 ) {
     fun appendChildren(children: List<InlineMarkdownToken>) =
-        appendInlineTokens(children, colors, externalLinkStyles, threadRefLinkStyles, onOpenThreadLink, chips)
+        appendInlineTokens(
+            tokens = children,
+            colors = colors,
+            externalLinkStyles = externalLinkStyles,
+            threadRefLinkStyles = threadRefLinkStyles,
+            onOpenThreadLink = onOpenThreadLink,
+            chips = chips,
+            highlightComposerTokens = highlightComposerTokens,
+        )
 
     fun appendStyled(style: SpanStyle, children: List<InlineMarkdownToken>) {
         pushStyle(style)
@@ -320,7 +339,13 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
 
     tokens.forEach { token ->
         when (token) {
-            is InlineMarkdownToken.Text -> append(token.text)
+            is InlineMarkdownToken.Text -> {
+                if (highlightComposerTokens) {
+                    appendComposerInlineHighlightedText(token.text, colors)
+                } else {
+                    append(token.text)
+                }
+            }
             is InlineMarkdownToken.Code -> {
                 pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.groupedCard, color = colors.foreground))
                 append(token.code)
@@ -351,4 +376,10 @@ internal fun buildInlineMarkdownAnnotatedString(
     raw: String,
     colors: GoatColorTokens,
     onOpenThreadLink: ((String) -> Unit)? = null,
-): AnnotatedString = buildInlineMarkdownPresentation(raw, colors, onOpenThreadLink).annotated
+    highlightComposerTokens: Boolean = false,
+): AnnotatedString = buildInlineMarkdownPresentation(
+    raw = raw,
+    colors = colors,
+    onOpenThreadLink = onOpenThreadLink,
+    highlightComposerTokens = highlightComposerTokens,
+).annotated

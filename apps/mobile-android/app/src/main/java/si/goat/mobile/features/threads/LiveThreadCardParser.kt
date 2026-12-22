@@ -85,32 +85,48 @@ internal object LiveThreadCardParser {
             ?: rawProjectId?.takeIf { !LiveGoatCoreClientProjections.looksLikeUuid(it) }
                 ?.let(ThreadProjectLabel::stripManagedBareRepoSuffix)
             ?: ""
-        val rawStatus = obj.optNonNullString("status").ifBlank { "idle" }.lowercase()
+        val rawStatus = obj.optNonNullString("status").ifBlank { "idle" }.trim().lowercase()
+        val activityRunStatus = obj.optNonNullString("activityRunStatus").trim().lowercase()
+        val effectiveStatus = activityRunStatus.ifEmpty { rawStatus }
         val needsYouObj = obj.optJSONObject("needsYou")
         val needsYouKind = needsYouObj?.optNonNullString("kind").orEmpty().lowercase()
         val hasNeedsYou = needsYouObj != null ||
             obj.optInt("openAsks", 0) > 0 ||
             rawStatus == "needs_you"
         val isFenced = obj.optJSONObject("fenced") != null
-        val isRunning = !isFenced && (
-            obj.optNonNullString("activeRunId").isNotBlank() ||
-                rawStatus == "running" ||
-                rawStatus == "working"
-            )
+        val startHoldObj = obj.optJSONObject("startHold")
+        val hasStartHold = !isFenced && (startHoldObj != null || obj.optBoolean("latestRunStartHeld", false))
+        val isFailedStartHold = hasStartHold && isFailedStartHold(startHoldObj)
         val hasProviderWait = obj.optJSONObject("providerWait") != null
+        val blockedOnThreadWait = obj.optBoolean("blockedOnThreadWait", false)
+        val hasHoldingBackgroundWork = !isFenced &&
+            rawStatus != "failed" &&
+            (hasHoldingPendingBackgroundTasks(obj) || hasActiveBackgroundProcesses(obj))
+        val hasActiveRunStatus = effectiveStatus in ACTIVE_WORKING_STATUSES
+        val isRunning = !isFenced && !isFailedStartHold && (
+            obj.optNonNullString("activeRunId").isNotBlank() ||
+                hasActiveRunStatus ||
+                hasHoldingBackgroundWork
+            )
         val threadStatus = when {
             needsYouKind == "usage_limit" -> ThreadListStatus.LIMITED
             needsYouKind == "question" -> ThreadListStatus.INPUT
             needsYouKind in setOf("decision", "handoff", "secret", "signin", "resend") -> ThreadListStatus.REQUEST
             hasNeedsYou -> ThreadListStatus.APPROVAL
-            isRunning && hasProviderWait -> ThreadListStatus.WAITING
+            isFailedStartHold -> ThreadListStatus.FAILED
+            hasStartHold -> ThreadListStatus.WAITING
+            isRunning && (hasProviderWait || (effectiveStatus == "running" && blockedOnThreadWait)) -> ThreadListStatus.WAITING
             isRunning -> ThreadListStatus.WORKING
-            rawStatus == "failed" || obj.optNonNullString("latestRunOutcome").equals("failed", ignoreCase = true) ->
+            rawStatus == "failed" ||
+                activityRunStatus == "failed" ||
+                obj.optNonNullString("latestRunOutcome").equals("failed", ignoreCase = true) ->
                 ThreadListStatus.FAILED
             else -> ThreadListStatus.READY
         }
-        val activeRunStartedAtMs = if (isRunning) {
+        val activeRunStartedAtMs = if (isRunning || threadStatus == ThreadListStatus.WAITING) {
             LiveGoatCoreClientProjections.parseRfc3339Ms(obj.string("activeRunStartedAt"))
+                ?: LiveGoatCoreClientProjections.parseRfc3339Ms(obj.string("activityRunStartedAt"))
+                ?: earliestBackgroundWorkStartedAtMs(obj)
         } else {
             null
         }
@@ -254,8 +270,65 @@ internal object LiveThreadCardParser {
         return resolvedThreadCwd != null || resolvedWorkspaceRoot != null
     }
 
+    private fun isFailedStartHold(startHold: JSONObject?): Boolean {
+        if (startHold == null) return false
+        val state = startHold.optNonNullString("state").trim().lowercase()
+        val kind = startHold.optNonNullString("kind").trim().lowercase()
+        return state == "failed" || kind == "failed" || startHold.optBoolean("failed", false)
+    }
+
+    /** Matches `backgroundWorkHoldsCompletion` in `packages/shared/src/orchestrationV2PendingBackgroundWork.ts:76-94`. */
+    private fun hasHoldingPendingBackgroundTasks(obj: JSONObject): Boolean {
+        val tasks = obj.optJSONArray("pendingBackgroundTasks") ?: return false
+        for (i in 0 until tasks.length()) {
+            val task = tasks.optJSONObject(i) ?: continue
+            if (task.optBoolean("awaited", false)) return true
+            val kind = task.optNonNullString("kind").trim().lowercase()
+            if (kind == "subagent" || kind == "background_task") return true
+        }
+        return false
+    }
+
+    private fun hasActiveBackgroundProcesses(obj: JSONObject): Boolean {
+        val procs = obj.optJSONArray("activeBackgroundProcesses") ?: return false
+        return procs.length() > 0
+    }
+
+    private fun earliestBackgroundWorkStartedAtMs(obj: JSONObject): Long? {
+        var earliest: Long? = null
+        val tasks = obj.optJSONArray("pendingBackgroundTasks")
+        if (tasks != null) {
+            for (i in 0 until tasks.length()) {
+                val started = LiveGoatCoreClientProjections.parseRfc3339Ms(
+                    tasks.optJSONObject(i)?.optNonNullString("startedAt").orEmpty(),
+                ) ?: continue
+                if (earliest == null || started < earliest) earliest = started
+            }
+        }
+        val procs = obj.optJSONArray("activeBackgroundProcesses")
+        if (procs != null) {
+            for (i in 0 until procs.length()) {
+                val started = LiveGoatCoreClientProjections.parseRfc3339Ms(
+                    procs.optJSONObject(i)?.optNonNullString("startedAt").orEmpty(),
+                ) ?: continue
+                if (earliest == null || started < earliest) earliest = started
+            }
+        }
+        return earliest
+    }
+
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
+
+    /** Matches `WORKING_STATUSES` in `packages/shared/src/threadLaunchState.ts:27-33` & `threadListPriority.ts:53`. */
+    private val ACTIVE_WORKING_STATUSES: Set<String> = setOf(
+        "preparing",
+        "queued",
+        "starting",
+        "running",
+        "working",
+        "waiting",
+    )
 
     private val TERMINAL_CAPABILITY_NAMES: Set<String> = setOf(
         "terminal",

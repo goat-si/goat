@@ -49,13 +49,13 @@ import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
+import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 import si.goat.mobile.designsystem.components.GoatComposerAttachButton
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
-import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
@@ -385,7 +385,7 @@ private fun ThreadComposerBarContent(
                     }
                 },
                 field = {
-                    GoatComposerFieldText(
+                    ThreadComposerInlineField(
                         value = slice.draftText,
                         onValueChange = onDraftChange,
                         placeholder = slice.placeholder,

@@ -132,6 +132,7 @@ class ThreadsViewModel(
 
     private val projectOptionsCache = ThreadsProjectOptionsCache()
     private val priorityHoldTracker = ThreadsPriorityHoldTracker()
+    private val liveWorkingGuard = ThreadsLiveWorkingGuard()
 
     private val heavyProjectionFlow = combine(
         workspaceSliceFlow,
@@ -150,6 +151,7 @@ class ThreadsViewModel(
             projectOptionsCache = projectOptionsCache,
             holdTracker = priorityHoldTracker,
             wireLaunchPageSources = listClient?.currentLaunchPageSources().orEmpty(),
+            liveWorkingGuard = liveWorkingGuard,
         ).also { projected ->
             lastPartition = projected.partition
             maybeTriggerSavedLaunchReads(projected.partition.entries)

@@ -166,6 +166,7 @@ internal fun ThreadUserMessageRow(
                             onCopyCode = onCopy,
                             onOpenThreadLink = onOpenThreadLink,
                             inCardContainer = true,
+                            highlightComposerTokens = true,
                         )
                     }
                 }
