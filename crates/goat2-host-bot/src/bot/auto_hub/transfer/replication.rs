@@ -196,12 +196,18 @@ pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
 // A Raft leader can still serve the lease while its application endpoint
 // is unavailable. Prefer the existing RPC for interoperability with older
 // leaders. A sealed stream always needs a different committed revision.
-pub(super) async fn reserve_follower(host: &Host, v: &View, sealed: bool) -> Outcome<Reply> {
+pub(super) async fn reserve_follower(
+    host: &Host,
+    v: &View,
+    sealed: bool,
+    paused: bool,
+) -> Outcome<Reply> {
     let refreshed;
     let v = if sealed {
         v
     } else {
-        if let Ok(reply) = leader_rpc(host, v, Request::Reserve {}).await {
+        // The leader probes standby machines first. Without copies no write waits for them.
+        if !paused && let Ok(reply) = leader_rpc(host, v, Request::Reserve {}).await {
             return Ok(reply);
         }
         // Reserve can commit before its reply is lost. Do not invent a

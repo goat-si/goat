@@ -240,7 +240,7 @@ struct Gates {
     /// stay as they were; any change retries at once.
     background: retry::Backoff<(HubState, String, u64, BTreeSet<String>)>,
     /// The requested move whose copy is failing, and since when (standby.rs).
-    moving: Mutex<Option<(String, tokio::time::Instant)>>,
+    moving: Mutex<standby::Moving>,
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
@@ -311,7 +311,11 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
     let paused = standby::paused(host, &v);
     if paused && v.hub.dirty.is_none() {
-        if ordinary && v.hub.clean.is_some() && v.me == v.leader {
+        if ordinary
+            && v.hub.clean.is_some()
+            && v.me == v.leader
+            && active_roster(host, &v.hub).is_ok()
+        {
             standby::withdraw(&v).await?;
             v = View::read(host).await?;
         }
@@ -344,7 +348,7 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
         reserve(host, &v, None).await?;
     } else {
         let reply = if local {
-            reserve_follower(host, &v, sealed).await?
+            reserve_follower(host, &v, sealed, paused).await?
         } else {
             call(host, &v, &v.leader, Request::Reserve {}).await?
         };
@@ -548,6 +552,12 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             }
             v = View::read(host).await?;
         }
+    }
+    if v.me != v.hub.owner
+        && let Some(t) = &v.hub.transfer
+    {
+        let reachable = v.online.contains(&t.target) && v.online.contains(&v.hub.owner);
+        standby::give_up(host, &v, !reachable).await?;
     }
     if !solo(&v) && v.me == v.hub.owner && v.hub.dirty.is_some() {
         let g = gates(host)?;
