@@ -130,6 +130,14 @@ impl ThreadStore for LaneAStore {
         self.store.card_count()
     }
 
+    fn any_card(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> bool {
+        self.store.any_card(pred)
+    }
+
+    fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        self.store.cards_where(pred)
+    }
+
     fn local_open_asks_count(&self) -> u32 {
         self.store.local_open_asks_count()
     }

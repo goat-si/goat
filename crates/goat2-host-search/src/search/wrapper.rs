@@ -489,6 +489,18 @@ impl ThreadStore for SearchingStore {
         self.inner.card_count()
     }
 
+    fn any_card(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> bool {
+        self.inner.any_card(pred)
+    }
+
+    fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        self.inner.cards_where(pred)
+    }
+
+    fn local_open_asks_count(&self) -> u32 {
+        self.inner.local_open_asks_count()
+    }
+
     fn card_status_counts(&self) -> crate::store::CardStatusCounts {
         self.inner.card_status_counts()
     }
