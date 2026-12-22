@@ -84,9 +84,12 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         _ = directSock
         let directNodeID = try XCTUnwrap(store.loadPairedMachines().first(where: { $0.environmentID == "env-direct" })?.nodeID)
 
-        // Initial subscriptions must include both subscribe_fleet and subscribe_fleet_summary.
-        XCTAssertTrue(bridge.subscribedTopics.contains(where: { $0.environmentID == "env-hub" && $0.topic == "subscribe_fleet" }))
+        // Connecting subscribes to the compact fleet summary only. The full fleet loads when Hub devices opens.
         XCTAssertTrue(bridge.subscribedTopics.contains(where: { $0.environmentID == "env-hub" && $0.topic == "subscribe_fleet_summary" }))
+        XCTAssertFalse(bridge.subscribedTopics.contains(where: { $0.topic == "subscribe_fleet" }))
+        let hubNodes = await LiveSettingsHubNodesService(client: client) { [] }
+        _ = try await hubNodes.loadSnapshot(hubID: "env-hub", hubLabel: "MacBook Pro", hubConnected: true)
+        XCTAssertTrue(bridge.subscribedTopics.contains(where: { $0.environmentID == "env-hub" && $0.topic == "subscribe_fleet" }))
 
         let fleetJSON = """
         {
@@ -297,13 +300,19 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         XCTAssertEqual(store.loadPairedMachines().map(\.environmentID), ["env-first", "env-second"])
         XCTAssertEqual(bridge.closedSockets.count, 0, "Pairing 2nd machine must never close 1st machine's socket")
 
-        // Relaunching a fresh LiveGoatCoreClient from the same store restores and dials BOTH machines.
+        // Relaunching a fresh LiveGoatCoreClient from the same store restores both machines and dials the active one,
+        // which is the machine paired last. The other keeps its pairing and connects on request.
         let bridge2 = FakeNativeClientBridge()
         let store2 = NativePairedMachineStore(backend: keychain)
         let relaunched = LiveGoatCoreClient(bridge: bridge2, identity: .preview, machineStore: store2, enableNetworkMonitor: false)
         let relaunchedSnap = try await relaunched.loadWorkspaceSnapshot()
         XCTAssertEqual(relaunchedSnap.machines.map(\.id), ["env-first", "env-second"])
-        XCTAssertEqual(bridge2.openedSockets.count, 2, "Relaunch must dial sockets for all paired machines")
+        XCTAssertEqual(bridge2.openedSockets.count, 1, "Relaunch must dial only the active machine")
+        XCTAssertTrue(bridge2.openedSockets[0].socketID.contains("env-second"))
+        _ = try await relaunched.reconnectMachine(id: "env-first")
+        XCTAssertEqual(bridge2.openedSockets.count, 2)
+        XCTAssertTrue(bridge2.openedSockets[1].socketID.contains("env-first"))
+        XCTAssertTrue(bridge2.closedSockets.isEmpty, "Connecting the other machine must keep the active socket")
     }
 
     func testCloudAccountAdmitsMultipleMachinesAndUpdatesExistingRecordWithoutRefusal() async throws {
@@ -337,7 +346,9 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         var snap = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(snap.machines.map(\.id), ["env-cloud-1", "env-cloud-2"])
         XCTAssertEqual(store.loadPairedMachines().count, 2)
-        XCTAssertEqual(bridge.openedSockets.count, 2)
+        XCTAssertEqual(bridge.openedSockets.map(\.nodeID), ["node-cloud-1"], "Only the home machine dials on load")
+        _ = try await client.reconnectMachine(id: "env-cloud-2")
+        XCTAssertEqual(bridge.openedSockets.map(\.nodeID), ["node-cloud-1", "node-cloud-2"])
 
         // Re-admitting an already-paired machine with updated relays/name must update cleanly instead of throwing refused.
         try client.admitCloudAccountMachine(

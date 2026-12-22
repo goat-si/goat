@@ -147,10 +147,13 @@ final class CutoverMachineHydrationTests: XCTestCase {
         XCTAssertEqual(snapshot.machines[0].hostAddress, "100.64.1.11:47021", "manualDirect must precede QR direct")
         XCTAssertEqual(snapshot.machines[1].routeKind, .penRelay)
 
-        // Both machines must connect automatically without re-pairing, using their migrated per-machine Noise keys.
+        // The migrated hub connects by itself; the other machine connects on request. Neither needs re-pairing, and each
+        // uses its migrated per-machine Noise key.
+        XCTAssertEqual(bridge.openedSockets.map(\.nodeID), [Self.rnNodeB], "Only the hub dials on load")
+        _ = try await bootstrap.coreClient.reconnectMachine(id: "env-mac-studio")
         let sockA = bridge.openedSockets.first { $0.socketID.contains("env-mac-studio") }
         let sockB = bridge.openedSockets.first { $0.socketID.contains("env-mbp-hub") }
-        XCTAssertNotNil(sockA, "Migrated Mac Studio must open a managed socket automatically")
+        XCTAssertNotNil(sockA, "Migrated Mac Studio must open a managed socket without re-pairing")
         XCTAssertNotNil(sockB, "Migrated Demo Mac must open a managed socket automatically")
         XCTAssertEqual(sockA?.localNoiseKeyB64, Self.rnPrivA, "Mac Studio socket must use migrated goat.pen.key.<pubA>")
         XCTAssertEqual(sockB?.localNoiseKeyB64, Self.rnPrivB, "Demo Mac socket must use migrated goat.pen.key.<pubB>")

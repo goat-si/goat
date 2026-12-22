@@ -65,6 +65,8 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
             enableNetworkMonitor: false
         )
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        if connectSecond { _ = try await client.reconnectMachine(id: secondEnv) }
         var sockets: [String: String] = [:]
         for opened in bridge.openedSockets {
             sockets[opened.nodeID] = opened.socketID
@@ -143,7 +145,7 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
         XCTAssertEqual(client.botSettingsMachineSnapshot().activeID, "env-active", "changeBotSettingsHome must NEVER mutate activeMachineID")
     }
 
-    func testP18A01GoatBotHomeCapabilityWritesUpdateSettingsNeverMutatesActiveMachineAndShowsHostReportedHome() async throws {
+    func testP18A01GoatBotHomeWithoutPoolRefusesChangeNeverMutatesActiveMachineAndShowsHostReportedHome() async throws {
         let (client, bridge, sockets) = try await makeTwoMachineClient()
         let sockA = try XCTUnwrap(sockets["env-active"])
         let sockB = try XCTUnwrap(sockets["env-home"])
@@ -180,52 +182,35 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
         XCTAssertEqual(home.homeID, "env-home")
         XCTAssertEqual(home.resolvedProactiveTargetID, "env-home")
 
-        // Moving home to env-active writes update_settings({ goatBotHome }) to BOTH connected writable hosts
-        // and reflects what the host reports back, without mutating activeMachineID.
-        bridge.rpcResponder = { method, paramsJSON in
-            guard method == "update_settings" else { return (false, nil, "unexpected method \(method)") }
-            let body = (try? JSONSerialization.jsonObject(with: Data(paramsJSON.utf8)) as? [String: Any]) ?? [:]
-            if let claim = body["goatBotHome"] as? [String: Any] {
-                let frame = (try? JSONSerialization.data(withJSONObject: [
-                    "type": "settings",
-                    "subId": "s",
-                    "settings": ["goatBotHome": claim],
-                ])) ?? Data()
-                let frameText = String(decoding: frame, as: UTF8.self)
-                bridge.emitInboundFrame(environmentID: "env-active", socketID: sockA, rawJSON: frameText)
-                bridge.emitInboundFrame(environmentID: "env-home", socketID: sockB, rawJSON: frameText)
-            }
-            return (true, "{}", nil)
-        }
-
-        try await client.changeBotSettingsHome(environmentID: "env-active")
-        let updateRPCs = bridge.recordedRPCs.filter { $0.method == "update_settings" }
-        XCTAssertEqual(Set(updateRPCs.map(\.environmentID)), ["env-active", "env-home"])
-        for rpc in updateRPCs {
-            let params = decode(rpc.paramsJSON)
-            let claim = try XCTUnwrap(params["goatBotHome"] as? [String: Any])
-            XCTAssertEqual(claim["environmentId"] as? String, "env-active")
-            XCTAssertGreaterThan((claim["claimedAt"] as? NSNumber)?.int64Value ?? 0, 1000)
-            XCTAssertFalse(((claim["claimId"] as? String) ?? "").isEmpty)
-        }
-
-        let movedHome = try await client.loadBotSettingsHome()
-        XCTAssertEqual(movedHome.homeID, "env-active")
-
-        // Now move back to env-home while activeMachineID stays env-active.
-        try await client.changeBotSettingsHome(environmentID: "env-home")
-        let movedBack = try await client.loadBotSettingsHome()
-        XCTAssertEqual(movedBack.homeID, "env-home")
-        XCTAssertEqual(client.botSettingsMachineSnapshot().activeID, "env-active", "changeBotSettingsHome must NEVER mutate activeMachineID")
-
-        // If the host rejects update_settings, changeBotSettingsHome throws and homeID stays what host reported.
-        bridge.rpcResponder = { _, _ in (false, nil, "settings write refused") }
+        // The host's `update_settings` has no `goatBotHome` field, so without a Pool the phone refuses locally:
+        // nothing is sent, and neither the home nor the active machine changes.
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        let rpcsBefore = bridge.recordedRPCs.count
         do {
             try await client.changeBotSettingsHome(environmentID: "env-active")
-            XCTFail("Expected changeBotSettingsHome to throw on host rejection")
-        } catch {}
-        let afterReject = try await client.loadBotSettingsHome()
-        XCTAssertEqual(afterReject.homeID, "env-home", "Refused write must not fabricate a home change")
+            XCTFail("Changing GOAT Bot home without a Pool must be refused")
+        } catch {
+            XCTAssertEqual(
+                error as? GoatCoreError,
+                .rpcFailure(message: "Changing GOAT Bot home requires a Pool-enabled host or GOAT on desktop.")
+            )
+        }
+        XCTAssertEqual(bridge.recordedRPCs.count, rpcsBefore, "A refused home change must not send an RPC")
+        let afterRefusal = try await client.loadBotSettingsHome()
+        XCTAssertEqual(afterRefusal.homeID, "env-home", "A refused change must not fabricate a new home")
+        XCTAssertEqual(client.botSettingsMachineSnapshot().activeID, "env-active", "changeBotSettingsHome must NEVER mutate activeMachineID")
+
+        // If hosts report a new home in a settings frame, it is shown as reported. GOAT 2 hosts do not send goatBotHome today.
+        let movedOnDesktop = encode([
+            "type": "settings",
+            "subId": "s",
+            "settings": ["goatBotHome": ["environmentId": "env-active", "claimedAt": 2000, "claimId": "claim-desktop"]],
+        ])
+        bridge.emitInboundFrame(environmentID: "env-active", socketID: sockA, rawJSON: movedOnDesktop)
+        bridge.emitInboundFrame(environmentID: "env-home", socketID: sockB, rawJSON: movedOnDesktop)
+        let movedHome = try await client.loadBotSettingsHome()
+        XCTAssertEqual(movedHome.homeID, "env-active")
+        XCTAssertEqual(client.botSettingsMachineSnapshot().activeID, "env-active")
     }
 
     func testP18A01PoolBrainParsesStringPrimarySetSendsPoolPrimarySetAndNeverMutatesActiveMachine() async throws {
