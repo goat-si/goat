@@ -63,8 +63,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.features.bots.work.BotBoardHandoffDialog
+import si.goat.mobile.features.bots.work.BotHandoffWorker
+import si.goat.mobile.features.bots.work.BotStallDockHost
+import si.goat.mobile.features.bots.work.LocalBotBoardHandoffOpener
+import si.goat.mobile.features.bots.work.LocalBotWorkController
+import si.goat.mobile.features.bots.work.rememberBotWorkController
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -107,6 +114,8 @@ fun GoatBotChatScreen(
     liveVoiceController: GoatBotLiveVoiceController? = null,
     /** Host presence client notified when this bot chat enters/leaves foreground (`S1-01`). */
     presenceClient: ClientPresenceClient? = null,
+    /** Biometric check a typed "yes" passes before it approves a card; without it only the card approves. */
+    approvalAuthorizer: M4CBiometricAuthorizer? = null,
 ) {
     val body: @Composable () -> Unit = {
         GoatBotChatScreenContent(
@@ -124,6 +133,7 @@ fun GoatBotChatScreen(
             voiceTranscriber = voiceTranscriber,
             liveVoiceController = liveVoiceController,
             presenceClient = presenceClient,
+            approvalAuthorizer = approvalAuthorizer,
         )
     }
     val wrappedBody: @Composable () -> Unit = {
@@ -160,6 +170,7 @@ private fun GoatBotChatScreenContent(
     voiceTranscriber: VoiceTranscriber?,
     liveVoiceController: GoatBotLiveVoiceController?,
     presenceClient: ClientPresenceClient?,
+    approvalAuthorizer: M4CBiometricAuthorizer?,
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -207,7 +218,26 @@ private fun GoatBotChatScreenContent(
         snapshot.refusedBy == null &&
         snapshot.availability == GoatBotAvailability.READY
 
-    if (state.homeSheetOpen) {
+    val botWork = rememberBotWorkController(snapshot?.environmentId, snapshot?.botId)
+    var handoffWorker by remember(snapshot?.environmentId, snapshot?.botId) { mutableStateOf<BotHandoffWorker?>(null) }
+    handoffWorker?.let { worker ->
+        BotBoardHandoffDialog(
+            worker = worker,
+            snapshot = snapshot,
+            onClose = { handoffWorker = null },
+            onOpenThread = { envId, threadId ->
+                if (canOpenThread(envId, threadId)) {
+                    handoffWorker = null
+                    onOpenThread?.invoke(envId, threadId)
+                }
+            },
+        )
+    }
+
+    if (state.homeSheetOpen) CompositionLocalProvider(
+        LocalBotWorkController provides botWork,
+        LocalBotBoardHandoffOpener provides { worker -> navigateAfterClosingHomeSheet { handoffWorker = worker } },
+    ) {
         GoatBotHomeSheet(
             state = state,
             botName = botName,
@@ -387,6 +417,7 @@ private fun GoatBotChatScreenContent(
                 onSwitchNow = viewModel::switchModelNow,
             )
         }
+        BotStallDockHost(botWork)
         GoatBotLiveStatusFooter(
             state = state,
             botName = botName,
@@ -409,6 +440,7 @@ private fun GoatBotChatScreenContent(
                 }
             },
             isFocused = !state.homeSheetOpen && !liveVoiceOpen,
+            approvalAuthorizer = approvalAuthorizer,
         )
     }
 }

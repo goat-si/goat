@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.work.BotHomeWorkSection
 import java.util.Locale
 
 /**
@@ -142,6 +143,8 @@ internal fun GoatBotHomeSettingsAndComputers(
                 }
             }
         }
+
+        BotHomeWorkSection()
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
