@@ -827,6 +827,7 @@ async fn a_remote_rewind_carries_its_attachments_to_the_owner() {
             start.elapsed() < Duration::from_secs(10),
             "the first run ends"
         );
+        // discipline-allow: test-fixed-sleep one step of a poll bounded to 10 s by the assert above
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     let shot = draft(&b.host, "up-img", image(PNG), PNG).await;

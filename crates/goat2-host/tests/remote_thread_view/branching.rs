@@ -529,13 +529,20 @@ async fn a_peer_that_loses_control_during_the_restore_writes_nothing() {
 /// An owner without the capability would refuse the frames; it is told apart before anything is sent.
 #[tokio::test]
 async fn an_older_owner_is_never_sent_a_branch_or_restore_frame() {
-    struct OlderOwner(Arc<AtomicUsize>);
+    /// Text frames received, connections opened and connections read to their end.
+    #[derive(Clone, Default)]
+    struct OlderOwner {
+        frames: Arc<AtomicUsize>,
+        opened: Arc<AtomicUsize>,
+        ended: Arc<AtomicUsize>,
+    }
     #[async_trait]
     impl PeerDialer for OlderOwner {
         async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             use goat2_host::ws::peer as p;
             let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
+            let seen = self.clone();
+            seen.opened.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 let hello = goat2_contracts::HostFrame::MeshHello {
@@ -558,9 +565,10 @@ async fn an_older_owner_is_never_sent_a_branch_or_restore_frame() {
                     .unwrap();
                 while let Some(Ok(message)) = ws.next().await {
                     if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, Ordering::SeqCst);
+                        seen.frames.fetch_add(1, Ordering::SeqCst);
                     }
                 }
+                seen.ended.fetch_add(1, Ordering::SeqCst);
             });
             Ok(OpenedPeerStream {
                 stream: peer_io(Vec::new(), client),
@@ -574,10 +582,8 @@ async fn an_older_owner_is_never_sent_a_branch_or_restore_frame() {
     let id = create_in(&mesh.a, SHARED, Path::new("/tmp"), None);
     let run = turn(&mesh.a, &id, "one", || ()).await;
     let before = lines(&mesh.a, &id).len();
-    let frames = Arc::new(AtomicUsize::new(0));
-    mesh.a
-        .host
-        .set_peer_dialer(Arc::new(OlderOwner(frames.clone())));
+    let owner = OlderOwner::default();
+    mesh.a.host.set_peer_dialer(Arc::new(owner.clone()));
     let mut ws = mesh.connect().await;
     for request in [
         frame("rewind_branch", "rewind", &id, &run, json!({"newText":"x"})),
@@ -597,8 +603,13 @@ async fn an_older_owner_is_never_sent_a_branch_or_restore_frame() {
             "{refused}"
         );
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Counted once the owner has read every connection to its end, so a late frame cannot be missed.
+    until("every connection ended", || {
+        let opened = owner.opened.load(Ordering::SeqCst);
+        (opened > 0 && owner.ended.load(Ordering::SeqCst) == opened).then_some(())
+    })
+    .await;
+    assert_eq!(owner.frames.load(Ordering::SeqCst), 0, "nothing was sent");
     assert_eq!(lines(&mesh.a, &id).len(), before, "nothing ran locally");
     drop(ws);
     mesh.close().await;
