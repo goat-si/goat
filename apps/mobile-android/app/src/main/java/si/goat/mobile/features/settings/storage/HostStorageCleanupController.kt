@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -171,11 +172,20 @@ internal class HostStorageCleanupController(
     private val _state = MutableStateFlow(HostStorageCleanupUiState())
     val state: StateFlow<HostStorageCleanupUiState> = _state.asStateFlow()
     private var cleanupSubId: String? = null
+    private var unregisterFrameBus: (() -> Unit)? = null
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
 
     fun startSubscription() {
         val rpc = liveRpc ?: return
+        if (unregisterFrameBus == null) {
+            val expectedEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+            unregisterFrameBus = HostLiveFeatureFrameBus.register { frameEnv, root ->
+                if (expectedEnv == null || frameEnv == expectedEnv) {
+                    onHostFrame(root)
+                }
+            }
+        }
         if (cleanupSubId != null) return
         val envTag = environmentId?.trim().orEmpty().ifEmpty { "default" }
         cleanupSubId = rpc.subscribeLiveViewTopicWithId(
@@ -190,6 +200,8 @@ internal class HostStorageCleanupController(
     }
 
     fun stopSubscription() {
+        unregisterFrameBus?.invoke()
+        unregisterFrameBus = null
         val rpc = liveRpc ?: return
         cleanupSubId?.let { id ->
             rpc.unsubscribeLiveViewTopic(environmentId, id)

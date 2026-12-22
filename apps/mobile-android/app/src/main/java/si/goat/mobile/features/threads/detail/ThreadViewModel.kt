@@ -88,6 +88,8 @@ class ThreadViewModel(
     private var cachedPresentationKey: LegacyPresentationKey? = null
     private var cachedPresentationRows: List<ThreadFeedPresentationRow> = emptyList()
     private var cachedSubagentItems: List<ThreadFeedItem>? = null
+    private var cachedSubagentRunBoundaries: List<ThreadRunBoundary>? = null
+    private var cachedSubagentStreaming: Boolean = false
     private var cachedSubagentPill: SubagentPillSegment? = null
 
     internal var combineEvalCountForTests: Int = 0
@@ -193,11 +195,17 @@ class ThreadViewModel(
         lastStreamingRunId = if (isStreaming) activeRunId else null
         val activeStopPhase = if (isStreaming && stopPhaseTurnEpoch == streamingTurnEpoch) chromeState.runStopPhase else ThreadRunStopPhase.NONE
         val presentationRows = projectPresentationRows(items, runBoundaries, isStreaming, draft)
-        val subagentPill = if (cachedSubagentItems === items || cachedSubagentItems == items) {
+        val subagentPill = if (
+            (cachedSubagentItems === items || cachedSubagentItems == items) &&
+            (cachedSubagentRunBoundaries === runBoundaries || cachedSubagentRunBoundaries == runBoundaries) &&
+            cachedSubagentStreaming == isStreaming
+        ) {
             cachedSubagentPill
         } else {
-            deriveThreadSubagentPill(items).also {
+            deriveThreadSubagentPill(items, runBoundaries, isStreaming).also {
                 cachedSubagentItems = items
+                cachedSubagentRunBoundaries = runBoundaries
+                cachedSubagentStreaming = isStreaming
                 cachedSubagentPill = it
             }
         }

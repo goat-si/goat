@@ -671,20 +671,16 @@ class LiveTF3AndroidMediaLiveFoldTest {
         val groupRow = collapsedRows.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
         assertFalse(groupRow.expanded)
         assertEquals(3, groupRow.kindCounts.totalCount)
-        assertTrue(
-            "Launch group label should reflect rollup breakdown (subthread + subagent) and running=1; actual='${groupRow.label}'",
-            groupRow.label.contains("subthread") &&
-                groupRow.label.contains("subagent") &&
-                groupRow.label.contains("1 working"),
-        )
+        assertEquals("3 threads · 1 running", groupRow.label)
 
-        // Expand launch group: both children appear at depth 1
+        // Expand launch group: RN parity hides worker/parent subagent from Home Threads List;
+        // only the launched subthread (thr-child-remote) appears at depth 1.
         vm.toggleLaunchGroup(groupRow.parentKey, expanded = false)
         runCurrent()
         val expandedChildren = vm.uiState.value.listItems
             .filterIsInstance<ThreadListV2Entry.ThreadRow>()
             .filter { it.depth == 1 }
-        assertEquals(2, expandedChildren.size)
+        assertEquals(listOf("env-linux-2::thr-child-remote"), expandedChildren.map { it.thread.id })
 
         // Live card_changed update preserves expanded state!
         bridge.emitInboundFrame(
@@ -808,7 +804,7 @@ class LiveTF3AndroidMediaLiveFoldTest {
         runCurrent()
 
         val group = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("5 subthreads · 2 working", group.label)
+        assertEquals("5 threads · 2 running", group.label)
     }
 
     // ---- Perf & Crash Guard Addendum: 120Hz Markdown Memoization + 10+ Older History Pages ----

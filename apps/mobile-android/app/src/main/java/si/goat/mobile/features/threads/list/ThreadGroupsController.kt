@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
+import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -62,12 +63,21 @@ internal class ThreadGroupsAndAttentionController(
 
     private var groupsSubId: String? = null
     private var attentionSubId: String? = null
+    private var unregisterFrameBus: (() -> Unit)? = null
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
 
     fun start() {
         val live = rpc ?: return
         val envTag = environmentId?.trim().orEmpty().ifEmpty { "default" }
+        if (unregisterFrameBus == null) {
+            val expectedEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+            unregisterFrameBus = HostLiveFeatureFrameBus.register { frameEnv, root ->
+                if (expectedEnv == null || frameEnv == expectedEnv) {
+                    onHostFrame(root)
+                }
+            }
+        }
         if (groupsSubId == null) {
             groupsSubId = live.subscribeLiveViewTopicWithId(
                 scopeId = "thread-groups:$envTag",
@@ -94,6 +104,8 @@ internal class ThreadGroupsAndAttentionController(
     }
 
     fun stop() {
+        unregisterFrameBus?.invoke()
+        unregisterFrameBus = null
         val live = rpc ?: return
         groupsSubId?.let { id ->
             live.unsubscribeLiveViewTopic(environmentId, id)

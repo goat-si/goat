@@ -73,6 +73,8 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 internal enum class ThreadsListItemContentType {
     FEEDBACK,
     PENDING_DRAFTS,
+    LIVE_ATTENTION,
+    THREAD_GROUPS,
     BOTS_FOLD_HEADER,
     BOTS_FOLD_ROW,
     PRIORITY_HEADER,
@@ -418,6 +420,9 @@ fun ThreadsScreen(
                 onResetFilters = activeViewModel::resetThreadFilters,
             )
 
+            val groupsMount = if (!state.terminalsSelected && !state.isSearchOpen) {
+                rememberThreadsListGroupsMountState(coreClient, state.selectedMachineId ?: preferredHubId, state.allThreads, state.metadataByThreadId)
+            } else null
             val savedDrafts = si.goat.mobile.features.threads.newtask.rememberNewTaskPendingDrafts(coreClient)
             if (!state.terminalsSelected && savedDrafts.isNotEmpty() && state.listItems.isEmpty() && !state.isProjectingInitial) {
                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
@@ -526,6 +531,7 @@ fun ThreadsScreen(
                                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
                             }
                         }
+                        threadsListAttentionAndGroupsHeader(groupsMount, state.selectedMachineId ?: preferredHubId.orEmpty(), onOpenThreadByRef)
                         items(
                             items = displayedListItems,
                             key = { entry -> entry.key },

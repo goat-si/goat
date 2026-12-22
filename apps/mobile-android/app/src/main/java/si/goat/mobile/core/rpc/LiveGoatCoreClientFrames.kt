@@ -411,7 +411,7 @@ internal class LiveGoatCoreClientFrames(
         when (type) {
             "phone_hello" -> handlePhoneHello(environmentId, socketId, root)
             "projects" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleProjectsFrame(environmentId, root) }
-            "thread_groups" -> handleThreadGroupsFrame(targetEnv, root)
+            "thread_groups" -> { handleThreadGroupsFrame(targetEnv, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv) }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
             "settings" -> root.optJSONObject("settings")?.let { hostSettingsByEnv[targetEnv] = it }
@@ -458,6 +458,7 @@ internal class LiveGoatCoreClientFrames(
                 )
                 _attentionEventsByEnv.update { it + (targetEnv to snap) }
                 onAttentionFrame?.invoke(environmentId, rawJson)
+                HostLiveFeatureFrameBus.dispatch(targetEnv, root)
             }
             "prompt_suggestion" -> PromptSuggestionFrameStore.handlePromptSuggestionFrame(targetEnv, root)
             "thread_usage" -> threadFrames.handleThreadUsage(targetEnv, root)
@@ -483,8 +484,10 @@ internal class LiveGoatCoreClientFrames(
                 PullRequestLiveSubscriptionStore.acceptFrame(targetEnv, root)
             "fleet_usage", "fleet_usage_delta", "project_clones", "storage_cleanup_report", "storage_cleanup_run",
             "appearance_updated", "keybindings_updated", "sign_in_changed", "phones",
-            "phone_pairing", "phone_pairing_ended", "phone_invite_ended" ->
+            "phone_pairing", "phone_pairing_ended", "phone_invite_ended" -> {
                 SettingsLiveSubscriptionStore.acceptFrame(targetEnv, root)
+                if (type == "storage_cleanup_report" || type == "storage_cleanup_run") HostLiveFeatureFrameBus.dispatch(targetEnv, root)
+            }
             "bot_work_changed" -> {
                 val botId = (routed?.botId ?: root.optNullableString("botId"))?.trim().orEmpty()
                 val rows = root.optJSONArray("rows") ?: JSONArray()

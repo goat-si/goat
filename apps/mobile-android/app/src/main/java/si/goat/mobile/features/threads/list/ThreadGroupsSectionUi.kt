@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -29,10 +30,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.isSubagentExcludedFromThreadsList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -641,4 +654,101 @@ private fun GroupTitleInputDialog(
             ) { Text(cancelLabel, color = colors.foregroundMuted) }
         },
     )
+}
+
+internal data class ThreadsListGroupsMountState(
+    val controller: ThreadGroupsAndAttentionController,
+    val groups: ThreadGroupsUiState,
+    val attention: LiveAttentionUiState,
+    val cards: List<ThreadGroupCardInfo>,
+)
+
+@Composable
+internal fun rememberThreadsListGroupsMountState(
+    coreClient: GoatCoreClient,
+    environmentId: String?,
+    allThreads: List<ThreadSummary>,
+    metadataByThreadId: Map<String, ThreadListItemMetadata>,
+): ThreadsListGroupsMountState? {
+    val liveRpc = coreClient as? LiveViewHostRpc ?: return null
+    val controllerScope = remember(liveRpc, environmentId) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    val controller = remember(liveRpc, environmentId, controllerScope) {
+        ThreadGroupsAndAttentionController(
+            rpc = liveRpc,
+            environmentId = environmentId,
+            scope = controllerScope,
+        )
+    }
+    DisposableEffect(controller, controllerScope) {
+        controller.start()
+        onDispose {
+            controller.stop()
+            controllerScope.cancel()
+        }
+    }
+    val groups by controller.groupsState.collectAsStateWithLifecycle()
+    val attention by controller.attentionState.collectAsStateWithLifecycle()
+    val cards = remember(allThreads, metadataByThreadId) {
+        allThreads.asSequence()
+            .filterNot { isSubagentExcludedFromThreadsList(metadataByThreadId[it.id]) }
+            .map { thread ->
+                val meta = metadataByThreadId[thread.id]
+                val status = meta?.status
+                ThreadGroupCardInfo(
+                    threadId = thread.id,
+                    machineId = thread.environmentId.ifBlank { null },
+                    title = thread.title,
+                    status = status?.name?.lowercase() ?: if (thread.isRunning) "running" else "idle",
+                    needsYou = thread.needsAttention || status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT,
+                    openPrCount = if (thread.pullRequestNumber != null) 1 else 0,
+                )
+            }
+            .toList()
+    }
+    return ThreadsListGroupsMountState(controller, groups, attention, cards)
+}
+
+internal fun LazyListScope.threadsListAttentionAndGroupsHeader(
+    mount: ThreadsListGroupsMountState?,
+    defaultEnvironmentId: String,
+    onOpenThreadByRef: (String, String) -> Unit,
+) {
+    if (mount == null) return
+    val openThread: (String) -> Unit = { tid ->
+        val card = mount.cards.firstOrNull { it.threadId == tid }
+        val envId = card?.machineId ?: defaultEnvironmentId
+        onOpenThreadByRef(envId, tid)
+    }
+    if (mount.attention.visibleEvents.isNotEmpty() || mount.attention.gap != null) {
+        item(key = "threads-live-attention", contentType = ThreadsListItemContentType.LIVE_ATTENTION) {
+            LiveAttentionStrip(
+                state = mount.attention,
+                onOpenThread = openThread,
+                onDismissEvent = mount.controller::dismissAttentionEvent,
+                onDismissGap = mount.controller::dismissAttentionGap,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+    }
+    if (mount.groups.groups.isNotEmpty()) {
+        item(key = "threads-manual-groups", contentType = ThreadsListItemContentType.THREAD_GROUPS) {
+            ThreadGroupsSection(
+                state = mount.groups,
+                cards = mount.cards,
+                onOpenThread = openThread,
+                onToggleCollapse = mount.controller::toggleCollapse,
+                onToggleBoard = mount.controller::toggleBoard,
+                onCreateGroup = { title -> mount.controller.createGroup(title) },
+                onRenameGroup = mount.controller::renameGroup,
+                onMoveGroup = mount.controller::moveGroup,
+                onDeleteGroup = mount.controller::deleteGroup,
+                onForceStop = { tid, machineId, ownerMachine ->
+                    mount.controller.forceStopMember(tid, machineId, ownerMachine)
+                },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+    }
 }

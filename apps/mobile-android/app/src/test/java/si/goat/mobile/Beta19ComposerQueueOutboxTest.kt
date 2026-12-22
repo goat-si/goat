@@ -780,7 +780,10 @@ class Beta19ComposerQueueOutboxTest {
                 )
                 .toString(),
         )
-        val approvalRes = client.sendChatApproval(
+        // Rust R-19A CLIENT_FRAME_LOCAL_ONLY: send_chat_approval, work_stall_stop, and
+        // work_stall_wait fail closed on relayed remote peers and succeed on a direct local host
+        // without a `machine` field (`crates/goat2-contracts`).
+        val remoteApprovalRes = client.sendChatApproval(
             threadId = "peer-linux::thr-remote-1",
             text = "yes",
             binding = ChatApprovalBinding(
@@ -790,15 +793,36 @@ class Beta19ComposerQueueOutboxTest {
                 expiresAtMs = 9_999_999L,
             ),
         )
-        val stopRes = client.stopStalledWork("peer-linux::thr-remote-1", "run-1", "2026-12-22T00:00:00Z")
-        val waitRes = client.waitOnStalledWork("peer-linux::thr-remote-1", "run-1", "2026-12-22T00:00:00Z")
-        assertEquals(CoreActionResult.Accepted, approvalRes)
-        assertEquals(CoreActionResult.Accepted, stopRes)
-        assertEquals(CoreActionResult.Accepted, waitRes)
+        val remoteStopRes = client.stopStalledWork("peer-linux::thr-remote-1", "run-1", "2026-12-22T00:00:00Z")
+        val remoteWaitRes = client.waitOnStalledWork("peer-linux::thr-remote-1", "run-1", "2026-12-22T00:00:00Z")
+        assertTrue(remoteApprovalRes is CoreActionResult.Unavailable)
+        assertTrue(remoteStopRes is CoreActionResult.Unavailable)
+        assertTrue(remoteWaitRes is CoreActionResult.Unavailable)
+
+        val localApprovalRes = client.sendChatApproval(
+            threadId = "$HUB_ENV::thr-local-1",
+            text = "yes",
+            binding = ChatApprovalBinding(
+                requestId = "req-2",
+                approvalContentHash = "hash-2",
+                cardRevision = 2L,
+                expiresAtMs = 9_999_999L,
+            ),
+        )
+        val localStopRes = client.stopStalledWork("$HUB_ENV::thr-local-1", "run-2", "2026-12-22T00:00:00Z")
+        val localWaitRes = client.waitOnStalledWork("$HUB_ENV::thr-local-1", "run-2", "2026-12-22T00:00:00Z")
+        assertEquals(CoreActionResult.Accepted, localApprovalRes)
+        assertEquals(CoreActionResult.Accepted, localStopRes)
+        assertEquals(CoreActionResult.Accepted, localWaitRes)
         for (method in listOf("send_chat_approval", "work_stall_stop", "work_stall_wait")) {
             val rpc = bridge.sentRpcs.lastOrNull { it.method == method }
-            assertNotNull("Expected $method RPC routed via hub", rpc)
-            assertEquals("peer-linux", JSONObject(rpc!!.paramsJson).getJSONObject("machine").getString("nodeId"))
+            assertNotNull("Expected $method RPC dispatched on direct local host", rpc)
+            val params = JSONObject(rpc!!.paramsJson)
+            assertEquals("thr-local-1", params.getString("threadId"))
+            assertFalse(
+                "$method is CLIENT_FRAME_LOCAL_ONLY in Rust R-19A and must omit machine",
+                params.has("machine"),
+            )
         }
     }
 
