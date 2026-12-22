@@ -31,4 +31,5 @@
     <string name="b22_list_search_more_hosts">%1$s et %2$d de plus</string>
     <string name="b22_list_create">Créer</string>
     <string name="b22_list_group_title">Nom du groupe</string>
+    <string name="b22_list_arrange_read_only">Ce téléphone peut seulement consulter un des fils épinglés.</string>
 </resources>

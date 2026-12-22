@@ -31,4 +31,5 @@
     <string name="b22_list_search_more_hosts">%1$s and %2$d more</string>
     <string name="b22_list_create">Create</string>
     <string name="b22_list_group_title">Group title</string>
+    <string name="b22_list_arrange_read_only">This phone can only view one of the pinned threads.</string>
 </resources>

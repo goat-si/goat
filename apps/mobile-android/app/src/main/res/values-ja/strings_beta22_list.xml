@@ -31,4 +31,5 @@
     <string name="b22_list_search_more_hosts">%1$s ほか%2$d台</string>
     <string name="b22_list_create">作成</string>
     <string name="b22_list_group_title">グループ名</string>
+    <string name="b22_list_arrange_read_only">ピン留めされたスレッドの1つは、このスマートフォンでは表示のみ可能です。</string>
 </resources>

@@ -52,6 +52,7 @@ import si.goat.mobile.features.threads.list.ComposeTestScreen
 import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
 import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadsLiveStatusReconciler
+import si.goat.mobile.features.threads.list.ThreadsLiveWorkingGuard
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.threadGroupCards
@@ -109,6 +110,8 @@ class Beta22ThreadListStatusAndErrorsTest {
             """{"status":"queued","workspace":{"preparation":"failed"}}""" to ThreadListStatus.FAILED,
             """{"children":{"total":2,"running":1}}""" to ThreadListStatus.WAITING,
             """{"runtime":{"status":"failed","lastErrorClass":"usage_limit"}}""" to ThreadListStatus.LIMITED,
+            """{"activeBackgroundProcesses":[{"mode":"monitor"}]}""" to ThreadListStatus.READY,
+            """{"activeBackgroundProcesses":[{"mode":"completion"}]}""" to ThreadListStatus.WAITING,
             """{"status":"running","activeRunId":"r"}""" to ThreadListStatus.WORKING,
             """{}""" to ThreadListStatus.READY,
         )
@@ -127,6 +130,20 @@ class Beta22ThreadListStatusAndErrorsTest {
         assertEquals(ThreadListStatus.READY, after("""{"status":"running","activeRunId":"r","providerWait":{"state":"silent"}}""", isRunning = false))
     }
 
+    @Test
+    fun aHeldBackStaleSnapshotKeepsItsWaitingStatus() {
+        val guard = ThreadsLiveWorkingGuard()
+        fun pass(thread: ThreadSummary, metadata: ThreadListItemMetadata, now: Long) =
+            ThreadsLiveStatusReconciler.reconcileForProjection(listOf(thread), mapOf(thread.id to metadata), guard, now).let { (threads, reconciled) ->
+                ThreadsLiveStatusReconciler.resolveLiveRawStatus(threads.single(), reconciled.getValue(thread.id))
+            }
+        val (waiting, waitingMetadata) = parse("""{"children":{"total":1,"running":1}}""")
+        val (idle, idleMetadata) = parse("""{}""")
+        assertEquals(ThreadListStatus.WAITING, pass(waiting.copy(updatedEpochMs = NOW), waitingMetadata, NOW))
+        assertEquals("An older snapshot", ThreadListStatus.WAITING, pass(idle.copy(updatedEpochMs = NOW - 5), idleMetadata, NOW + 1))
+        assertEquals("A newer one", ThreadListStatus.READY, pass(idle.copy(updatedEpochMs = NOW + 5), idleMetadata, NOW + 2))
+    }
+
     private fun event(id: String, sequence: Long, at: String) = JSONObject()
         .put("eventId", id).put("botId", "bot_1").put("botName", "Scout").put("threadId", "thr_$id")
         .put("kind", "failed").put("sequence", sequence).put("generation", 1).put("occurredAt", at)
@@ -137,11 +154,11 @@ class Beta22ThreadListStatusAndErrorsTest {
         fun page(vararg events: JSONObject) = controller.onHostFrame(
             JSONObject().put("type", "attention").put("subId", "s").put("events", JSONArray().apply { events.forEach(::put) }),
         )
-        page(event("a", 1, OLD))
-        page(event("b", 51, OLD))
-        page(event("c", 52, LATER))
+        page(*(1L..50L).map { event("a$it", it, OLD) }.toTypedArray())
+        page(event("b", 51, OLD), event("c", 52, LATER))
+        page(event("d", 53, OLD))
         val rows = threadsAttentionRows(mapOf("env_1" to controller.attentionState.value), emptyList(), emptyMap())
-        assertEquals(listOf("c"), rows.map { it.event.eventId })
+        assertEquals("After the history an event is news, also from a machine whose clock is behind", listOf("c", "d"), rows.map { it.event.eventId })
     }
 
     @Test
@@ -255,7 +272,7 @@ class Beta22ThreadListStatusAndErrorsTest {
         val model = ArrangeThreadsModel(client, CoroutineScope(Dispatchers.Unconfined))
         model.move(rows, from = 2, to = 0)
         assertEquals(emptyList<String>(), written)
-        assertEquals("", model.state.value.failure)
+        assertTrue(model.state.value.needsReadOnlyThread)
         assertEquals(threads, model.state.value.ordered(rows.pinned))
     }
 

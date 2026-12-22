@@ -384,7 +384,8 @@ internal fun computeThreadsHeavyProjection(
     val projectKey = filters.projectKey?.takeIf(grouping::fits)
     val projectOptions = projectOptionsCache.getOrCompute(
         paletteProjects = seamInputs.projects,
-        threads = effectiveWorkspace.threads,
+        // The host's own list: it stays the same object while nothing changed, which the cache relies on.
+        threads = workspace.threads,
         hosts = effectiveWorkspace.hosts,
         selectedMachineId = selectedMachineId,
         grouping = grouping,

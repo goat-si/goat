@@ -31,4 +31,5 @@
     <string name="b22_list_search_more_hosts">%1$s und %2$d weitere</string>
     <string name="b22_list_create">Erstellen</string>
     <string name="b22_list_group_title">Gruppenname</string>
+    <string name="b22_list_arrange_read_only">Dieses Telefon kann einen der angehefteten Threads nur ansehen.</string>
 </resources>

@@ -153,6 +153,8 @@ internal data class ArrangeThreadsUiState(
     val isBusy: Boolean = false,
     /** What the host answered to a move it did not take; empty when it gave no reason. */
     val failure: String? = null,
+    /** The move would need the key of a thread this phone may only read, so nothing was sent. */
+    val needsReadOnlyThread: Boolean = false,
 ) {
     fun ordered(pinned: List<ThreadSummary>): List<ThreadSummary> {
         val order = pendingOrder?.takeIf { it.toSet() == pinned.mapTo(HashSet()) { thread -> thread.id } } ?: return pinned
@@ -181,7 +183,7 @@ internal class ArrangeThreadsModel(
         val writes = PinOrderKeys.plan(moved.id, order, rows.pinOrderKeys + _state.value.writtenKeys.filterKeys(rows.pinOrderKeys::containsKey))
         // A key this phone may not write would leave the order half made.
         if (writes.any { (id, _) -> id !in rows.movableIds }) {
-            _state.update { it.copy(failure = "") }
+            _state.update { it.copy(needsReadOnlyThread = true) }
             return
         }
         _state.update { it.copy(pendingOrder = order, isBusy = true, failure = null) }
@@ -209,7 +211,7 @@ internal class ArrangeThreadsModel(
     /** The host reported a new order. While a move is being sent it may be a half-written one. */
     fun hostOrderChanged() = _state.update { if (it.isBusy) it else it.copy(pendingOrder = null, writtenKeys = emptyMap()) }
 
-    fun dismissFailure() = _state.update { it.copy(failure = null) }
+    fun dismissFailure() = _state.update { it.copy(failure = null, needsReadOnlyThread = false) }
 
     private fun run(change: suspend () -> CoreActionResult) {
         onChange()

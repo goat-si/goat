@@ -90,10 +90,14 @@ internal fun ArrangeThreadsSheet(client: ThreadsListActionsClient, rows: Arrange
     ) {
         ArrangeThreadsList(rows, state, onMove = { from, to -> model.move(rows, from, to) }, onSetPinned = model::setPinned)
     }
-    state.failure?.let { failure ->
+    val message = when {
+        state.needsReadOnlyThread -> stringResource(R.string.b22_list_arrange_read_only)
+        else -> state.failure?.ifBlank { stringResource(R.string.b22_list_try_again) }
+    }
+    if (message != null) {
         ThreadsActionAlertDialog(
             title = stringResource(R.string.b22_list_arrange_failed),
-            message = failure.ifBlank { stringResource(R.string.b22_list_try_again) },
+            message = message,
             onDismiss = model::dismissFailure,
         )
     }

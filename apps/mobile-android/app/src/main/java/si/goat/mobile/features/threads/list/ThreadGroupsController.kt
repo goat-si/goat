@@ -36,6 +36,8 @@ data class LiveAttentionUiState(
     val dismissedEventIds: Set<String> = emptySet(),
     /** Events the host sent again from before this phone started to listen (web `coordinator.ts:606-607`). */
     val replayedEventIds: Set<String> = emptySet(),
+    /** The host still sends what it kept from before (`packages/goat2-client/src/attentionFeed.ts:82-83`). */
+    val isReplaying: Boolean = true,
     val lastSequence: Long? = null,
     val gap: AttentionGapNotice? = null,
     val live: Boolean = false,
@@ -162,8 +164,7 @@ internal class ThreadGroupsAndAttentionController(
                 _attentionState.update { current ->
                     // After a reconnect the host may send events again that this phone already had or dropped.
                     val fresh = parsed.events.filter { event -> current.lastSequence?.let { event.sequence > it } != false }
-                    // The host sends its history in pages, so a later page can hold old events too.
-                    val replayed = fresh.filter(::isOldNews).mapTo(HashSet()) { it.eventId }
+                    val replayed = if (current.isReplaying) fresh.filter(::isOldNews).mapTo(HashSet()) { it.eventId } else emptySet()
                     val mergedById = LinkedHashMap<String, ChannelAttentionEventRecord>()
                     current.events.forEach { mergedById[it.eventId] = it }
                     fresh.forEach { mergedById[it.eventId] = it }
@@ -179,6 +180,8 @@ internal class ThreadGroupsAndAttentionController(
                     current.copy(
                         events = ordered,
                         replayedEventIds = current.replayedEventIds + replayed,
+                        // The history comes in full pages; a shorter one ends it.
+                        isReplaying = current.isReplaying && (root.optJSONArray("events")?.length() ?: 0) >= ATTENTION_PAGE_SIZE,
                         lastSequence = nextSeq,
                         gap = parsed.gap ?: current.gap,
                         live = true,
@@ -444,5 +447,8 @@ internal class ThreadGroupsAndAttentionController(
 
     companion object {
         private const val MAX_ATTENTION_EVENTS = 100
+
+        /** `crates/goat2-host-ports/src/bot/alerts.rs:4`. */
+        private const val ATTENTION_PAGE_SIZE = 50
     }
 }

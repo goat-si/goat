@@ -31,4 +31,5 @@
     <string name="b22_list_search_more_hosts">%1$s 及另外 %2$d 台</string>
     <string name="b22_list_create">创建</string>
     <string name="b22_list_group_title">分组名称</string>
+    <string name="b22_list_arrange_read_only">其中一个置顶线程在此手机上只能查看。</string>
 </resources>

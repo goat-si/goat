@@ -47,6 +47,8 @@ internal object ThreadsLiveStatusReconciler {
             in ACTIVE_WORK_STATUSES -> !thread.needsAttention && when (card) {
                 in REQUEST_STATUSES -> meta.hasActiveRun
                 ThreadListStatus.FAILED, ThreadListStatus.LIMITED -> thread.activeRunStartedAtMs == null
+                // No event makes a thread wait. The older rule also waits for a dev server.
+                ThreadListStatus.READY -> summaryStatus == ThreadListStatus.WAITING && !thread.isRunning
                 else -> false
             }
             else -> !thread.isRunning && when (card) {
@@ -122,7 +124,9 @@ internal object ThreadsLiveStatusReconciler {
         var adjustedThreads: MutableList<ThreadSummary>? = null
         for ((index, thread) in reconciledThreads.withIndex()) {
             val existingMeta = metadata[thread.id] ?: continue
-            val resolvedStatus = resolveLiveRawStatus(thread, existingMeta)
+            // The guard keeps a status on purpose, against the card of an older snapshot.
+            val isHeldByGuard = thread !== threads[index]
+            val resolvedStatus = thread.threadStatus?.takeIf { isHeldByGuard } ?: resolveLiveRawStatus(thread, existingMeta)
             // Both say the same from here on, so whoever resolves them again gets the same answer.
             if (thread.threadStatus != null && thread.threadStatus != resolvedStatus) {
                 val changed = adjustedThreads ?: reconciledThreads.toMutableList().also { adjustedThreads = it }
