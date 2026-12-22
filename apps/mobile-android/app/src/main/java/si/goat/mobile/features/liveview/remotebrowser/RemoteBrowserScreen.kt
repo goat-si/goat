@@ -76,6 +76,8 @@ fun RemoteBrowserScreen(
             selectedTabId = state.selectedTabId,
             onBack = onBack,
             onSelectTab = viewModel::selectTab,
+            canCloseTab = state.canCloseTab,
+            onCloseTab = { state.selectedTabId?.let(viewModel::closeTab) },
         )
         if (state.canInteract) ControllingStrip()
         RemoteBrowserStage(
@@ -99,6 +101,8 @@ private fun RemoteBrowserHeader(
     selectedTabId: String?,
     onBack: (() -> Unit)?,
     onSelectTab: (String) -> Unit,
+    canCloseTab: Boolean,
+    onCloseTab: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     Box(Modifier.fillMaxWidth().height(GoatTokens.HeaderRowHeight).padding(horizontal = 12.dp)) {
@@ -108,7 +112,9 @@ private fun RemoteBrowserHeader(
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
         )
         if (onBack != null) FloatingHeaderIconButton(Icons.Rounded.Close, closeLabel, onBack, Modifier.align(Alignment.CenterStart))
-        if (tabs.size > 1) TabsMenuButton(tabs, selectedTabId, onSelectTab, Modifier.align(Alignment.CenterEnd))
+        if (tabs.size > 1 || canCloseTab) {
+            TabsMenuButton(tabs, selectedTabId, onSelectTab, canCloseTab, onCloseTab, Modifier.align(Alignment.CenterEnd))
+        }
     }
 }
 
@@ -136,6 +142,8 @@ private fun TabsMenuButton(
     tabs: List<RemoteBrowserTab>,
     selectedTabId: String?,
     onSelectTab: (String) -> Unit,
+    canCloseTab: Boolean,
+    onCloseTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -167,6 +175,16 @@ private fun TabsMenuButton(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 )
             }
+            if (tabs.isNotEmpty()) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
+            // RN BrowserTabMenu.tsx:81-86: "Close tab" is the menu's destructive action.
+            val closeColor = if (canCloseTab) colors.danger else colors.foregroundMuted
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.b21_a14_close_tab), fontSize = 15.sp, lineHeight = 20.sp, color = closeColor) },
+                leadingIcon = { Icon(Icons.Rounded.Close, null, tint = closeColor, modifier = Modifier.size(18.dp)) },
+                enabled = canCloseTab,
+                onClick = { expanded = false; onCloseTab() },
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            )
         }
     }
 }

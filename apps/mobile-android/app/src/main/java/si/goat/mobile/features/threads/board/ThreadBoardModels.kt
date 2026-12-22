@@ -33,7 +33,12 @@ data class BoardEvent(
     val replyTo: String? = null,
     val channel: String? = null,
     val createdAtMs: Long = 0,
-)
+    /** Where untrusted text came from (Rust BoardProvenance::UntrustedData, RN board-core.ts:132); null when trusted. */
+    val untrustedSource: String? = null,
+) {
+    /** RN MobileBoardTimeline.tsx:96: the post carries the "External content" mark. */
+    val isExternalContent: Boolean get() = untrustedSource != null
+}
 
 enum class BoardReceiptState {
     POSTED,

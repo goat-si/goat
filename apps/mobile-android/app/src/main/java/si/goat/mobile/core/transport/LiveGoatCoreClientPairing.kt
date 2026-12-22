@@ -12,6 +12,7 @@ import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.features.pairing.pairing.PullRequestRouting
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import si.goat.mobile.core.auth.CoreActionResult
@@ -23,6 +24,9 @@ import si.goat.mobile.core.ffi.PenPairingDialRequest
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.storage.hostStorage
 import si.goat.mobile.core.storage.saveHostValue
+
+/** A dial that failed on this phone: the bridge's error code (such as ERR_PEN_REFUSED) when it named one, never its raw message. */
+internal data class HostDialFailure(val code: String?, val phoneKeyMissing: Boolean)
 
 /**
  * Path 1 (Pairing & Pen Transport) controller for [LiveGoatCoreClient]:
@@ -54,6 +58,15 @@ internal class LiveGoatCoreClientPairing(
     @Volatile
     var lastPairedEnvironmentId: String? = null
         private set
+
+    /** Called right before and right after each socket dial, so connection rows keep the last failure while a retry runs. */
+    @Volatile
+    var onDialObserved: ((environmentId: String) -> Unit)? = null
+
+    private val dialFailures = ConcurrentHashMap<String, HostDialFailure>()
+
+    /** Why the last dial of this machine failed before a socket opened; null once a dial starts normally. */
+    fun lastDialFailure(environmentId: String): HostDialFailure? = dialFailures[environmentId]
 
     @Volatile
     private var cachedIdentity: PenPhoneIdentityRecord? = null
@@ -196,6 +209,7 @@ internal class LiveGoatCoreClientPairing(
             if (!hostsByEnvId.containsKey(environmentId)) return false
             persistHostsLocked(hostsByEnvId.filterKeys { it != environmentId }.values)
             hostsByEnvId.remove(environmentId)
+            dialFailures.remove(environmentId)
             if (prRoutingByEnvId.remove(environmentId) != null) {
                 val obj = JSONObject()
                 prRoutingByEnvId.forEach { (k, v) -> obj.put(k, v.wire) }
@@ -674,8 +688,24 @@ internal class LiveGoatCoreClientPairing(
     }
 
     fun openManagedSocketForHost(host: PersistedPairedHost) {
-        val identity = phoneIdentityFor(host)
-        onOpenManagedSocket(host, identity)
+        val envId = host.environmentId
+        onDialObserved?.invoke(envId)
+        try {
+            val identity = phoneIdentityFor(host)
+            onOpenManagedSocket(host, identity)
+            dialFailures.remove(envId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            dialFailures[envId] = HostDialFailure(
+                // The raw message may name addresses or keys: only the bridge's own error code is shown.
+                code = failure.message?.let { DIAL_ERROR_CODE.find(it)?.value },
+                phoneKeyMissing = failure is MissingMigratedPhoneKeyException,
+            )
+            throw failure
+        } finally {
+            onDialObserved?.invoke(envId)
+        }
     }
 
     /**
@@ -706,6 +736,7 @@ internal class LiveGoatCoreClientPairing(
         const val KEY_PHONE_NOISE_KEY: String = "goat.pen.identity.v1"
         const val KEY_PAIRED_HOSTS: String = "goat.native.paired-hosts.v1"
         const val KEY_PR_ROUTING: String = "goat.native.pr-routing.v1"
+        private val DIAL_ERROR_CODE = Regex("""ERR_[A-Z0-9_]{1,60}""")
         private const val PAIR_DIAL_TIMEOUT_MS: Long = 30_000L
         private const val PAIR_REQUEST_TIMEOUT_MS: Long = 30_000L
         // Must exceed the host's 25s GET /api/pen/pair/result long-poll hold.

@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.board
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -527,6 +529,7 @@ private fun TimelineRow(
     val colors = GoatTheme.colors
     val jump = stringResource(R.string.w11f_board_go_to_seq, event.seq)
     val unavailable = stringResource(R.string.w11f_board_update_unavailable)
+    val externalLabel = if (event.isExternalContent) stringResource(R.string.b21_a14_external_content) else null
     Column(Modifier.fillMaxWidth().background(if (highlighted) colors.secondarySurface else colors.card)) {
         BoardHairline()
         Column(
@@ -536,6 +539,7 @@ private fun TimelineRow(
                 .semantics {
                     contentDescription = jump
                     if (highlighted) selected = true
+                    if (externalLabel != null) stateDescription = externalLabel
                 }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -544,6 +548,15 @@ private fun TimelineRow(
                 BoardText("#" + event.seq, BoardType.Badge, muted = true)
                 val channel = event.channel
                 if (channel != null && channel != BOARD_CHANNEL_MAIN) BoardText("#$channel", BoardType.Badge, muted = true, maxLines = 1)
+                // RN MobileBoardTimeline.tsx:96-100: a hairline tag beside the sequence and channel.
+                if (externalLabel != null) {
+                    BoardText(
+                        externalLabel, BoardType.Badge, muted = true, maxLines = 1,
+                        modifier = Modifier
+                            .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
             }
             BoardText(event.text.ifEmpty { unavailable }, BoardType.Body, maxLines = 4)
         }
