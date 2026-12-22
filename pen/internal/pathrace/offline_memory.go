@@ -70,6 +70,8 @@ type OfflineDial struct {
 	// since is OfflineMemory.counted when the dial started; stale is set by a reset and by End. Both under mem.mu.
 	since uint64
 	stale bool
+	// relays are the relays of the dial's race, true for each one that two 4404 in a row count as offline (Offline).
+	relays map[offlineKey]bool
 }
 
 // Dial starts a dial to the member nodeID with the Noise key noisePub. No 4404 holds it back for longer than maxWait.
@@ -85,7 +87,7 @@ func (m *OfflineMemory) Dial(nodeID, noisePub string, maxWait time.Duration, bas
 		m.resetLocked()
 		m.basis = basis
 	}
-	d := &OfflineDial{mem: m, nodeID: nodeID, noisePub: noisePub, maxWait: maxWait, since: m.counted}
+	d := &OfflineDial{mem: m, nodeID: nodeID, noisePub: noisePub, maxWait: maxWait, since: m.counted, relays: map[offlineKey]bool{}}
 	m.dials[d] = struct{}{}
 	return d
 }
@@ -141,14 +143,37 @@ func (d *OfflineDial) key(relayURL string) offlineKey {
 	return offlineKey{relay: wire.RelayKey(relayURL), nodeID: d.nodeID, noisePub: d.noisePub}
 }
 
-// offline reports whether relayURL's last 4404 for the member still holds for this dial.
+// Offline reports whether every relay of the dial's race said twice in a row that the member is offline, this time or
+// when it was last asked. Together with a race that ended 4404 it means that the member is gone. False once anything
+// was reset since the dial started, and after End.
+func (d *OfflineDial) Offline() bool {
+	if d == nil {
+		return false
+	}
+	d.mem.mu.Lock()
+	defer d.mem.mu.Unlock()
+	if d.stale || len(d.relays) == 0 {
+		return false
+	}
+	for _, offline := range d.relays {
+		if !offline {
+			return false
+		}
+	}
+	return true
+}
+
+// offline reports whether relayURL's last 4404 for the member still holds for this dial. The race asks it once for
+// each of its relays.
 func (d *OfflineDial) offline(relayURL string) bool {
 	if d == nil {
 		return false
 	}
 	d.mem.mu.Lock()
 	defer d.mem.mu.Unlock()
-	e := d.mem.entries[d.key(relayURL)]
+	k := d.key(relayURL)
+	d.relays[k] = false
+	e := d.mem.entries[k]
 	if e == nil {
 		return false
 	}
@@ -156,7 +181,8 @@ func (d *OfflineDial) offline(relayURL string) bool {
 	// the wall clock is set back. A 4404 in the future of the wall clock has no known age and no longer holds either.
 	wait := min(e.wait, d.maxWait)
 	age := d.mem.wall().Sub(e.at)
-	return age >= 0 && age < wait && d.mem.awake()-e.awake < wait
+	d.relays[k] = age >= 0 && age < wait && d.mem.awake()-e.awake < wait
+	return d.relays[k]
 }
 
 // ended tells the memory how relayURL ended the dial's socket before the member's message 2 (err).
@@ -186,6 +212,7 @@ func (d *OfflineDial) ended(relayURL string, err error) {
 	e.last, e.at, e.awake = d.mem.counted, d.mem.wall(), d.mem.awake()
 	if e.streak++; e.streak >= offlineAfter {
 		e.wait = min(max(2*e.wait, OfflineFirstWait), OfflineMaxWait)
+		d.relays[k] = true
 	}
 }
 

@@ -247,3 +247,75 @@ func TestNoMemoryRemembersNothing(t *testing.T) {
 	}
 	d.End()
 }
+
+// Only a dial whose every relay said 4404 twice in a row found the member offline.
+func TestADialFindsTheMemberOfflineOnlyWhenEveryRelaySaidSoTwice(t *testing.T) {
+	r := newOfflineRig(t, 2)
+	a, b := r.relays[0], r.relays[1]
+	// dial asks for both relays, ends each socket that opens with its error, and returns what the dial found.
+	dial := func(ends ...error) (found bool, d *OfflineDial) {
+		d = r.mem.Dial(offlineNode, "noise", OfflineMaxWait, "")
+		for i, u := range []string{a, b} {
+			if !d.offline(u) && ends[i] != nil {
+				d.ended(u, ends[i])
+			}
+		}
+		return d.Offline(), d
+	}
+	expect := func(want bool, what string, ends ...error) {
+		t.Helper()
+		found, d := dial(ends...)
+		if found != want {
+			t.Fatalf("%s: offline=%v, want %v", what, found, want)
+		}
+		if d.End(); d.Offline() {
+			t.Fatalf("%s: a dial that ended still finds the member offline", what)
+		}
+	}
+	gone := offlineEnd()
+	expect(false, "one 4404 on each relay", gone, gone)
+	expect(true, "two in a row on each relay", gone, gone)
+	expect(true, "both relays remembered", nil, nil)
+	r.mem.Reset()
+	expect(false, "after a reset", gone, gone)
+	for _, other := range []error{
+		&relay.CloseError{Code: wire.CodeNotAdmitted}, &relay.CloseError{Code: wire.CodeRelayAuth}, &relay.CloseError{Code: wire.CodeCaps},
+		&relay.CloseError{Code: wire.CodeTimeout}, &relay.CloseError{Code: wire.CodeCrypto}, context.DeadlineExceeded,
+	} {
+		expect(false, fmt.Sprintf("the second relay ends with %v", other), gone, other)
+		expect(false, fmt.Sprintf("the second relay ends with %v again", other), gone, other)
+	}
+	// A relay that never answered the race (it was still connecting when the race ended) says nothing either.
+	expect(false, "no answer from the second relay", nil, nil)
+	if d := r.mem.Dial(offlineNode, "noise", OfflineMaxWait, ""); d.Offline() {
+		t.Fatal("a dial without a relay found the member offline")
+	}
+}
+
+// Dials side by side share one moment: none of them finds the member offline. And what the relays said counts for
+// nothing once the member itself was heard from.
+func TestDialsSideBySideAndResetDialsFindNobodyOffline(t *testing.T) {
+	r := newOfflineRig(t, 1)
+	u := r.relays[0]
+	var side []*OfflineDial
+	for range 5 {
+		d := r.mem.Dial(offlineNode, "noise", OfflineMaxWait, "")
+		d.offline(u)
+		side = append(side, d)
+	}
+	for i, d := range side {
+		if d.ended(u, offlineEnd()); d.Offline() {
+			t.Fatalf("dial %d of one moment found the member offline", i+1)
+		}
+		d.End()
+	}
+	d := r.mem.Dial(offlineNode, "noise", OfflineMaxWait, "")
+	defer d.End()
+	d.offline(u)
+	if d.ended(u, offlineEnd()); !d.Offline() {
+		t.Fatal("the second 4404 in a row did not count")
+	}
+	if r.mem.ForgetPeer("noise"); d.Offline() {
+		t.Fatal("the member was heard from and still counts as offline")
+	}
+}

@@ -493,6 +493,8 @@ type seenInfo struct {
 	Online bool
 	// Relay carried the member's last session with this node.
 	Relay string
+	// sightings counts how often the member was seen online (noteDialOffline).
+	sightings uint64
 }
 
 // LeftMarker is written by goat2-pen leave; goat2-pen up --foreground (a service restart) then refuses to start.
@@ -1269,6 +1271,7 @@ func (d *Daemon) markSeen(noisePub []byte, online bool, via string) {
 	s.Online = online
 	if online {
 		s.At = d.now()
+		s.sightings++
 	}
 	if via != "" {
 		s.Relay = via

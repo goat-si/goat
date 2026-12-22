@@ -176,9 +176,13 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		sec, used, winner, err = openServiceRelaysOnly(relay.WithEntitlement(dctx, tok), []string{primaryRelay}, d.id, m, req.Name)
 	default:
 		plan := d.relayPlan()
+		seen := d.sightings(m)
 		off := d.startOfflineDial(m, req.Name, tok, plan)
 		rctx := pathrace.WithOfflineDial(relay.WithEntitlement(dctx, tok), off)
 		sec, used, winner, err = openServicePathFallback(rctx, plan.mesh(), plan.fallback, d.id, m, req.Name)
+		if dctx.Err() == nil {
+			d.noteDialOffline(m, off, err, seen)
+		}
 		off.End()
 	}
 	// The dial is over: stop the reader now (a read still waiting is interrupted), so the bytes it kept go to the frame
@@ -234,6 +238,8 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		return
 	}
 	reply(map[string]string{"t": "ready", "nodeId": m.NodeID, "noisePub": m.NoisePub, "path": PathLine(used, winner)})
+	// Renewals no longer push to a member that is current, so an open stream has to show that it is back.
+	d.markSeen(l.sec.RemoteStatic, true, used)
 	d.noteMemberRelay(used)
 	if raw.SetWriteDeadline(time.Time{}) != nil {
 		sec.Close(wire.CodeNormal)

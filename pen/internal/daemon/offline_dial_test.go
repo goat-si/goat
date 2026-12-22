@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"net"
 	"net/netip"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -213,8 +216,8 @@ func TestOneOfflineAnswerRemembersNothing(t *testing.T) {
 	}
 }
 
-// The wait doubles from 5 s to 30 s and stops there, and a Raft stream never waits longer than 5 s.
-func TestTheOfflineWaitDoublesToThirtySecondsAndRaftNeverWaitsPastFive(t *testing.T) {
+// The wait doubles from 5 s to 30 s and stops there, and a Raft stream never waits longer than 2 s.
+func TestTheOfflineWaitDoublesToThirtySecondsAndRaftNeverWaitsPastTwo(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	am := startAbsentMesh(t, ctx, relayServers(t, 1), []string{""}, nil)
@@ -234,11 +237,11 @@ func TestTheOfflineWaitDoublesToThirtySecondsAndRaftNeverWaitsPastFive(t *testin
 		am.clk.advance(time.Millisecond)
 		expect("goat2", 1, "as the "+wait.String()+" wait ends")
 	}
-	am.clk.advance(5*time.Second - time.Millisecond)
-	expect("goat2-raft", 0, "Raft just before 5 s")
+	am.clk.advance(2*time.Second - time.Millisecond)
+	expect("goat2-raft", 0, "Raft just before 2 s")
 	am.clk.advance(time.Millisecond)
-	expect("goat2", 0, "another service after 5 s of a 30 s wait")
-	expect("goat2-raft", 1, "Raft after 5 s of a 30 s wait")
+	expect("goat2", 0, "another service after 2 s of a 30 s wait")
+	expect("goat2-raft", 1, "Raft after 2 s of a 30 s wait")
 	expect("goat2-raft", 0, "Raft right after its dial")
 }
 
@@ -514,30 +517,267 @@ func TestPushesJoinsAndMeetingsNeitherReadNorWriteTheOfflineMemory(t *testing.T)
 	}
 }
 
-// Ten virtual minutes of a host with one member offline: a Raft heartbeat every 3 s, and every 15 s one stream for
-// everything else.
+// Ten virtual minutes of a host with one member offline: Raft at several paces (its own side asks an unreachable peer
+// about every 4 s), and every 15 s one stream for everything else, which never costs a socket of its own.
 func TestTenMinutesOfHostDialsToOneOfflineMember(t *testing.T) {
+	for _, pace := range []time.Duration{500 * time.Millisecond, 3 * time.Second, 4 * time.Second} {
+		t.Run("Raft every "+pace.String(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			am := startAbsentMesh(t, ctx, relayServers(t, 3), []string{""}, nil)
+			const span = 10 * time.Minute
+			raft, others := 0, 0
+			for at := time.Duration(0); at < span; at += pace {
+				am.offlineDial(t, 0, "goat2-raft")
+				raft++
+				if at >= time.Duration(others)*15*time.Second {
+					am.offlineDial(t, 0, "goat2")
+					others++
+				}
+				am.clk.advance(pace)
+			}
+			got := am.upgrades(0)
+			t.Logf("10 virtual minutes, %d Raft and %d other dials to one offline member: %v relay upgrades", raft, others, got)
+			// One per 2 s at most, and the two answers it takes to remember.
+			most := min(raft, int(span/(2*time.Second))) + 2
+			for r, n := range got {
+				if n > most {
+					t.Errorf("relay %d upgraded %d sockets in 10 minutes, want at most %d", r+1, n, most)
+				}
+			}
+		})
+	}
+}
+
+// shown is whether the node shows member i online, and how many snapshots it has published so far.
+func (am *absentMesh) shown(i int) (online bool, published uint64) {
+	am.d.mu.Lock()
+	defer am.d.mu.Unlock()
+	return am.d.seen[ident.B64.EncodeToString(am.peers[i].SignPub)].Online, am.d.snapGen
+}
+
+// expectShown fails unless the node shows member i as online says after publishing exactly changes snapshots since.
+func (am *absentMesh) expectShown(t *testing.T, i int, online bool, since, changes uint64, what string) {
+	t.Helper()
+	got, published := am.shown(i)
+	if got != online || published-since != changes {
+		t.Fatalf("%s: the member is shown online=%v after %d published changes, want online=%v after %d", what, got, published-since, online, changes)
+	}
+}
+
+// visit opens one session from absent member i, as its own push does when it comes back.
+func (am *absentMesh) visit(t *testing.T, ctx context.Context, i int) {
+	t.Helper()
+	sec, err := openMember(ctx, []string{am.relays[0].URL}, am.peers[i], am.d.NodeID(), am.id.NoisePub, session.Payload{V: 1, Stream: "service", Name: "nosvc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sec.Close(1000)
+	waitFor(t, 5*time.Second, "the member's session did not show it online", func() bool { online, _ := am.shown(i); return online })
+}
+
+// answerUplink connects absent member i to every relay and answers every session, until stop.
+func (am *absentMesh) answerUplink(t *testing.T, ctx context.Context, i int) (stop func()) {
+	t.Helper()
+	uctx, cancel := context.WithCancel(ctx)
+	peer := am.peers[i]
+	var wg sync.WaitGroup
+	for _, rs := range am.relays {
+		u := relay.NewUplink(rs.URL, peer)
+		wg.Go(func() { _ = u.Run(uctx) })
+		wg.Go(func() {
+			for {
+				c, err := u.Accept(uctx)
+				if err != nil {
+					return
+				}
+				go func() {
+					_, _ = session.Respond(uctx, c, peer, peer.NodeID(), func(byte, []byte, session.Payload) ([]byte, error) { return nil, nil })
+				}()
+			}
+		})
+		if err := rs.WaitOnline(ctx, peer.NodeID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		cancel()
+		wg.Wait()
+		waitFor(t, 5*time.Second, "a relay still lists the member", func() bool {
+			return !slices.ContainsFunc(am.relays, func(rs *relaytest.Server) bool { return rs.Online(peer.NodeID()) })
+		})
+	}
+}
+
+// A member that went away is noticed by the host's own dials: the second 4404 in a row on every relay shows it
+// offline, published once however often the host asks again, and its next session publishes that it is back.
+func TestAMemberThatWentAwayIsShownOfflineByTheHostsDialsAndOnlineWhenItReturns(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	am := startAbsentMesh(t, ctx, relayServers(t, 3), []string{""}, nil)
-	dials := 0
-	for s := 0; s < 600; s += 3 {
-		am.offlineDial(t, 0, "goat2-raft")
-		dials++
-		if s%15 == 0 {
-			am.offlineDial(t, 0, "goat2")
-			dials++
-		}
-		am.clk.advance(3 * time.Second)
+	am := startAbsentMesh(t, ctx, relayServers(t, 2), []string{""}, nil)
+	am.visit(t, ctx, 0)
+	_, n := am.shown(0)
+	am.offlineDial(t, 0, "goat2")
+	am.expectShown(t, 0, true, n, 0, "after one 4404")
+	am.offlineDial(t, 0, "goat2-raft")
+	am.expectShown(t, 0, false, n, 1, "after two 4404 in a row")
+	for range 4 {
+		am.offlineDial(t, 0, "goat2")
+		am.clk.advance(4 * time.Second)
 	}
-	got := am.upgrades(0)
-	t.Logf("10 virtual minutes, %d host dials to one offline member: %v relay upgrades", dials, got)
-	for r, n := range got {
-		// A Raft stream may ask again every 5 s, plus the two answers it takes to remember.
-		if n > 600/5+2 {
-			t.Errorf("relay %d upgraded %d sockets in 10 minutes, want at most %d", r+1, n, 600/5+2)
-		}
+	am.expectShown(t, 0, false, n, 1, "after four more dials")
+	am.visit(t, ctx, 0)
+	am.expectShown(t, 0, true, n, 2, "after the member's next session")
+	am.offlineDial(t, 0, "goat2")
+	am.expectShown(t, 0, true, n, 2, "after one 4404 following its return")
+}
+
+// A stream that opens shows the member online too: it may be back although its own push to this node failed.
+func TestAStreamThatOpensShowsTheMemberOnline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	am := startAbsentMesh(t, ctx, relayServers(t, 1), []string{""}, nil)
+	am.visit(t, ctx, 0)
+	for range 2 {
+		am.offlineDial(t, 0, "goat2")
 	}
+	_, n := am.shown(0)
+	defer am.answerUplink(t, ctx, 0)()
+	am.clk.advance(5 * time.Second)
+	if r := am.dial(t, 0, "goat2"); r["t"] != "ready" {
+		t.Fatalf("answer %v, want ready", r)
+	}
+	am.expectShown(t, 0, true, n, 1, "after a stream opened")
+}
+
+// A live member whose uplink is swapped is missing on its relays for a moment, once per swap: it stays online.
+func TestALiveMemberWhoseUplinkIsSwappedStaysOnline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	am := startAbsentMesh(t, ctx, relayServers(t, 2), []string{""}, nil)
+	am.visit(t, ctx, 0)
+	_, n := am.shown(0)
+	for range 3 {
+		am.offlineDial(t, 0, "goat2")
+		stop := am.answerUplink(t, ctx, 0)
+		if r := am.dial(t, 0, "goat2"); r["t"] != "ready" {
+			t.Fatalf("answer %v, want ready", r)
+		}
+		stop()
+	}
+	am.expectShown(t, 0, true, n, 0, "after three swaps")
+}
+
+// A relay that cannot be reached says nothing about the member, whatever the others answer.
+func TestAnUnreachableRelayKeepsAMemberShownOnline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	am := startAbsentMesh(t, ctx, relayServers(t, 2), []string{""}, nil)
+	am.visit(t, ctx, 0)
+	am.relays[1].Close()
+	waitFor(t, 5*time.Second, "the uplink to the closed relay stayed up", func() bool { return am.d.relayStates()[1].Uplink != "up" })
+	_, n := am.shown(0)
+	for range 4 {
+		am.offlineDial(t, 0, "goat2")
+	}
+	am.expectShown(t, 0, true, n, 0, "after four dials with one relay gone")
+}
+
+// pendingDirect is a direct address that accepts connections and leaves them unanswered: a dial to it stays open until
+// the test closes the connection it takes from conns.
+func pendingDirect(t *testing.T) (addr string, conns chan net.Conn) {
+	t.Helper()
+	dialLoopback.Store(true)
+	t.Cleanup(func() { dialLoopback.Store(false) })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	conns = make(chan net.Conn, 16)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns <- c
+		}
+	}()
+	return ln.Addr().String(), conns
+}
+
+// openDial starts one op service.dial to absent member i on a socket of its own and returns once a relay was dialed.
+func (am *absentMesh) openDial(t *testing.T, i int) net.Conn {
+	t.Helper()
+	before := am.upgrades(i)[0]
+	c, err := net.Dial("unix", SocketPath(am.st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if _, err := c.Write([]byte(dialLine(am.member(t, i), "goat2"))); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the relay was not dialed", func() bool { return am.upgrades(i)[0] > before })
+	return c
+}
+
+// wantOffline reads the dial's answer from c.
+func wantOffline(t *testing.T, c net.Conn) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var r map[string]string
+	if err := json.NewDecoder(c).Decode(&r); err != nil || r["error"] != "absent-a is offline" {
+		t.Fatalf("answer %v (%v), want offline", r, err)
+	}
+}
+
+// The relays answer at once while a direct address keeps the dial open. A push that reaches the member meanwhile is
+// newer than their 4404s: the dial that fails afterwards must not show the member offline.
+func TestAMemberSeenDuringADialIsNotShownOfflineByIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr, conns := pendingDirect(t)
+	am := startAbsentMesh(t, ctx, relayServers(t, 1), []string{addr}, nil)
+	am.visit(t, ctx, 0)
+	_, n := am.shown(0)
+	for range 2 {
+		c := am.openDial(t, 0)
+		direct := <-conns
+		am.d.markSeen(am.peers[0].NoisePub, true, "")
+		direct.Close()
+		wantOffline(t, c)
+	}
+	am.expectShown(t, 0, true, n, 0, "after dials during which the member was seen")
+}
+
+// A program that gives a dial up ends it before the direct address had its time: nothing was found out.
+func TestADialTheProgramGaveUpDoesNotShowTheMemberOffline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr, conns := pendingDirect(t)
+	am := startAbsentMesh(t, ctx, relayServers(t, 1), []string{addr}, nil)
+	am.visit(t, ctx, 0)
+	_, n := am.shown(0)
+	c := am.openDial(t, 0)
+	(<-conns).Close()
+	wantOffline(t, c)
+	c = am.openDial(t, 0)
+	defer (<-conns).Close()
+	// The relay's second answer is in once a dial beside it is held back.
+	waitFor(t, 5*time.Second, "the relay's second answer did not arrive", func() bool {
+		before := am.upgrades(0)[0]
+		dctx, stop := context.WithCancel(ctx)
+		defer stop()
+		off := am.d.startOfflineDial(am.member(t, 0), "goat2", "", am.d.relayPlan())
+		defer off.End()
+		_, _, _, _ = openServiceRelaysOnly(pathrace.WithOfflineDial(dctx, off), am.d.relayPlan().mesh(), am.id, am.member(t, 0), "goat2")
+		return am.upgrades(0)[0] == before
+	})
+	c.Close()
+	waitFor(t, 5*time.Second, "the dial did not end", func() bool { return len(am.d.dialSlots) == 0 })
+	am.expectShown(t, 0, true, n, 0, "after a dial the program gave up")
 }
 
 // The memory never answers for the view: a revoked member and a wrong Noise key are refused, remembered or not.
