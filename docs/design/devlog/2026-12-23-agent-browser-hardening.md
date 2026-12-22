@@ -8,7 +8,7 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 153 of the 208 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+- Observed: 155 of the 211 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
   and 7 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
@@ -33,8 +33,8 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 - (lane) Six rules find aliases the baseline did not: `Object.create`, `new Proxy`, a callback after a spread, a statement ended by a
   line break (`const d = document`, then `d[k]`), a frame's window or document read off a known document, and a name in
   `?.['name']`, which only the baseline's Rust guard read. A name can stand for a document and a window, and a new alias of one kind
-  can hide the other. So the guard looks again without the rules it used: once with only the `?.['name']` rule, where another one
-  applied too, and once with none. It refuses an expression if any look does. The last two looks read aliases as the baseline's
+  can hide the other. So where a rule was used, the guard looks again: with only the `?.['name']` rule, if another one was
+  used, and with none. It refuses an expression if any look does. The last two looks read aliases as the baseline's
   Rust and TypeScript guards do.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
@@ -70,8 +70,8 @@ Linux x64, 2026-12-22, with `origin/goat2` at `a37029c2f6` (#7069, #7073, #7062,
 - Scratch fuzz (900,000 mutations of the shared cases): the two guards never differed on them. The 113,349 valid expressions they
   allowed ran in an empty context with fake secrets. None that a baseline guard refuses read one or ran hidden text. 26 that the
   baseline allows too did: many call `JSON.stringify` on a window without a replacer, which throws in a browser, and the rest are
-  forms listed under Open Gaps. The same run finds the reviewers' P1 forms in the commits they reviewed. A reviewer's own run did find
-  differences between the guards, each time in a commit before the last fix.
+  forms listed under Open Gaps. The same run finds the reviewers' P1 forms in the commits they reviewed. Reviewers' own runs did find a few
+  differences between the guards, each fixed after that.
 - One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
 - First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
 - Second independent review (`68712bd555`): 0 P0, 3 P1 (`o.class` before a block, `Object[k](window)` after `;` or `?`, raw text of tagged
@@ -90,6 +90,8 @@ Linux x64, 2026-12-22, with `origin/goat2` at `a37029c2f6` (#7069, #7073, #7062,
 - Its confirmation round (`80a8b841ca`): 0 P0, 1 P1 (without the `?.['name']` rule, the second look lost what the baseline's Rust guard
   read, as in `w = document?.['defaultView']; w.document[k]`). Fixed by the look with only that rule. Its P2, the Rust guard checking a
   name for one kind of host only, is fixed too.
+- Its second confirmation (`c88799a756`): 0 P0, 1 P1 (the look with only that rule was skipped where another rule hid the name).
+  Fixed by always taking that look when another rule was used. Its P2, one more Rust check that saw only one kind, is fixed.
 
 NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 

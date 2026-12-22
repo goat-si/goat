@@ -380,6 +380,17 @@ impl SensitiveAliases {
         }
     }
 
+    /// What `name[...]` is read from; a document's own keys are checked apart.
+    pub(super) fn indexed_kind(&self, name: &str) -> Option<HostKind> {
+        [
+            (&self.global, HostKind::Global),
+            (&self.nav, HostKind::Nav),
+            (&self.perf, HostKind::Perf),
+        ]
+        .into_iter()
+        .find_map(|(names, kind)| names.contains(name).then_some(kind))
+    }
+
     fn is_sensitive_target_ident(&self, id: &str) -> bool {
         SENSITIVE_PROTO_TARGETS.contains(&id)
             || self.doc.contains(id)

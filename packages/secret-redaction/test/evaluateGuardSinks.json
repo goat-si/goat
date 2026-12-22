@@ -207,7 +207,10 @@
     "let p = window\np.name\np = window?.['performance']; p.getEntries()",
     "let n = window\nn.name\nn = window?.['navigator']; n.credentials.get()",
     "let p = window; p = window.performance; p.getEntries()",
-    "let n = window; n = window.navigator; n.credentials.get()"
+    "let n = window; n = window.navigator; n.credentials.get()",
+    "const k = ['coo', 'kie'].join('');\nlet w = document\nw.title\nw = window; const p = w.document?.['defaultView']; const z = p.document; z[k]",
+    "let w = document\nw.title\nw = window; const p = w?.['performance']; p.getEntries()",
+    "const s = ['local', 'Storage'].join(''); let w = document; w = window; w['frame1'][s].getItem('t')"
   ],
   "allowed": [
     "new Proxy({}, { get: () => 1 }).x",

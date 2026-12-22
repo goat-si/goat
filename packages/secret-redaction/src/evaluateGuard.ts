@@ -567,8 +567,8 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
   };
   const { aliases, verdict } = look({ wide: true, names: true });
   if (verdict.blocked || !(aliases.widened || aliases.named)) return verdict;
-  // The names alone, where both rules were used: the wide ones may have hidden what a name gave.
-  if (aliases.widened && aliases.named) {
+  // The names alone: a wide rule may have hidden what a name gives, or that there is a name to read.
+  if (aliases.widened) {
     const named = look({ wide: false, names: true }).verdict;
     if (named.blocked) return named;
   }

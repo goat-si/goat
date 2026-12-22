@@ -549,8 +549,8 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
     let (blocked, aliases) = look(true, true);
     let (widened, named) = (aliases.widened(), aliases.named());
     blocked
-        // The names alone, where both rules were used: the wide ones may have hidden what a name gave.
-        || (widened && named && look(false, true).0)
+        // The names alone: a wide rule may have hidden what a name gives, or that there is a name to read.
+        || (widened && look(false, true).0)
         || ((widened || named) && look(false, false).0)
 }
 
@@ -781,8 +781,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
             EvalTok::Ident(id)
                 if stands_alone
                     && tokens.get(i + 1) == Some(&EvalTok::LBracket)
-                    && let Some(ck) = aliases.var_kind(id.as_str())
-                    && ck != HostKind::Doc
+                    && let Some(ck) = aliases.indexed_kind(id.as_str())
                     && let Some(b_end) = find_matching_bracket_end(tokens, i + 1)
                     && is_sensitive_host_member_blocked(tokens, b_end, ck) =>
             {
