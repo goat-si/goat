@@ -615,6 +615,7 @@ final class Build22BotsFullParityTests: XCTestCase {
         let service = ScriptedGoatBotService(bots: [main("old")])
         let viewModel = await GoatBotFullTestHarness.loaded(service)
         viewModel.liveVoiceClient = hub.client
+        viewModel.deferHomeLoad = true // as the route sets it
         await service.setBots([main("old"), main(Self.hub)])
         await viewModel.moveHome(to: GoatBotHomeMove(environmentID: Self.hub, label: "Studio Hub"))
         await GoatBotFullTestHarness.settle(viewModel)
@@ -622,6 +623,36 @@ final class Build22BotsFullParityTests: XCTestCase {
         XCTAssertEqual(viewModel.chatID, "chat-\(Self.hub)")
         XCTAssertNil(viewModel.parity.homeMoveError)
         XCTAssertFalse(viewModel.parity.isMovingHome)
+        XCTAssertEqual(viewModel.homePhase, .loaded, "Home is open while it moves, so it loads the new computer's routines")
+    }
+
+    func testAPhotoOnlyMessageMeetsItsHostRowOnce() {
+        func row(_ id: String, _ file: String, _ delivery: GoatBotDelivery = .sent) -> GoatBotChatRow {
+            GoatBotChatRow(id: id, kind: .user, text: id.hasPrefix("local-") ? "" : file, createdAt: Date(), delivery: delivery, attachments: [
+                ThreadMessageAttachment(id: "a-\(id)", kind: .image, name: file, mimeType: "image/jpeg", sizeBytes: 1),
+            ])
+        }
+        let heic = GoatBotFullViewModel.reconcileOptimisticRows(
+            existing: [row("local-1", "IMG_1.HEIC", .sending)], incoming: [row("in-1", "IMG_1.jpg")]
+        )
+        XCTAssertEqual(heic.map(\.id), ["in-1"], "the upload renames a HEIC photo")
+        let addressed = GoatBotFullViewModel.reconcileOptimisticRows(
+            existing: [row("local-bot-1", "photo.jpg", .sending)], incoming: [row("in-1", "photo.jpg")]
+        )
+        XCTAssertEqual(addressed.map(\.id), ["in-1", "local-bot-1"], "it goes to another bot's chat, so no row here is its copy")
+    }
+
+    func testAPageAfterTheLastWordsIsTheNewestActivity() async {
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let at = Date(timeIntervalSinceReferenceDate: 100)
+        viewModel.replaceRows([
+            GoatBotChatRow(id: "b", kind: .bot, text: "Here", createdAt: at),
+            GoatBotChatRow(id: "p", kind: .htmlRender(GoatBotHtmlRenderRef(attachmentID: "a", title: "Page", height: nil)), text: "Page",
+                           createdAt: at.addingTimeInterval(5)),
+            GoatBotChatRow(id: "u", kind: .user, text: "Thanks", createdAt: at.addingTimeInterval(9)),
+        ])
+        XCTAssertEqual(viewModel.latestConversationActivityDate, at.addingTimeInterval(5))
+        XCTAssertEqual(GoatBotNewBelowTracker.botRowIDs(viewModel.rows), ["b", "p"], "a page that lands below counts as new")
     }
 
     func testTheModelLineReadsTheBotsOwnComputerAndTheProvidersState() async throws {

@@ -244,6 +244,8 @@ extension GoatBotFullViewModel {
         if requestedMachineID != nil { requestedMachineID = target.machineID }
         bots = listed
         open(bot: target)
+        // Home is the sheet the button sits on, and the route loads Home only when that sheet appears.
+        if homePhase == .idle { reloadHome() }
     }
 
     // MARK: - Draft replies

@@ -433,7 +433,7 @@ public struct GoatBotNewBelowTracker: Sendable, Equatable {
     public var count: Int { atEnd ? 0 : unread.count }
 
     public static func botRowIDs(_ rows: [GoatBotChatRow]) -> [String] {
-        rows.compactMap { $0.kind == .bot ? $0.id : nil }
+        rows.compactMap { $0.countsAsUnread ? $0.id : nil }
     }
 
     /// Updates tracked messages for `scope`. Disjoint older-history pages never count;

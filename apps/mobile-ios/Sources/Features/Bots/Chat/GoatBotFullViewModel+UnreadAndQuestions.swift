@@ -14,7 +14,7 @@ extension GoatBotFullViewModel {
 
     /// The newest bot-or-chat timestamp currently visible in `rows`, matching RN `newestAt`.
     var latestConversationActivityDate: Date? {
-        rows.last(where: { $0.kind == .bot })?.createdAt ?? rows.last?.createdAt
+        rows.last(where: \.countsAsUnread)?.createdAt ?? rows.last?.createdAt
     }
 
     public var unreadDividerRowID: String? { unreadTracker.dividerRowID }
@@ -156,7 +156,7 @@ extension GoatBotFullViewModel {
             if let lastUserAt = rows.last(where: { $0.kind == .user })?.createdAt {
                 return lastUserAt
             }
-            if let firstBotAt = rows.first(where: { $0.kind == .bot })?.createdAt {
+            if let firstBotAt = rows.first(where: \.countsAsUnread)?.createdAt {
                 return firstBotAt.addingTimeInterval(-0.001)
             }
         }
