@@ -23,6 +23,7 @@ public final class VoiceInputViewModel {
     private let maxDurationSeconds: Int
     private let meterIntervalNanoseconds: UInt64
     private let availabilityOverride: Bool
+    private let isLiveCallActive: @MainActor () -> Bool
 
     public private(set) var state: VoiceInputState
     public private(set) var audioLevels: [Double]
@@ -52,8 +53,10 @@ public final class VoiceInputViewModel {
         isAvailable: Bool = true,
         initialState: VoiceInputState = .idle,
         initialAudioLevels: [Double]? = nil,
-        initialElapsedSeconds: Int = 0
+        initialElapsedSeconds: Int = 0,
+        isLiveCallActive: @escaping @MainActor () -> Bool = { ThreadLiveVoiceSessionStore.shared.isSessionActive }
     ) {
+        self.isLiveCallActive = isLiveCallActive
         self.permissionAuthorizer = permissionAuthorizer
         self.recorder = recorder
         self.staticTranscriber = transcriber
@@ -104,6 +107,13 @@ public final class VoiceInputViewModel {
         onCommit: (@MainActor (String, Int) -> Void)? = nil
     ) async {
         guard canStartFromCurrentPhase else { return }
+
+        // A call that outlived its thread still holds the microphone, on every screen with a composer.
+        guard !isLiveCallActive() else {
+            clearSessionCallbacks()
+            state = VoiceInputState(phase: .error, errorMessage: "End the live voice call before dictating.", errorAction: .retry)
+            return
+        }
 
         guard availabilityOverride, let transcriber = resolveCurrentTranscriber() else {
             clearSessionCallbacks()
