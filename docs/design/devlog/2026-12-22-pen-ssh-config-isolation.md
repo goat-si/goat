@@ -59,6 +59,10 @@ Base `goat2` at `5d436fff9c891914eb7f4c45f5a9cfe1660405ef`, 2026-12-22.
    sets it before `main`, together with a scratch `GOAT2_PEN_SSH_DIR` and `GOAT2_PEN_HOSTKEYS=none` for both channels, so
    child `goat2-host` processes inherit all of it. Tests that inject their own fake Pen do not go through the switch.
 
+6. **The `join` commands follow the host.** `join` starts the node's daemon, and the SSH join and the server installers can run
+   a `goat2-pen` found on `PATH` that is older than decision 1. They set `GOAT2_PEN_SSH_DIR=<data folder>/pen/ssh` only
+   when the data folder is not `~/.goat2`, links followed on both sides.
+
 ## Plan (files)
 
 | Layer | Files |
@@ -66,6 +70,7 @@ Base `goat2` at `5d436fff9c891914eb7f4c45f5a9cfe1660405ef`, 2026-12-22.
 | Go rule and guard | `pen/internal/state/sshfiles.go` (new), `pen/internal/daemon/{daemon,hostkeys}.go`, `pen/internal/cli/{common,sshconfig}.go` |
 | Rust Pen, same rule | `crates/goat2-pen-store/src/dirs.rs`, `crates/goat2-pen-node/src/dashboard/{mod,hostkeys,sshconfig,verbs}.rs`, `crates/goat2-pen-cli/src/verbs/ssh_config.rs` |
 | Host | `crates/goat2-mesh/src/pen/{home,ssh_dir}.rs`, `crates/goat2-host/src/pen_supervisor/process.rs`, `crates/goat2-host/src/pen_service.rs` |
+| Join | `crates/goat2-host-service/src/ssh/host_prepare/remote.rs`, `crates/goat2-host-service/src/ssh/host_prepare_windows.rs`, `scripts/install-goat2-server.{sh,ps1}` |
 | Test harness | `crates/goat2-host-testkit/src/lib.rs` |
 | Docs | `pen/README.md`, `pen/protocol/CONTRACT.md` |
 
@@ -88,7 +93,7 @@ Plan audit, round 1 (gpt-6.1-terra, high): GO-WITH-FIXES, four P1 and one P2.
 | Finding | Disposition |
 |---|---|
 | P1 inherited `GOAT2_PEN_SSH_DIR` could reach a test host's Pen | Accepted: decision 4 forces the isolated folder. |
-| P1 installer and Add Machine `join` paths pass only `GOAT2_PEN_HOME` | Rebutted. These use the default data folder unless told otherwise (`crates/goat2-host-service/src/ssh/host_prepare/remote.rs:672`), so setting the variable there always would move the default node's files. `join` starts the daemon through `RunUp` (`pen/internal/cli/join.go:75`), so decision 1 in the binary covers a custom folder, and the installer runs the Pen from the archive it just installed (`scripts/install-goat2-server.sh:685`). Residual: an older Pen found on `PATH` with a custom data folder, until it is updated. |
+| P1 installer and Add Machine `join` paths pass only `GOAT2_PEN_HOME` | First rebutted (setting the variable always would move the default node's files), then accepted in a conditional form after round 2: see decision 6. |
 | P1 text comparison of the default home | Accepted for the new rule (decision 4). Service detection is older behaviour and stays. |
 | P1 no runnable commands | Accepted: below. |
 | P2 Dev channel cases | Accepted: above. |
@@ -121,8 +126,42 @@ removing the managed Pen from scratch app runs (they get an isolated folder).
 
 ## Verification & CI
 
-In progress.
+Observed on Linux x86_64, 2026-12-22, on the branch, with a scratch `HOME`.
+
+Red on the base, green with the fix (production code reversed, tests kept):
+
+| Test | Without the fix | With it |
+|---|---|---|
+| `pen/internal/cli/sshisolation_test.go`, `pen/internal/daemon/sshisolation_test.go` | temporary node replaced `known_hosts` and `config`, `ssh-config` from it exited 0, `--uninstall` removed the owner's config: 3 of 5 tests failed | 5 passed |
+| `crates/goat2-pen-cli/tests/ssh_isolation.rs` (real binary) | the owner's config named the temporary node: 2 of 4 failed | 4 passed |
+| `crates/goat2-host/tests/pen_ssh_isolation.rs` (real `goat2-host`, fake Pen that writes as an old one does) | the Pen got no ssh folder, and a Pen on `PATH` was found for a test host: 2 of 3 failed | 3 passed |
+
+The tests for the default folders and for an explicit `GOAT2_PEN_SSH_DIR` passed both ways, so those paths did not change.
+
+- `go vet ./...` and `go test ./...` in `pen/`: pass. `GOOS=darwin` and `GOOS=windows` `go vet` of the changed packages: pass.
+- `cargo test`: `goat2-host-testkit`, `goat2-pen-store` and `goat2-pen-cli` whole, `goat2-pen-node` `p2i_sshconfig_go` and
+  `p2i_hostkeys`, `goat2-mesh pen::` (100), `goat2-host --lib pen_` (40), `goat2-host-service --lib ssh::` (138), and in
+  `goat2-host` `pen_ssh_isolation`, the four `pen_supervisor*` suites, `pen_links_two_hosts`, `board_mcp`,
+  `machine_identity_ws`, `fleet_work`, `stop_cli` and `end_to_end`: pass.
+- `scripts/test-install-goat2-server.sh`: pass, with new cases for a default, a linked default and a custom data folder.
+- The PowerShell code of the SSH join and of the installer ran in PowerShell 7.7.1 on Linux against eight layouts (default,
+  missing default, missing and existing custom, link target, chained links, relative link, link loop): all as expected.
+- `cargo fmt --check`, Clippy with `-D warnings` on the seven changed crates, `check-ratchets`, `check-discipline`,
+  `check-testkit-links`, `check-layers`: pass.
+- `pen/scripts/installcheck.sh` exits 1 on the base and on this branch at the same check, "the Dev binary still names
+  goat2-pen". A temporary copy without that check passed to the end. Not caused or fixed here.
+- The real `~/.ssh/goat2-pen` of the machine that ran all this kept its content hash and modification times.
+
+Diff review (gpt-6.1-terra, high): round 1 found two P1 (links in the Windows join, an older Pen in the installers) and two P2,
+round 2 one P1 (chained and relative links), all fixed. Closure: PASS, no open P0 or P1.
+
+NOT RUN: macOS and Windows test runs (the owner's machine was a Mac, case folding there is covered by unit tests on the
+comparison only), Windows PowerShell 5.1, the full Rust workspace suite, and CI (this machine cannot push).
 
 ## Remaining Work
 
-In progress.
+- CI with `ci:rust-test` and `ci:pen` on the pushed head.
+- A node on a lasting custom Pen home no longer refreshes `~/.ssh/goat2-pen`. Someone who installed the ssh config for such a
+  node runs `ssh-config --install` again once, and after a machine joins.
+- `pen_node_owner.rs` `default_home` still compares text only when it looks for an installed service.
+- `installcheck.sh` "the Dev binary still names goat2-pen" fails on `goat2`.
