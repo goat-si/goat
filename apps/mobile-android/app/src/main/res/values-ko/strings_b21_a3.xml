@@ -192,4 +192,5 @@
     <string name="b21_bot_value_locked">저장된 값을 아직 받지 못해 여기서 바꿀 수 없어요.</string>
     <string name="b21_retry">다시 시도</string>
     <string name="b21_machine_unreadable">%1$s의 설정을 아직 읽지 못했어요.</string>
+    <string name="b21_proactive_update">능동형 봇을 쓰려면 %1$s의 GOAT를 업데이트하세요.</string>
 </resources>

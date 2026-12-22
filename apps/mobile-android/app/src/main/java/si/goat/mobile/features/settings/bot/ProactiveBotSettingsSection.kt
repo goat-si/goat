@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -55,19 +56,6 @@ private val LEVELS = listOf(
     "proactive" to R.string.b21_proactive_level_proactive,
 )
 
-/** What a computer that never saved proactive settings uses (crates/goat2-contracts ProactiveBotSettings default). */
-internal fun defaultProactiveSettings(): JSONObject = JSONObject()
-    .put("enabled", false).put("proactivityLevel", "balanced").put("morningBriefingEnabled", true)
-    .put("morningBriefingTime", "08:30").put("morningBriefingWeekdays", JSONArray(listOf(1, 2, 3, 4, 5)))
-    .put("contextualNudgesEnabled", true).put("paused", false)
-    .put(
-        "sources",
-        JSONObject().put("threadsEnabled", true).put("githubEnabled", true).put("slackEnabled", false)
-            .put("slackChannelIds", JSONArray()).put("discordEnabled", false).put("discordChannelIds", JSONArray()),
-    )
-    .put("mutedRepos", JSONArray()).put("mutedChannels", JSONArray()).put("mutedProjects", JSONArray())
-    .put("dailyTokenBudget", 50_000).put("nudgeCooldownMinutes", 30)
-
 /** A copy with [change] applied. Every field the computer sent is kept, because saving replaces the whole object. */
 internal fun JSONObject.edited(change: JSONObject.() -> Unit): JSONObject = JSONObject(toString()).apply(change)
 
@@ -89,13 +77,15 @@ internal class ProactiveBotController(
 ) {
     constructor(service: LiveSettingsSuiteService, environmentId: String, scope: CoroutineScope) : this(
         environmentId, scope,
-        read = { service.ensureLiveHostSettings(environmentId)?.let { it.optJSONObject("proactiveBot") ?: defaultProactiveSettings() } },
+        read = { service.ensureLiveHostSettings(environmentId)?.let { it.optJSONObject("proactiveBot") ?: JSONObject() } },
         save = { service.saveHostSettingImpl(environmentId, "proactiveBot", it) },
         action = { service.proactiveActionImpl(environmentId, it) },
     )
 
+    /** Null until read. Empty when the computer's settings have no Proactive Bot, because its GOAT is too old. */
     var settings by mutableStateOf<JSONObject?>(null)
         private set
+    val unsupported: Boolean get() = settings?.length() == 0
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -112,7 +102,7 @@ internal class ProactiveBotController(
     fun load() = run {
         settings = readChanged() ?: settings
         loaded = true
-        if (settings != null) {
+        if (settings != null && !unsupported) {
             perform(JSONObject().put("action", "get_status"))
             perform(JSONObject().put("action", "list_audit").put("limit", 5))
         }
@@ -165,7 +155,9 @@ internal class ProactiveBotController(
 
     /** Applies [change] to the newest settings: saving replaces the whole object, so an old copy would undo others' edits. */
     private fun replace(change: (JSONObject) -> JSONObject) = run {
-        val next = change(readChanged() ?: settings ?: return@run)
+        val current = readChanged()?.also { settings = it } ?: settings ?: return@run
+        if (unsupported) return@run
+        val next = change(current)
         when (val saved = save(next)) {
             is M4CResult.Success -> settings = next
             is M4CResult.Failure -> error = saved.error.message
@@ -225,10 +217,11 @@ internal fun ProactiveBotSettingsSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val settings = controller?.settings
-        if (controller == null || settings == null) {
+        if (controller == null || settings == null || controller.unsupported) {
             AutomationInsetSection(title = stringResource(R.string.b21_proactive_title)) {
                 Line(
                     if (controller == null) stringResource(R.string.b21_proactive_connect, computer)
+                    else if (controller.unsupported) stringResource(R.string.b21_proactive_update, computer)
                     else stringResource(if (controller.loaded) R.string.b21_proactive_unreadable else R.string.b21_proactive_loading),
                 )
                 if (controller?.loaded == true) {
@@ -400,7 +393,7 @@ private fun Toggle(label: Int, detail: Int, checked: Boolean, enabled: Boolean, 
 /** A text setting with its own Save. It follows the saved value until the person edits it. */
 @Composable
 private fun SavedField(saved: String, label: Int, enabled: Boolean, onSave: (String) -> Unit) {
-    var draft by remember(saved) { mutableStateOf(saved) }
+    var draft by rememberSaveable(saved) { mutableStateOf(saved) }
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Input(draft, label, enabled) { draft = it }
         if (draft != saved) AutomationPillButton(stringResource(R.string.b21_bot_save), enabled = enabled, onClick = { onSave(draft) })

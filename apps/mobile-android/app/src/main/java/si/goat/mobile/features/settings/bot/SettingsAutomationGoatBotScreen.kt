@@ -460,7 +460,7 @@ internal fun SettingsGoatBotScreen(
     }
 
     if (editingProfile) {
-        val saved = remember {
+        val saved = rememberProfileBaseline {
             if (live != null && homeId != null) live.mainBotDraftImpl(homeId, prefs)
             else BotProfileDraft(botName, prefs.mainBotPurpose, prefs.mainBotInstructions)
         }

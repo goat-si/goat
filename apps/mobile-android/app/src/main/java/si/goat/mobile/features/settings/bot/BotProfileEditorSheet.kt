@@ -77,8 +77,8 @@ internal data class BotProfileDraft(
     val faceKnown: Boolean = true,
 )
 
-/** Keeps the person's edits when the activity is recreated. */
-private val DraftSaver = listSaver<BotProfileDraft, Any?>(
+/** Keeps the person's edits, and the values they started from, when the activity is recreated. */
+internal val DraftSaver = listSaver<BotProfileDraft, Any?>(
     save = { with(it) { listOf(name, purpose, instructions, avatar, color, imageUrl, imageCrop, runtimeMode, finalConfirm, faceKnown) } },
     restore = {
         BotProfileDraft(
@@ -142,6 +142,13 @@ internal fun botHasPatch(bot: JSONObject, patch: JSONObject): Boolean = patch.ke
         else -> bot.optString(key).trim() == patch.optString(key)
     }
 }
+
+/**
+ * The values an edit started from. They outlive a recreated activity like the edit itself: compared with newer values,
+ * an untouched old text would look like an edit and replace what was written on the computer meanwhile.
+ */
+@Composable
+internal fun rememberProfileBaseline(read: () -> BotProfileDraft): BotProfileDraft = rememberSaveable(saver = DraftSaver) { read() }
 
 /**
  * Edits the main bot (RN MobileBotEditSheet.tsx, MobileBotProfileSheet.tsx). It stays open with the person's changes

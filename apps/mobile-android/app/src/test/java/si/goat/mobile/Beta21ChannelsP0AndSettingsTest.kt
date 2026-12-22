@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.os.*
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
@@ -38,7 +39,8 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w411dp-h6000dp-mdpi")
+// SDK 33 gives this class its own sandbox: Compose keeps one dispatcher per sandbox, so rendering here cannot disturb other tests.
+@Config(sdk = [33], qualifiers = "w411dp-h6000dp-mdpi")
 class Beta21ChannelsP0AndSettingsTest {
 
     private var openUi: Ui? = null
@@ -64,10 +66,7 @@ class Beta21ChannelsP0AndSettingsTest {
     fun connectSendsStartOauthToTheComputer() = runTest {
         val bridge = FakeNativeClientBridge()
         val service = liveService(bridge)
-        bridge.rpcResponder = { rpc ->
-            if (channelOp(rpc) == "start_oauth") true to oauthStart("https://slack.com/oauth/v2/authorize?state=s")
-            else true to emptyAnswer(rpc)
-        }
+        bridge.rpcResponder = { rpc -> true to if (channelOp(rpc) == "start_oauth") oauthStart("https://slack.com/a") else emptyAnswer(rpc) }
 
         service.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_CONNECT_PREFIX + SettingsChannelPlatform.SLACK.name))
         runCurrent()
@@ -81,12 +80,7 @@ class Beta21ChannelsP0AndSettingsTest {
     fun connectReportsTheComputersRefusal() = runTest {
         val bridge = FakeNativeClientBridge()
         val service = liveService(bridge)
-        bridge.rpcResponder = { rpc ->
-            if (channelOp(rpc) == "start_oauth") {
-                false to JSONObject().put("code", "invalid_request").put("message", "owner_missing").toString()
-            } else true to emptyAnswer(rpc)
-        }
-
+        bridge.rpcResponder = { rpc -> if (channelOp(rpc) == "start_oauth") false to "{}" else true to emptyAnswer(rpc) }
         val result = service.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_CONNECT_PREFIX + SettingsChannelPlatform.DISCORD.name))
 
         assertTrue("A refused connect must fail, got $result", result is M4CResult.Failure)
@@ -170,13 +164,11 @@ class Beta21ChannelsP0AndSettingsTest {
     fun byobChecksSlackTokensBeforeSending() = runTest {
         val sent = mutableListOf<Pair<String, JSONObject>>()
         val client = channelClient(sent) { connectionAnswer() }
-        val app = client.configureByob(ENV, SettingsChannelPlatform.SLACK, "xoxb-1", "wrong") as BotChannelOutcome.Failed
-        val bot = client.configureByob(ENV, SettingsChannelPlatform.SLACK, "wrong", "xapp-1") as BotChannelOutcome.Failed
-        val empty = client.configureByob(ENV, SettingsChannelPlatform.DISCORD, " ") as BotChannelOutcome.Failed
-        assertEquals(
-            listOf(BotChannelFailure.SLACK_APP_TOKEN, BotChannelFailure.SLACK_BOT_TOKEN, BotChannelFailure.BOT_TOKEN),
-            listOf(app.reason, bot.reason, empty.reason),
-        )
+        suspend fun reason(platform: SettingsChannelPlatform, bot: String, app: String = "") =
+            (client.configureByob(ENV, platform, bot, app) as BotChannelOutcome.Failed).reason
+        assertEquals(BotChannelFailure.SLACK_APP_TOKEN, reason(SettingsChannelPlatform.SLACK, "xoxb-1", "wrong"))
+        assertEquals(BotChannelFailure.SLACK_BOT_TOKEN, reason(SettingsChannelPlatform.SLACK, "wrong", "xapp-1"))
+        assertEquals(BotChannelFailure.BOT_TOKEN, reason(SettingsChannelPlatform.DISCORD, " "))
         assertTrue(sent.isEmpty())
     }
 
@@ -236,8 +228,7 @@ class Beta21ChannelsP0AndSettingsTest {
 
     @Test
     fun anEmptyAnswerIsNeverSuccess() = runTest {
-        val client = channelClient(mutableListOf()) { "{}" }
-        val result = client.configureByob(ENV, SettingsChannelPlatform.TELEGRAM, "123456:token")
+        val result = channelClient(mutableListOf()) { "{}" }.configureByob(ENV, SettingsChannelPlatform.TELEGRAM, "123456:token")
         assertEquals(BotChannelOutcome.Failed(BotChannelFailure.UNEXPECTED_ANSWER), result)
     }
 
@@ -294,6 +285,7 @@ class Beta21ChannelsP0AndSettingsTest {
             return (client.completeOAuth(BotChannelOperationsClient.CALLBACK_URI + "?" + query) as BotChannelOutcome.Failed).reason
         }
         assertEquals(BotChannelFailure.DECLINED, answer("state_ref=x&error=1"))
+        assertEquals(BotChannelFailure.DECLINED, answer("state=x&state=&state_ref=x&error=1"))
         assertTrue("Any page can open such a link", client.pendingOAuth != null)
         assertEquals(BotChannelFailure.DECLINED, answer("state=$OAUTH_STATE&error=1"))
         assertNull(client.pendingOAuth)
@@ -362,15 +354,31 @@ class Beta21ChannelsP0AndSettingsTest {
         assertEquals(listOf("Be brief", "auto", true), listOf(full?.instructions, full?.runtimeMode, full?.finalConfirm))
     }
 
+    @Test
+    fun aRecreatedEditorComparesWithTheValuesItStartedFrom() {
+        var computer = BotProfileDraft("GOAT Bot", instructions = "old")
+        var registry = SaveableStateRegistry(null) { true }
+        var baseline: BotProfileDraft? = null
+        fun open() = render {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) { baseline = rememberProfileBaseline { computer } }
+        }
+        open()
+        val state = registry.performSave()
+        openUi?.close()
+        openUi = null
+        registry = SaveableStateRegistry(state) { true }
+        computer = computer.copy(instructions = "new")
+        open()
+        assertEquals("Newer text on the computer must not turn the untouched draft into an edit", "old", baseline?.instructions)
+    }
+
     // ---- P1-64: default machine ----
 
     @Test
     fun defaultMachineFollowsTheComputerAndCanBeSetBack() = runTest {
         var host = "last"
         val saved = mutableListOf<String>()
-        val controller = DefaultMachineController(
-            this, read = { JSONObject().put(DEFAULT_MACHINE_KEY, host) }, save = { saved += it; host = it; M4CResult.Success(Unit) },
-        )
+        val controller = DefaultMachineController(this, { JSONObject().put(DEFAULT_MACHINE_KEY, host) }) { saved += it; host = it; M4CResult.Success(Unit) }
         controller.refresh()
         host = "hub"
         controller.choose("last")
@@ -457,8 +465,7 @@ class Beta21ChannelsP0AndSettingsTest {
             reads += 1
             if (reads == 1) pushAppearance(JSONObject().put("themeId", "new"))
             JSONObject().put("themeId", if (reads == 1) "old" else "new")
-        }
-        assertEquals(2, reads)
+        }.also { assertEquals(2, reads) }
         assertEquals("new", SettingsLiveSubscriptionStore.appearanceByEnv.value[ENV]?.optString("themeId"))
     }
 
@@ -476,13 +483,15 @@ class Beta21ChannelsP0AndSettingsTest {
 
     // ---- P1-69: Proactive Bot ----
 
+    private fun proactiveSettings() = JSONObject("""{"enabled":false,"sources":{"githubEnabled":true,"slackEnabled":false}}""")
+
     @Test
     fun proactiveSettingsKeepUnknownFieldsAndShowOnlySavedValues() = runTest {
         val saves = mutableListOf<JSONObject>()
         var accept = false
         val controller = ProactiveBotController(
             ENV, this,
-            read = { defaultProactiveSettings().put("futureField", 7) },
+            read = { proactiveSettings().put("futureField", 7) },
             save = { saves += it; if (accept) M4CResult.Success(Unit) else M4CResult.Failure(M4CServiceError.ValidationFailed("no")) },
             action = { M4CResult.Success(JSONObject()) },
         )
@@ -507,10 +516,7 @@ class Beta21ChannelsP0AndSettingsTest {
     fun proactiveActionsReachTheComputer() = runTest {
         val bridge = FakeNativeClientBridge()
         val service = liveService(bridge)
-        bridge.rpcResponder = { rpc ->
-            if (rpc.method == "proactive_action") true to JSONObject().put("proactive", JSONObject().put("message", "done")).toString()
-            else true to emptyAnswer(rpc)
-        }
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "proactive_action") """{"proactive":{"message":"done"}}""" else emptyAnswer(rpc) }
         val result = service.proactiveActionImpl(ENV, JSONObject().put("action", "run_now").put("forceIncludeRecent", true))
         assertEquals("done", (result as M4CResult.Success).value.getString("message"))
         val sent = JSONObject(bridge.sentRpcs.last { it.method == "proactive_action" }.paramsJson)
@@ -519,14 +525,14 @@ class Beta21ChannelsP0AndSettingsTest {
 
     @Test
     fun proactiveSaveKeepsAChangeMadeOnTheComputerMeanwhile() = runTest {
-        var host = defaultProactiveSettings()
+        var host = proactiveSettings()
         val saves = mutableListOf<JSONObject>()
         val controller = ProactiveBotController(
             ENV, this, read = { host }, save = { saves += it; M4CResult.Success(Unit) }, action = { M4CResult.Success(JSONObject()) },
         )
         controller.load()
         testScheduler.advanceUntilIdle()
-        host = defaultProactiveSettings().put("morningBriefingTime", "07:15")
+        host = proactiveSettings().put("morningBriefingTime", "07:15")
         for (key in listOf("enabled", "paused")) {
             controller.update { put(key, true) }
             testScheduler.advanceUntilIdle()
@@ -576,9 +582,7 @@ class Beta21ChannelsP0AndSettingsTest {
     @Test
     fun channelsPageConnectsForRealAndShowsTheRefusal() = runTest {
         val bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { rpc ->
-            if (channelOp(rpc) == "start_oauth") false to "{}" else true to emptyAnswer(rpc)
-        }
+        bridge.rpcResponder = { rpc -> if (channelOp(rpc) == "start_oauth") false to "{}" else true to emptyAnswer(rpc) }
         val ui = screen(bridge) { snapshot, viewModel ->
             SettingsChannelsScreen(snapshot, viewModel.uiState.collectAsState().value, viewModel)
         }
@@ -593,9 +597,7 @@ class Beta21ChannelsP0AndSettingsTest {
     @Test
     fun goatBotPageHasProactiveSettingsAndMachinesPageHasTheDefaultMachine() = runTest {
         val bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { rpc ->
-            if (rpc.method == "proactive_action") true to JSONObject().put("proactive", JSONObject()).toString() else true to emptyAnswer(rpc)
-        }
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "proactive_action") """{"proactive":{}}""" else emptyAnswer(rpc) }
         val ui = screen(bridge) { snapshot, viewModel ->
             val controller = rememberProactiveBotController(AttachedLiveSettings.service, ENV, connected = true)
             ProactiveBotSettingsSection(controller, "Mac Studio", canWrite = true)
@@ -603,6 +605,9 @@ class Beta21ChannelsP0AndSettingsTest {
         }
         val socket = bridge.openedManagedSockets.last().second.socketId
         bridge.emitInboundFrame(ENV, socket, """{"type":"settings","settings":{"$DEFAULT_MACHINE_KEY":"last"}}""")
+        awaitText(ui, "Update GOAT on Mac Studio to use Proactive Bot.")
+        val both = JSONObject().put(DEFAULT_MACHINE_KEY, "last").put("proactiveBot", proactiveSettings())
+        bridge.emitInboundFrame(ENV, socket, JSONObject().put("type", "settings").put("settings", both).toString())
         awaitText(ui, "Enable Proactive Bot")
         awaitText(ui, "Default machine on")
         assertTrue(ui.has("Last used"))
@@ -746,16 +751,12 @@ class Beta21ChannelsP0AndSettingsTest {
             .put("manualHandoffSupported", true),
     )
 
-    private fun emptyAnswer(rpc: FakeNativeClientBridge.SentRpc): String = when (rpc.method) {
-        "bot_channel" -> connectionsAnswer()
-        else -> "{}"
-    }
+    private fun emptyAnswer(rpc: FakeNativeClientBridge.SentRpc) = if (rpc.method == "bot_channel") connectionsAnswer() else "{}"
 
     private fun TestScope.liveService(bridge: FakeNativeClientBridge): LiveSettingsSuiteService =
         attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler)).settingsSuite as LiveSettingsSuiteService
 
     private fun TestScope.attachLiveClient(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
-        val app = RuntimeEnvironment.getApplication()
         val store = InMemorySecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
@@ -768,10 +769,10 @@ class Beta21ChannelsP0AndSettingsTest {
         )
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = dispatcher, applicationContext = app,
+            ioDispatcher = dispatcher, applicationContext = RuntimeEnvironment.getApplication(),
         )
         runCurrent()
-        SettingsSuiteViewModelHolder().forClient(client, app)
+        SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())
         bridge.emitChange(
             NativeClientChange(
                 revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,

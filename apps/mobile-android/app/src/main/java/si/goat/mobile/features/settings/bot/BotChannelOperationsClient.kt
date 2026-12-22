@@ -140,6 +140,7 @@ internal class BotChannelOperationsClient(
         val state = answer.value.text("state") ?: return BotChannelOutcome.Failed(BotChannelFailure.UNEXPECTED_ANSWER)
         // A link the last sign-in could not finish with never belongs to this one.
         triedCallback?.let { answeredCallback = it }
+        triedCallback = null
         pendingOAuth = PendingChannelOAuth(environmentId, platform, state, answer.value.optLong("expiresAtMs", 0L))
         if (!openUrl(url)) {
             pendingOAuth = null
@@ -164,8 +165,8 @@ internal class BotChannelOperationsClient(
         val handoff = when (val parsed = parseChannelOAuthCallback(callbackUrl, CALLBACK_URI, pending.state)) {
             is BotChannelOutcome.Failed -> {
                 answeredCallback = callbackUrl
-                // Any page can open a link without the state, so only one that has it may end the sign-in.
-                if (parsed.reason == BotChannelFailure.DECLINED && STATE_PARAMETER.containsMatchIn(callbackUrl)) pendingOAuth = null
+                // Any page can open a link without the state, so only one whose state was checked may end the sign-in.
+                if (parsed.reason == BotChannelFailure.DECLINED && callbackQuery(callbackUrl)["state"] == pending.state) pendingOAuth = null
                 return parsed
             }
             is BotChannelOutcome.Ok -> parsed.value
@@ -312,6 +313,11 @@ internal class BotChannelOperationsClient(
 
 internal val SettingsChannelPlatform.wire: String get() = name.lowercase(Locale.US)
 
+private fun callbackQuery(raw: String): Map<String, String> =
+    uri(raw)?.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate {
+        decode(it.substringBefore('=')) to decode(it.substringAfter('=', ""))
+    }
+
 /** The handoff code of a sign-in return (RN mobileBotChannels.ts parseBotChannelOAuthCallback). */
 internal fun parseChannelOAuthCallback(raw: String, expectedUri: String, expectedState: String): BotChannelOutcome<String> {
     val url = uri(raw)
@@ -320,9 +326,7 @@ internal fun parseChannelOAuthCallback(raw: String, expectedUri: String, expecte
         url.host.equals(expected.host, ignoreCase = true) && url.path == expected.path &&
         url.rawUserInfo == null && url.port == -1 && url.rawFragment == null
     if (!matches) return BotChannelOutcome.Failed(BotChannelFailure.BAD_CALLBACK)
-    val query = url?.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate {
-        decode(it.substringBefore('=')) to decode(it.substringAfter('=', ""))
-    }
+    val query = callbackQuery(raw)
     val state = query["state"].orEmpty()
     if (state.isNotEmpty() && !constantTimeEquals(state, expectedState)) {
         return BotChannelOutcome.Failed(BotChannelFailure.STATE_MISMATCH)
@@ -340,8 +344,6 @@ internal fun parseChannelOAuthCallback(raw: String, expectedUri: String, expecte
 internal fun redactChannelSecrets(raw: String): String =
     SECRET_PATTERNS.fold(raw) { text, pattern -> pattern.replace(text, "[redacted]") }
         .let { SECRET_PAIR.replace(it) { m -> "${m.groupValues[1]}=[redacted]" } }
-
-private val STATE_PARAMETER = Regex("[?&]state=[^&]")
 
 private val SECRET_PATTERNS = listOf(
     Regex("""\b(?:xox[a-z]|xapp)-[A-Za-z0-9-]+"""),

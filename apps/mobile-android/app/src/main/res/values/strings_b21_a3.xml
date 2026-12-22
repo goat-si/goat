@@ -192,4 +192,5 @@
     <string name="b21_bot_value_locked">This phone has not received the saved value yet, so it can\'t be changed here.</string>
     <string name="b21_retry">Try again</string>
     <string name="b21_machine_unreadable">Couldn\'t read the settings of %1$s yet.</string>
+    <string name="b21_proactive_update">Update GOAT on %1$s to use Proactive Bot.</string>
 </resources>

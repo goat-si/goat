@@ -151,33 +151,42 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
 
 private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
 
+/** The client's own words for an unreachable computer are English only, so the translated text replaces them. */
+private fun <T> LiveSettingsSuiteService.translated(result: M4CResult<T>): M4CResult<T> =
+    if (result is M4CResult.Failure && result.error is M4CServiceError.Offline) {
+        M4CResult.Failure(M4CServiceError.Offline(text(R.string.b21_channels_error_unreachable, "Couldn't reach the computer. Try again.")))
+    } else result
+
 /** The main bot as the live roster has it. Anything the computer has not sent stays null, so the editor cannot replace it. */
 internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: SettingsGoatBotPrefs): BotProfileDraft {
     val botId = resolvedMainBotId(envId)
     val profile = runtime.frames.botRoster.machines.value[envId]?.profiles?.get(botId)
     val entry = profile?.entry
+    // The list a computer relays for its Hub leaves these out (phone_roster.rs trimmed_profile), so there absence is no answer.
+    val full = profile?.takeIf { runtime.isDirectlyConnected(envId) }
     return BotProfileDraft(
-        name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = profile?.instructions, faceKnown = entry != null,
+        name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = full?.instructions, faceKnown = entry != null,
         avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
         imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
-        runtimeMode = profile?.runtimeMode, finalConfirm = profile?.finalConfirm,
+        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm,
     )
 }
 
 /** Saves the changed profile fields and succeeds only when the bot that comes back has them. */
 internal suspend fun LiveSettingsSuiteService.saveMainBotImpl(envId: String, patch: JSONObject): M4CResult<Unit> {
     val params = JSONObject(patch.toString()).put("botId", resolvedMainBotId(envId))
-    return rpcOrFail(envId, "update_bot", params) { raw ->
+    val result = rpcOrFail(envId, "update_bot", params) { raw ->
         val root = runCatching { JSONObject(raw) }.getOrNull()
         val bot = root?.optJSONObject("bot") ?: root?.optJSONObject("value")?.optJSONObject("bot")
         bot?.let { ingestBotObjectImpl(envId, it) }
         if (bot != null && botHasPatch(bot, patch)) M4CResult.Success(Unit)
         else M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_bot_not_confirmed, "The computer did not confirm every change.")))
     }
+    return translated(result)
 }
 
 internal suspend fun LiveSettingsSuiteService.saveHostSettingImpl(envId: String, key: String, value: Any): M4CResult<Unit> =
-    rpcOrFail(envId, "update_settings", JSONObject().put(key, value)) { M4CResult.Success(Unit) }
+    translated(rpcOrFail(envId, "update_settings", JSONObject().put(key, value)) { M4CResult.Success(Unit) })
 
 /** Saves the default machine, then reads the settings back: an older computer accepts the request and ignores it. */
 internal suspend fun LiveSettingsSuiteService.saveDefaultMachineImpl(envId: String, value: String): M4CResult<Unit> {
@@ -207,7 +216,7 @@ internal suspend fun LiveSettingsSuiteService.proactiveActionImpl(envId: String,
     // A briefing may take longer than other requests (RN proactiveClient.ts runProactiveAction).
     val timeoutMs = if (action.optString("action") == "run_now") 30_000L else 15_000L
     return when (val result = runtime.performCanonicalRpc(envId, "proactive_action", JSONObject().put("action", action), freshCid(), timeoutMs)) {
-        is CoreValueResult.Failure -> result.toM4c()
+        is CoreValueResult.Failure -> translated(result.toM4c())
         is CoreValueResult.Success -> {
             val root = runCatching { JSONObject(result.value) }.getOrNull()
             val answer = root?.optJSONObject("proactive") ?: root?.optJSONObject("value")?.optJSONObject("proactive")

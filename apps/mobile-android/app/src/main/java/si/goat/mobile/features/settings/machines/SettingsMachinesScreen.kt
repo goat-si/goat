@@ -247,14 +247,15 @@ internal class DefaultMachineController(
     suspend fun refresh() {
         val settings = read()
         if (settings != null) value = settings.optString(DEFAULT_MACHINE_KEY).takeIf { it.isNotBlank() }
-        if (settings != null || readable == null) readable = settings != null
+        readable = settings != null
     }
 
     /** Follows changes made elsewhere while the page is open. The live settings map has no flow to collect. */
     suspend fun follow() {
         while (true) {
             if (!saving) refresh()
-            delay(FOLLOW_MS)
+            // Every try without a cached reading opens a subscription, so a computer that never answers is asked rarely.
+            delay(if (readable == false) UNREADABLE_RETRY_MS else FOLLOW_MS)
         }
     }
 
@@ -278,6 +279,7 @@ internal class DefaultMachineController(
 
     private companion object {
         const val FOLLOW_MS = 1_000L
+        const val UNREADABLE_RETRY_MS = 10_000L
     }
 }
 
