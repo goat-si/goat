@@ -124,12 +124,14 @@ internal fun ThreadOperationalBanners(
         )
     }
 
-    val surroundings = rememberThreadSurroundings(coreClient, ref, card?.processes.orEmpty(), state.isStreaming)
+    // After opening or a reconnect the snapshot is not streaming yet, so only a card without a run means idle.
+    val parentBusy = state.isStreaming || card.let { it == null || it.activeRunId != null }
+    val surroundings = rememberThreadSurroundings(coreClient, ref, card?.processes.orEmpty(), parentBusy)
     val background = surroundings.background
     if (background.isNotEmpty()) {
         ThreadBackgroundWorkBanner(
             tasks = background,
-            stopping = background.any { it.id in pending.stoppingTaskIds },
+            stopping = ThreadOperationsController.STOP_BACKGROUND in pending.inFlight || background.any { it.id in pending.stoppingTaskIds },
             canStop = canOperateThread,
             onOpen = if (navigator.canOpen(GoatRouteName.ThreadBackgroundWork)) {
                 { navigator.navigate(GoatRoute.ThreadBackgroundWork(ref)) }
@@ -163,6 +165,7 @@ internal fun ThreadOperationalBanners(
         )
         ThreadPersistenceBanner(
             persistence = persistence,
+            enabled = ThreadOperationsController.PERSISTENCE !in pending.inFlight,
             onPause = { operations.controlPersistence(PersistenceControlAction.PAUSE, it) },
             onResume = { operations.controlPersistence(PersistenceControlAction.RESUME, it) },
             onStop = onStop,
@@ -404,6 +407,7 @@ private fun ThreadGoalBanner(
 @Composable
 private fun ThreadPersistenceBanner(
     persistence: ThreadPersistencePresentation,
+    enabled: Boolean,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onStop: () -> Unit,
@@ -422,8 +426,8 @@ private fun ThreadPersistenceBanner(
                 ThreadPersistenceStatus.RESUMING -> action(ThreadOperationalCopy.resume(), enabled = false) {}
                 else -> Unit
             }
-            persistence.pauseRunId?.let { runId -> action(ThreadOperationalCopy.pause()) { onPause(runId) } }
-            persistence.resumeRunId?.let { runId -> action(ThreadOperationalCopy.resume()) { onResume(runId) } }
+            persistence.pauseRunId?.let { runId -> action(ThreadOperationalCopy.pause(), enabled) { onPause(runId) } }
+            persistence.resumeRunId?.let { runId -> action(ThreadOperationalCopy.resume(), enabled) { onResume(runId) } }
             if (persistence.canStop) action(ThreadOperationalCopy.stop(), onClick = onStop)
         }
     }

@@ -17,8 +17,10 @@ import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -28,20 +30,19 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
+import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustNormalizedHostFrame
@@ -54,39 +55,8 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.ComposerAttachment
-import si.goat.mobile.features.threads.ComposerOptionValue
-import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.PersistenceControlAction
-import si.goat.mobile.features.threads.ServerQueueAndHoldStore
-import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.ThreadRunBoundary
-import si.goat.mobile.features.threads.ThreadsListClient
-import si.goat.mobile.features.threads.ToolCallPayload
-import si.goat.mobile.features.threads.ToolCallStatus
-import si.goat.mobile.features.threads.detail.ComposerDispatchMode
-import si.goat.mobile.features.threads.detail.ComposerDispatchModeContext
-import si.goat.mobile.features.threads.detail.ThreadBackgroundTask
-import si.goat.mobile.features.threads.detail.ThreadDetailScreen
-import si.goat.mobile.features.threads.detail.ThreadDraftEntry
-import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.threads.detail.ThreadOperationalCard
-import si.goat.mobile.features.threads.detail.ThreadOperationalCopy
-import si.goat.mobile.features.threads.detail.ThreadOperationsController
-import si.goat.mobile.features.threads.detail.ThreadPersistenceStatus
-import si.goat.mobile.features.threads.detail.ThreadProviderWait
-import si.goat.mobile.features.threads.detail.ThreadProviderWaitNotice
-import si.goat.mobile.features.threads.detail.ThreadResumeTarget
-import si.goat.mobile.features.threads.detail.ThreadTaskList
-import si.goat.mobile.features.threads.detail.ThreadTaskStatus
-import si.goat.mobile.features.threads.detail.ThreadTaskStep
-import si.goat.mobile.features.threads.detail.ThreadViewModel
-import si.goat.mobile.features.threads.detail.presentThreadTasks
-import si.goat.mobile.features.threads.detail.resolveThreadResumeTarget
+import si.goat.mobile.features.threads.*
+import si.goat.mobile.features.threads.detail.*
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -113,6 +83,17 @@ class Beta21ComposerBannersSlashBgWorkTest {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         ServerQueueAndHoldStore.clearAllForTests()
+    }
+
+    /** The app's startup work must end with its test. Left running, it fails the next runTest instead. */
+    @After
+    fun endAppWork() {
+        val application = RuntimeEnvironment.getApplication() as GoatNativeApplication
+        val scope = GoatNativeApplication::class.java.getDeclaredField("appScope").apply { isAccessible = true }.get(application) as CoroutineScope
+        val work = requireNotNull(scope.coroutineContext[Job]).apply { cancel() }
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (!work.isCompleted && System.nanoTime() < deadline) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+        assertTrue("App work still runs", work.isCompleted)
     }
 
     private val env = "host-mac-lan"
@@ -354,11 +335,16 @@ class Beta21ComposerBannersSlashBgWorkTest {
     @Test
     fun p181_stopNeverReachesARunningThread() {
         val process = """"activeBackgroundProcesses":[{"processId":"p1","label":"npm run dev","mode":"monitor","startedAt":"2026-12-22T09:00:00Z"}]"""
-        val client = HostClient(running(), card = """"activeRunId":"run-1",$process""")
+        val goal = """"goal":{"status":"active","objective":"Card is loaded"}"""
+        val reconnecting = HostClient(idle(), card = """"activeRunId":"run-1",$process,$goal""", childRunning = true)
+        mountedThread(client = reconnecting) {
+            waitUntil { findByText("Card is loaded") != null }
+            assertNull("The card names a run before the snapshot does", findByDescription("Stop background work"))
+        }
+        val client = HostClient(running(), card = "$process,$goal")
         val done = idle()
         mountedThread(client = client) {
-            waitUntil { client.calls("read_page").isNotEmpty() }
-            idle()
+            waitUntil { findByText("Card is loaded") != null }
             assertNull("Stop here would end the turn", findByDescription("Stop background work"))
             client.thread.value = done
             waitUntil { findByText("Running · npm run dev") != null }
@@ -480,6 +466,22 @@ class Beta21ComposerBannersSlashBgWorkTest {
         operations.controlPersistence(PersistenceControlAction.PAUSE, "run-1")
         runCurrent()
         assertEquals(2, client.calls("persistence_control").size)
+    }
+
+    @Test
+    fun aButtonStaysDisabledUntilItsCallReturns() {
+        val client = HostClient(running().persistent(), card = """"activeRunId":"run-1"""")
+        mountedThread(client = client) {
+            fun disabled() = findByDescription("Pause Persistence mode")?.config?.contains(SemanticsProperties.Disabled)
+            waitUntil { disabled() == false }
+            client.gate = CompletableDeferred()
+            clickDescription("Pause Persistence mode")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
+            waitUntil { hasTextContaining("Persistence mode · Running") }
+            assertEquals("A tap would be dropped", true, disabled())
+            client.gate?.complete(Unit)
+            waitUntil { disabled() == false }
+        }
     }
 
     @Test
