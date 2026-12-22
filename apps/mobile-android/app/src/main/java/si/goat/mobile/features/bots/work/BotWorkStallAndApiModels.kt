@@ -257,20 +257,21 @@ internal class BotWorkStallAndApiController(
                         stalledItems = stalled,
                         apiStatus = apiStatus,
                         apiAttempts = apiAttempts,
-                        isLoading = false,
                         errorMessage = parseError ?: rpcError,
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
-                if (gen != refreshGen) return@launch
-                _state.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = if (isKo()) "봇 작업 상태를 불러오지 못했습니다." else "Could not load bot work status.",
-                    )
+                if (gen == refreshGen) {
+                    _state.update {
+                        it.copy(
+                            errorMessage = if (isKo()) "봇 작업 상태를 불러오지 못했습니다." else "Could not load bot work status.",
+                        )
+                    }
                 }
+            } finally {
+                if (gen == refreshGen) _state.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -291,29 +292,21 @@ internal class BotWorkStallAndApiController(
                     CoreActionResult.Accepted -> _state.update { current ->
                         current.copy(
                             stalledItems = current.stalledItems.filterNot { it.workerThreadId == item.workerThreadId && it.workKey == item.workKey },
-                            busyThreadIds = current.busyThreadIds - item.workerThreadId,
                             statusMessage = if (isKo()) "계속 기다리도록 설정했습니다." else "Continuing to wait on worker.",
                         )
                     }
-                    is CoreActionResult.QueuedOffline -> _state.update {
-                        it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId, statusMessage = res.message)
-                    }
-                    is CoreActionResult.Unavailable -> _state.update {
-                        it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId, errorMessage = res.reason)
-                    }
-                    is CoreActionResult.Rejected -> _state.update {
-                        it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId, errorMessage = res.message)
-                    }
+                    is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = res.message) }
+                    is CoreActionResult.Unavailable -> _state.update { it.copy(errorMessage = res.reason) }
+                    is CoreActionResult.Rejected -> _state.update { it.copy(errorMessage = res.message) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
                 _state.update {
-                    it.copy(
-                        busyThreadIds = it.busyThreadIds - item.workerThreadId,
-                        errorMessage = if (isKo()) "대기 연장 요청에 실패했습니다." else "Could not extend wait.",
-                    )
+                    it.copy(errorMessage = if (isKo()) "대기 연장 요청에 실패했습니다." else "Could not extend wait.")
                 }
+            } finally {
+                _state.update { it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId) }
             }
         }
     }
@@ -334,29 +327,21 @@ internal class BotWorkStallAndApiController(
                     CoreActionResult.Accepted -> _state.update { current ->
                         current.copy(
                             stalledItems = current.stalledItems.filterNot { it.workerThreadId == item.workerThreadId && it.workKey == item.workKey },
-                            busyThreadIds = current.busyThreadIds - item.workerThreadId,
                             statusMessage = if (isKo()) "멈춘 작업을 중지했습니다." else "Stopped stalled work.",
                         )
                     }
-                    is CoreActionResult.QueuedOffline -> _state.update {
-                        it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId, statusMessage = res.message)
-                    }
-                    is CoreActionResult.Unavailable -> _state.update {
-                        it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId, errorMessage = res.reason)
-                    }
-                    is CoreActionResult.Rejected -> _state.update {
-                        it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId, errorMessage = res.message)
-                    }
+                    is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = res.message) }
+                    is CoreActionResult.Unavailable -> _state.update { it.copy(errorMessage = res.reason) }
+                    is CoreActionResult.Rejected -> _state.update { it.copy(errorMessage = res.message) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
                 _state.update {
-                    it.copy(
-                        busyThreadIds = it.busyThreadIds - item.workerThreadId,
-                        errorMessage = if (isKo()) "작업 중지에 실패했습니다." else "Could not stop stalled work.",
-                    )
+                    it.copy(errorMessage = if (isKo()) "작업 중지에 실패했습니다." else "Could not stop stalled work.")
                 }
+            } finally {
+                _state.update { it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId) }
             }
         }
     }

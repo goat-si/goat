@@ -189,6 +189,10 @@ internal class ThreadGroupsAndAttentionController(
         _attentionState.update { it.copy(dismissedEventIds = it.dismissedEventIds + eventId) }
     }
 
+    fun dismissAttentionGap() {
+        _attentionState.update { it.copy(gap = null) }
+    }
+
     fun clearError() = _groupsState.update { it.copy(errorMessage = null) }
 
     fun createGroup(
@@ -294,12 +298,11 @@ internal class ThreadGroupsAndAttentionController(
             try {
                 when (val res = live.performLiveViewRpc(environmentId, "orchestration_change", params, "crq-${UUID.randomUUID()}")) {
                     is CoreValueResult.Success -> {
-                        _groupsState.update { it.copy(stoppingThreadIds = it.stoppingThreadIds - threadId, errorMessage = null) }
+                        _groupsState.update { it.copy(errorMessage = null) }
                     }
                     is CoreValueResult.Failure -> {
                         _groupsState.update {
                             it.copy(
-                                stoppingThreadIds = it.stoppingThreadIds - threadId,
                                 errorMessage = res.message.ifBlank {
                                     if (isKo()) "강제 중지에 실패했습니다." else "Could not force-stop thread."
                                 },
@@ -312,10 +315,11 @@ internal class ThreadGroupsAndAttentionController(
             } catch (_: Throwable) {
                 _groupsState.update {
                     it.copy(
-                        stoppingThreadIds = it.stoppingThreadIds - threadId,
                         errorMessage = if (isKo()) "강제 중지에 실패했습니다." else "Could not force-stop thread.",
                     )
                 }
+            } finally {
+                _groupsState.update { it.copy(stoppingThreadIds = it.stoppingThreadIds - threadId) }
             }
         }
     }
@@ -324,6 +328,8 @@ internal class ThreadGroupsAndAttentionController(
         val groupObj = root.optJSONObject("threadGroup") ?: root.optJSONObject("value")?.optJSONObject("threadGroup")
         val updated = groupObj?.let(ThreadGroupsWireCodec::parseThreadGroup) ?: return
         _groupsState.update { current ->
+            val existing = current.groups.firstOrNull { it.groupId == updated.groupId }
+            if (existing != null && updated.revision < existing.revision) return@update current
             val merged = (current.groups.filterNot { it.groupId == updated.groupId } + updated)
                 .sortedWith(compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt }.thenBy { it.groupId })
             current.copy(groups = merged, errorMessage = null)
@@ -356,28 +362,18 @@ internal class ThreadGroupsAndAttentionController(
                     is CoreValueResult.Success -> {
                         val json = runCatching { JSONObject(res.value) }.getOrNull()
                         if (json == null) {
-                            _groupsState.update { current ->
-                                current.copy(
-                                    creatingGroup = if (isCreate) false else current.creatingGroup,
-                                    busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
+                            _groupsState.update {
+                                it.copy(
                                     errorMessage = if (isKo()) "스레드 그룹 응답을 파싱하지 못했습니다." else "Malformed thread group response.",
                                 )
                             }
                             return@launch
                         }
                         onSuccess(json)
-                        _groupsState.update { current ->
-                            current.copy(
-                                creatingGroup = if (isCreate) false else current.creatingGroup,
-                                busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
-                            )
-                        }
                     }
                     is CoreValueResult.Failure -> {
-                        _groupsState.update { current ->
-                            current.copy(
-                                creatingGroup = if (isCreate) false else current.creatingGroup,
-                                busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
+                        _groupsState.update {
+                            it.copy(
                                 errorMessage = res.message.ifBlank {
                                     if (isKo()) "스레드 그룹을 변경하지 못했습니다." else "Could not update thread group."
                                 },
@@ -388,11 +384,16 @@ internal class ThreadGroupsAndAttentionController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
+                _groupsState.update {
+                    it.copy(
+                        errorMessage = if (isKo()) "스레드 그룹을 변경하지 못했습니다." else "Could not update thread group.",
+                    )
+                }
+            } finally {
                 _groupsState.update { current ->
                     current.copy(
                         creatingGroup = if (isCreate) false else current.creatingGroup,
                         busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
-                        errorMessage = if (isKo()) "스레드 그룹을 변경하지 못했습니다." else "Could not update thread group.",
                     )
                 }
             }

@@ -130,6 +130,7 @@ object ThreadGroupsWireCodec {
     const val MAX_TITLE_CHARS = 120
     const val MAX_MEMBERS = 256
     const val MAX_FORCE_STOP_REASON_CHARS = 500
+    private val MACHINE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
     private const val MAX_ID_LEN = 256
     private const val MAX_SAFE_WIRE_INT = 9_007_199_254_740_991L
 
@@ -142,6 +143,14 @@ object ThreadGroupsWireCodec {
         if (trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\u2028' || it == '\u2029' }) return null
         return trimmed
     }
+
+    /** Matches Rust `is_valid_thread_group_machine_id` (`crates/goat2-contracts/src/thread_group.rs:459-466`). */
+    fun validMachineId(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        return if (MACHINE_ID_REGEX.matches(trimmed)) trimmed else null
+    }
+
+    private fun codePoints(text: String): Int = text.codePointCount(0, text.length)
 
     private fun rawThreadId(raw: String?): String? =
         validId(raw?.let { HostScopedThreadId.parse(it).threadId })
@@ -159,13 +168,13 @@ object ThreadGroupsWireCodec {
         clientRequestId: String? = null,
     ): JSONObject? {
         val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanTitle != null && (cleanTitle.length > MAX_TITLE_CHARS || hasDisallowedControl(cleanTitle))) return null
+        if (cleanTitle != null && (codePoints(cleanTitle) > MAX_TITLE_CHARS || hasDisallowedControl(cleanTitle))) return null
         val cleanProject = if (projectId != null) (validId(projectId) ?: return null) else null
         if (members.size > MAX_MEMBERS) return null
         val memberArr = JSONArray()
         for (m in members) {
             val tid = rawThreadId(m.threadId) ?: return null
-            val mid = if (m.machineId != null) (validId(m.machineId) ?: return null) else null
+            val mid = if (m.machineId != null) (validMachineId(m.machineId) ?: return null) else null
             memberArr.put(
                 JSONObject().put("threadId", tid).apply {
                     mid?.let { put("machineId", it) }
@@ -194,14 +203,14 @@ object ThreadGroupsWireCodec {
     ): JSONObject? {
         val gid = validId(groupId) ?: return null
         if (expectedRevision != null && (expectedRevision < 0L || expectedRevision > MAX_SAFE_WIRE_INT)) return null
-        if (title != null && (title.trim().length > MAX_TITLE_CHARS || hasDisallowedControl(title))) return null
+        if (title != null && (codePoints(title.trim()) > MAX_TITLE_CHARS || hasDisallowedControl(title))) return null
         if (position != null && position < 0) return null
         if (addMembers.size > MAX_MEMBERS || removeMembers.size > MAX_MEMBERS) return null
 
         val addArr = JSONArray()
         for (m in addMembers) {
             val tid = rawThreadId(m.threadId) ?: return null
-            val mid = if (m.machineId != null) (validId(m.machineId) ?: return null) else null
+            val mid = if (m.machineId != null) (validMachineId(m.machineId) ?: return null) else null
             addArr.put(
                 JSONObject().put("threadId", tid).apply {
                     mid?.let { put("machineId", it) }
@@ -212,7 +221,7 @@ object ThreadGroupsWireCodec {
         val removeArr = JSONArray()
         for (r in removeMembers) {
             val tid = rawThreadId(r.threadId) ?: return null
-            val mid = if (r.machineId != null) (validId(r.machineId) ?: return null) else null
+            val mid = if (r.machineId != null) (validMachineId(r.machineId) ?: return null) else null
             removeArr.put(JSONObject().put("threadId", tid).apply { mid?.let { put("machineId", it) } })
         }
 
@@ -243,10 +252,10 @@ object ThreadGroupsWireCodec {
         reason: String? = null,
     ): JSONObject? {
         val tid = rawThreadId(threadId) ?: return null
-        val cleanHost = if (host != null) (validId(host) ?: return null) else null
+        val cleanHost = if (host != null) (validMachineId(host) ?: return null) else null
         val cleanRun = if (runId != null) (validId(runId) ?: return null) else null
         val cleanReason = reason?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanReason != null && (cleanReason.length > MAX_FORCE_STOP_REASON_CHARS || hasDisallowedControl(cleanReason))) {
+        if (cleanReason != null && (codePoints(cleanReason) > MAX_FORCE_STOP_REASON_CHARS || hasDisallowedControl(cleanReason))) {
             return null
         }
         val input = JSONObject().put("threadId", tid).apply {
@@ -336,8 +345,11 @@ object ThreadGroupsWireCodec {
                 )
             }
         }
-        val gapObj = root.optJSONObject("gap")
-        val gap = if (gapObj != null && gapObj.has("from") && gapObj.has("to") && !gapObj.isNull("from") && !gapObj.isNull("to")) {
+        val gap = if (root.has("gap") && !root.isNull("gap")) {
+            val gapObj = root.optJSONObject("gap") ?: return null
+            if (!gapObj.has("from") || !gapObj.has("to") || gapObj.isNull("from") || gapObj.isNull("to")) {
+                return null
+            }
             val from = gapObj.optLong("from", -1L)
             val to = gapObj.optLong("to", -1L)
             if (from in 0L..MAX_SAFE_WIRE_INT && to in from..MAX_SAFE_WIRE_INT) {

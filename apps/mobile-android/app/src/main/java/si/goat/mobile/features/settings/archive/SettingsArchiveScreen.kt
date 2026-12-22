@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -115,6 +116,11 @@ internal fun SettingsArchiveScreen(
         )
     }
     val recoveryState by activeRecoveryController.state.collectAsState()
+    DisposableEffect(activeRecoveryController, recoveryController) {
+        onDispose {
+            if (recoveryController == null) activeRecoveryController.cancel()
+        }
+    }
     LaunchedEffect(activeRecoveryController, targetRecoveryEnv) {
         if (recoveryController == null && recoveryRpc != null) {
             activeRecoveryController.load()

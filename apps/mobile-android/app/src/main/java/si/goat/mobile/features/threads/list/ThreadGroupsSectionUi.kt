@@ -87,6 +87,7 @@ internal fun LiveAttentionStrip(
     state: LiveAttentionUiState,
     onOpenThread: (threadId: String) -> Unit,
     onDismissEvent: (eventId: String) -> Unit,
+    onDismissGap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val visible = state.visibleEvents
@@ -116,15 +117,32 @@ internal fun LiveAttentionStrip(
                 modifier = Modifier.semantics { heading() },
             )
             state.gap?.let { gap ->
-                Text(
-                    text = if (ko) {
-                        "이전 알림 일부가 생략되었습니다 (#${gap.from}–#${gap.to})."
-                    } else {
-                        "Earlier attention events were dropped (#${gap.from}–#${gap.to})."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.warning,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (ko) {
+                            "이전 알림 일부가 생략되었습니다 (#${gap.from}–#${gap.to})."
+                        } else {
+                            "Earlier attention events were dropped (#${gap.from}–#${gap.to})."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.warning,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onDismissGap != null) {
+                        IconButton(onClick = onDismissGap) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = if (ko) "누락 안내 닫기" else "Dismiss gap notice",
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
             }
             visible.forEachIndexed { index, event ->
                 if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -276,8 +294,8 @@ internal fun ThreadGroupsSection(
                     onToggleBoard = { onToggleBoard(group.groupId) },
                     onOpenThread = onOpenThread,
                     onRequestRename = { renamingGroup = group },
-                    onMoveUp = { if (index > 0) onMoveGroup(group.groupId, state.groups[index - 1].position) },
-                    onMoveDown = { if (index < state.groups.lastIndex) onMoveGroup(group.groupId, state.groups[index + 1].position) },
+                    onMoveUp = { if (index > 0) onMoveGroup(group.groupId, index - 1) },
+                    onMoveDown = { if (index < state.groups.lastIndex) onMoveGroup(group.groupId, index + 1) },
                     onRequestDelete = { deletingGroup = group },
                     onRequestForceStop = { tid, title, mid ->
                         confirmForceStop = ForceStopTarget(tid, title, mid, group.ownerMachine)
@@ -589,7 +607,8 @@ private fun GroupTitleInputDialog(
 ) {
     val colors = GoatTheme.colors
     var text by remember(initialValue) { mutableStateOf(initialValue) }
-    val valid = text.trim().isNotEmpty() && text.trim().length <= ThreadGroupsWireCodec.MAX_TITLE_CHARS
+    val trimmed = text.trim()
+    val valid = trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= ThreadGroupsWireCodec.MAX_TITLE_CHARS
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -600,7 +619,9 @@ private fun GroupTitleInputDialog(
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { if (it.length <= ThreadGroupsWireCodec.MAX_TITLE_CHARS) text = it },
+                onValueChange = { next ->
+                    if (next.codePointCount(0, next.length) <= ThreadGroupsWireCodec.MAX_TITLE_CHARS) text = next
+                },
                 label = { Text(placeholder) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),

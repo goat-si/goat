@@ -97,6 +97,7 @@ data class DesktopAppSummary(
 
 data class ThreadExtendedControlsUiState(
     val checkpointPlan: CheckpointRestoreResult? = null,
+    val plannedCheckpointId: String? = null,
     val lastRedoId: String? = null,
     val codexHooks: List<CodexHookItem> = emptyList(),
     val codexHooksStatus: String? = null,
@@ -257,6 +258,7 @@ internal class ThreadExtendedControlsController(
                 is CoreValueResult.Success -> if (gen == checkpointGen) _state.update {
                     it.copy(
                         checkpointPlan = res.value,
+                        plannedCheckpointId = checkpointId,
                         errorMessage = null,
                         statusMessage = if (isKo()) "체크포인트 복원 미리보기가 준비되었습니다." else "Checkpoint restore plan ready.",
                     )
@@ -268,8 +270,10 @@ internal class ThreadExtendedControlsController(
 
     fun confirmCheckpointRestore(checkpointId: String) {
         val ops = extendedOps ?: return
-        val planHash = _state.value.checkpointPlan?.planHash ?: run {
-            setError(if (isKo()) "먼저 복원 미리보기를 실행하세요." else "Run dry-run preview before restoring.")
+        val cur = _state.value
+        val planHash = cur.checkpointPlan?.planHash
+        if (planHash == null || cur.plannedCheckpointId != checkpointId) {
+            setError(if (isKo()) "먼저 이 체크포인트의 복원 미리보기를 실행하세요." else "Run dry-run preview for this checkpoint before restoring.")
             return
         }
         val gen = ++checkpointGen
@@ -278,6 +282,7 @@ internal class ThreadExtendedControlsController(
                 is CoreValueResult.Success -> if (gen == checkpointGen) _state.update {
                     it.copy(
                         checkpointPlan = res.value,
+                        plannedCheckpointId = null,
                         lastRedoId = res.value.redoId ?: it.lastRedoId,
                         errorMessage = null,
                         statusMessage = if (isKo()) "체크포인트를 복원했습니다." else "Checkpoint restored.",
@@ -563,7 +568,7 @@ internal fun ThreadExtendedControlsUi(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AutomationPillButton(if (ko) "복원 미리보기" else "Preview restore", { onPreviewCheckpoint(checkpointId) }, pillTouch, enabled = !state.busy)
-                if (state.checkpointPlan?.planHash != null) {
+                if (state.checkpointPlan?.planHash != null && state.plannedCheckpointId == checkpointId) {
                     AutomationPillButton(if (ko) "복원 실행" else "Restore", { confirmRestoreDialog = true }, pillTouch, destructive = true, enabled = !state.busy)
                 }
                 if (state.lastRedoId != null) {

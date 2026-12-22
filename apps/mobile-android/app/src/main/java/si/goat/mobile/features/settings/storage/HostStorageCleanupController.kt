@@ -94,10 +94,7 @@ object HostStorageCleanupCodec {
         return JSONObject().put("workspaceRoot", clean)
     }
 
-    fun parseStorageCleanupReportFrame(root: JSONObject): StorageCleanupReportSummary? {
-        if (root.optString("type", "") != "storage_cleanup_report") return null
-        val subId = root.optString("subId", "").trim()
-        val report = root.optJSONObject("report") ?: return null
+    fun parseStorageCleanupReportPayload(report: JSONObject, subId: String = ""): StorageCleanupReportSummary {
         val counts = report.optJSONObject("counts") ?: JSONObject()
         return StorageCleanupReportSummary(
             subId = subId,
@@ -113,10 +110,7 @@ object HostStorageCleanupCodec {
         )
     }
 
-    fun parseStorageCleanupRunFrame(root: JSONObject): StorageCleanupRunSummary? {
-        if (root.optString("type", "") != "storage_cleanup_run") return null
-        val subId = root.optString("subId", "").trim()
-        val run = root.optJSONObject("run") ?: return null
+    fun parseStorageCleanupRunPayload(run: JSONObject, subId: String = ""): StorageCleanupRunSummary? {
         val runId = run.optString("runId", "").trim().ifEmpty { return null }
         return StorageCleanupRunSummary(
             subId = subId,
@@ -127,6 +121,20 @@ object HostStorageCleanupCodec {
             startedAt = run.optString("startedAt", ""),
             error = run.optString("error", "").trim().ifEmpty { null },
         )
+    }
+
+    fun parseStorageCleanupReportFrame(root: JSONObject): StorageCleanupReportSummary? {
+        if (root.optString("type", "") != "storage_cleanup_report") return null
+        val subId = root.optString("subId", "").trim()
+        val report = root.optJSONObject("report") ?: return null
+        return parseStorageCleanupReportPayload(report, subId)
+    }
+
+    fun parseStorageCleanupRunFrame(root: JSONObject): StorageCleanupRunSummary? {
+        if (root.optString("type", "") != "storage_cleanup_run") return null
+        val subId = root.optString("subId", "").trim()
+        val run = root.optJSONObject("run") ?: return null
+        return parseStorageCleanupRunPayload(run, subId)
     }
 
     fun parseDevImportReport(root: JSONObject): DevImportReportSummary? {
@@ -213,11 +221,23 @@ internal class HostStorageCleanupController(
         val ops = extendedOps ?: return
         runOp("run_storage_cleanup") {
             when (val res = ops.runStorageCleanup(environmentId, background)) {
-                is CoreValueResult.Success -> _state.update {
-                    it.copy(
-                        statusMessage = if (isKo()) "스토리지 정리를 시작했습니다." else "Storage cleanup started.",
-                        errorMessage = null,
-                    )
+                is CoreValueResult.Success -> {
+                    val container = res.value.optJSONObject("value") ?: res.value
+                    val runObj = container.optJSONObject("storageCleanupRun")
+                        ?: container.optJSONObject("run")
+                        ?: container.takeIf { it.has("runId") }
+                    val reportObj = container.optJSONObject("storageCleanupReport")
+                        ?: container.optJSONObject("report")
+                    val parsedRun = runObj?.let { HostStorageCleanupCodec.parseStorageCleanupRunPayload(it) }
+                    val parsedReport = reportObj?.let { HostStorageCleanupCodec.parseStorageCleanupReportPayload(it) }
+                    _state.update {
+                        it.copy(
+                            activeRun = parsedRun ?: it.activeRun,
+                            latestReport = parsedReport ?: it.latestReport,
+                            statusMessage = if (isKo()) "스토리지 정리를 시작했습니다." else "Storage cleanup started.",
+                            errorMessage = parsedRun?.error,
+                        )
+                    }
                 }
                 is CoreValueResult.Failure -> setFailure(res)
             }

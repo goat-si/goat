@@ -10,10 +10,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -477,10 +480,22 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         assertEquals("Release Train", req.getJSONObject("input").getString("title"))
         assertFalse(req.getJSONObject("input").getBoolean("rollbackOnEmpty"))
 
-        // Title > 120 chars must fail closed.
+        // Title > 120 Unicode code points must fail closed; 120 surrogate-pair emoji code points (240 UTF-16 chars) must pass.
         assertNull(ThreadGroupsWireCodec.createGroupParams(title = "x".repeat(121)))
-        // Reason > 500 chars must fail closed.
+        assertNotNull(ThreadGroupsWireCodec.createGroupParams(title = "\uD83D\uDE80".repeat(120)))
+        assertNull(ThreadGroupsWireCodec.createGroupParams(title = "\uD83D\uDE80".repeat(121)))
+        // Reason > 500 Unicode code points must fail closed.
         assertNull(ThreadGroupsWireCodec.forceStopParams(threadId = "thr_1", reason = "r".repeat(501)))
+        // machineId / host regex must match Rust is_valid_thread_group_machine_id.
+        assertNull(ThreadGroupsWireCodec.forceStopParams(threadId = "thr_1", host = "-bad"))
+        assertNull(ThreadGroupsWireCodec.forceStopParams(threadId = "thr_1", host = "bad/host"))
+        assertNotNull(ThreadGroupsWireCodec.forceStopParams(threadId = "thr_1", host = "node_1.local-a"))
+        assertNull(
+            ThreadGroupsWireCodec.createGroupParams(
+                title = "Bad member",
+                members = listOf(ThreadGroupMemberInputSpec(threadId = "thr_1", machineId = "-invalid")),
+            ),
+        )
 
         val groupFrame = JSONObject()
             .put("type", "thread_groups")
@@ -541,13 +556,19 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         assertEquals(ChannelAttentionKind.APPROVAL, parsedAttention.events.first().kind)
         assertEquals("Deploy Bot", parsedAttention.events.first().botName)
 
-        // Invalid AttentionGap (from > to) must fail closed.
+        // Invalid AttentionGap (from > to, missing to, or non-object) must fail closed.
         val badGap = JSONObject()
             .put("type", "attention")
             .put("subId", "sub_2")
             .put("gap", JSONObject().put("from", 12).put("to", 10))
             .put("events", JSONArray())
         assertNull(ThreadGroupsWireCodec.parseAttentionFrame(badGap))
+        val missingToGap = JSONObject()
+            .put("type", "attention")
+            .put("subId", "sub_2")
+            .put("gap", JSONObject().put("from", 1))
+            .put("events", JSONArray())
+        assertNull(ThreadGroupsWireCodec.parseAttentionFrame(missingToGap))
     }
 
     @Test
@@ -591,7 +612,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
                     )
                     "force_stop" -> CoreValueResult.Success(
                         JSONObject().put(
-                            "forceStopAudit",
+                            "forceStop",
                             JSONObject().put("auditId", "aud_1").put("status", "stopped"),
                         ).toString(),
                     )
@@ -713,6 +734,9 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             ),
         )
         assertEquals(5L, controller.attentionState.value.lastSequence)
+        assertNotNull(controller.attentionState.value.gap)
+        controller.dismissAttentionGap()
+        assertNull(controller.attentionState.value.gap)
 
         assertTrue(
             controller.onHostFrame(
@@ -915,6 +939,13 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         controller.previewCheckpointRestore("turn:3")
         advanceUntilIdle()
         assertEquals("a".repeat(64), controller.state.value.checkpointPlan?.planHash)
+        assertEquals("turn:3", controller.state.value.plannedCheckpointId)
+
+        // Confirming a different checkpointId than the previewed plan must fail closed.
+        controller.confirmCheckpointRestore("turn:4")
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.errorMessage)
+        assertFalse(extOps.calls.any { it.startsWith("checkpoint_restore:") && it.contains(":false:") })
 
         controller.confirmCheckpointRestore("turn:3")
         advanceUntilIdle()
@@ -1219,6 +1250,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         controller.openProjectFolder("/Users/jun/Developer/goat")
         advanceUntilIdle()
 
+        assertEquals("cln_run_1", controller.state.value.activeRun?.runId)
         assertTrue(extOps.calls.contains("run_storage_cleanup:true"))
         assertTrue(extOps.calls.any { it.startsWith("remove_worktree:") })
         assertTrue(extOps.calls.contains("cancel_project_clone:clone_99"))
@@ -1268,5 +1300,92 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         }
         assertTrue("Expected KO storage heading in $koTexts", koTexts.any { it.contains("스토리지 정리") })
         assertTrue("Expected KO Dev import heading in $koTexts", koTexts.any { it.contains("GOAT 2 (Dev)") })
+    }
+
+    @Test
+    fun staleRevisionAndCancellationExceptionCleanupWorkAcrossControllers() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        // 1. Stale revision from update_group must NOT overwrite newer thread_groups snapshot.
+        val staleRpc = RecordingLiveViewRpc(dispatcher) { _, method, _, _ ->
+            if (method == "orchestration_change") {
+                CoreValueResult.Success(
+                    JSONObject().put(
+                        "threadGroup",
+                        JSONObject()
+                            .put("groupId", "tg_rev")
+                            .put("title", "Stale Title")
+                            .put("ownerMachine", "node_1")
+                            .put("createdBy", "person")
+                            .put("rollbackOnEmpty", false)
+                            .put("position", 0)
+                            .put("revision", 2)
+                            .put("createdAt", "2026-12-22T00:00:00Z")
+                            .put("updatedAt", "2026-12-22T00:00:00Z")
+                            .put("members", JSONArray()),
+                    ).toString(),
+                )
+            } else {
+                CoreValueResult.Success("{}")
+            }
+        }
+        val groupCtrl = ThreadGroupsAndAttentionController(staleRpc, "env_1", this)
+        groupCtrl.onHostFrame(
+            JSONObject()
+                .put("type", "thread_groups")
+                .put("subId", "s_rev")
+                .put(
+                    "groups",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("groupId", "tg_rev")
+                            .put("title", "Newer Title")
+                            .put("ownerMachine", "node_1")
+                            .put("createdBy", "person")
+                            .put("rollbackOnEmpty", false)
+                            .put("position", 0)
+                            .put("revision", 5)
+                            .put("createdAt", "2026-12-22T00:00:00Z")
+                            .put("updatedAt", "2026-12-22T00:05:00Z")
+                            .put("members", JSONArray()),
+                    ),
+                ),
+        )
+        groupCtrl.renameGroup("tg_rev", "Stale Title", expectedRevision = 1L)
+        advanceUntilIdle()
+        assertEquals("Newer Title", groupCtrl.groupsState.value.groups.first().title)
+        assertTrue(groupCtrl.groupsState.value.busyGroupIds.isEmpty())
+
+        // 2. CancellationException must clear busy/pending flags via finally across controllers.
+        val cancellingRpc = object : LiveViewHostRpc {
+            override val liveViewDispatcher: CoroutineDispatcher = dispatcher
+            val gate = CompletableDeferred<Unit>()
+            override suspend fun performLiveViewRpc(
+                environmentId: String?,
+                method: String,
+                params: JSONObject,
+                clientRequestId: String?,
+            ): CoreValueResult<String> {
+                gate.await()
+                return CoreValueResult.Success("{}")
+            }
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+        }
+        val recoveryCtrl = DeletedThreadRecoveryController(cancellingRpc, "env_1", this)
+        recoveryCtrl.restore("rcpt_cancel")
+        runCurrent() // Coroutine is now suspended inside performLiveViewRpc (mid-flight)
+        assertNotNull(recoveryCtrl.state.value.pendingOp)
+        recoveryCtrl.cancel()
+        advanceUntilIdle()
+        assertNull(recoveryCtrl.state.value.pendingOp)
+
+        val cancellingActions = object : ThreadExtendedActionsClient {
+            override suspend fun stopStalledWork(workerThreadId: String, runId: String, lastActivityAt: String): CoreActionResult {
+                throw CancellationException("cancelled in test")
+            }
+        }
+        val botCtrl = BotWorkStallAndApiController("bot_1", "env_1", cancellingActions, null, this)
+        botCtrl.stopStalledWork(StalledBotWorkItem("wk", "thr_c", "run_c", "Stalled", "no_progress", "2026-12-22T00:00:00Z"))
+        advanceUntilIdle()
+        assertTrue(botCtrl.state.value.busyThreadIds.isEmpty())
     }
 }

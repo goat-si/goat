@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings.archive
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -120,8 +121,19 @@ internal class DeletedThreadRecoveryController(
     private val _state = MutableStateFlow(DeletedThreadRecoveryUiState())
     val state: StateFlow<DeletedThreadRecoveryUiState> = _state.asStateFlow()
     private var loadGeneration: Long = 0L
+    private var loadJob: Job? = null
+    private var opJob: Job? = null
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
+
+    fun cancel() {
+        loadGeneration += 1
+        loadJob?.cancel()
+        loadJob = null
+        opJob?.cancel()
+        opJob = null
+        _state.update { it.copy(isLoading = false, pendingOp = null) }
+    }
 
     fun load() {
         val live = rpc ?: run {
@@ -136,13 +148,14 @@ internal class DeletedThreadRecoveryController(
             return
         }
         val gen = ++loadGeneration
+        loadJob?.cancel()
         _state.update { current ->
             current.copy(
                 isLoading = !current.hasLoaded,
                 errorMessage = null,
             )
         }
-        scope.launch {
+        loadJob = scope.launch {
             try {
                 val res = live.performLiveViewRpc(
                     environmentId = environmentId,
@@ -157,7 +170,6 @@ internal class DeletedThreadRecoveryController(
                         if (json == null) {
                             _state.update {
                                 it.copy(
-                                    isLoading = false,
                                     hasLoaded = true,
                                     errorMessage = if (isKo()) {
                                         "삭제된 스레드 응답을 파싱하지 못했습니다."
@@ -172,7 +184,6 @@ internal class DeletedThreadRecoveryController(
                         _state.update {
                             it.copy(
                                 receipts = receipts,
-                                isLoading = false,
                                 hasLoaded = true,
                                 errorMessage = null,
                             )
@@ -184,7 +195,6 @@ internal class DeletedThreadRecoveryController(
                         }
                         _state.update {
                             it.copy(
-                                isLoading = false,
                                 hasLoaded = true,
                                 errorMessage = msg,
                             )
@@ -193,19 +203,21 @@ internal class DeletedThreadRecoveryController(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (t: Throwable) {
-                if (gen != loadGeneration) return@launch
-                _state.update {
-                    it.copy(
-                        isLoading = false,
-                        hasLoaded = true,
-                        errorMessage = if (isKo()) {
-                            "삭제된 스레드 목록을 불러오지 못했습니다."
-                        } else {
-                            "Could not load recently deleted threads."
-                        },
-                    )
+            } catch (_: Throwable) {
+                if (gen == loadGeneration) {
+                    _state.update {
+                        it.copy(
+                            hasLoaded = true,
+                            errorMessage = if (isKo()) {
+                                "삭제된 스레드 목록을 불러오지 못했습니다."
+                            } else {
+                                "Could not load recently deleted threads."
+                            },
+                        )
+                    }
                 }
+            } finally {
+                if (gen == loadGeneration) _state.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -228,7 +240,7 @@ internal class DeletedThreadRecoveryController(
                 statusMessage = null,
             )
         }
-        scope.launch {
+        opJob = scope.launch {
             try {
                 val res = live.performLiveViewRpc(
                     environmentId = environmentId,
@@ -247,7 +259,6 @@ internal class DeletedThreadRecoveryController(
                         _state.update { current ->
                             current.copy(
                                 receipts = current.receipts.filterNot { it.receiptId == receiptId },
-                                pendingOp = null,
                                 errorMessage = null,
                                 statusMessage = if (isKo()) "스레드를 복원했습니다." else "Thread restored.",
                             )
@@ -257,7 +268,6 @@ internal class DeletedThreadRecoveryController(
                     is CoreValueResult.Failure -> {
                         _state.update {
                             it.copy(
-                                pendingOp = null,
                                 errorMessage = res.message.ifBlank {
                                     if (isKo()) "스레드를 복원하지 못했습니다." else "Could not restore deleted thread."
                                 },
@@ -270,10 +280,11 @@ internal class DeletedThreadRecoveryController(
             } catch (_: Throwable) {
                 _state.update {
                     it.copy(
-                        pendingOp = null,
                         errorMessage = if (isKo()) "스레드를 복원하지 못했습니다." else "Could not restore deleted thread.",
                     )
                 }
+            } finally {
+                _state.update { cur -> if (cur.pendingOp?.receiptId == receiptId) cur.copy(pendingOp = null) else cur }
             }
         }
     }
@@ -296,7 +307,7 @@ internal class DeletedThreadRecoveryController(
                 statusMessage = null,
             )
         }
-        scope.launch {
+        opJob = scope.launch {
             try {
                 val res = live.performLiveViewRpc(
                     environmentId = environmentId,
@@ -310,7 +321,6 @@ internal class DeletedThreadRecoveryController(
                         _state.update { current ->
                             current.copy(
                                 receipts = current.receipts.filterNot { it.receiptId == receiptId },
-                                pendingOp = null,
                                 errorMessage = null,
                                 statusMessage = if (isKo()) "복구 항목을 영구 삭제했습니다." else "Deleted permanently.",
                             )
@@ -320,7 +330,6 @@ internal class DeletedThreadRecoveryController(
                     is CoreValueResult.Failure -> {
                         _state.update {
                             it.copy(
-                                pendingOp = null,
                                 errorMessage = res.message.ifBlank {
                                     if (isKo()) "영구 삭제하지 못했습니다." else "Could not permanently delete thread."
                                 },
@@ -333,10 +342,11 @@ internal class DeletedThreadRecoveryController(
             } catch (_: Throwable) {
                 _state.update {
                     it.copy(
-                        pendingOp = null,
                         errorMessage = if (isKo()) "영구 삭제하지 못했습니다." else "Could not permanently delete thread.",
                     )
                 }
+            } finally {
+                _state.update { cur -> if (cur.pendingOp?.receiptId == receiptId) cur.copy(pendingOp = null) else cur }
             }
         }
     }
