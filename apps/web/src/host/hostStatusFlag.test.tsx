@@ -51,7 +51,9 @@ async function mount(node: ReactNode) {
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
   await vi.waitFor(() => expect(client.getSnapshot().state.cards[LOCAL]).toBeDefined());
   await act(async () => { root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{node}</HostProvider>); });
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  // The client wakes its listeners in an animation frame: one asked for after the last start-up frame runs behind that.
+  await vi.waitFor(() => expect([client.getSnapshot().connection, client.getSnapshot().state.cardsCaughtUp]).toEqual(["open", true]));
+  await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
   /** Sends the first status; flags the demo host does not advertise are answered by the given getters from then on. */
   const status = async (flip: () => void = () => {}) => { await act(async () => { flip(); fake.releaseHostStatus(); }); };
   return { client, status };

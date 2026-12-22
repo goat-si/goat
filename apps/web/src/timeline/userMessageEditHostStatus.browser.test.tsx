@@ -49,6 +49,16 @@ function turn(seq: number, n: number, text: string): LogLine[] {
 let host: HTMLDivElement;
 let root: Root;
 
+/** Waits until the connection's start-up frames are in and the client has told its listeners: it wakes them in an animation
+ * frame, so one asked for afterwards runs behind that wake-up. No unrelated update can then stand in for the status. */
+async function settled(client: HostClient) {
+  await vi.waitFor(() => {
+    const { connection, state } = client.getSnapshot();
+    expect([connection, state.cardsCaughtUp]).toEqual(["open", true]);
+  });
+  await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+}
+
 async function mount(options: { readonly hold: boolean; readonly lines?: LogLine[]; readonly checkpoints?: boolean }) {
   const lines = options.lines ?? [...turn(1, 1, "First prompt"), ...turn(10, 2, "Second prompt")];
   const world = demoWorld();
@@ -68,8 +78,7 @@ async function mount(options: { readonly hold: boolean; readonly lines?: LogLine
     } as Parameters<typeof HostProvider>[0]));
   });
   await vi.waitFor(() => expect(all("[data-user-message-fork]").length).toBeGreaterThan(0));
-  // Let every start-up frame land, so no unrelated update can stand in for the status the test sends.
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+  await settled(client);
   return { client, fake };
 }
 
@@ -111,12 +120,12 @@ describe("Edit follows the host's own host_status", () => {
   });
 
   it("brings Edit back after a reconnect whose status comes late", async () => {
-    const { fake } = await mount({ hold: false });
+    const { client, fake } = await mount({ hold: false });
     expect(edits()).toHaveLength(2);
     fake.holdHostStatus();
     await act(async () => fake.drop());
     await act(async () => fake.reconnect());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    await settled(client);
     await vi.waitFor(() => expect(edits()).toHaveLength(0));
     await act(async () => fake.releaseHostStatus());
     await vi.waitFor(() => expect(edits()).toHaveLength(2));
@@ -135,7 +144,7 @@ describe("Edit follows the host's own host_status", () => {
       fake.holdHostStatus();
       await act(async () => fake.drop());
       await act(async () => fake.reconnect());
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+      await settled(client);
     };
     await reconnect();
     expect(textarea()?.value).toBe("Second prompt, longer");
@@ -162,7 +171,7 @@ describe("Edit follows the host's own host_status", () => {
     fake.holdHostStatus();
     await act(async () => fake.drop());
     await act(async () => fake.reconnect());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    await settled(client);
     await act(async () => filesOnly()?.click());
     expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
     expect(host.querySelector("[data-user-message-editor]")).not.toBeNull();
