@@ -42,7 +42,7 @@ use super::super::metrics::AtomicBoundaryMetrics;
 use super::super::types::{
     FfiManagedSocketInfo, FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener,
 };
-use super::{ActiveMarkdownMap, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
+use super::{ActiveMarkdownMap, MegazordInner, PendingWake, RuntimeState};
 
 fn is_gsb1_control_eligible(text: &str) -> bool {
     if text.is_empty() || text.len() > MAX_WIRE_PAYLOAD_BYTES {
@@ -184,7 +184,6 @@ impl MegazordInner {
             shutdown_started: AtomicBool::new(false),
             shutdown_complete: AtomicBool::new(false),
             self_weak: Weak::clone(weak),
-            db_worker: DbPersistWorker::new(),
             default_include_schema_binary,
             shell_store_path: shell_store_path_for_inner,
             pen,
