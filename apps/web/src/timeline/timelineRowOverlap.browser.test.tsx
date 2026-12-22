@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 const KOREAN_MARKDOWN = [
-  "1. 탈(脫) T3 컴포저 컨트롤 & 인터랙션 개선",
+  "1. GOAT 2 컴포저 컨트롤 & 인터랙션 개선",
   "",
   "- 컴포저 하단 컨트롤의 모델·노력도·트레이트 선택기를 재설계하여 한눈에 상태를 확인할 수 있게 정리했습니다.",
   "- 단축키와 포커스 링을 WCAG AA 기준으로 통일했고, 다크/라이트 6개 팔레트 대비를 검증했습니다.",
@@ -341,7 +341,7 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     function TestList() {
       const [rows, setRows] = useState<RowItem[]>([
         { id: "u1", height: 56, live: false, label: "User prompt" },
-        { id: "a1", height: 90, live: true, label: "1. 탈(脫) T3 컴포저 컨트롤..." },
+        { id: "a1", height: 90, live: true, label: "1. GOAT 2 컴포저 컨트롤..." },
       ]);
       setState = setRows;
       return (

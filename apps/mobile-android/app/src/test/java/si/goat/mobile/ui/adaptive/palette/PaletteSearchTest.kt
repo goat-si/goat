@@ -330,18 +330,18 @@ class PaletteSearchTest {
             ).first(),
         )
         assertEquals(
-            "T3 Code vs Gemini Token Volume",
+            "GOAT 2 vs Gemini Token Volume",
             rankTitles(
-                "t3code",
+                "goat2",
                 listOf(
                     thread(
                         "Fix sidebar lag",
-                        projectTitle = "t3code",
-                        branch = "t3code/sidebar",
+                        projectTitle = "goat2",
+                        branch = "goat2/sidebar",
                         activityAt = NOW,
                         opens = busyOpens,
                     ),
-                    thread("T3 Code vs Gemini Token Volume", projectTitle = "slophouse"),
+                    thread("GOAT 2 vs Gemini Token Volume", projectTitle = "slophouse"),
                 ),
             ).first(),
         )
@@ -352,10 +352,10 @@ class PaletteSearchTest {
         val subject = thread(
             "Trim model lists",
             branch = "t3/trim-mcp-models",
-            projectTitle = "t3code",
+            projectTitle = "goat2",
             pullRequests = listOf(ThreadSearchPullRequest(22889, "Smaller MCP payloads")),
         )
-        for (query in listOf("#22889", "22889", "trim mcp", "payloads t3code", "models trim")) {
+        for (query in listOf("#22889", "22889", "trim mcp", "payloads goat2", "models trim")) {
             assertNotNull(query, scoreThreadSearch(foldSearchQuery(query), subject, NOW))
         }
         assertNull(scoreThreadSearch("trim lakebed", subject, NOW))
@@ -372,8 +372,8 @@ class PaletteSearchTest {
             rankTitles("22889", listOf(thread("Stats", pullRequests = listOf(ThreadSearchPullRequest(22189))))),
         )
         assertEquals(
-            listOf("t3code perf audit"),
-            rankTitles("t3coed", listOf(thread("t3code perf audit"), thread("Other"))),
+            listOf("goat2pen perf audit"),
+            rankTitles("goat2pne", listOf(thread("goat2pen perf audit"), thread("Other"))),
         )
         assertEquals(listOf("Fix oauth2 redirect"), rankTitles("oath2", listOf(thread("Fix oauth2 redirect"))))
         assertEquals(

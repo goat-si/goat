@@ -111,17 +111,19 @@ final class ThreadsSearchRankingTests: XCTestCase {
         ]), ["Rename index.ts", "Fix parser.tsx"])
         XCTAssertEqual(titles("ci", [row("log", "Decision log")]), [])
         XCTAssertEqual(titles("fixsid", [row("side", "Fix sidebar lag")]), ["Fix sidebar lag"])
-        XCTAssertEqual(titles("t3co", [row("t3", "T3 Code vs Gemini")]), ["T3 Code vs Gemini"])
+        XCTAssertEqual(titles("goat2p", [row("pen", "GOAT 2 Pen vs Gemini")]), ["GOAT 2 Pen vs Gemini"])
         XCTAssertEqual(titles("inth", [row("in", "Show skill names in thread overview")]), [])
     }
 
     func testFillerWordsAndWorktreePrefixOnTheQuery() {
         XCTAssertEqual(titles("fix the sidebar", [row("fix", "Fix Sidebar Lag")]), ["Fix Sidebar Lag"])
         XCTAssertEqual(titles("\"sidebar lag\"", [row("fix", "Fix sidebar lag")]), ["Fix sidebar lag"])
-        XCTAssertEqual(titles("t3code/sidebar", [
-            row("no", "Notes"),
-            row("yes", "Fix sidebar lag"),
-        ]), ["Fix sidebar lag"])
+        for prefix in ["goat2", "t3code"] {
+            XCTAssertEqual(titles("\(prefix)/sidebar", [
+                row("no", "Notes"),
+                row("yes", "Fix sidebar lag"),
+            ]), ["Fix sidebar lag"], prefix)
+        }
         XCTAssertEqual(titles("# fix", [row("fix", "Fix sidebar lag")]), ["Fix sidebar lag"])
     }
 

@@ -204,7 +204,7 @@ class McpAppWebPolicyTest {
         assertTrue(html.contains("window.$MCP_APP_ANDROID_BRIDGE_NAME.postMessage("))
         assertTrue(html.contains("navigator.userActivation"))
         assertTrue(html.contains("document.activeElement===frame"))
-        assertTrue(html.contains("send({t3:\"navigated\"})"))
+        assertTrue(html.contains("send({goat2:\"navigated\"})"))
     }
 
     @Test
