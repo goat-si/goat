@@ -60,6 +60,65 @@ final class Build23ThreadDetailSteerSyncStuckStateTests: XCTestCase {
         withExtendedLifetime(client) {}
     }
 
+    // MARK: Editing a queued message
+
+    /// A message whose first attempt failed, waiting a minute for its retry.
+    private func attemptedMessage(_ sent: Sent) async throws -> (LiveGoatCoreClient, Build23RetryBridge) {
+        let inner = FakeNativeClientBridge()
+        let bridge = Build23RetryBridge(inner: inner)
+        bridge.retryDelayMs = 60_000
+        inner.rpcResponder = { method, params in
+            guard method == "send_input" else { return (true, "{}", nil) }
+            return sent.add(params) == 1 ? (false, nil, "The host is busy, try again") : (true, "{}", nil)
+        }
+        _ = try inner.enqueueOutbox(
+            entryID: "outbox-1", clientRequestID: "req-1", environmentID: "env-1", scopeID: "thr-1",
+            kind: .threadMessage, payloadJSON: "{\"threadId\":\"thr-1\",\"text\":\"First words\"}", attachmentPaths: []
+        )
+        let (client, _) = try await makeClient(bridge, inner: inner)
+        await waitUntil { inner.outboxEntries.first?.status == "retry_scheduled" }
+        XCTAssertEqual(inner.outboxEntries.first?.status, "retry_scheduled")
+        return (client, bridge)
+    }
+
+    private final class Sent: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [String] = []
+        func add(_ params: String) -> Int {
+            let text = LiveGoatCoreClientProjections.parseJSONObject(params)?["text"] as? String
+            return lock.withLock { stored.append(text ?? ""); return stored.count }
+        }
+        var texts: [String] { lock.withLock { stored } }
+    }
+
+    func testEditingAMessageThatWasAlreadyTriedKeepsAndSendsIt() async throws {
+        let sent = Sent()
+        let (client, bridge) = try await attemptedMessage(sent)
+        let edited = try await client.editQueuedMessage(threadID: "env-1::thr-1", entryID: "outbox-1", newText: "Better words")
+        XCTAssertEqual(edited.text, "Better words")
+        let kept = try XCTUnwrap(bridge.inner.outboxEntries.first, "The edited message must stay in the queue")
+        XCTAssertTrue(kept.payloadJSON.contains("Better words"))
+        XCTAssertNotEqual(kept.clientRequestID, "req-1")
+        await waitUntil { sent.texts.count >= 2 }
+        XCTAssertEqual(sent.texts, ["First words", "Better words"], "An edit goes out on the open connection")
+    }
+
+    func testAnEditThatCannotBeQueuedPutsTheOriginalBack() async throws {
+        let sent = Sent()
+        let (client, bridge) = try await attemptedMessage(sent)
+        bridge.refusedEnqueues = 1
+        do {
+            _ = try await client.editQueuedMessage(threadID: "env-1::thr-1", entryID: "outbox-1", newText: "Better words")
+            XCTFail("The edit was not saved")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("The outbox is full"), error.localizedDescription)
+        }
+        let kept = try XCTUnwrap(bridge.inner.outboxEntries.first, "The original must come back")
+        XCTAssertEqual(kept.entryID, "outbox-1")
+        XCTAssertTrue(kept.payloadJSON.contains("First words"))
+        withExtendedLifetime(client) {}
+    }
+
     // MARK: SL-09
 
     private func draftFile() throws -> URL {
@@ -197,8 +256,12 @@ private final class Build23RetryBridge: NativeClientBridgeProtocol, NativeOutbox
 
     /// When the store says the head of the queue may go again.
     func nextOutboxRetryDeadline(environmentID: String) throws -> UInt64? {
-        inner.outboxEntries.contains { $0.status == "retry_scheduled" } ? LiveGoatCoreClient.outboxNowMs() + 150 : nil
+        inner.outboxEntries.contains { $0.status == "retry_scheduled" } ? LiveGoatCoreClient.outboxNowMs() + retryDelayMs : nil
     }
+
+    nonisolated(unsafe) var retryDelayMs: UInt64 = 150
+    nonisolated(unsafe) var refusedEnqueues = 0
+    private var retiredRequestIDs: Set<String> = []
 
     init(inner: FakeNativeClientBridge) {
         self.inner = inner
@@ -265,11 +328,23 @@ private final class Build23RetryBridge: NativeClientBridgeProtocol, NativeOutbox
     func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] { try inner.listActivityItems(environmentID: environmentID) }
     func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID) }
     func enqueueOutbox(entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]) throws -> NativeOutboxEntryRecord {
-        try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
+        // Rust refuses the request ID of a message that was ever attempted (outbox_delivery/mutations.rs, cancel_entry).
+        if lock.withLock({ retiredRequestIDs.contains(clientRequestID) }) {
+            throw GoatCoreError.rpcFailure(message: "client request ID was already attempted")
+        }
+        if refusedEnqueues > 0 {
+            refusedEnqueues -= 1
+            throw GoatCoreError.rpcFailure(message: "The outbox is full")
+        }
+        return try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
     }
     func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] { try inner.listOutbox(environmentID: environmentID, scopeID: scopeID) }
     func ackOutboxDelivered(clientRequestID: String) throws { try inner.ackOutboxDelivered(clientRequestID: clientRequestID) }
-    func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
+    func cancelOutbox(entryID: String) throws -> Bool {
+        let attempted = inner.outboxEntries.first { $0.entryID == entryID && $0.status != "queued" }
+        if let attempted { lock.withLock { _ = retiredRequestIDs.insert(attempted.clientRequestID) } }
+        return try inner.cancelOutbox(entryID: entryID)
+    }
     func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
     func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
     func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport { try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs) }

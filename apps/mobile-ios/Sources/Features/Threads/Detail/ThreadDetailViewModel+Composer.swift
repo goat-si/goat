@@ -59,7 +59,8 @@ extension ThreadDetailViewModel {
         guard hasOpenApproval else { return ComposerPlaceholder.resolve(pendingApprovalSupportsFeedback: nil) }
         let supportsFeedback: Bool
         if case .loaded(let detail) = loadState {
-            supportsFeedback = detail.pendingApprovalSupportsFeedback ?? false
+            supportsFeedback = detail.pendingApprovalSupportsFeedback
+                ?? ThreadPendingRequests.approvals(in: messages).first?.supportsFeedback ?? false
         } else {
             supportsFeedback = false
         }

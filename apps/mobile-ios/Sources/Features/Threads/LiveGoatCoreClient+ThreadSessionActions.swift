@@ -128,12 +128,28 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             if let machine = target.remoteMachineWire { updatedPayload["machine"] = machine }
             let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
             let scopeID = tracked?.threadID ?? persistedRecord?.scopeID ?? wireThreadID
-            let clientRequestID = tracked?.clientRequestID ?? persistedRecord?.clientRequestID ?? UUID().uuidString
-            _ = try bridge.cancelOutbox(entryID: entryID)
-            _ = try bridge.enqueueOutbox(
-                entryID: entryID, clientRequestID: clientRequestID, environmentID: envID,
-                scopeID: scopeID, kind: .threadMessage, payloadJSON: updatedJSON, attachmentPaths: preservedPaths
-            )
+            let previousRequestID = persistedRecord?.clientRequestID ?? tracked?.clientRequestID ?? ""
+            if hostAcceptedInput(threadID: threadID, machineID: nil, clientRequestID: previousRequestID) {
+                throw GoatCoreError.rpcFailure(message: "That message was already sent.")
+            }
+            // The outbox refuses the request ID of a message it has tried to send, so the edit is a new request.
+            let clientRequestID = UUID().uuidString
+            guard try bridge.cancelOutbox(entryID: entryID) else {
+                throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
+            }
+            do {
+                _ = try bridge.enqueueOutbox(
+                    entryID: entryID, clientRequestID: clientRequestID, environmentID: envID,
+                    scopeID: scopeID, kind: .threadMessage, payloadJSON: updatedJSON, attachmentPaths: preservedPaths
+                )
+            } catch {
+                try restoreQueuedMessage(
+                    entryID: entryID, environmentID: envID, scopeID: scopeID,
+                    payloadJSON: basePayloadJSON ?? updatedJSON, attachmentPaths: preservedPaths
+                )
+                throw error
+            }
+            invalidateOutboxEmptyCache(for: envID)
             lock.withLock {
                 outboxScopeByEntryID[entryID] = (
                     environmentID: envID, threadID: scopeID,
@@ -149,6 +165,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
                     paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcPayload), clientRequestID: UUID().uuidString
                 )
             }
+            if isConnected { LiveOutboxRetryTimers.shared.arm(client: self, environmentID: envID, afterMs: 300) }
             notifyPendingOutboxChanged(environmentID: envID, threadID: scopeID, isNewThreadCreation: false)
             let createdAt = (persistedRecord?.createdAtMs).flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0) / 1000.0) : nil } ?? Date()
             return OutboxMessageEntry(
@@ -170,6 +187,21 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             id: entryID, threadID: target.cacheScopedID, text: trimmed,
             attachments: [], createdAt: Date(), status: .queued
         )
+    }
+
+    /// Puts a message back as it was when its edit could not be queued.
+    private func restoreQueuedMessage(
+        entryID: String, environmentID: String, scopeID: String, payloadJSON: String, attachmentPaths: [String]
+    ) throws {
+        let clientRequestID = UUID().uuidString
+        _ = try bridge.enqueueOutbox(
+            entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID,
+            scopeID: scopeID, kind: .threadMessage, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths
+        )
+        lock.withLock { outboxScopeByEntryID[entryID] = (environmentID, scopeID, clientRequestID, payloadJSON) }
+        invalidateOutboxEmptyCache(for: environmentID)
+        LiveOutboxRetryTimers.shared.arm(client: self, environmentID: environmentID, afterMs: 5_000)
+        notifyPendingOutboxChanged(environmentID: environmentID, threadID: scopeID, isNewThreadCreation: false)
     }
 }
 
