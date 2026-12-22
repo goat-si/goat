@@ -106,7 +106,7 @@ private val FULLSCREEN_SHARE_ICON_SIZE = 20.dp
  * offline Pele Mermaid sandbox. Only `about:blank` (the local shell base URL) is allowed.
  */
 internal fun isMermaidPeleRequestBlocked(url: String?): Boolean {
-    if (url.isNullOrBlank()) return false
+    if (url.isNullOrBlank()) return true
     val normalized = url.trim().substringBefore('#')
     return !normalized.equals(MERMAID_PELE_BASE_URL, ignoreCase = true)
 }
@@ -376,12 +376,14 @@ internal fun MermaidPeleWebView(
                                     if (!pendingRevealCancelled[0]) {
                                         webView.alpha = 1f
                                         ready = true
+                                        latestOnWebViewReady?.invoke(webView)
                                     }
                                 }
                             }
                         }
 
                         val bridge = MermaidPeleJsBridge(mainHandler) { raw ->
+                            if (pendingRevealCancelled[0]) return@MermaidPeleJsBridge
                             val msg = parseMermaidPeleBridgeMessage(raw, bridgeSecret)
                                 ?: return@MermaidPeleJsBridge
                             when (msg) {
@@ -496,7 +498,6 @@ internal fun MermaidPeleWebView(
                         rendererGone[0] = false
                         localWebViewHolder[0] = webView
                         webViewHolder[0] = webView
-                        latestOnWebViewReady?.invoke(webView)
 
                         val shouldPause = !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                         webViewPaused[0] = shouldPause
@@ -616,11 +617,13 @@ internal fun MermaidPeleFullscreenDialog(
                                 .weight(1f)
                                 .semantics { heading() },
                         )
+                        val shareReady = fullscreenWebView != null
                         Box(
                             modifier = Modifier
                                 .size(GoatLayout.MinTouchTarget)
                                 .clip(CircleShape)
                                 .clickable(
+                                    enabled = shareReady,
                                     role = Role.Button,
                                     onClickLabel = shareLabel,
                                     onClick = {
@@ -663,7 +666,7 @@ internal fun MermaidPeleFullscreenDialog(
                             Icon(
                                 imageVector = Icons.Outlined.Share,
                                 contentDescription = null,
-                                tint = colors.foreground,
+                                tint = if (shareReady) colors.foreground else colors.foregroundMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(FULLSCREEN_SHARE_ICON_SIZE),
                             )
                         }

@@ -265,9 +265,9 @@ internal fun buildMermaidPeleHtmlDocument(
       }
     }catch(_){}
   }
-  function isUnsafeHref(val){
-    var norm=String(val||"").replace(/[\u0000-\u0020]+/g,"").toLowerCase();
-    return norm.indexOf("javascript:")===0||norm.indexOf("vbscript:")===0||norm.indexOf("http:")===0||norm.indexOf("https:")===0||norm.indexOf("//")===0;
+  function isAllowedFragmentHref(val){
+    var norm=String(val||"").replace(/[\u0000-\u0020]+/g,"");
+    return norm.indexOf("#")===0;
   }
   function sanitizeNode(el){
     if(!el||el.nodeType!==1)return;
@@ -276,8 +276,10 @@ internal fun buildMermaidPeleHtmlDocument(
       for(var i=attrs.length-1;i>=0;i--){
         var attr=attrs[i];
         var name=attr.name.toLowerCase();
-        if(name.indexOf("on")===0){el.removeAttribute(attr.name);continue;}
-        if((name==="href"||name==="xlink:href"||name==="src")&&isUnsafeHref(attr.value)){
+        var local=(attr.localName||name).toLowerCase();
+        if(name.indexOf("on")===0||local.indexOf("on")===0){el.removeAttribute(attr.name);continue;}
+        if(local==="src"||name==="src"){el.removeAttribute(attr.name);continue;}
+        if((local==="href"||name==="href"||name==="xlink:href")&&!isAllowedFragmentHref(attr.value)){
           el.removeAttribute(attr.name);
         }
       }
@@ -377,13 +379,6 @@ internal fun buildMermaidPeleThemeScript(
     val darkLiteral = if (isDark) "true" else "false"
     return "(function(){if(typeof window.__goatMermaidApplyTheme===\"function\"){" +
         "window.__goatMermaidApplyTheme($encodedVars,$darkLiteral);}})();true;"
-}
-
-/** Builds a lightweight JS call re-rendering [mermaidSource] in-place without reloading `pele`. */
-internal fun buildMermaidPeleRenderScript(mermaidSource: String): String {
-    val encodedSource = encodeScriptSafeJsonString(mermaidSource)
-    return "(function(){if(typeof window.__goatMermaidRender===\"function\"){" +
-        "window.__goatMermaidRender($encodedSource);}})();true;"
 }
 
 /**

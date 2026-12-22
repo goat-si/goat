@@ -123,6 +123,16 @@ class Beta20MermaidAll33TypesTest {
         """.trimIndent()
         assertEquals(MermaidDiagramType.GANTT, MermaidParser.detectDiagramType(wrappedGantt))
 
+        // Inline directive on the same line as the diagram keyword (single-line and multi-line close).
+        assertEquals(
+            MermaidDiagramType.GANTT,
+            MermaidParser.detectDiagramType("""%%{init: {"theme": "dark"}}%% gantt""" + "\n  title Inline"),
+        )
+        assertEquals(
+            MermaidDiagramType.GANTT,
+            MermaidParser.detectDiagramType("%%{init: {\n  \"theme\": \"dark\"\n}}%% gantt\n  title MultiClose"),
+        )
+
         // Variant aliases supported by pele 1.8.0.
         assertEquals(MermaidDiagramType.FLOWCHART, MermaidParser.detectDiagramType("flowchart-elk TD\n  A --> B"))
         assertEquals(MermaidDiagramType.C4, MermaidParser.detectDiagramType("C4Container\n  title C"))
@@ -222,10 +232,13 @@ class Beta20MermaidAll33TypesTest {
         assertTrue(lightHtml.contains("object-src 'none'"))
         assertTrue(lightHtml.contains("""<meta http-equiv="x-dns-prefetch-control" content="off">"""))
 
-        // Zero raw XSS breakout from Mermaid source.
+        // Zero raw XSS breakout from Mermaid source + strict SVG fragment allowlist & src strip.
         assertFalse(lightHtml.contains("<img src=x"))
         assertFalse(lightHtml.contains("<svg onload="))
         assertTrue(lightHtml.contains("\\u003c/script\\u003e"))
+        assertTrue(lightHtml.contains("isAllowedFragmentHref"))
+        assertTrue(lightHtml.contains("""norm.indexOf("#")===0"""))
+        assertTrue(lightHtml.contains("""local==="src"||name==="src""""))
         assertEquals(2, Regex("<script>").findAll(lightHtml).count())
         assertEquals(2, Regex("</script>").findAll(lightHtml).count())
 
@@ -299,7 +312,10 @@ class Beta20MermaidAll33TypesTest {
         assertFalse(webView.settings.displayZoomControls)
         webView.destroy()
 
-        // Request egress blocking allows only about:blank.
+        // Request egress blocking fails closed (null/blank blocked) and allows only about:blank.
+        assertTrue(isMermaidPeleRequestBlocked(null))
+        assertTrue(isMermaidPeleRequestBlocked(""))
+        assertTrue(isMermaidPeleRequestBlocked("   "))
         assertFalse(isMermaidPeleRequestBlocked("about:blank"))
         assertFalse(isMermaidPeleRequestBlocked("about:blank#hash"))
         assertTrue(isMermaidPeleRequestBlocked("https://example.com/x.js"))

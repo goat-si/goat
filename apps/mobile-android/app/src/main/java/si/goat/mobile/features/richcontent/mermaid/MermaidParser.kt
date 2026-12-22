@@ -129,7 +129,7 @@ object MermaidParser {
         var sawNonEmpty = false
 
         for (rawLine in rawLines) {
-            val trimmed = rawLine.trim()
+            var trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
             if (!sawNonEmpty && trimmed == "---") {
                 inFrontmatter = true
@@ -141,15 +141,21 @@ object MermaidParser {
                 continue
             }
             if (inDirective) {
-                if (trimmed.contains("}%%")) inDirective = false
-                continue
+                if (!trimmed.contains("}%%")) continue
+                inDirective = false
+                trimmed = trimmed.substringAfter("}%%").trim()
+                if (trimmed.isEmpty()) continue
             }
             sawNonEmpty = true
-            if (trimmed.startsWith("%%{")) {
-                if (!trimmed.contains("}%%")) inDirective = true
-                continue
+            while (trimmed.startsWith("%%{")) {
+                if (!trimmed.contains("}%%")) {
+                    inDirective = true
+                    trimmed = ""
+                    break
+                }
+                trimmed = trimmed.substringAfter("}%%").trim()
             }
-            if (trimmed.startsWith("%%")) continue
+            if (trimmed.isEmpty() || trimmed.startsWith("%%")) continue
             result.add(trimmed)
         }
         return result
