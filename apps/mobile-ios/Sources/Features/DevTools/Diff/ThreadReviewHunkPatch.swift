@@ -62,13 +62,19 @@ struct ThreadReviewRawFile: Sendable, Equatable {
 
 /// The files and hunks of a unified diff, read from its bytes.
 struct ThreadReviewPatchIndex: Sendable, Equatable {
+    /// What the host puts after a patch it cut at the size limit (CHECKPOINT_DIFF_TRUNCATED_MARKER, checkpoint/diff.rs:27).
+    private static let truncationMarker = "\n\n[truncated]"
+
     let files: [ThreadReviewRawFile]
 
     init(diff: String) {
         var parser = Parser()
-        var lines = diff.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        let isCut = diff.hasSuffix(Self.truncationMarker)
+        let text = isCut ? diff.dropLast(Self.truncationMarker.count) : diff[...]
+        var lines = text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
         // The text after the final newline is not a line, and must not complete a hunk that was cut short.
-        if lines.last?.isEmpty == true { lines.removeLast() }
+        // In a cut patch it is the start of a line whose rest is missing.
+        if isCut || lines.last?.isEmpty == true { lines.removeLast() }
         for line in lines {
             parser.consume(Array(line))
         }

@@ -19,8 +19,8 @@ public struct ThreadDiffStaleError: Error, LocalizedError, Sendable, Equatable {
 
 /// Thread diff reads beyond loadThreadReview: the staged changes and whole file contents.
 public protocol GoatThreadReviewDiffClientProtocol: Sendable {
-    /// The changes in the index. Nil when nothing is staged.
-    func loadStagedReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload?
+    /// The changes in the index, or only those of one file. Nil when nothing there is staged.
+    func loadStagedReviewSection(thread: GoatThreadRef, onlyPath: String?) async throws -> ThreadReviewSectionPayload?
 
     /// from and to are the refs the host gave with the section, the only ranges it answers for.
     func loadThreadDiffFileContents(
@@ -47,24 +47,43 @@ extension LiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
         return LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
     }
 
-    public func loadStagedReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload? {
+    public func loadStagedReviewSection(thread: GoatThreadRef, onlyPath: String?) async throws -> ThreadReviewSectionPayload? {
         let context = try resolveGitThreadContext(thread)
-        let root = try await performThreadDiffRPC("vcs_diff", context: context, payload: ["scope": "staged"])
+        // Equal reads share one request, and an earlier one may predate the last change to the index.
+        // The refresh flag asks the client for a request of its own. The host ignores it.
+        let root = try await performThreadDiffRPC(
+            "vcs_diff", context: context, payload: ["scope": "staged", "refresh": true]
+        )
         guard let diff = root["diff"] as? [String: Any] else {
             throw GoatCoreError.rpcFailure(message: "The host returned no staged diff.")
         }
-        let files: [ThreadReviewFileStat] = ((diff["files"] as? [[String: Any]]) ?? []).compactMap { dict in
+        // A failed read also arrives as a list without files, so the state decides. A folder without git stages nothing.
+        let state = (diff["state"] as? String) ?? "ready"
+        if state == "not_repository" { return nil }
+        guard state == "ready" else {
+            throw GoatCoreError.rpcFailure(
+                message: (diff["message"] as? String) ?? ThreadReviewHunkL10n.stagedUnavailable()
+            )
+        }
+        let listIsCut = (diff["truncated"] as? Bool) == true
+        var files: [ThreadReviewFileStat] = ((diff["files"] as? [[String: Any]]) ?? []).compactMap { dict in
             guard let path = (dict["path"] as? String) ?? (dict["newPath"] as? String), !path.isEmpty else { return nil }
             return ThreadReviewFileStat(
                 path: path, additions: (dict["additions"] as? Int) ?? 0, deletions: (dict["deletions"] as? Int) ?? 0
             )
+        }
+        if let onlyPath {
+            files.removeAll { $0.path != onlyPath }
+            guard !files.isEmpty || !listIsCut else {
+                throw GoatCoreError.rpcFailure(message: ThreadReviewHunkL10n.stagedTooLarge())
+            }
         }
         guard !files.isEmpty else { return nil }
         guard let from = diff["from"] as? String, let to = diff["to"] as? String else {
             throw GoatCoreError.rpcFailure(message: "The host returned a staged diff without its range.")
         }
         let patchRoot = try await performThreadDiffRPC("vcs_patch", context: context, payload: [
-            "from": from, "to": to, "paths": Array(files.prefix(Self.stagedPatchFileCap).map(\.path)),
+            "from": from, "to": to, "paths": Array(files.prefix(Self.stagedPatchFileCap).map(\.path)), "refresh": true,
         ])
         let patch = (patchRoot["patch"] as? [String: Any]) ?? patchRoot
         guard let text = patch["patch"] as? String else {
@@ -77,7 +96,7 @@ extension LiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
             diff: text,
             diffHash: diff["diffHash"] as? String,
             files: files,
-            truncated: (diff["truncated"] as? Bool) == true || (patch["truncated"] as? Bool) == true
+            truncated: (listIsCut && onlyPath == nil) || (patch["truncated"] as? Bool) == true
                 || files.count > Self.stagedPatchFileCap,
             baseRef: from,
             headRef: to
@@ -100,12 +119,12 @@ extension LiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
 }
 
 extension CutoverGatedGoatCoreClient: GoatThreadReviewDiffClientProtocol {
-    public func loadStagedReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload? {
+    public func loadStagedReviewSection(thread: GoatThreadRef, onlyPath: String?) async throws -> ThreadReviewSectionPayload? {
         try await gated("loading staged changes") { underlying in
             guard let client = underlying as? any GoatThreadReviewDiffClientProtocol else {
                 throw GoatCoreError.coreBindingNotAttached(operation: "loadStagedReviewSection")
             }
-            return try await client.loadStagedReviewSection(thread: thread)
+            return try await client.loadStagedReviewSection(thread: thread, onlyPath: onlyPath)
         }
     }
 
@@ -131,8 +150,8 @@ extension DeferredLiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
         return client
     }
 
-    func loadStagedReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload? {
-        try await threadReviewDiffClient("loadStagedReviewSection").loadStagedReviewSection(thread: thread)
+    func loadStagedReviewSection(thread: GoatThreadRef, onlyPath: String?) async throws -> ThreadReviewSectionPayload? {
+        try await threadReviewDiffClient("loadStagedReviewSection").loadStagedReviewSection(thread: thread, onlyPath: onlyPath)
     }
 
     func loadThreadDiffFileContents(

@@ -159,7 +159,7 @@ final class ThreadReviewHunkActionModel {
     /// is staged, so its place in the index is only known from what is staged now.
     private func stagedShift(for request: ThreadReviewHunkRequest) async throws -> Int? {
         guard let diffClient, let path = request.file.path else { return nil }
-        guard let section = try await diffClient.loadStagedReviewSection(thread: thread) else { return 0 }
+        guard let section = try await diffClient.loadStagedReviewSection(thread: thread, onlyPath: path) else { return 0 }
         guard !section.truncated, let diff = section.diff else {
             throw GoatCoreError.rpcFailure(message: ThreadReviewHunkL10n.stagedTooLarge())
         }

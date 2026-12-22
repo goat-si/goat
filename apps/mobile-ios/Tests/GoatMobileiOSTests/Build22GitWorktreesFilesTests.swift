@@ -485,12 +485,13 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
     private static let editPatch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +10,3 @@\n k\n-old\n+new\n l\n"
 
     private static func reviewResponder(
-        staged: String?, applyError: String? = nil
+        staged: String?, stagedList: String? = nil, applyError: String? = nil
     ) -> @Sendable (String, String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) {
         { method, params in
             let isStaged = params.contains("\"staged\"") || params.contains("\"INDEX\"")
             switch method {
             case "vcs_diff":
+                if isStaged, let stagedList { return (true, stagedList, nil, nil) }
                 let files = isStaged && staged == nil ? "" : #"{"path":"a.txt","additions":1,"deletions":1}"#
                 return (true, #"{"diff":{"from":"HEAD","to":"\#(isStaged ? "INDEX" : "WORKTREE")","files":[\#(files)]}}"#, nil, nil)
             case "vcs_patch":
@@ -513,11 +514,13 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
 
     @MainActor
     func makeLoadedReview(
-        staged: String?, applyError: String? = nil
+        staged: String?, stagedList: String? = nil, applyError: String? = nil
     ) async throws -> (model: ThreadReviewViewModel, bridge: FakeNativeClientBridge, file: ReviewRenderableFile) {
         let (client, bridge, socketID) = try await Self.makeClient()
         await Self.emitCard(bridge, client: client, socketID: socketID, threadID: "thr-1", root: "/work/repo")
-        bridge.rpcStructuredResponder = Self.reviewResponder(staged: staged, applyError: applyError)
+        bridge.rpcStructuredResponder = Self.reviewResponder(
+            staged: staged, stagedList: stagedList, applyError: applyError
+        )
         let model = Self.makeReviewModel(client: await Self.gated(client))
         await model.load()
         XCTAssertNil(model.errorMessage)
@@ -566,6 +569,132 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         XCTAssertEqual(requests.map(\.action), [.unstage])
         await model.chooseHunkAction(requests[0])
         XCTAssertEqual(Self.applied(bridge).map(\.action), ["unstage"])
+    }
+
+    @MainActor
+    func testStageIsRefusedWhenTheStagedChangesCannotBeRead() async throws {
+        let unavailable = #"{"diff":{"state":"unavailable","message":"git timed out","files":[]}}"#
+        let (model, bridge, file) = try await makeLoadedReview(staged: nil, stagedList: unavailable)
+        XCTAssertEqual(model.stagedErrorMessage?.contains("git timed out"), true)
+        await model.chooseHunkAction(try XCTUnwrap(model.hunkRequests(for: file).values.first?.first))
+        XCTAssertTrue(Self.applied(bridge).isEmpty, "an unread index is not an empty one")
+        XCTAssertEqual(model.hunkActions.notice, .failed("git timed out"))
+    }
+
+    @MainActor
+    func testStageReadsOnlyItsOwnFileHoweverManyAreStaged() async throws {
+        let others = (1...60).map { #"{"path":"f\#($0).txt","additions":1,"deletions":0}"# } + [#"{"path":"a.txt","additions":1,"deletions":0}"#]
+        let list = #"{"diff":{"state":"ready","from":"HEAD","to":"INDEX","files":[\#(others.joined(separator: ","))]}}"#
+        let above = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,0 +2,2 @@\n+x\n+y\n"
+        let (model, bridge, file) = try await makeLoadedReview(staged: above, stagedList: list)
+        await model.chooseHunkAction(try XCTUnwrap(model.hunkRequests(for: file).values.first?.first))
+        XCTAssertEqual(Self.applied(bridge).first?.patch.contains("@@ -12,3 +12,3 @@"), true)
+    }
+
+    func testTheTruncationMarkerDoesNotCompleteACutHunk() {
+        let head = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +10,3 @@\n k\n-old\n+new\n"
+        for cut in ["", " half a li"] {
+            let files = ThreadReviewPatchIndex(diff: head + cut + "\n\n[truncated]").files
+            XCTAssertEqual(files.map(\.hunks.count), [0], "cut after \(cut.debugDescription)")
+        }
+    }
+
+    @MainActor
+    func testAnOlderRefreshDoesNotReplaceANewerOne() async throws {
+        let (model, bridge, _) = try await makeLoadedReview(staged: nil)
+        func answers(_ line: String) -> String {
+            let patch = Self.editPatch.replacingOccurrences(of: "+new", with: line)
+            return LiveGoatCoreClientProjections.encodeJSON(["patch": ["patch": patch, "truncated": false]])
+        }
+        // The older refresh gets its file list, and then its patch request stays open.
+        let base = Self.reviewResponder(staged: nil)
+        bridge.rpcStructuredResponder = { [weak bridge] method, params in
+            if method == "vcs_diff" { bridge?.rpcStructuredResponder = nil }
+            return base(method, params)
+        }
+        let before = bridge.recordedRPCs.count
+        let older = Task { await model.refresh() }
+        await waitUntilPolled("the older patch request") {
+            bridge.recordedRPCs.dropFirst(before).last?.method == "vcs_patch"
+        }
+        let heldID = "req-\(bridge.recordedRPCs.count)"
+
+        // Another file changed meanwhile, so the newer refresh asks for a different patch.
+        let newerList = #"{"diff":{"from":"HEAD","to":"WORKTREE","files":[{"path":"a.txt"},{"path":"b.txt"}]}}"#
+        let newerPatch = answers("+newer")
+        bridge.rpcStructuredResponder = { method, params in
+            if params.contains("\"staged\"") { return base(method, params) }
+            return switch method {
+            case "vcs_diff": (true, newerList, nil, nil)
+            case "vcs_patch": (true, newerPatch, nil, nil)
+            default: base(method, params)
+            }
+        }
+        await model.refresh()
+        XCTAssertEqual(model.sections.first?.diff?.contains("+newer"), true)
+
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.rpcResponseReceived(
+                environmentID: "env-1", requestID: heldID, ok: true, resultJSON: answers("+older"), errorCode: nil, errorMessage: nil
+            )],
+            hasMore: false
+        ))
+        await older.value
+        XCTAssertEqual(model.sections.first?.diff?.contains("+newer"), true)
+    }
+
+    private static func requests(_ bridge: FakeNativeClientBridge, _ method: String, _ text: String) -> Int {
+        bridge.recordedRPCs.filter { $0.method == method && $0.paramsJSON.contains(text) }.count
+    }
+
+    /// The client lets equal reads share one request. A read of the index must be newer than the last change to it.
+    @MainActor
+    func testReadsAroundAHunkActionNeverJoinAnEarlierOne() async throws {
+        let (model, bridge, file) = try await makeLoadedReview(staged: nil)
+        let stage = try XCTUnwrap(model.hunkRequests(for: file).values.first?.first)
+        let base = Self.reviewResponder(staged: nil)
+        func hold(after method: String) {
+            bridge.rpcStructuredResponder = { [weak bridge] sent, params in
+                if sent == method { bridge?.rpcStructuredResponder = nil }
+                return base(sent, params)
+            }
+        }
+        func answer(_ id: String, _ scope: String) {
+            bridge.triggerWake(with: NativeChangeBatch(
+                changes: [.rpcResponseReceived(
+                    environmentID: "env-1", requestID: id, ok: true,
+                    resultJSON: base("vcs_diff", "{\"scope\":\"\(scope)\"}").resultJSON, errorCode: nil, errorMessage: nil
+                )],
+                hasMore: false
+            ))
+        }
+
+        // A refresh waits for its staged list while the hunk is staged.
+        let stagedBefore = Self.requests(bridge, "vcs_diff", "\"staged\"")
+        hold(after: "vcs_patch")
+        let first = Task { await model.refresh() }
+        await waitUntilPolled("the held staged read") { Self.requests(bridge, "vcs_diff", "\"staged\"") == stagedBefore + 1 }
+        let heldStaged = "req-\(bridge.recordedRPCs.count)"
+        bridge.rpcStructuredResponder = base
+        let staging = Task { await model.chooseHunkAction(stage) }
+        await waitUntilPolled("the hunk to be staged") { Self.applied(bridge).count == 1 }
+        answer(heldStaged, "staged")
+        await staging.value
+        await first.value
+
+        // A refresh waits for its file list while the hunk is unstaged again.
+        let listsBefore = Self.requests(bridge, "vcs_diff", "\"uncommitted\"")
+        hold(after: "git_status")
+        let second = Task { await model.refresh() }
+        await waitUntilPolled("the held file list") { Self.requests(bridge, "vcs_diff", "\"uncommitted\"") == listsBefore + 1 }
+        let heldList = "req-\(bridge.recordedRPCs.count)"
+        bridge.rpcStructuredResponder = base
+        let undoing = Task { await model.undoHunkAction() }
+        await waitUntilPolled("the undo") { Self.applied(bridge).count == 2 }
+        answer(heldList, "uncommitted")
+        await undoing.value
+        await second.value
+        XCTAssertEqual(Self.requests(bridge, "vcs_diff", "\"uncommitted\""), listsBefore + 2, "read again after the change")
     }
 
     @MainActor
