@@ -326,9 +326,12 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
                 errorMessage = NotesL10n.revokedEditError()
                 return false
             }
+            if storedDraft?.inFlight == true {
+                // This save holds the note, so nobody is sending it: the request that set the mark is gone.
+                try outbox.releaseInFlight(environmentID: environmentID, path: path)
+            }
             if let existing = storedDraft, existing.isConflict || existing.inFlight {
-                // A conflict needs a choice first, and an in-flight row here is being sent by the conflict screen.
-                // Either way the new text joins the stored draft and is not sent again.
+                // A conflict needs a choice first. The new text joins the stored draft and is not sent.
                 if isDirty, !storeEdit() { return false }
                 conflictCurrent = existing.conflictCurrent
                 errorMessage = existing.isConflict ? NotesL10n.unresolvedConflictSaveError() : NotesL10n.noteStillSyncing()
@@ -411,9 +414,9 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         errorMessage = message
         let isRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
             || (try? outbox.isRevokedEnv(environmentID: environmentID)) == true
-        guard !isRevoked else { return }
         do {
             let live = try outbox.releaseInFlight(environmentID: environmentID, path: path, sentUpdatedAtMs: sent.localUpdatedAtMs)
+            guard !isRevoked else { return }
             if let live, body == sent.body, status == sent.status {
                 // Nothing was typed meanwhile. The stored row can only be the same or newer.
                 continueFrom(live)
@@ -492,7 +495,11 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         if let draft = storedDraft {
             guard !draft.inFlight, !coordinator.isDelivering(deliveryKey),
                   expectedUpdatedAtMs == nil || expectedUpdatedAtMs == draft.localUpdatedAtMs else {
-                savedDraft = draft
+                if draft.inFlight, !coordinator.isDelivering(deliveryKey) {
+                    // Left by a request that is gone. Cleared here, so discarding works when the person asks again.
+                    _ = try? outbox.releaseInFlight(environmentID: environmentID, path: path)
+                }
+                savedDraft = storedDraft ?? draft
                 errorMessage = NotesL10n.draftChangedBeforeDiscard()
                 return false
             }

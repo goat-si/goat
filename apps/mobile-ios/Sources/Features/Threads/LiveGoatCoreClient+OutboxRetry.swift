@@ -135,6 +135,12 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// Sends what was just queued. Without this an entry queued while connected waits for the next reconnect.
+    private func drainOutboxNowIfConnected(environmentID envID: String) {
+        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in await self?.drainPendingOutbox(environmentID: envID) }
+    }
+
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID, wireTID = target.wireThreadID, cid = UUID().uuidString, eid = "outbox-\(cid)"
@@ -150,6 +156,7 @@ extension LiveGoatCoreClient {
             if outboxScopeByEntryID.count > Self.maxCachedScopedThreads { for k in outboxScopeByEntryID.keys.prefix(outboxScopeByEntryID.count - Self.maxCachedScopedThreads) { outboxScopeByEntryID.removeValue(forKey: k) } }
         }
         notifyPendingOutboxChanged(environmentID: envID, threadID: wireTID, isNewThreadCreation: false)
+        drainOutboxNowIfConnected(environmentID: envID)
         return OutboxMessageEntry(id: eid, threadID: target.cacheScopedID, text: text, attachments: attachments, createdAt: Date(), status: .queued)
     }
 
@@ -160,6 +167,7 @@ extension LiveGoatCoreClient {
             }
             guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.") }
             invalidateOutboxEmptyCache(for: rec.environmentID); notifyPendingOutboxChanged(environmentID: rec.environmentID, threadID: creation.threadID, isNewThreadCreation: true)
+            drainOutboxNowIfConnected(environmentID: rec.environmentID)
             let q = OutboxMessageEntry(id: entryID, threadID: creation.threadID, text: creation.text, attachments: creation.attachments, createdAt: creation.createdAt)
             return ThreadMessageItem(id: entryID, role: .user, authorLabel: "You", body: q.text, timestampLabel: "", isStreaming: false, createdAt: q.createdAt, localTime: .queued(q))
         }
