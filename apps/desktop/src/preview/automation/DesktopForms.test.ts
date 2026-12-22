@@ -105,6 +105,7 @@ function nestedFrames(hits: Readonly<Record<string, string>>, over: Answer = () 
     if (method === "Page.getFrameTree") return { frameTree: trees[target] };
     if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
     if (method === "DOM.getFrameOwner") return { backendNodeId: params["frameId"] === "mid" ? 11 : 12 };
+    if (method === "DOM.describeNode") return { node: { backendNodeId: Number(String(params["objectId"]).split(":")[1]) } };
     if (method === "DOM.resolveNode") return { object: { objectId: `${target}:${String(params["backendNodeId"])}` } };
     if (method === "DOM.getContentQuads") return { quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
     if (method !== "Runtime.callFunctionOn") return {};
@@ -154,11 +155,31 @@ describe("credential fills in frames", () => {
     }
   });
 
-  it("treats the top frame's id as the top document and refuses a frame without a node", async () => {
-    const { calls, helpers } = nestedFrames({}, ({ method }) => (method === "Runtime.callFunctionOn" ? { result: { value: "ok" } } : undefined));
-    assert.equal(await helpers.fillSecretField("t", 7, "pw", origin, "secret", "top-id"), "ok");
-    assert.equal(calls.some((c) => c.method === "Page.createIsolatedWorld"), false);
-    assert.equal(await helpers.fillLoginFields("t", undefined, { password: "pw" }, origin, "leaf"), "field_mismatch");
+  const answering = (fill: Record<string, unknown>): Answer => ({ method, params }) => {
+    if (method === "Runtime.evaluate") return { result: { objectId: "top:9" } };
+    if (method !== "Runtime.callFunctionOn") return undefined;
+    return String(params["functionDeclaration"]).includes("boundOrigin") ? fill : { result: { value: origin } };
+  };
+
+  it("proves the top document too, on the very object it then fills", async () => {
+    for (const [node, frameId, object] of [[7, "top-id", "top:7"], [7, undefined, "top:7"], [undefined, undefined, "top:9"]] as const) {
+      const { calls, helpers } = nestedFrames({}, answering({ result: { value: "ok" } }));
+      assert.equal(await helpers.fillSecretField("t", node, "pw", origin, "secret", frameId), "ok");
+      const steps = calls.map((c) => c.method);
+      const typed = calls.findIndex((c) => JSON.stringify(c.params).includes('"pw"'));
+      assert.equal(calls[typed]?.params["objectId"], object);
+      assert.ok(steps.indexOf("Page.createIsolatedWorld") > steps.findIndex((m) => m === "DOM.resolveNode" || m === "Runtime.evaluate"), "the element is pinned before the proof");
+      assert.ok(typed > steps.indexOf("Page.createIsolatedWorld"));
+    }
+    const { helpers } = nestedFrames({}, answering({}));
+    assert.equal(await helpers.fillLoginFields("t", undefined, { password: "pw" }, origin, "leaf"), "field_mismatch", "a frame without a node");
+  });
+
+  it("never reports a fill that threw as one that typed nothing", async () => {
+    const thrown = nestedFrames({}, answering({ exceptionDetails: { text: "Uncaught" }, result: { type: "object" } })).helpers;
+    assert.equal(await thrown.fillSecretField("t", 7, "pw", origin), "unavailable");
+    assert.equal(await thrown.fillLoginFields("t", 7, { password: "pw" }, origin), "unavailable");
+    assert.equal(await thrown.fillCardFields("t", 7, { number: "42" }, origin), "unavailable");
   });
 });
 
@@ -169,7 +190,7 @@ describe("uploadViaFileChooserIntercept in a child frame", () => {
       isDestroyed: () => false, isDevToolsOpened: () => false, onMessage: () => undefined, offMessage: () => undefined, send: sender("mid"), sendMain: sender("top"),
     };
     const arms = () => calls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => [c.target, c.params["enabled"]]);
-    const run = () => uploadViaFileChooserIntercept(target, 7, ["/tmp/a.txt"], { tabId: "t-frames", triggerFrameId: "mid", deadlineAt: Date.now() + 200 });
+    const run = () => uploadViaFileChooserIntercept(target, 7, ["/tmp/a.txt"], { tabId: "t-frames", triggerFrameId: "mid", deadlineAt: performance.now() + 200 });
     return { calls, arms, run };
   };
 

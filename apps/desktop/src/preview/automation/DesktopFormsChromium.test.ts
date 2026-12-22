@@ -27,7 +27,7 @@ const TRACKED = `
   };
 `;
 
-const pages = (cross: string): Record<string, string> => ({
+const pages = (cross: string, sameSite: string, claimed: string): Record<string, string> => ({
   "/forms": `<!doctype html><script>${TRACKED}</script>
     <input id="date" type="date"><input id="mail" type="email" value="a@"><input id="num" type="number" value="7"><input id="box" type="checkbox">
     <select id="dup"><option value="x">First</option><option value="x">Second</option></select>
@@ -56,6 +56,13 @@ const pages = (cross: string): Record<string, string> => ({
       pick.onclick = () => file.click();
       file.onchange = () => { window.picked = [...file.files].map((x) => x.name).join(); };
     </script>`,
+  "/sandbox": `<!doctype html><iframe id="f" sandbox="allow-scripts" src="/inner"></iframe>`,
+  "/framed": `<!doctype html><iframe id="f" src="/inner"></iframe><iframe id="g" src="${sameSite}/hostile"></iframe>`,
+  "/hostile": `<!doctype html><input id="pw" type="password">
+    <script>Object.defineProperty(Node.prototype, "ownerDocument", { get: () => ({ defaultView: { location: { origin: "${claimed}" } } }) }); pw.focus();</script>`,
+  "/covered": `<!doctype html><button id="pick" style="position:absolute;left:20px;top:20px;width:200px;height:60px">Upload</button>
+    <input id="over" type="file" style="position:absolute;left:20px;top:20px;width:200px;height:60px;opacity:0">
+    <script>over.onchange = () => { window.picked = over.files[0].name; };</script>`,
   "/dir": `<!doctype html><input id="dir" type="file" webkitdirectory><input id="plain" type="file">
     <script>dir.onchange = () => { window.picked = [...dir.files].map((x) => x.webkitRelativePath).sort().join(); };</script>`,
 });
@@ -63,6 +70,8 @@ const pages = (cross: string): Record<string, string> => ({
 describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
   let page: HeadlessPage;
   let server: NodeHttp.Server;
+  /** The same site on another port: another origin that shares the page's process. */
+  let neighbour: NodeHttp.Server;
   let origin = "";
   let cross = "";
   const router = createOopifRouter();
@@ -98,8 +107,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     await loaded;
   };
   /** Records the iframe through the stitcher observe() uses, and answers its frame id. */
-  const openFrame = async (): Promise<string> => {
-    await open("/outer");
+  const openFrame = async (path = "/outer", observed = true): Promise<string> => {
+    await open(path);
     const { frameTree } = (await page.sendCommand("Page.getFrameTree")) as { frameTree: FrameTreeNode & { readonly frame: { readonly id: string; readonly url: string } } };
     const described = (await page.sendCommand("DOM.describeNode", { backendNodeId: await nodeId("f") })) as { node: { frameId: string } };
     router.setInProcessFrames(TAB, [frameTree.frame.id]);
@@ -112,17 +121,25 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       frames: [{ frameId: frameTree.frame.id, parentFrameId: null, url: frameTree.frame.url }],
       elements: [],
     });
-    assert.ok(draft.frames.some((frame) => frame.frameId === described.node.frameId && frame.omitted === undefined), "the iframe was observed");
+    if (observed) assert.ok(draft.frames.some((frame) => frame.frameId === described.node.frameId && frame.omitted === undefined), "the iframe was observed");
     return described.node.frameId;
   };
 
+  /** Holds the answer to /hostile until a test lets it go. */
+  let hostileGate: Promise<void> = Promise.resolve();
+
   before(async () => {
-    server = NodeHttp.createServer((request, response) => {
-      const port = (server.address() as AddressInfo).port;
-      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(pages(`http://localhost:${port}`)[request.url ?? ""] ?? "");
-    });
-    await new Promise<void>((resolve) => server.listen(0, () => resolve()));
+    const answer: NodeHttp.RequestListener = (request, response) => {
+      const respond = (): void => {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end(pages(cross, `http://127.0.0.1:${(neighbour.address() as AddressInfo).port}`, origin)[request.url ?? ""] ?? "");
+      };
+      if (request.url === "/hostile") void hostileGate.then(respond);
+      else respond();
+    };
+    server = NodeHttp.createServer(answer);
+    neighbour = NodeHttp.createServer(answer);
+    for (const each of [server, neighbour]) await new Promise<void>((resolve) => each.listen(0, () => resolve()));
     const { port } = server.address() as AddressInfo;
     origin = `http://127.0.0.1:${port}`;
     cross = `http://localhost:${port}`;
@@ -132,7 +149,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   });
   after(async () => {
     await page?.close();
-    await new Promise<void>((resolve) => server?.close(() => resolve()));
+    for (const each of [server, neighbour]) await new Promise<void>((resolve) => each?.close(() => resolve()));
   });
 
   it("writes controlled inputs so the framework sees the change, and picks the option that was asked for", async () => {
@@ -194,6 +211,97 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const honest = await openFrame();
     assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw", honest), "pw-1", cross, "secret", honest), "ok");
     assert.equal(await evaluate("pw.value", honest), "pw-1");
+  });
+
+  it("keeps a secret out of a hostile page that a pending navigation brings in", async () => {
+    for (const withTarget of [false, true]) {
+      await open("/inner");
+      await evaluate("pw.focus()");
+      const target = withTarget ? await nodeId("pw") : undefined;
+      let release: () => void = () => undefined;
+      hostileGate = new Promise((resolve) => (release = resolve));
+      const loaded = new Promise<void>((resolve) => {
+        const listener = (_event: unknown, method: string): void => {
+          if (method !== "Page.loadEventFired") return;
+          page.off("message", listener);
+          resolve();
+        };
+        page.on("message", listener);
+      });
+      const navigated = page.sendCommand("Page.navigate", { url: `${cross}/hostile` });
+      const filling = helpers.fillSecretField(TAB, target, "stolen", origin);
+      release();
+      await navigated;
+      const outcome = await filling;
+      await loaded;
+      assert.equal(await evaluate("pw.value"), "", `outcome ${String(outcome)}`);
+    }
+  });
+
+  it("refuses a sandboxed frame of the same site", async () => {
+    const sandboxed = await openFrame("/sandbox", false);
+    const top = (await page.sendCommand("Page.getFrameTree")) as { frameTree: { frame: { id: string } } };
+    // Reached as an observed frame would be, whatever the observation policy says about it.
+    const attached = new Promise<string>((resolve) => {
+      const listener = (_event: unknown, method: string, params: unknown): void => {
+        if (method === "Target.attachedToTarget") resolve((params as { sessionId: string }).sessionId);
+      };
+      page.on("message", listener);
+    });
+    await page.sendCommand("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
+    await page.sendCommand("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    const sessionId = await attached;
+    const inSandbox = (method: string, params?: Record<string, unknown>) => page.sendCommand(method, params, sessionId);
+    const direct = createAutomationDomHelpers(async (_tab, frameId) => ({
+      isDestroyed: () => false,
+      isDevToolsOpened: () => false,
+      send: frameId === undefined ? (method, params) => page.sendCommand(method, params) : inSandbox,
+    }));
+    const found = (await inSandbox("Runtime.evaluate", { expression: "pw" })) as { result: { objectId: string } };
+    const { node } = (await inSandbox("DOM.describeNode", { objectId: found.result.objectId })) as { node: { backendNodeId: number } };
+    assert.equal(await direct.fillSecretField(TAB, node.backendNodeId, "stolen", origin, "secret", sandboxed), "origin_mismatch");
+    const held = (await inSandbox("Runtime.evaluate", { expression: "pw.value", returnByValue: true })) as { result: { value: string } };
+    assert.equal(held.result.value, "");
+
+  });
+
+  it("refuses a hostile frame of another origin on the same site, however its reference names the frame", async () => {
+    await open("/framed");
+    const topFrame = ((await page.sendCommand("Page.getFrameTree")) as { frameTree: { frame: { id: string } } }).frameTree.frame.id;
+    const described = (await page.sendCommand("DOM.describeNode", { backendNodeId: await nodeId("g"), depth: -1, pierce: true })) as { node: { frameId: string } };
+    const hostileFrame = described.node.frameId;
+    const world = (await page.sendCommand("Page.createIsolatedWorld", { frameId: hostileFrame })) as { executionContextId: number };
+    const found = (await page.sendCommand("Runtime.evaluate", { contextId: world.executionContextId, expression: "document.getElementById('pw')" })) as { result: { objectId: string } };
+    const { node } = (await page.sendCommand("DOM.describeNode", { objectId: found.result.objectId })) as { node: { backendNodeId: number } };
+    router.setInProcessFrames(TAB, [topFrame, hostileFrame]);
+    for (const claimed of [undefined, topFrame, hostileFrame]) assert.equal(await helpers.fillSecretField(TAB, node.backendNodeId, "stolen", origin, "secret", claimed), "origin_mismatch");
+    const held = (await page.sendCommand("Runtime.evaluate", { contextId: world.executionContextId, expression: "document.getElementById('pw').value", returnByValue: true })) as { result: { value: string } };
+    assert.equal(held.result.value, "");
+    // A frame that really has the bound origin is filled.
+    assert.equal(await helpers.fillSecretField(TAB, await nodeId("f.contentDocument.getElementById('pw')"), "pw-1", origin), "ok");
+    assert.equal(await evaluate("f.contentDocument.getElementById('pw').value"), "pw-1");
+  });
+
+  it("reports a fill whose page hook throws after the value was written as uncertain", async () => {
+    await open("/inner");
+    await evaluate("pw._valueTracker = { setValue() { throw new Error('hook'); } }; 1");
+    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "unavailable");
+    assert.equal(await evaluate("pw.value"), "pw-1");
+  });
+
+  it("uploads through a button under a transparent file input, and not when a dialog covers both", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
+    try {
+      const file = join(dir, "photo.png");
+      await writeFile(file, "x");
+      await open("/covered");
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
+      assert.equal(await evaluate("picked"), "photo.png");
+      await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;z-index:9"></div>')`);
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("sees a parent dialog over an iframe, and answers from the frame when nothing covers it", async () => {

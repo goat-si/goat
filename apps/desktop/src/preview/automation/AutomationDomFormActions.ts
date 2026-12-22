@@ -27,6 +27,7 @@ export function mapDomActionStatus(
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested control.");
   if (status === "params_not_allowed") return refusal("params_not_allowed", "The requested target or option was not found.");
+  if (status === "expired") return refusal("expired", "The deadline passed before the browser acted.");
   if (status === "occluded") return refusal("occluded", "Something covers the target, so it was not clicked.");
   if (status === "scrolled_occluded") return refusal("scrolled_occluded", "The target was scrolled into view, where something covers it, so it was not clicked.");
   if (status === "scrolled_not_in_viewport") return refusal("scrolled_not_in_viewport", "The target stays outside the visible area after scrolling, so it was not clicked.");
@@ -73,6 +74,10 @@ export function createDomFormActions(
       if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.selectOption(ref.tabId, backendNodeId, options);
+        if (status === "unknown_after_effect") {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
+          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+        }
         const mapped = mapDomActionStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });

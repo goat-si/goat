@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
+import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import { GuestInputRefusedError } from "../preview/automation/AutomationHeldInput.ts";
 import { newAutomationEpoch, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "../preview/automation/AutomationPorts.ts";
@@ -102,6 +103,52 @@ describe("form actions through the port", () => {
     // The refusal leaves no unknown effect behind: the next input goes out.
     assert.equal("receipt" in (await lease.send("Input.insertText", { text: "한글" }, h.id())), true);
     h.destroy();
+  });
+
+  it("uploads through a button within the relay's deadline, and clicks nothing once it has passed", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "goat2-forms-port-"));
+    try {
+      const file = path.join(dir, "a.txt");
+      await fs.writeFile(file, "a");
+      const listeners = new Set<(event: unknown, method: string, params: unknown) => void>();
+      const methods: string[] = [];
+      let stall = 0;
+      const send = async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
+        methods.push(method);
+        if (method === "DOM.describeNode") return { node: { nodeName: "BUTTON", attributes: [] } };
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "DOM.getContentQuads") return { quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
+        // The page takes longer than the deadline to answer the arm.
+        if (method === "Page.setInterceptFileChooserDialog" && params["enabled"] === true) clock += stall;
+        if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseReleased") {
+          queueMicrotask(() => listeners.forEach((listener) => listener({}, "Page.fileChooserOpened", { frameId: "main", backendNodeId: 5, mode: "selectSingle" })));
+        }
+        return {};
+      };
+      const helpers = createAutomationDomHelpers(async () => ({
+        isDestroyed: () => false, isDevToolsOpened: () => false, send, sendMain: send,
+        onMessage: (listener) => void listeners.add(listener), offMessage: (listener) => void listeners.delete(listener),
+      }));
+      const realNow = performance.now.bind(performance);
+      let clock = 0;
+      performance.now = () => realNow() + clock;
+      try {
+        const h = await setup({ uploadFiles: helpers.uploadFiles });
+        const upload = () => h.serve({ op: "upload", target: { kind: "ref", elementRef: { backendNodeId: 7 } }, files: [file] });
+        assert.equal((await upload()).kind, "ok");
+        assert.ok(methods.includes("DOM.setFileInputFiles"));
+        methods.length = 0;
+        stall = 120_000;
+        assert.deepEqual(await upload(), { kind: "refused", reason: "expired" });
+        assert.equal(methods.includes("Input.dispatchMouseEvent"), false);
+        assert.equal(methods.at(-1), "Page.setInterceptFileChooserDialog", "disarmed");
+        h.destroy();
+      } finally {
+        performance.now = realNow;
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("checks a directory before the tab sees it, and names a covered upload button", async () => {

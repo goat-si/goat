@@ -1,6 +1,7 @@
-// Secret, login and card fills for AutomationDomHelpers.ts. Every fill is bound to an origin: the script checks the
-// document it runs in, and a target in a child frame first has its document's origin proved in an isolated world, where
-// the page's own JavaScript cannot answer for it. Nothing is typed when that proof is missing.
+// Secret, login and card fills for AutomationDomHelpers.ts. Every fill is bound to an origin. The element is resolved
+// first, its document's origin is proved in an isolated world, where the page's own JavaScript cannot answer for it, and
+// the fill runs on that same object: a navigation in between destroys the object, so the fill fails instead of reaching
+// the next page. Nothing is typed when the proof is missing.
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { readTopFrameId } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
@@ -180,10 +181,16 @@ async function release(session: LiveSession, objectId: string | null): Promise<v
   if (objectId) await session.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
 }
 
-/** Whether the node's document in the child frame has the expected origin, read where page scripts cannot interfere. */
-async function hasProvenOrigin(session: LiveSession, frameId: string, backendNodeId: number, expectedOrigin: string): Promise<boolean> {
+/**
+ * Whether the object's document is the frame's own and has the expected origin, read where page scripts cannot
+ * interfere. self.origin is the document's real origin: location.origin still names the site inside a sandboxed frame.
+ */
+async function hasProvenOrigin(session: LiveSession, frameId: string, targetObjectId: string, expectedOrigin: string): Promise<boolean> {
   let objectId: string | null = null;
   try {
+    const described = (await session.send("DOM.describeNode", { objectId: targetObjectId })) as { readonly node?: { readonly backendNodeId?: unknown } };
+    const backendNodeId = described?.node?.backendNodeId;
+    if (typeof backendNodeId !== "number") return false;
     const world = (await session.send("Page.createIsolatedWorld", { frameId, worldName: FILL_ORIGIN_WORLD_NAME })) as { readonly executionContextId?: unknown };
     if (typeof world?.executionContextId !== "number") return false;
     const resolved = (await session.send("DOM.resolveNode", { backendNodeId, executionContextId: world.executionContextId })) as { readonly object?: { readonly objectId?: string } };
@@ -191,10 +198,10 @@ async function hasProvenOrigin(session: LiveSession, frameId: string, backendNod
     if (!objectId) return false;
     const read = (await session.send("Runtime.callFunctionOn", {
       objectId,
-      functionDeclaration: "function() { const view = this.ownerDocument && this.ownerDocument.defaultView; return view ? view.location.origin : null; }",
+      functionDeclaration: "function() { const view = this.ownerDocument && this.ownerDocument.defaultView; return view && view.location.origin === view.origin ? view.origin : null; }",
       returnByValue: true,
-    })) as { readonly result?: { readonly value?: unknown } };
-    const origin = read?.result?.value;
+    })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } };
+    const origin = read?.exceptionDetails === undefined ? read?.result?.value : null;
     return typeof origin === "string" && origin !== "null" && origin === expectedOrigin;
   } catch {
     return false;
@@ -214,22 +221,21 @@ function parseFillOutcome(raw: unknown): DomFillOutcome | "field_mismatch" | "or
 }
 
 export function createCredentialFillHelpers(sessionFor: SessionLookup) {
-  /** The session of the target's document, or why nothing may be typed there. */
-  const sessionForFill = async (
+  /** The session and frame of the target's document, or why nothing may be typed there. */
+  const targetOf = async (
     tabId: string,
     backendNodeId: number | undefined,
-    expectedOrigin: string,
     frameId: string | undefined,
-  ): Promise<LiveSession | FillRefusal> => {
+  ): Promise<{ readonly session: LiveSession; readonly frameId: string } | FillRefusal> => {
     const top = await sessionFor(tabId);
-    if (top === null || typeof top === "string" || frameId === undefined) return top;
+    if (top === null || typeof top === "string") return top;
+    const topFrameId = await readTopFrameId((method, params) => top.send(method, params)).catch(() => null);
     // Observed main-frame refs carry the top frame's id.
-    if ((await readTopFrameId((method, params) => top.send(method, params)).catch(() => null)) === frameId) return top;
-    // Without a node there is nothing to prove the origin of.
+    if (frameId === undefined || frameId === topFrameId) return topFrameId === null ? "origin_mismatch" : { session: top, frameId: topFrameId };
+    // A frame alone names no field, and the focused element is looked up in the top document only.
     if (backendNodeId === undefined) return "field_mismatch";
-    const found = await sessionFor(tabId, frameId);
-    if (found === null || typeof found === "string") return found;
-    return (await hasProvenOrigin(found, frameId, backendNodeId, expectedOrigin)) ? found : "origin_mismatch";
+    const session = await sessionFor(tabId, frameId);
+    return session === null || typeof session === "string" ? session : { session, frameId };
   };
 
   /** Runs a fill script on the target, or on the focused element (inside open shadow roots) when there is no target. */
@@ -239,9 +245,11 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
     args: ReadonlyArray<string | boolean | null>,
     focusedFallback: string,
   ): Promise<{ readonly value: unknown } | "no_element" | FillRefusal> => {
-    const found = await sessionForFill(input.tabId, input.backendNodeId, input.origin, input.frameId);
-    if (found === null || typeof found === "string") return found;
+    const target = await targetOf(input.tabId, input.backendNodeId, input.frameId);
+    if (target === null || typeof target === "string") return target;
+    const found = target.session;
     let objectId: string | null = null;
+    let started = false;
     try {
       if (input.backendNodeId !== undefined) {
         const resolved = (await found.send("DOM.resolveNode", { backendNodeId: input.backendNodeId })) as { readonly object?: { readonly objectId?: string } };
@@ -251,16 +259,22 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         objectId = focused.result?.objectId ?? null;
       }
       if (!objectId) return "no_element";
+      if (!(await hasProvenOrigin(found, target.frameId, objectId, input.origin))) return "origin_mismatch";
+      started = true;
       const response = (await found.send("Runtime.callFunctionOn", {
         objectId,
         functionDeclaration: script,
         arguments: args.map((value) => ({ value })),
         returnByValue: true,
-      })) as { readonly result?: { readonly value?: unknown } };
+      })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } };
+      // The script can throw after a value was written (a page hook on the field): never report that as nothing typed.
+      if (response.exceptionDetails !== undefined) return "unavailable";
       return { value: response.result?.value };
     } catch {
       if (found.isDestroyed()) return null;
-      return found.isDevToolsOpened() ? "devtools_open" : "unavailable";
+      if (found.isDevToolsOpened()) return "devtools_open";
+      // Before the script ran nothing was typed and no origin was proved; afterwards the page may hold the value.
+      return started ? "unavailable" : "origin_mismatch";
     } finally {
       await release(found, objectId);
     }

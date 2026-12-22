@@ -3,9 +3,12 @@
 import rules from "../rules.json" with { type: "json" };
 import { SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
 
-/** Attribute words the page checks refused before they shared this source; matched after splitting camelCase and _ or -. */
+/**
+ * Attribute words the page checks refused before they shared this source; matched after splitting camelCase and _ or -.
+ * "pass" and "ssn" count when no other word continues them (dbpass, pass1, userssn), so passenger and classname do not.
+ */
 const EXTRA_FIELD_WORDS =
-  "passw|passcode|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|\\bssn\\b|secret|token";
+  "pass(?![a-z])|pass(?:w|code|key|phrase|port)|ssn(?![a-z])|ssnum|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token";
 
 /** More descendants than this are not inspected one by one: the element counts as holding a sensitive field. */
 const MAX_INSPECTED_DESCENDANTS = 5_000;

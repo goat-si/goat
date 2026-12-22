@@ -53,10 +53,10 @@ describe("the sensitive-field check that runs in pages", () => {
   });
 
   it("keeps the words the earlier page checks refused, and ordinary fields stay readable", () => {
-    for (const name of ["pin", "user_pin", "userPin", "newPIN", "user_ssn", "cardNumber", "cc-name", "csc"]) {
+    for (const name of ["pin", "user_pin", "userPin", "newPIN", "user_ssn", "cardNumber", "cc-name", "csc", "pass1", "pass1-text", "userpass", "dbpass", "passkey", "userssn", "ssn1", "passportNo"]) {
       expect(sensitive(input({ type: "text", name, ...(name === "cc-name" ? { autocomplete: name } : {}) })), name).toBe(true);
     }
-    for (const name of ["shipping", "opinion", "spinner", "passenger", "company", "city", "검색어", "이름"]) {
+    for (const name of ["shipping", "opinion", "spinner", "passenger", "classname", "company", "city", "검색어", "이름"]) {
       expect(sensitive(input({ type: "text", name })), name).toBe(false);
     }
   });

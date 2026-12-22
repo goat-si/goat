@@ -31,10 +31,10 @@ Observed by reading source at the base commit:
 
 | Step | Files | Invariant | Failure mode and test |
 |---|---|---|---|
-| 1. Sensitive-field check | `packages/secret-redaction/src/pageFieldCheck.ts`, `sensitiveLabels.ts`; used by `AutomationDomHelpers.ts`, `dragProbe.ts`, `AutomationLeaseHelpers.ts` | The page check covers everything `isSensitiveField` covers and everything the four old checks covered, except the excluded input types | Korean labels, CSS masking, checkbox and radio |
+| 1. Sensitive-field check | `packages/secret-redaction/src/pageFieldCheck.ts`, `sensitiveLabels.ts`; used by `AutomationDomHelpers.ts`, `dragProbe.ts`, `AutomationLeaseHelpers.ts` | The page check covers everything `isSensitiveField` covers and the credential words of the four old checks, except the excluded input types | Korean labels, CSS masking, checkbox and radio |
 | 2. Keyed hashes | `AutomationDomHelpers.ts` | The key stays in the main process; equal values compare equal only inside one tab and app session | Same value in two sessions gives different hashes |
 | 3. Value setter | `OwnerRealmValue.ts`; used by select, specialized inputs, the three fills and paste | Native setter of the element's own realm, React tracker reset, composed events | Controlled input, iframe-realm element, email field paste |
-| 4. Credential fills | `AutomationCredentialFill.ts`, `AutomationSecretFence.ts`, `ScreenTabExtras.ts` | A child-frame target needs its origin proved in an isolated world before anything is typed | Spoofed origin, stale frame, nested shadow roots |
+| 4. Credential fills | `AutomationCredentialFill.ts`, `AutomationSecretFence.ts`, `ScreenTabExtras.ts` | Every target, in the top document too, has its real origin proved in an isolated world before anything is typed | Spoofed origin, stale frame, nested shadow roots |
 | 5. Click probe | `ClickTargetProbe.ts`, `AutomationDomHelpers.ts` | Every ancestor document is hit-tested before the frame itself; an unreadable ancestor keeps the earlier behaviour | Parent modal over an iframe, nested frames |
 | 6. File chooser | `FileChooserAndInputs.ts` | Probe before arming; disarm both targets in `finally` | Occluded trigger, failed arm |
 | 7. Directory upload | `UploadDirectoryGuard.ts`, `AutomationDomFormActions.ts` | No symlinks, no secret paths, bounded files, bytes, entries and depth | Each refusal, and a bounded success |
@@ -47,7 +47,11 @@ Observed by reading source at the base commit:
 | Input for a focused out-of-process iframe goes to that iframe's own CDP target | Letting it fall through to root CDP would type into the person's own window. The focused frame is found from the page, through open shadow roots and nested frames |
 | An IME preview in the main frame of an unfocused guest is refused with nothing sent | No widget call can show a composition there. Committing it as text would insert it twice when the finished text follows. Clearing a composition succeeds, because none can have started |
 | A key with no widget mapping is refused on an unfocused guest | The earlier path sent it to root CDP |
-| The top-level origin check on fills is unchanged | The host binds a secret to the tab's live origin. Frame routing serves frames of that same origin and stops an iframe's node id from resolving in the top document |
+| The tab's live origin still has to match before a fill | The host binds a secret to it. Frame routing serves frames of that same origin and stops an iframe's node id from resolving in the top document |
+| Every fill resolves its element first, proves that element's origin, then runs on the same object | A pending navigation can swap the page between the check and the fill. The object dies with its page, so the fill fails instead of reaching the next one |
+| The proof reads `self.origin` | In a sandboxed frame `location.origin` still names the site |
+| A fill script that throws answers `unavailable` | The value may already be in the field, so the fence is recorded and the secret is spent |
+| A file input drawn over an upload button takes the button's place in the hit test | Styled upload buttons are often built that way |
 | An unproved frame origin answers `origin_mismatch` | The host treats that code as "nothing was typed" and gives the one-use secret back |
 | Page hashes are combined with a key in the main process | A keyed prefix on the page's own hash could be undone from one known value |
 | Page is enabled on the iframe's session before its file chooser is armed | Observed on Chrome 157: without it the chooser event never arrives, and the upload ends as an unknown effect |
@@ -58,11 +62,11 @@ The directory limits are 1,000 files, 4,000 entries, 16 levels and 100 MiB. The 
 
 ## Verification proofs
 
-All on Linux with Node 22.24.0, Electron 45.7.0 and Chrome 157.
+All on Linux with Node 22.24.0, Electron 45.7.0 and Chrome 157, after the review fixes unless noted.
 
 - `node --test 'src/**/*.test.ts'` in `apps/desktop`: 2156 tests, 2140 pass, 8 skipped, 4 failures and 4 cancellations that also occur on the base
 - The same 4 failures and 4 cancellations occur on the base commit in `BrowserSession`, `compileCache`, `stopComputerUse` and `updaterAsarFs`.
-- New tests against the base commit's production files: 26 of 35 fail.
+- New tests against the base commit's production files, before the review fixes: 26 of 35 fail.
 - `packages/secret-redaction`: 598 of 598 pass.
 - `pnpm -C apps/desktop typecheck`, and the typechecks of both packages: clean.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: `discipline: 0 finding(s)`.
@@ -81,5 +85,21 @@ The disk preflight reported enough free space but exited 1, because this machine
 
 1. The host's `tab.upload` accepts regular files only, so a directory cannot reach the desktop from an agent yet. Next step: stage a checked copy of the directory in `upload_guard.rs`.
 2. Chromium enumerates the directory after the check, so a file added in between is not checked. A staged copy closes this too.
-3. Text from remote control of a tab (`AutomationLiveControl.ts`) still uses root CDP. On an unfocused guest it would land in the embedding window. Next step: route it through `dispatchDirectInput`.
+3. Text and keys from a person's remote control of a tab (`AutomationLiveControl.ts`) still use root CDP. On an unfocused guest they would land in the embedding window. Next step: route them through `dispatchDirectInput` and check the takeover echoes.
 4. `pageWitness.ts` and `ScreenTabVerify.ts` keep their own field patterns and unkeyed hashes.
+5. `pasteVirtualClipboard` with the id of an in-process frame sends its fallback text to root CDP. No production code calls it with one.
+6. If focus moves into a cross-origin iframe between the focus probe and `webContents.insertText`, the guest can still crash. The two calls are adjacent; Electron offers no way to make them one.
+7. The old page check also withheld the hash of names that merely contain "pass" or "ssn", such as `passenger` and `classname`. Those now get a keyed hash.
+
+## Independent review
+
+Round 1, by a separate Opus 5.6 task on `e93d24e9d9`, found four P1, each reproduced:
+
+| Finding | Also on the base | Fix |
+|---|---|---|
+| A page that a pending navigation brought in could take a secret bound to the previous origin | Yes | Origin proof on the pinned object, for every fill |
+| A sandboxed frame passed the origin proof | No | `self.origin` |
+| A fill that threw after writing was reported as nothing typed | No | `exceptionDetails` answers `unavailable` |
+| Every upload through a button was refused by the relay, because a monotonic deadline was compared with the wall clock | Yes | `deadlineClock`, checked again right before the click |
+
+Its P2 findings on frame ids, field words, the deadline recheck and covered upload buttons are fixed too. Each P1 has a test that fails without its fix. ROUND_TWO

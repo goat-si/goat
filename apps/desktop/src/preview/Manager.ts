@@ -609,7 +609,10 @@ export const createPreviewManager = (
           devtoolsOpen: () => wc.isDestroyed() || wc.isDevToolsOpened(),
           send: (method, params, frameId) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
           onEvent: (listener) => {
-            const onMessage = (_event: Electron.Event, method: string, params: unknown) => listener(method, params);
+            const onMessage = (_event: Electron.Event, method: string, params: unknown, sessionId?: string) => {
+              // An iframe's own target reports its loads and dialogs as Page events too: they are not the tab's.
+              if (!sessionId || !method.startsWith("Page.")) listener(method, params);
+            };
             debuggerOf.on("message", onMessage);
             return () => debuggerOf.off("message", onMessage);
           },

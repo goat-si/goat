@@ -1,6 +1,7 @@
 // B6: Deterministic Page.fileChooserOpened interception for non-input file upload triggers,
 // editable target classification, and owner-realm specialized <input> value setting.
-import { probeClickTargetAcrossFrames, type FrameSendLookup } from "./ClickTargetProbe.ts";
+import { deadlineClock } from "./AutomationPort.ts";
+import { probeClickTargetAcrossFrames, readTopFrameId, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 export interface FileChooserSession {
@@ -25,7 +26,8 @@ export type FileUploadStatus =
   | "unknown_after_effect"
   | "occluded"
   | "scrolled_occluded"
-  | "scrolled_not_in_viewport";
+  | "scrolled_not_in_viewport"
+  | "expired";
 
 const FILE_CHOOSER_TIMEOUT_MS = 3_000;
 const TRIGGER_PROBE_TIMEOUT_MS = 1_000;
@@ -78,6 +80,41 @@ async function withTabChooserLock<T>(tabKey: string, run: () => Promise<T>): Pro
   }
 }
 
+const COVERING_INPUT_WORLD_NAME = "goat2-covering-file-input";
+
+/** The enabled <input type="file"> drawn over the center of the trigger in its own document, or null. */
+async function coveringFileInput(send: FileChooserSession["send"], frameId: string | undefined, triggerNodeId: number): Promise<number | null> {
+  const ownFrameId = frameId ?? (await readTopFrameId((method, params) => send(method, params)));
+  if (ownFrameId === null) return null;
+  const world = (await send("Page.createIsolatedWorld", { frameId: ownFrameId, worldName: COVERING_INPUT_WORLD_NAME })) as { readonly executionContextId?: unknown } | null;
+  if (typeof world?.executionContextId !== "number") return null;
+  const resolved = (await send("DOM.resolveNode", { backendNodeId: triggerNodeId, executionContextId: world.executionContextId })) as { readonly object?: { readonly objectId?: string } } | null;
+  const objectId = resolved?.object?.objectId;
+  if (!objectId) return null;
+  const found = (await send("Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: `function() {
+      const box = this.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      let hit = document.elementFromPoint(x, y);
+      for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      return hit && hit.tagName === "INPUT" && hit.type === "file" && !hit.disabled ? hit : null;
+    }`,
+    returnByValue: false,
+  }).finally(() => send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as { readonly result?: { readonly objectId?: string } } | null;
+  const inputId = found?.result?.objectId;
+  if (!inputId) return null;
+  const described = (await send("DOM.describeNode", { objectId: inputId }).finally(() => send("Runtime.releaseObject", { objectId: inputId }).catch(() => undefined))) as {
+    readonly node?: { readonly backendNodeId?: unknown };
+  } | null;
+  const nodeId = described?.node?.backendNodeId;
+  return typeof nodeId === "number" ? nodeId : null;
+}
+
 /**
  * Deterministically triggers a non-`<input type="file">` upload control (button, label, dropzone)
  * by arming `Page.setInterceptFileChooserDialog({ enabled: true })` on the top-level target and, for a
@@ -111,9 +148,9 @@ export async function uploadViaFileChooserIntercept(
   const mainSend = session.sendMain ?? session.send;
 
   return await withTabChooserLock(tabKey, async () => {
-    const remaining = deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : FILE_CHOOSER_TIMEOUT_MS;
-    const waitMs = Math.min(FILE_CHOOSER_TIMEOUT_MS, remaining);
-    if (waitMs <= 0) return "unavailable";
+    /** Time left for one step: the caller's deadline is on the monotonic deadlineClock. */
+    const timeLeft = (limit: number): number => (deadlineAt === undefined ? limit : Math.max(0, Math.min(limit, deadlineAt - deadlineClock())));
+    if (timeLeft(FILE_CHOOSER_TIMEOUT_MS) <= 0) return "expired";
 
     // When targeting the main frame, read its live frameId up front so we reject cross-frame chooser redirection.
     let expectedMainFrameId: string | undefined;
@@ -127,14 +164,22 @@ export async function uploadViaFileChooserIntercept(
 
     const sendFor: FrameSendLookup =
       options?.sendForFrame ?? (async (frameId) => (frameId !== undefined && frameId === triggerFrameId ? session.send : mainSend));
+    const inFrame = triggerFrameId !== undefined ? { frameId: triggerFrameId } : {};
+    const probe = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
+      const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point);
+      if (state !== "occluded") return state;
+      // Styled upload buttons often sit under a transparent file input. A click there opens the same chooser, so the
+      // input is tested in the button's place: a dialog over both still counts as covering.
+      const input = await coveringFileInput(session.send, triggerFrameId, triggerBackendNodeId);
+      return input === null ? state : probeClickTargetAcrossFrames(sendFor, { backendNodeId: input, ...inFrame }, point);
+    };
     /** Where a click at the point would land; "unknown" when the page does not answer in time. */
     const hitTest = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
       let probeTimer: ReturnType<typeof setTimeout> | undefined;
-      const target = { backendNodeId: triggerBackendNodeId, ...(triggerFrameId !== undefined ? { frameId: triggerFrameId } : {}) };
       return Promise.race([
-        probeClickTargetAcrossFrames(sendFor, target, point).catch(() => "unknown"),
+        probe(point).catch(() => "unknown"),
         new Promise<string>((resolve) => {
-          probeTimer = setTimeout(() => resolve("unknown"), Math.min(TRIGGER_PROBE_TIMEOUT_MS, waitMs));
+          probeTimer = setTimeout(() => resolve("unknown"), timeLeft(TRIGGER_PROBE_TIMEOUT_MS));
         }),
       ]).finally(() => clearTimeout(probeTimer));
     };
@@ -200,6 +245,7 @@ export async function uploadViaFileChooserIntercept(
     // A failed or timed-out arm may still have taken effect, so every target is noted before it is armed.
     const armed: Array<FileChooserSession["send"]> = [];
     let effectSent = false;
+    let expired = false;
     try {
       // A frame's own target reports Page.fileChooserOpened only once its Page domain is on.
       if (triggerFrameId !== undefined) await session.send("Page.enable", {});
@@ -209,6 +255,9 @@ export async function uploadViaFileChooserIntercept(
       }
       const clickCenter = center;
       const doClick = async (): Promise<void> => {
+        // The hit tests, the arming and the input wake all take time: checked right before the click.
+        expired = timeLeft(FILE_CHOOSER_TIMEOUT_MS) <= 0;
+        if (expired) return;
         effectSent = true;
         await mainSend("Input.dispatchMouseEvent", { type: "mouseMoved", x: clickCenter.x, y: clickCenter.y });
         await mainSend("Input.dispatchMouseEvent", {
@@ -232,10 +281,11 @@ export async function uploadViaFileChooserIntercept(
         await doClick();
       }
 
+      if (expired) return "expired";
       const opened = await Promise.race([
         chooserPromise,
         new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), waitMs);
+          timer = setTimeout(() => resolve(null), timeLeft(FILE_CHOOSER_TIMEOUT_MS));
         }),
       ]);
       // Any post-click failure must report unknown_after_effect so callers never claim nothingSent: true.

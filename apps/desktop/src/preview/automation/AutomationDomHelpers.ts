@@ -235,7 +235,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number,
       opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string },
-    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
+    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
@@ -303,7 +303,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             { value: opts.values ? [...opts.values] : null },
           ],
           returnByValue: true,
-        })) as { result?: { value?: unknown } };
+        })) as { exceptionDetails?: unknown; result?: { value?: unknown } };
+        // The script can throw after the option was set (a page hook on the control).
+        if (response.exceptionDetails !== undefined) return "unknown_after_effect";
         const outcome = response.result?.value;
         if (outcome === "ok") return "ok";
         if (outcome === "mismatch") return "field_mismatch";
