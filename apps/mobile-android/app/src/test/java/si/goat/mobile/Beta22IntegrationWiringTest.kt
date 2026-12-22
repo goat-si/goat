@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.NativeOutboxKind
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
 import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
@@ -221,6 +225,34 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
         assertTrue("With Check, Resend and Discard", isDeliveryUnconfirmed(shown("env-b", mapOf("node-b" to "env-b")).single()))
         assertTrue("Not in the Hub's own thread of that id", shown("env-hub", mapOf("node-b" to "env-b")).isEmpty())
         assertEquals("A computer that is not paired keeps its node id", 1, shown("node-b", emptyMap()).size)
+    }
+
+    @Test
+    fun loadingTheThreadKeepsAMessageHeldUnderAnotherComputer() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { req ->
+            if (req.method == "read_page") {
+                true to """{"lines":[{"v":1,"seq":4,"at":"2026-12-20T10:00:00Z","type":"input.accepted","text":"Earlier"}]}"""
+            } else {
+                false to "offline"
+            }
+        }
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 1_797_768_000_000L },
+        )
+        val hello = """{"type":"phone_hello","environmentId":"node-b","label":"B","phoneId":"aaaaaaaaaaaaaaaaaaaaaaaaaa","hello":{"nodeId":"node-b"}}"""
+        client.runtime.frames.handleInboundFrame("env-b", "sock-b", hello)
+        bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-b", socketId = "sock-b", connected = true, attachmentEpoch = 1L, revision = 1L))
+        // Sent while only the Hub could reach the computer, which is connected directly now.
+        bridge.outbox += NativeOutboxEntryRecord(
+            entryId = "outbox-1", clientRequestId = "c1", environmentId = "env-hub", threadId = "t1",
+            payloadJson = """{"params":{"threadId":"t1","text":"Hi","machine":{"nodeId":"node-b","name":"B"}}}""",
+            status = OutboxStatus.QUEUED, lastError = "socket reconnected before delivery ack",
+        )
+        client.runtime.outboxSync.loadThreadPage("env-b::t1")
+        val thread = requireNotNull(client.observeThread("env-b::t1").value)
+        assertEquals("The page itself loaded", 1, thread.items.size)
+        assertEquals(listOf("outbox-1"), thread.outbox.map { it.id })
     }
 
     @Test

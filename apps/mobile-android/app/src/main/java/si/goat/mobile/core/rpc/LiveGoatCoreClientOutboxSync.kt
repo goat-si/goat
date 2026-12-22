@@ -376,7 +376,7 @@ internal class LiveGoatCoreClientOutboxSync(
             hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
         }
         val serverQueueState = si.goat.mobile.features.threads.ServerQueueAndHoldStore.recordPage(scoped.compositeId, rawJson)
-        val rawOutboxEntries = bridge.listOutboxEntries(transportEnv)
+        val rawOutboxEntries = bridge.listOutboxEntries(null) // Also one that waits under the Hub it was sent through.
         val localOutbox = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
             LiveGoatCoreClientProjections.projectOutboxItems(rawOutboxEntries, scoped.environmentId, scoped.threadId, frames.localNodeIdToEnvironmentIdSnapshot()),
             rawOutboxEntries,
