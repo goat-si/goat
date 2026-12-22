@@ -39,3 +39,4 @@ include!("tests/reliability_safety_tests.rs");
 include!("tests/full_access_run_gate_tests.rs");
 include!("tests/disable_teardown_tests.rs");
 include!("tests/silent_freeze_tests.rs");
+include!("tests/dropdown_select_tests.rs");

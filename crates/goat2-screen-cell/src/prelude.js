@@ -350,7 +350,7 @@ const __handles = new WeakMap();
 const __currentObservations = new Map();
 const __sharedObservations = new Map();
 const __lowInputResolvers = new WeakMap();
-const __lowTargetInputs = new Set(['click', 'right_click', 'hover', 'drag', 'scroll', 'select_text',
+const __lowTargetInputs = new Set(['click', 'right_click', 'hover', 'drag', 'scroll', 'select_text', 'select_option',
   'set_value', 'press_key', 'type_text', 'select', 'tab_upload', 'tab_fill_secret']);
 const __legacy = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) && !__winPt(arg) &&
@@ -358,7 +358,7 @@ const __legacy = (arg) =>
     'sourceRef' in arg || 'deltaY' in arg || 'deltaX' in arg || 'mode' in arg || 'baseObservationId' in arg || 'urlIncludes' in arg || 'loadState' in arg);
 const __pointerMethods = new Set(['click', 'right_click', 'drag', 'scroll', 'move_cursor']);
 const __inputs = new Set(['click', 'right_click', 'hover', 'drag', 'scroll', 'select_text', 'set_value', 'press_key',
-  'type_text', 'select', 'tab_upload', 'tab_fill_secret', 'tab_fill_login', 'tab_fill_card', 'tab_fill_one_time_code', 'tab_dialog', 'tab_evaluate', 'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'bring_to_front', 'launch_app', 'invoke_menu']);
+  'type_text', 'select', 'tab_upload', 'tab_fill_secret', 'tab_fill_login', 'tab_fill_card', 'tab_fill_one_time_code', 'tab_dialog', 'tab_evaluate', 'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'bring_to_front', 'launch_app', 'invoke_menu', 'select_option']);
 
 // Site note origins: omitted (the bound tab's origin) or an http(s) origin; anything else is refused before sending.
 const __siteNoteOrigin = (origin) => {
@@ -2628,6 +2628,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(opts.verify === true ? { verify: true } : {}),
       }, opts.verify === true, opts.throwOnRefusal === true);
     },
+    // Chooses an option of a macOS drop-down without clicking its menu open.
+    selectOption: (target, title, options = {}) => {
+      if (Array.isArray(target) || __winPt(target))
+        throw new ScreenError('invalid_argument', 'Name the control by number, id, or role and name, not by a point.', true);
+      const chosen = __only('selectOption options', options, ['match', 'throwOnRefusal']);
+      if (typeof title !== 'string' || title.trim().length === 0 ||
+          (chosen.match !== undefined && chosen.match !== 'exact' && chosen.match !== 'prefix') ||
+          (chosen.throwOnRefusal !== undefined && typeof chosen.throwOnRefusal !== 'boolean'))
+        throw new ScreenError('invalid_argument', 'selectOption takes an option title and match "exact" or "prefix"; nothing was sent.', true);
+      const wire = { title, ...(chosen.match !== undefined ? { match: chosen.match } : {}) };
+      const run = () => act('selectOption', 'select_option', { ...aim(target), ...wire }, false, chosen.throwOnRefusal === true);
+      if (needsImplicitObserve(target)) {
+        preflight(wire);
+        return ensureObserved().then(run);
+      }
+      return run();
+    },
     launch: () => act('launch', 'launch_app', {}),
     getWindowState: async (arg = {}) => {
       try { return remember(await call('get_window_state', arg)); }
@@ -2762,7 +2779,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     return out;
   };
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
-  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
+  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {
     const method = surface[key];
     if (typeof method !== 'function') continue;
@@ -3569,7 +3586,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'drag', 'scroll', 'type_text', 'press_key', 'set_value', 'bring_to_front', 'launch_app',
     'end_foreground', 'list_tabs', 'select_tab', 'open_tab', 'claim_tab', 'claim_external_tab', 'keep_tab',
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
-    'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'fetch_tab',
+    'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
     'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',

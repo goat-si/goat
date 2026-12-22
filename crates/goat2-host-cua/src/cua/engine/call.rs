@@ -268,6 +268,7 @@ impl CuaAppEngine {
             let group_tool = match method {
                 AppMethod::InvokeMenu => Some("invoke_menu"),
                 AppMethod::SelectText => Some("select_text"),
+                AppMethod::SelectOption => Some("select_option"),
                 AppMethod::Hover => Some("move_cursor"),
                 other => input_tool(other),
             };
@@ -473,6 +474,7 @@ impl CuaAppEngine {
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
+            AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {

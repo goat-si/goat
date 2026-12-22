@@ -21,7 +21,7 @@ checks=(
   "WindowAXWindowMatch.swift:WindowAXWindowMatchTests.swift"
   "PidOwnership.swift:PidOwnershipTests.swift"
   "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
-  "AXReliability.swift:AXReliabilityTests.swift"
+  "AXWatchdog.swift:AXWatchdogTests.swift"
 )
 failed=0
 for pair in "${checks[@]}"; do
@@ -53,6 +53,13 @@ run_multi_check() {
     echo "FAIL $name"; grep -v '^ok' "$binary.log"; failed=1
   fi
 }
+
+run_multi_check "AXReliabilityTests.swift" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/tests/AXReliabilityTests.swift"
+
+run_multi_check "AXDropdownSelectorTests.swift" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
+  "$SRC/AXDropdownSelector.swift" "$SRC/tests/AXDropdownSelectorTests.swift"
 
 run_multi_check "McpModeFlagsTests.swift" \
   "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \

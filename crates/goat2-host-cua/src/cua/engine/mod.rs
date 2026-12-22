@@ -116,6 +116,7 @@ mod callbacks;
 mod construct;
 mod cursor_targets;
 mod driver_adapters;
+mod dropdown_select;
 mod errors_redaction;
 mod expected_change;
 mod gate;
