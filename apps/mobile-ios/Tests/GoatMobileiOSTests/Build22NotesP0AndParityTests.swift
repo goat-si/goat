@@ -720,7 +720,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
 
         let own = card(links[0])
         XCTAssertEqual(own.label, "Thread · This hub")
-        XCTAssertEqual(own.status, "Completed · Completed")
+        XCTAssertEqual(own.status, "Completed", "The same word is not shown twice")
         XCTAssertEqual(own.summary, "Shipped the fix")
         XCTAssertEqual(own.destination, GoatThreadRef(environmentId: Self.env, threadId: "thr-1"))
 
@@ -735,7 +735,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
 
         let korean = card(links[0], locale: "ko_KR")
         XCTAssertEqual(korean.label, "스레드 · 이 허브")
-        XCTAssertEqual(korean.status, "완료 · 완료")
+        XCTAssertEqual(korean.status, "완료")
         XCTAssertEqual(NotesL10n.runState("waiting_for-review", locale: Locale(identifier: "en_US")), "Waiting for review")
     }
 

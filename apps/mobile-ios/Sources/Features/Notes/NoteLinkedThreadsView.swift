@@ -24,8 +24,9 @@ struct NoteLinkedThreadPresentation: Equatable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let status = link.lastResult.map { result in
+            let run = NotesL10n.runState(result.runStatus, locale: locale)
             let outcome = result.outcome.map { NotesL10n.runState($0, locale: locale) } ?? NotesL10n.noResultReported(locale: locale)
-            return "\(NotesL10n.runState(result.runStatus, locale: locale)) · \(outcome)"
+            return run == outcome ? run : "\(run) · \(outcome)"
         }
         return NoteLinkedThreadPresentation(
             label: "\(title.flatMap { $0.isEmpty ? nil : $0 } ?? NotesL10n.linkedThread(locale: locale)) · \(link.host ?? NotesL10n.thisHub(locale: locale))",

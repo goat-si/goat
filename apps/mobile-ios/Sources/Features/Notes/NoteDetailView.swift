@@ -473,6 +473,7 @@ public struct NoteDetailView: View {
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
                 .disabled(viewModel.isDeleting || viewModel.isSaving || viewModel.savedDraft != nil)
+                .opacity(viewModel.savedDraft == nil ? 1 : 0.45)
             }
         }
     }

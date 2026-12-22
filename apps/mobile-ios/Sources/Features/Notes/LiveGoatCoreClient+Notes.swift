@@ -212,7 +212,7 @@ extension LiveGoatCoreClient {
     // MARK: - Write / Update / Delete (`notes.write`, `notes.update`, `notes.delete`)
 
     public func canLoadNoteFiles(environmentID: String) -> Bool {
-        guard let panel = try? resolvePanelTransport(for: environmentID) else { return false }
+        guard let panel = try? resolvePanelTransport(for: environmentID), panel.remoteMachine == nil else { return false }
         return canReadNoteFiles(transportEnvironmentID: panel.transportEnvironmentID)
     }
 
@@ -224,11 +224,14 @@ extension LiveGoatCoreClient {
 
     /// GOAT 2 hosts have no `note-file` asset resource, so the URL is signed as a workspace file under the same notes folder
     /// the note itself is read from. `NoteFilePath` admits only the attachment folder, so nothing else there can be asked for.
+    /// Only a directly paired hub can sign it: a hub refuses to relay a file request that names no thread
+    /// (`crates/goat2-host-peer/src/remote_panel.rs:108`).
     public func loadNoteFile(environmentID: String, path: String) async throws -> URL {
         guard NoteFilePath.isAttachment(path) else {
             throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileUnavailable())
         }
         let panel = try resolvePanelTransport(for: environmentID)
+        guard panel.remoteMachine == nil else { throw GoatCoreError.environmentOffline(environmentID: panel.logicalEnvironmentID) }
         let env = panel.transportEnvironmentID
         let (machine, socket) = try lock.withLock { () throws -> (PersistedPairedMachineRecord, String) in
             guard let machine = pairedMachines[env], let socket = socketIDByEnv[env], !revokedEnvIDs.contains(env) else {
@@ -239,11 +242,10 @@ extension LiveGoatCoreClient {
         guard canReadNoteFiles(transportEnvironmentID: env) else {
             throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileNotPermitted())
         }
-        var params: [String: Any] = ["cwd": Self.notesRootCwd, "relativePath": path]
-        if let remoteMachine = panel.remoteMachine { params["machine"] = remoteMachine.wireObject }
         let raw = try await performCanonicalRPC(
             environmentID: env, method: "workspace_asset_url",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["cwd": Self.notesRootCwd, "relativePath": path]),
+            clientRequestID: UUID().uuidString
         )
         try Task.checkCancellation()
         guard let asset = LiveGoatCoreClientProjections.parseJSONObject(raw)?["assetUrl"] as? [String: Any],
