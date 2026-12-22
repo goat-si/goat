@@ -30,13 +30,35 @@ extension ThreadDetailViewModel {
     }
 
     var canWorkLocally: Bool {
-        canUseThreadOpsControl && !isMachineOffline && !Self.movedThreads.contains(ownerRef) && waitingMessages != nil
+        canUseThreadOpsControl && !isMachineOffline && !Self.movedThreads.contains(ownerRef) && messagesStillWait
     }
+
+    /// Nothing else is about to run the messages, as far as the machine said in this session. A saved page may be out of date.
+    private var messagesStillWait: Bool {
+        waitingMessages != nil && !isSetupTriedAgain && (opening.client == nil || opening.isFromHost)
+    }
+
+    /// The setup failed and was started again. It runs the messages itself once the folder is ready.
+    private var isSetupTriedAgain: Bool {
+        let failures = setupFailures
+        return !failures.isEmpty && !failures.contains { $0.isCurrent && $0.key != workspaceActions.retriedFailure }
+    }
+
+    private var setupFailures: [(key: String, isCurrent: Bool)] {
+        guard case .loaded(let detail) = loadState else { return [] }
+        return (detail.feed?.entries ?? []).compactMap { entry in
+            guard case .activity(let activity) = entry, let failure = activity.extras?.preparation else { return nil }
+            return ("\(activity.id)@\(activity.createdAt.timeIntervalSince1970)", failure.isCurrent)
+        }
+    }
+
+    /// The failure the thread waits on now, to tell it from a later one.
+    var currentSetupFailure: String? { setupFailures.last { $0.isCurrent }?.key }
 
     /// Everything that can fail on the way, reading and sending the files, comes before the setup is cancelled.
     func workLocally(cancelling setup: ThreadWorktreeSetupController?, openThread: (GoatThreadRef) -> Void) async {
         let state = workspaceActions, owner = ownerRef
-        guard state.running == nil, let waiting = waitingMessages else { return }
+        guard state.running == nil, messagesStillWait, let waiting = waitingMessages else { return }
         state.running = .workLocally
         state.failure = nil
         defer { state.running = nil }
@@ -49,6 +71,8 @@ extension ThreadDetailViewModel {
             } else {
                 start = try await live.prepareLocalThread(waiting, from: threadID, machineID: machineID, owner: owner, configuration: composerConfig)
             }
+            // Sending the files takes a while, and the setup may have been started again on the computer.
+            guard messagesStillWait else { return }
             if let setup, setup.heldSnapshot?.phase == .running {
                 // The card shows why the setup could not be cancelled.
                 guard await setup.cancelSetup(viewModel: self) else { return }

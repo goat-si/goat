@@ -204,4 +204,85 @@ final class Build25WorkLocallyTests: XCTestCase {
         XCTAssertTrue(params("start_thread").isEmpty)
         XCTAssertTrue(params("cancel_worktree_setup").isEmpty)
     }
+
+    // MARK: A failed setup that is tried again
+
+    private func failure(_ seq: Int, id: String) -> [String: Any] {
+        ["v": 1, "seq": seq, "at": "2026-12-23T01:00:0\(seq)Z", "type": "item.completed", "runId": "run-\(id)", "item": [
+            "id": id, "type": "workspace_preparation", "error": "setup.sh failed", "canRetry": true,
+        ]]
+    }
+
+    private func isPreparing(_ seq: Int) -> [String: Any] {
+        ["v": 1, "seq": seq, "at": "2026-12-23T01:00:0\(seq)Z", "type": "thread.changed", "workspace": ["preparation": "preparing"]]
+    }
+
+    /// The retried setup runs the waiting message. A second thread with it would do the same work twice.
+    func testAFailedSetupThatIsTriedAgainKeepsItsMessage() async throws {
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"], after: [failure(2, id: "prep-1")])
+        setup.applySnapshot(WorktreeSetupSnapshot(threadID: "env-1::\(threadID)", phase: .failed, sequence: 2))
+        XCTAssertTrue(screen.canWorkLocally, "nothing runs the message after a failure")
+
+        script.lines += [isPreparing(3)]
+        await screen.refreshSilently(afterSave: false)
+        XCTAssertFalse(screen.canWorkLocally)
+        screen.composerConfig = ComposerConfiguration(modelID: "claude-opus", modelLabel: "Opus", providerInstanceID: "claude")
+        await workLocally(screen)
+        XCTAssertNil(screen.workspaceActions.failure)
+        XCTAssertTrue(params("start_thread").isEmpty)
+        XCTAssertTrue(opened.isEmpty)
+
+        script.lines += [failure(4, id: "prep-2")]
+        await screen.refreshSilently(afterSave: false)
+        XCTAssertTrue(screen.canWorkLocally, "the next failure leaves the message waiting again")
+    }
+
+    /// On a slow link the page after an accepted retry may not arrive, and the screen still shows the old failure.
+    func testAnAcceptedRetryCountsBeforeThePageShowsIt() async throws {
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"], after: [failure(2, id: "prep-1")])
+        script.refuse("read_page", "RPC 'read_page' timed out")
+        await screen.retryWorkspacePreparation(runID: "run-prep-1", skipsSetup: false)
+        XCTAssertEqual(params("retry_thread").count, 1)
+        XCTAssertFalse(screen.canWorkLocally)
+        await workLocally(screen)
+        XCTAssertTrue(params("start_thread").isEmpty)
+    }
+
+    func testARefusedRetryLeavesTheMessageWaiting() async throws {
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"], after: [failure(2, id: "prep-1")])
+        script.refuse("retry_thread", "missing scope")
+        await screen.retryWorkspacePreparation(runID: "run-prep-1", skipsSetup: false)
+        XCTAssertTrue(screen.canWorkLocally)
+    }
+
+    /// The retry may come from the computer while the files of the message are being sent again.
+    func testARetryDuringThePreparationStopsTheMove() async throws {
+        let file: [String: Any] = ["type": "image", "id": "att-old", "name": "shot.png", "mimeType": "image/png", "sizeBytes": 3]
+        let screen = try await screen(
+            ["inputId": "in-1", "text": "Fix the login", "attachments": [file]], after: [failure(2, id: "prep-1")]
+        )
+        let sending = Gate()
+        let upload = bridge.penHttpUploadHandler
+        bridge.penHttpUploadHandler = { request in sending.pass(); return try upload?(request) ?? PenHttpUploadResponse(status: 500, body: "") }
+        let move = Task { await self.workLocally(screen) }
+        await eventually("the file is on its way") { sending.isReached }
+        script.lines += [isPreparing(3)]
+        await screen.refreshSilently(afterSave: false)
+        sending.open()
+        await move.value
+        XCTAssertTrue(params("start_thread").isEmpty)
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    /// Holds a background call until the test lets it go, 10 s at most.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock(), opened = DispatchSemaphore(value: 0)
+        private var reached = false
+        var isReached: Bool { lock.withLock { reached } }
+        func pass() {
+            lock.withLock { reached = true }
+            _ = opened.wait(timeout: .now() + 10)
+        }
+        func open() { opened.signal() }
+    }
 }

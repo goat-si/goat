@@ -12,6 +12,8 @@ final class ThreadWorkspaceActionState {
     var failure: (action: Action, message: String)?
     /// The work goes on in a new thread in the project folder.
     var leftWorktree = false
+    /// The failure whose retry the machine accepted. The page that shows the new setup may arrive late or not at all.
+    var retriedFailure: String?
 
     /// A setup that starts after the move is a new one, and its card shows how it ends.
     func setupChanged(isRunning: Bool) {
@@ -27,11 +29,13 @@ extension ThreadDetailViewModel {
     /// Prepares the workspace again, or goes on without the setup script. The messages waiting behind it run once it is ready.
     /// Only a skip names its run, as on the web (`setupRetry.ts`): the host checks the failure it was offered for.
     func retryWorkspacePreparation(runID: String?, skipsSetup: Bool) async {
+        let failure = currentSetupFailure
         await perform(skipsSetup ? .skipSetup : .retry) { ops in
             let result = try await ops.retryThread(
                 threadID: self.actionThreadID, skipSetup: skipsSetup ? true : nil, expectedRunID: skipsSetup ? runID : nil
             )
             guard result.accepted else { throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.setupNotRetried) }
+            self.workspaceActions.retriedFailure = failure
         }
     }
 
