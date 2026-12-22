@@ -535,6 +535,27 @@ impl MegazordInner {
         Ok(outcome)
     }
 
+    /// The authenticated refusal reason the Pen bridge recorded for exactly this close, if any.
+    ///
+    /// Pen gives one only when it refuses a dial, before the socket attaches. The managed socket
+    /// listener hands that reason to the app, which decides whether the device was removed.
+    fn close_refusal(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+        close_code: Option<u16>,
+    ) -> Result<Option<String>, FfiNativeClientError> {
+        let info = self.lock_runtime()?.managed_socket_info(socket_id);
+        Ok(info
+            .filter(|i| {
+                i.environment_id == environment_id
+                    && i.attachment_epoch == attachment_epoch
+                    && i.close_code == close_code
+            })
+            .and_then(|i| i.refusal_reason))
+    }
+
     pub(crate) fn on_socket_closed_internal(
         &self,
         environment_id: &str,
@@ -551,12 +572,15 @@ impl MegazordInner {
             reason,
             now_ms,
         );
+        let refusal =
+            self.close_refusal(environment_id, socket_id, attachment_epoch, close_code)?;
         if attachment_epoch > 0
-            && let Ok(report) = self.rpc.on_socket_closed(
-                environment_id.to_owned(),
-                socket_id.to_owned(),
+            && let Ok(report) = self.rpc.on_socket_closed_with_refusal(
+                environment_id,
+                socket_id,
                 attachment_epoch,
                 close_code,
+                refusal.as_deref(),
             )
             && !report.was_active
         {
@@ -754,6 +778,10 @@ impl MegazordInner {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "revocation_tests.rs"]
+mod revocation_tests;
 
 #[cfg(test)]
 mod tests {

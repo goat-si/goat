@@ -5639,12 +5639,12 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
 
 #[tokio::test]
 async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_peer_host() {
-    use super::{
+    use crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::mcp::remote_dispatch::{
         REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL, REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX,
         RemoteMailboxWatchConfig, RemoteMailboxWatchTarget, run_remote_external_mailbox_watch_loop,
     };
-    use crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES;
-    use crate::engine::fake::{FakeEngine, FakeScript};
     use goat2_contracts::InputId;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

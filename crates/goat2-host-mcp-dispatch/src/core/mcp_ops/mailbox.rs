@@ -311,7 +311,8 @@ impl McpSurface {
                 match crate::mcp::remote_dispatch::resolve_target_host(self, value["host"].as_str())
                 {
                     Ok(Some(peer_host)) => {
-                        self.watch_remote_for_external_mailbox(
+                        crate::mcp::remote_dispatch::watch_remote_for_external_mailbox(
+                            self,
                             caller.clone(),
                             peer_host,
                             peer_id.to_owned(),

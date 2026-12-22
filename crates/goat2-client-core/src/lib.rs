@@ -48,6 +48,7 @@ pub mod projection;
 pub mod routing;
 pub mod rpc;
 pub mod scope;
+pub mod steer_order;
 pub mod stream;
 pub mod supervisor;
 pub mod thread_control;

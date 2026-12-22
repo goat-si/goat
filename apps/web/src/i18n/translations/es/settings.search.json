@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "Atajo global de SnapShot",
   "settings.search.snoozeLimited.description": "Pospón los hilos hasta que se restablezcan los límites de uso de su proveedor.",
   "settings.search.snoozeOptions.description": "Configura las duraciones y horas rápidas de posposición que aparecen en todos los menús de posposición.",
+  "settings.search.standbyBackup.description": "Guarda una copia de tus bots en otro equipo",
+  "settings.search.standbyBackup.title": "Copia de reserva automática",
   "settings.search.startFromOrigin.description": "Basa los nuevos árboles de trabajo de Git en la rama de seguimiento remoto cuando esté disponible.",
   "settings.search.terminalFont.description": "Fuente monoespaciada y tamaño para la salida del terminal integrado.",
   "settings.search.terminalFont.title": "Fuente del terminal",

@@ -5,6 +5,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider, ScopedProviderEntries } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
+import { setProvidersOpener } from "../providers/navigation.ts";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
@@ -41,6 +42,7 @@ describe("fresh main bot with no chosen model", () => {
   });
   it("retains a starter draft and opens the picker on Enter", async () => {
     const restore = installTimelineDomShims();
+    setProvidersOpener(() => {}); // As the main window does: the picker offers Add a provider only where Settings can open.
     const card = makeBotCard("welcome-draft");
     const { client, transport } = connectedClient(card);
     // A fresh host with no provider on sends an empty provider list (#5664).
@@ -66,6 +68,7 @@ describe("fresh main bot with no chosen model", () => {
     expect(panel?.querySelector("[data-no-providers-add]")?.textContent).toBe("Add a provider");
     expect(document.querySelector("[data-model-panel]")?.textContent).not.toContain("Star a model to keep it here.");
     view.unmount(); client.close(); restore();
+    setProvidersOpener(null);
   });
 
 });

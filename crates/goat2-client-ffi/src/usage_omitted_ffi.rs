@@ -22,8 +22,8 @@ pub use omitted_types::{
     FfiFilePatchExtraction, FfiHydratedTurnItemDetail, FfiHydratedTurnItemStatus,
     FfiMergedTurnLinesResult, FfiParsedTurnItemKind, FfiParsedTurnItemSummary, FfiScreenCellDetail,
     FfiScreenCellImage, FfiScreenCellReceipt, FfiScreenCellStatus, FfiScreenCellTargetKind,
-    FfiSearchResultEntry, FfiSearchResultKind, FfiToolOutputImage, FfiToolOutputLink,
-    FfiTurnDiffStat, FfiTurnSeqAnchor,
+    FfiSearchResultEntry, FfiSearchResultKind, FfiToolOutputImage, FfiToolOutputImageSource,
+    FfiToolOutputImageState, FfiToolOutputLink, FfiTurnDiffStat, FfiTurnSeqAnchor,
 };
 pub use usage_types::{
     FfiFleetHubUsageInput, FfiFleetLedgerStatus, FfiFleetUsageCollapseInput,

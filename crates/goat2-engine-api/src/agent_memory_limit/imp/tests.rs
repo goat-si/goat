@@ -5,6 +5,9 @@ fn machine(busctl: Option<&str>) -> Machine {
     Machine {
         max: None,
         high: None,
+        tool_max: None,
+        tool_high: None,
+        physical: None,
         runtime_dir: std::env::var("XDG_RUNTIME_DIR")
             .ok()
             .or(Some("/run/user/0".into())),
@@ -40,6 +43,37 @@ fn placement_for(pid: u32) -> (super::super::Placement, Arc<Shared>) {
         owner: true,
     };
     (placement, shared)
+}
+
+/// An available answer that calls `busctl`, with the default limits.
+fn available_with(busctl: PathBuf) -> Probe {
+    let config = policy::config(None, None).unwrap().unwrap();
+    let tool = policy::tool_config(None, None, &config, None).unwrap();
+    Probe {
+        state: LimitState::Available,
+        reason: None,
+        transient: false,
+        config: Some(config),
+        tool,
+        features: Mutex::new(Features::ALL),
+        oom_group: None,
+        busctl: Some(busctl),
+        bound: None,
+        bus_env: Vec::new(),
+    }
+}
+
+/// An executable shell script named busctl in `dir`.
+fn fake_busctl(dir: &Path, body: &str) -> PathBuf {
+    let path = dir.join("busctl");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn oom_score(pid: u32) -> i32 {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
+    text.trim().parse().unwrap()
 }
 
 fn sleeper() -> std::process::Child {
@@ -81,6 +115,27 @@ fn falls_back_with_a_reason() {
         assert!(
             invalid.reason.as_deref().unwrap_or_default().contains(var),
             "{max}: {invalid:?}"
+        );
+    }
+
+    // The same for a command's limits.
+    for (max, high, var) in [
+        (Some("lots"), None, "GOAT2_TOOL_MEMORY_MAX"),
+        (Some("1G"), Some("4K"), "GOAT2_TOOL_MEMORY_HIGH"),
+    ] {
+        if !Path::new(CGROUP_ROOT).join("cgroup.controllers").is_file() {
+            break;
+        }
+        let invalid = Probe::run(&Machine {
+            tool_max: max.map(Into::into),
+            tool_high: high.map(Into::into),
+            ..machine(Some("/bin/false"))
+        });
+        assert_eq!(invalid.state, LimitState::Unavailable, "{invalid:?}");
+        assert!(!invalid.transient, "{invalid:?}");
+        assert!(
+            invalid.reason.as_deref().unwrap_or_default().contains(var),
+            "{invalid:?}"
         );
     }
 
@@ -167,15 +222,7 @@ async fn an_unresponsive_manager_never_holds_up_a_start() {
     let busctl = dir.path().join("busctl");
     std::fs::write(&busctl, "#!/bin/sh\nexec sleep 60\n").unwrap();
     std::fs::set_permissions(&busctl, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let hanging = Arc::new(Probe {
-        state: LimitState::Available,
-        reason: None,
-        transient: false,
-        config: policy::config(None, None).unwrap(),
-        busctl: Some(busctl),
-        bound: None,
-        bus_env: Vec::new(),
-    });
+    let hanging = Arc::new(available_with(busctl));
     let _global = GLOBAL.lock().await;
     let mut children: Vec<_> = (0..4).map(|_| sleeper()).collect();
     let placements: Vec<_> = children
@@ -227,15 +274,7 @@ echo called >> '{}'
     )
     .unwrap();
     std::fs::set_permissions(&busctl, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let logging = Arc::new(Probe {
-        state: LimitState::Available,
-        reason: None,
-        transient: false,
-        config: policy::config(None, None).unwrap(),
-        busctl: Some(busctl),
-        bound: None,
-        bus_env: Vec::new(),
-    });
+    let logging = Arc::new(available_with(busctl));
 
     // Owner dropped while the answer is held back; the child is still alive.
     let mut alive = sleeper();
@@ -298,7 +337,203 @@ async fn an_owned_scope_stops_while_placing_is_suspended() {
     );
 }
 
-/// A scope whose host is gone is stopped at the next check, ending what still runs in it.
+/// A systemd too old for a property gets the scope without that property and with the memory
+/// limits, and is not asked for it again. Another refusal is not tried again.
+#[test]
+fn a_property_this_systemd_does_not_know_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let probe = available_with(fake_busctl(
+        dir.path(),
+        &format!(
+            r#"echo "$*" >> '{}'
+for property in OOMPolicy ManagedOOMPreference; do
+  case "$*" in *" $property "*)
+    echo "Call failed: Cannot set property $property, or unknown property." >&2
+    exit 1;;
+  esac
+done"#,
+            calls.display()
+        ),
+    ));
+    let config = probe.config.clone().unwrap();
+    let start = || {
+        probe.start_scope(|features| {
+            policy::start_args("goat2-agent-1-2-0.scope", 2, &config, None, features)
+        })
+    };
+    assert!(start().is_ok());
+    let lines = || -> Vec<String> {
+        let text = std::fs::read_to_string(&calls).unwrap();
+        text.lines().map(str::to_owned).collect()
+    };
+    let first = lines();
+    assert_eq!(first.len(), 3, "{first:?}");
+    for call in &first {
+        assert!(
+            call.contains("MemoryMaxScale") && call.contains("MemoryHighScale"),
+            "{call}"
+        );
+    }
+    assert!(first[1].contains("ManagedOOMPreference") && !first[1].contains("OOMPolicy"));
+    assert!(!first[2].contains("ManagedOOMPreference"));
+    assert_eq!(probe.oom_policy(), None);
+    assert!(start().is_ok());
+    assert_eq!(lines().len(), 4, "the refusals were remembered");
+
+    let denied = tempfile::tempdir().unwrap();
+    let calls = denied.path().join("calls");
+    let probe = available_with(fake_busctl(
+        denied.path(),
+        &format!(
+            "echo called >> '{}'\necho 'Call failed: Access denied' >&2\nexit 1",
+            calls.display()
+        ),
+    ));
+    let refused = probe.start_scope(|features| {
+        policy::start_args("goat2-agent-1-2-0.scope", 2, &config, None, features)
+    });
+    assert!(refused.is_err_and(|f| f.reason.contains("Access denied")));
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "called\n");
+    assert_eq!(probe.features(), Features::ALL);
+}
+
+/// What the kernel or systemd does after an out-of-memory kill, as diagnostics show it.
+#[test]
+fn the_reported_oom_policy_follows_the_check() {
+    let mut probe = available_with(PathBuf::from("/bin/true"));
+    assert_eq!(probe.oom_policy(), Some("continue"));
+    probe.oom_group = Some(false);
+    assert_eq!(probe.oom_policy(), Some("continue"));
+    probe.oom_group = Some(true);
+    assert_eq!(probe.oom_policy(), Some("kill"));
+    probe.state = LimitState::Unavailable;
+    assert_eq!(probe.oom_policy(), None);
+}
+
+/// A higher score is kept, a lower one is raised, and a process that is gone is ignored.
+#[test]
+fn the_oom_score_is_only_raised() {
+    let mut child = sleeper();
+    // CI runners start their jobs with a raised score, which the child inherits.
+    let inherited = oom_score(child.id());
+    let target = inherited + (1000 - inherited) / 2;
+    assert!(target > inherited, "no room above {inherited}");
+    assert!(raise_oom_score(child.id(), target));
+    assert_eq!(oom_score(child.id()), target);
+    assert!(!raise_oom_score(child.id(), target));
+    assert!(!raise_oom_score(child.id(), inherited));
+    assert_eq!(oom_score(child.id()), target);
+    let _ = (child.kill(), child.wait());
+    assert!(!raise_oom_score(child.id(), 1000));
+}
+
+/// Where a command goes when it cannot get a scope bound to its agent: into the agent's scope when
+/// the manager refuses or tool limits are off, into its own when the agent's scope is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_without_its_own_scope_still_gets_a_limit() {
+    let _global = GLOBAL.lock().await;
+    let real = Probe::run(&Machine::this());
+    if real.state != LimitState::Available {
+        assert!(real.reason.is_some(), "{real:?}");
+        return;
+    }
+    let busctl = real.busctl.clone().unwrap();
+    let mut children = [sleeper(), sleeper(), sleeper(), sleeper()];
+    let [agent, refused, off, orphan] = &children;
+    // Below the score under test even where the runner's own is 500 (allowed down to its minimum).
+    let _ = std::fs::write(format!("/proc/{}/oom_score_adj", refused.id()), "0");
+    let (scope, _) = real
+        .adopt(agent.id(), start_time(agent.id()))
+        .unwrap_or_else(|failure| panic!("{}", failure.reason));
+    let limit = MemoryLimit::ToolOf(scope.clone());
+    let in_scope = |pid: u32, unit: &str| cgroup_of(pid).is_some_and(|path| path.ends_with(unit));
+
+    let dir = tempfile::tempdir().unwrap();
+    let wrapped = Probe {
+        bus_env: real.bus_env.clone(),
+        ..available_with(fake_busctl(
+            dir.path(),
+            &format!(
+                r#"case "$*" in *StartTransientUnit*goat2-tool-*)
+  echo 'Call failed: Access denied' >&2
+  exit 1;;
+esac
+exec {} "$@""#,
+                busctl.display()
+            ),
+        ))
+    };
+    let (_placement, shared) = placement_for(refused.id());
+    assert_eq!(place_with(&limit, &shared, &wrapped).as_ref(), Some(&scope));
+    assert!(shared.owned.lock().unwrap().is_none());
+    assert!(in_scope(refused.id(), scope.unit()));
+    assert_eq!(oom_score(refused.id()), TOOL_OOM_SCORE_ADJ);
+    let why = LAST_FALLBACK.lock().unwrap().clone().unwrap_or_default();
+    assert!(why.contains("shares its agent's scope"), "{why}");
+
+    // A command that already ended is no fallback; what it left running still gets a limit.
+    let ended_shell = |script: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).stdin(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let shell = crate::spawn_guard::spawn_locked(|| command.spawn()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ended(shell.id()) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(ended(shell.id()));
+        shell
+    };
+    *LAST_FALLBACK.lock().unwrap() = None;
+    let mut done = ended_shell("exit 0");
+    let (_placement, shared) = placement_for(done.id());
+    assert_eq!(place_with(&limit, &shared, &real), None);
+    assert_eq!(*LAST_FALLBACK.lock().unwrap(), None);
+    let _ = done.wait();
+    let mut left = ended_shell("sleep 60 >/dev/null 2>&1 & exit 0");
+    let survivors = policy::descendants(left.id(), &processes());
+    assert_eq!(survivors.len(), 1, "{survivors:?}");
+    let (_placement, shared) = placement_for(left.id());
+    let placed = place_with(&limit, &shared, &real);
+    let survivor_cgroup = cgroup_of(survivors[0]).unwrap_or_default();
+    // SAFETY: the process group of our own unreaped child, so the id cannot have been reused.
+    unsafe { libc::kill(-(left.id() as i32), libc::SIGKILL) };
+    let _ = left.wait();
+    assert!(placed.is_some());
+    assert!(survivor_cgroup.ends_with(".scope"), "{survivor_cgroup}");
+    assert!(survivor_cgroup.contains("/goat2-"), "{survivor_cgroup}");
+
+    let shared_budget = Probe {
+        tool: None,
+        bus_env: real.bus_env.clone(),
+        ..available_with(busctl)
+    };
+    let before = oom_score(off.id());
+    let (_placement, shared) = placement_for(off.id());
+    assert_eq!(
+        place_with(&limit, &shared, &shared_budget).as_ref(),
+        Some(&scope)
+    );
+    assert!(shared.owned.lock().unwrap().is_none());
+    assert_eq!(oom_score(off.id()), before);
+
+    let gone = MemoryLimit::ToolOf(AgentScope {
+        unit: "goat2-agent-0-0-0.scope".to_owned(),
+    });
+    let (_placement, shared) = placement_for(orphan.id());
+    let own = place_with(&gone, &shared, &real).expect("its own scope");
+    assert!(own.unit().starts_with(policy::TOOL_PREFIX), "{own:?}");
+    assert_eq!(shared.owned.lock().unwrap().as_ref(), Some(&own));
+    assert!(in_scope(orphan.id(), own.unit()));
+
+    for child in &mut children {
+        let _ = (child.kill(), child.wait());
+    }
+}
+
+/// A scope whose host is gone, an agent's or a command's, is stopped at the next check, ending what
+/// still runs in it.
 #[test]
 fn scopes_of_gone_hosts_are_stopped() {
     let probe = Probe::run(&Machine::this());
@@ -310,28 +545,31 @@ fn scopes_of_gone_hosts_are_stopped() {
     let mut gone = crate::spawn_guard::spawn_locked(|| gone.spawn()).unwrap();
     let gone_pid = gone.id();
     gone.wait().unwrap();
-    let mut orphan = sleeper();
-    let unit = format!("{}{gone_pid}-{}-0.scope", policy::UNIT_PREFIX, orphan.id());
     let config = probe.config.clone().unwrap();
-    assert!(
-        probe
-            .call(&policy::start_args(&unit, orphan.id(), &config, None))
-            .is_ok()
-    );
-    let joined = Instant::now() + Duration::from_secs(10);
-    while !cgroup_of(orphan.id()).is_some_and(|p| p.ends_with(&unit)) && Instant::now() < joined {
-        std::thread::yield_now();
-    }
-    assert!(cgroup_of(orphan.id()).is_some_and(|p| p.ends_with(&unit)));
+    let mut orphans = [policy::UNIT_PREFIX, policy::TOOL_PREFIX].map(|prefix| {
+        let orphan = sleeper();
+        let unit = format!("{prefix}{gone_pid}-{}-0.scope", orphan.id());
+        let args = policy::start_args(&unit, orphan.id(), &config, None, probe.features());
+        assert!(probe.call(&args).is_ok());
+        let joined = Instant::now() + Duration::from_secs(10);
+        while !cgroup_of(orphan.id()).is_some_and(|p| p.ends_with(&unit)) && Instant::now() < joined
+        {
+            std::thread::yield_now();
+        }
+        assert!(cgroup_of(orphan.id()).is_some_and(|p| p.ends_with(&unit)));
+        orphan
+    });
     probe.sweep_stale();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut ended = None;
-    while ended.is_none() && Instant::now() < deadline {
-        ended = orphan.try_wait().unwrap();
-        std::thread::yield_now();
+    for orphan in &mut orphans {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut ended = None;
+        while ended.is_none() && Instant::now() < deadline {
+            ended = orphan.try_wait().unwrap();
+            std::thread::yield_now();
+        }
+        // Reap it either way (a no-op once it ended).
+        let _ = orphan.kill();
+        let _ = orphan.wait();
+        assert!(ended.is_some(), "the gone host's scope was not stopped");
     }
-    // Reap it either way (a no-op once it ended).
-    let _ = orphan.kill();
-    let _ = orphan.wait();
-    assert!(ended.is_some(), "the gone host's scope was not stopped");
 }

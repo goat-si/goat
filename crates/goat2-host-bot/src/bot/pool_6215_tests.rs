@@ -3,6 +3,7 @@
 use super::*;
 use crate::bot::auto_hub::tests::{
     clean, connect_learner, copied_routines, join_learners, link, move_home, refuse_copies,
+    write_during_copy,
 };
 use crate::scheduled_tasks::{LastRunStatus, StoredNotificationPolicy, StoredSchedule, TaskRecord};
 use goat2_contracts::ThreadId;
@@ -187,6 +188,42 @@ async fn local_only_routines_never_block_the_bots_other_timers_or_copies() {
     let (sealed, claimed, _) = claim_due(owner, &thread, due).await;
     assert_eq!(sealed, Ok(()));
     assert_eq!(claimed, ["retry"]);
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+/// A bot write next to a timer claim's copy is admitted at once and supersedes the claim. The
+/// occurrence is due again, in the next certified copy too, and then fires once.
+#[tokio::test]
+async fn auto_hub_timer_claim_admits_bot_writes_and_is_released_once() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    let (_locks, _) = join_learners(&hosts).await;
+    let _peers = connect_learner(&hosts);
+    let (owner, receiver) = (&hosts["first"], &hosts["second"]);
+    clean(owner).await;
+    let thread = main_of(owner).unwrap().session_thread_id;
+    let due = owner.scheduled_tasks().now_ms();
+    add_routines(owner, &[routine("plain", &thread, Some(due))]).await;
+    let (sealed, claimed, released) =
+        write_during_copy(owner, &[receiver], claim_due(owner, &thread, due)).await;
+    let error = sealed.expect_err("the write superseded the claim's copy");
+    assert_eq!(claimed, ["plain"]);
+    assert_eq!(released, [error]);
+    let plain = owner.scheduled_tasks().get_task("plain").unwrap().unwrap();
+    assert_eq!(plain.next_run_at_ms, Some(due));
+    assert_eq!(
+        copied_routines(owner, receiver).await.get("plain"),
+        Some(&Some(due))
+    );
+    let (sealed, claimed, released) = claim_due(owner, &thread, due).await;
+    assert_eq!(sealed, Ok(()));
+    assert_eq!(claimed, ["plain"]);
+    assert!(released.is_empty(), "{released:?}");
+    let (sealed, claimed, _) = claim_due(owner, &thread, due).await;
+    assert_eq!(sealed, Ok(()));
+    assert!(claimed.is_empty(), "the occurrence was claimed twice");
     for host in hosts.values() {
         host.shutdown().await;
         host.control_plane().shutdown().await;

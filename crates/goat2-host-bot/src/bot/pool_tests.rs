@@ -1423,6 +1423,16 @@ async fn auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters() 
 }
 
 #[tokio::test]
+async fn auto_hub_standby_follows_the_chosen_list_whoever_leads() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third", "alpha"]).await;
+    crate::bot::auto_hub::standby_tests::chosen_list(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn auto_hub_standby_copies_only_to_the_chosen_machine() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     crate::bot::auto_hub::standby_tests::chosen_machine(&hosts).await;
@@ -1560,6 +1570,37 @@ async fn auto_hub_expired_permit_during_seal_reconfirms_the_same_lease() {
 async fn issue_6135_slow_replica_does_not_block_finishing_or_new_writes() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     crate::bot::auto_hub::tests::slow_replica(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_flush_admits_bot_writes_while_a_receiver_is_slow() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::flush_admits_writes(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_stalled_receiver_delays_no_other_copy_and_gives_up() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::stalled_receiver(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_copies_only_to_the_voter_quorum() {
+    let names = ["first", "second", "third", "alpha", "bravo", "charlie"];
+    let (_dirs, hosts) = solo_hosts(&names).await;
+    crate::bot::auto_hub::tests::copies_only_to_the_quorum(&hosts).await;
     for host in hosts.values() {
         host.shutdown().await;
         host.control_plane().shutdown().await;

@@ -506,3 +506,39 @@ async fn the_pen_impl_report_is_absent_by_default_logged_once_and_shown() {
         && e.message
             == "GOAT_PEN_IMPL=\"Rust\" is neither go nor rust; the host runs Go goat2-pen"));
 }
+
+/// The report reads one from an older host, writes the newer fields by their wire names, and leaves
+/// out what is unknown.
+#[test]
+fn the_agent_memory_limit_report_is_additive() {
+    use goat2_engine_api::agent_memory_limit::{LimitState, LimitStatus};
+    let old = json!({"state": "available", "memoryMax": "80%", "confined": 3, "fellBack": 0});
+    let report: AgentMemoryLimitReport = serde_json::from_value(old).unwrap();
+    assert_eq!(report.oom_policy, None);
+    assert_eq!(report.tool_memory_max, None);
+    assert_eq!(report.tool_scopes_confined, 0);
+    let value = serde_json::to_value(&report).unwrap();
+    assert!(value.get("oomPolicy").is_none() && value.get("toolMemoryMax").is_none());
+    assert_eq!(value["toolScopesConfined"], 0);
+
+    let report = AgentMemoryLimitReport::from(LimitStatus {
+        state: LimitState::Available,
+        memory_max: Some("80%".into()),
+        memory_high: Some("70%".into()),
+        oom_policy: Some("continue".into()),
+        tool_memory_max: Some("60%".into()),
+        bound_to: None,
+        reason: None,
+        confined: 5,
+        tool_scopes_confined: 2,
+        partial: 0,
+        fell_back: 0,
+        last_fallback: None,
+    });
+    let value = serde_json::to_value(&report).unwrap();
+    assert_eq!(value["oomPolicy"], "continue");
+    assert_eq!(value["toolMemoryMax"], "60%");
+    assert_eq!(value["toolScopesConfined"], 2);
+    let read: AgentMemoryLimitReport = serde_json::from_value(value).unwrap();
+    assert_eq!(read, report);
+}

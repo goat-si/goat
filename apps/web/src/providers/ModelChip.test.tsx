@@ -10,6 +10,7 @@ import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelChip, type Selection } from "./ModelChip.tsx";
 import { ModelPicker } from "./ModelPickerPanel.tsx";
+import { setProvidersOpener } from "./navigation.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -55,6 +56,7 @@ beforeEach(() => {
   document.body.innerHTML = "";
   localStorage.removeItem("goat2.favoriteModels");
   __resetFavoritesCacheForTests();
+  setProvidersOpener(() => {});
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
@@ -63,6 +65,7 @@ afterEach(() => {
   cleanup = null;
   localStorage.removeItem("goat2.favoriteModels");
   __resetFavoritesCacheForTests();
+  setProvidersOpener(null);
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   vi.restoreAllMocks();
 });
@@ -332,7 +335,7 @@ describe("ModelChip IME guards (W7-3c)", () => {
 });
 
 describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
-  it("uses :root CSS tokens for StatusDot, error alert, effort thumb shadow, switch thumb shadow, and NeedsYouPanel failure", async () => {
+  it("uses :root CSS tokens for StatusDot, error alert, effort thumb shadow, switch thumb shadow, and the setup strip's failure", async () => {
     const baseEntries = demoProviderEntries("2026-11-30T11:55:00.000Z");
     const entriesWithBoolOption: ServerProviderEntry[] = baseEntries.map((entry) => {
       if (entry.instanceId !== "codex") return entry;
@@ -395,7 +398,7 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     const cyber = document.querySelector<HTMLButtonElement>('[data-option-dropdown="cyberAccess"]');
     expect(cyber?.textContent).toContain("Cyber Access");
 
-    // NeedsYouPanel failure alert uses --goat2-danger token (open Claude's needs-you tab first under single-tab view).
+    // The setup strip's failure alert uses --goat2-danger token (open Claude's needs-you tab first under single-tab view).
     const claudeTab = document.querySelector<HTMLButtonElement>('button[aria-label="Claude (needs you)"]');
     expect(claudeTab).not.toBeNull();
     act(() => {
@@ -614,7 +617,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     expect(document.querySelector('button[aria-label="Cursor"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector("[data-needs-you]")).toBeNull();
 
-    // Switching to a needs-you provider renders ONLY that provider's section + NeedsYouPanel (no Pi/Codex below it).
+    // Switching to a needs-you provider renders ONLY that provider's section + its setup strip (no Pi/Codex below it).
     const agyRail = document.querySelector<HTMLButtonElement>('button[aria-label="Antigravity (needs you)"]');
     expect(agyRail).not.toBeNull();
     act(() => {

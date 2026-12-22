@@ -171,6 +171,29 @@ async fn push_shared_base_preserves_main_and_records_base() {
 }
 
 #[tokio::test]
+async fn push_keeps_the_base_ref_an_earlier_build_recorded() {
+    let (_dir, _, work) = repo();
+    run(
+        &work,
+        &["checkout", "-b", "feat/x", "--track", "origin/main"],
+    );
+    run(
+        &work,
+        &[
+            "config",
+            "branch.feat/x.t3-merge-base-ref",
+            "refs/heads/main",
+        ],
+    );
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(
+        super::upstream::recorded_base(&Git::default(), &work, "feat/x").await,
+        (Some("main".into()), Some("refs/heads/main".into()))
+    );
+}
+
+#[tokio::test]
 async fn push_uses_branch_push_remote() {
     let (dir, _, work) = repo();
     let fork = dir.path().join("fork");

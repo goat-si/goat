@@ -122,16 +122,6 @@
         "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
       },
       {
-        "file": "apps/mobile/src/state/review.ts",
-        "site": "apps/mobile/src/state/review.ts#family:lastGitSectionsFamily#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
-        "file": "apps/mobile/src/state/reviewTurnDiffs.ts",
-        "site": "apps/mobile/src/state/reviewTurnDiffs.ts#family:lastTurnDiffsFamily#1",
-        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
-      },
-      {
         "file": "apps/mobile/src/state/threads.ts",
         "site": "apps/mobile/src/state/threads.ts#family:cachedShellSnapshotAtom#1",
         "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"

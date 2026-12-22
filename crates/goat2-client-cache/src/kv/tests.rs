@@ -541,3 +541,65 @@ fn external_readonly_connections_are_counted_and_awaited_by_quiesce() {
     assert_eq!(report.open_connections_after, 0);
     assert_eq!(engine.open_connection_count(), 0);
 }
+
+#[test]
+fn trim_memory_returns_freed_pages_to_the_file_system_and_keeps_durable_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join(SHELL_STORE_FILENAME);
+    let engine = SiblingDbEngine::open(&path, 1, CacheConfig::default(), Arc::new(KvOnlySchema))
+        .expect("open");
+    let durable = ["note_outbox", "composer_drafts", "catalog"];
+    engine
+        .write(1, WriteClass::Essential, move |c| {
+            let row = |namespace: &str, key: String, value: String, durability| KvWrite {
+                namespace: namespace.into(),
+                key,
+                value,
+                durability,
+                expires_at_ms: None,
+                updated_at_ms: 1,
+            };
+            for i in 0..64 {
+                let value = "x".repeat(64 * 1024);
+                kv::set(
+                    c,
+                    &row("artifacts", format!("a{i}"), value, KvDurability::Volatile),
+                )?;
+            }
+            for namespace in durable {
+                let value = format!("{namespace}-value");
+                kv::set(c, &row(namespace, "k".into(), value, KvDurability::Durable))?;
+            }
+            Ok(())
+        })
+        .expect("seed");
+    engine.trim_memory().expect("checkpoint the seeded rows");
+    let full = std::fs::metadata(&path).expect("stat").len();
+    assert!(full > 4 * 1024 * 1024, "seeded file is {full} bytes");
+
+    engine
+        .write(1, WriteClass::Essential, |c| {
+            kv::delete_namespace(c, "artifacts")
+        })
+        .expect("delete");
+    engine.trim_memory().expect("trim");
+
+    let trimmed = std::fs::metadata(&path).expect("stat").len();
+    assert!(
+        trimmed < full / 10,
+        "deleted pages must leave the file: {full} -> {trimmed} bytes"
+    );
+    let free: i64 = engine
+        .read(1, ReadClass::Required, |c| {
+            Ok(c.query_row("PRAGMA freelist_count", [], |row| row.get(0))?)
+        })
+        .expect("freelist");
+    assert_eq!(free, 0);
+    for namespace in durable {
+        let kept = engine
+            .read(1, ReadClass::Required, |c| kv::get(c, namespace, "k", 2))
+            .expect("read")
+            .expect("durable row survives the vacuum");
+        assert_eq!(kept.value, format!("{namespace}-value"));
+    }
+}

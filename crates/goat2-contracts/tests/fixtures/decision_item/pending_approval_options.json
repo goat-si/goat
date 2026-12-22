@@ -1,0 +1,49 @@
+{
+  "id": "pending:thr-worker-1:req-8",
+  "source": "pending_request",
+  "kind": "approval",
+  "botId": "bot-1",
+  "counted": true,
+  "dock": {
+    "threadId": "thr-worker-1",
+    "requestId": "req-8"
+  },
+  "from": {
+    "threadId": "thr-worker-1",
+    "threadTitle": "Release worker",
+    "parentThreadId": "thr-bot-1",
+    "parentThreadTitle": "GOAT Bot"
+  },
+  "title": "Connect to registry.example.com?",
+  "context": "curl https://registry.example.com/index.json",
+  "options": [],
+  "recommended": null,
+  "expiresAt": null,
+  "status": "open",
+  "answer": null,
+  "answeredBy": null,
+  "createdAt": "2026-12-22T08:00:00Z",
+  "updatedAt": "2026-12-22T08:00:00Z",
+  "humanRequired": true,
+  "routedTo": "person",
+  "pending": {
+    "threadId": "thr-worker-1",
+    "requestId": "req-8",
+    "questions": [],
+    "approval": {
+      "kind": "command",
+      "prompt": "curl https://registry.example.com/index.json",
+      "options": [
+        {
+          "decision": "accept",
+          "label": "Allow",
+          "warning": "This command reaches the network."
+        },
+        {
+          "decision": "decline",
+          "label": "Decline"
+        }
+      ]
+    }
+  }
+}

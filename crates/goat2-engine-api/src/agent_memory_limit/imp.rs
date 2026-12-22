@@ -1,5 +1,5 @@
 #![cfg(target_os = "linux")]
-use super::policy::{self, Config};
+use super::policy::{self, Config, Features};
 use super::{AgentScope, LimitState, LimitStatus, MemoryLimit, Shared};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,9 @@ pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(3);
 /// How long an adopted child may take to show up in its scope (the scope starts after the call).
 const JOIN_DEADLINE: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(2);
+/// The `oom_score_adj` of a command in its own scope: when the whole machine runs out of memory, the
+/// kernel picks it before the agent (0).
+const TOOL_OOM_SCORE_ADJ: i32 = 500;
 
 /// The answer of one check.
 #[derive(Debug)]
@@ -26,6 +29,12 @@ pub(super) struct Probe {
     /// The answer may change (the manager refused or did not answer): check again later.
     pub(super) transient: bool,
     pub(super) config: Option<Config>,
+    /// The limits of a command's own scope; None: commands share their agent's scope.
+    pub(super) tool: Option<Config>,
+    /// What this manager has not refused as unknown so far.
+    pub(super) features: Mutex<Features>,
+    /// The check scope's `memory.oom.group`: true when the kernel ends the whole scope at once.
+    pub(super) oom_group: Option<bool>,
     pub(super) busctl: Option<PathBuf>,
     pub(super) bound: Option<String>,
     pub(super) bus_env: Vec<(String, String)>,
@@ -42,6 +51,7 @@ static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 /// One check at a time; others wait for its answer.
 static CHECKING: Mutex<()> = Mutex::new(());
 static CONFINED: AtomicU64 = AtomicU64::new(0);
+static TOOLS_CONFINED: AtomicU64 = AtomicU64::new(0);
 static PARTIAL: AtomicU64 = AtomicU64::new(0);
 static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static LAST_FALLBACK: Mutex<Option<String>> = Mutex::new(None);
@@ -103,6 +113,9 @@ fn suspend(from: &Probe, reason: &str) {
             reason: Some(reason.to_owned()),
             transient: true,
             config: from.config.clone(),
+            tool: from.tool.clone(),
+            features: Mutex::new(from.features()),
+            oom_group: from.oom_group,
             busctl: from.busctl.clone(),
             bound: from.bound.clone(),
             bus_env: from.bus_env.clone(),
@@ -115,6 +128,10 @@ fn suspend(from: &Probe, reason: &str) {
 pub(super) struct Machine {
     pub(super) max: Option<String>,
     pub(super) high: Option<String>,
+    pub(super) tool_max: Option<String>,
+    pub(super) tool_high: Option<String>,
+    /// Physical RAM in bytes.
+    pub(super) physical: Option<u64>,
     pub(super) runtime_dir: Option<String>,
     pub(super) bus_address: Option<String>,
     pub(super) busctl: Option<PathBuf>,
@@ -128,6 +145,11 @@ impl Machine {
         Self {
             max: env("GOAT2_AGENT_MEMORY_MAX"),
             high: env("GOAT2_AGENT_MEMORY_HIGH"),
+            tool_max: env("GOAT2_TOOL_MEMORY_MAX"),
+            tool_high: env("GOAT2_TOOL_MEMORY_HIGH"),
+            physical: std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|text| policy::mem_total(&text)),
             runtime_dir: env("XDG_RUNTIME_DIR"),
             bus_address: env("DBUS_SESSION_BUS_ADDRESS"),
             busctl: first(["/usr/bin/busctl", "/bin/busctl"]),
@@ -140,6 +162,13 @@ impl Machine {
 pub(super) struct Failure {
     pub(super) reason: String,
     pub(super) timed_out: bool,
+}
+
+impl Failure {
+    /// Trying another scope would not help: the manager is not answering or the child is gone.
+    fn is_final(&self) -> bool {
+        self.timed_out || self.reason == CHILD_GONE
+    }
 }
 
 impl From<String> for Failure {
@@ -164,6 +193,9 @@ impl Probe {
             reason: Some(reason.into()),
             transient: false,
             config,
+            tool: None,
+            features: Mutex::new(Features::ALL),
+            oom_group: None,
             busctl: None,
             bound: None,
             bus_env: Vec::new(),
@@ -182,6 +214,15 @@ impl Probe {
         };
         let unavailable =
             |reason: &str| Self::off(LimitState::Unavailable, reason, Some(config.clone()));
+        let tool = match policy::tool_config(
+            machine.tool_max.as_deref(),
+            machine.tool_high.as_deref(),
+            &config,
+            machine.physical,
+        ) {
+            Ok(tool) => tool,
+            Err(reason) => return unavailable(&reason),
+        };
         if !Path::new(CGROUP_ROOT).join("cgroup.controllers").is_file() {
             return unavailable("cgroup v2 is not mounted at /sys/fs/cgroup");
         }
@@ -213,20 +254,42 @@ impl Probe {
             reason: None,
             transient: false,
             config: Some(config),
+            tool,
+            features: Mutex::new(Features::ALL),
+            oom_group: None,
             busctl: Some(busctl),
             bound: policy::own_user_service(own_path, uid),
             bus_env,
         };
-        if let Err(reason) = probe.trial(machine.sleep.as_deref()) {
-            probe.state = LimitState::Unavailable;
-            probe.reason = Some(reason);
-            probe.transient = true;
+        match probe.trial(machine.sleep.as_deref()) {
+            Ok(oom_group) => probe.oom_group = oom_group,
+            Err(reason) => {
+                probe.state = LimitState::Unavailable;
+                probe.reason = Some(reason);
+                probe.transient = true;
+            }
         }
         probe
     }
 
+    fn features(&self) -> Features {
+        *self.features.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What systemd does to a scope after an out-of-memory kill in it, for diagnostics.
+    fn oom_policy(&self) -> Option<&'static str> {
+        if self.state != LimitState::Available {
+            None
+        } else if self.oom_group == Some(true) {
+            Some("kill")
+        } else {
+            self.features().oom_policy.then_some("continue")
+        }
+    }
+
     /// Adopt a real `sleep` child the way agents are adopted and read its scope's `memory.max`.
-    fn trial(&self, sleep: Option<&Path>) -> Result<(), String> {
+    /// Returns its `memory.oom.group`, where the kernel has one.
+    fn trial(&self, sleep: Option<&Path>) -> Result<Option<bool>, String> {
         let sleep = sleep.ok_or("sleep is not installed for the memory limit check")?;
         let mut command = Command::new(sleep);
         command
@@ -244,15 +307,14 @@ impl Probe {
             .map_err(|failure| failure.reason)
             .and_then(|(scope, _)| {
                 let path = cgroup_of(child.id()).ok_or("the check child has no cgroup")?;
-                let file = Path::new(CGROUP_ROOT)
-                    .join(path.trim_start_matches('/'))
-                    .join("memory.max");
-                let value = std::fs::read_to_string(&file).map_err(|_| {
+                let dir = Path::new(CGROUP_ROOT).join(path.trim_start_matches('/'));
+                let value = std::fs::read_to_string(dir.join("memory.max")).map_err(|_| {
                     "the memory controller is not delegated to the systemd user manager".to_owned()
                 })?;
                 let value = value.trim();
                 if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-                    Ok(scope)
+                    let group = std::fs::read_to_string(dir.join("memory.oom.group")).ok();
+                    Ok((scope, group.map(|text| text.trim() == "1")))
                 } else {
                     Err(format!(
                         "the check scope's memory.max is {value:?}, not a limit"
@@ -261,10 +323,10 @@ impl Probe {
             });
         let _ = child.kill();
         let _ = child.wait();
-        if let Ok(scope) = &result {
+        if let Ok((scope, _)) = &result {
             let _ = self.call(&policy::stop_args(scope.unit()));
         }
-        result.map(drop)
+        result.map(|(_, oom_group)| oom_group)
     }
 
     /// Move `pid` into a new limited scope, wait (bounded) until it is there, then bring
@@ -275,20 +337,121 @@ impl Probe {
         start_time: Option<u64>,
     ) -> Result<(AgentScope, usize), Failure> {
         let config = self.config.as_ref().ok_or("no memory limit configured")?;
-        if !same_process(pid, start_time) {
-            return Err(CHILD_GONE.into());
-        }
         let unit = policy::unit_name(
             std::process::id(),
             pid,
             NEXT_UNIT.fetch_add(1, Ordering::Relaxed),
         );
-        self.call(&policy::start_args(
-            &unit,
+        self.enter(unit, pid, start_time, |unit, features| {
+            policy::start_args(unit, pid, config, self.bound.as_deref(), features)
+        })
+    }
+
+    /// [Self::adopt] for one command: its own scope with the `config` limits, bound to the scope
+    /// `agent` when there is one.
+    fn adopt_tool(
+        &self,
+        config: &Config,
+        agent: Option<&AgentScope>,
+        pid: u32,
+        start_time: Option<u64>,
+    ) -> Result<(AgentScope, usize), Failure> {
+        let unit = policy::tool_unit_name(
+            std::process::id(),
             pid,
-            config,
-            self.bound.as_deref(),
-        ))?;
+            NEXT_UNIT.fetch_add(1, Ordering::Relaxed),
+        );
+        let (agent, bound) = (agent.map(AgentScope::unit), self.bound.as_deref());
+        let entered = self.enter(unit, pid, start_time, |unit, features| {
+            policy::tool_start_args(unit, pid, config, agent, bound, features)
+        })?;
+        raise_oom_scores(&entered.0, pid, start_time);
+        Ok(entered)
+    }
+
+    /// Place a command of the session in the scope `agent`: its own scope, else that session's
+    /// scope, else (the session's scope is gone) its own without a session. Returns the scope, how
+    /// many early processes stayed outside, and whether the scope belongs to this command.
+    fn place_tool(
+        &self,
+        agent: &AgentScope,
+        pid: u32,
+        start_time: Option<u64>,
+    ) -> Result<(AgentScope, usize, bool), Failure> {
+        let Some(config) = self.tool.as_ref() else {
+            return self.join_or_adopt(agent, pid, start_time);
+        };
+        let refused = match self.adopt_tool(config, Some(agent), pid, start_time) {
+            Ok((scope, outside)) => return Ok((scope, outside, true)),
+            Err(failure) if failure.is_final() => return Err(failure),
+            // A short command that already ended and left nothing running: nothing to place.
+            Err(_) if ended(pid) && policy::descendants(pid, &processes()).is_empty() => {
+                return Err(CHILD_GONE.into());
+            }
+            Err(failure) => failure.reason,
+        };
+        match self.join(agent, pid, start_time) {
+            Ok(outside) => {
+                // It shares the agent's limit after all: at least be the first one killed there.
+                if same_process(pid, start_time) {
+                    raise_oom_score(pid, TOOL_OOM_SCORE_ADJ);
+                }
+                set_last_fallback(format!("a command shares its agent's scope: {refused}"));
+                Ok((agent.clone(), outside, false))
+            }
+            Err(failure) if failure.is_final() => Err(failure),
+            Err(_) => self
+                .adopt_tool(config, None, pid, start_time)
+                .map(|(scope, outside)| (scope, outside, true)),
+        }
+    }
+
+    /// Put `pid` into the session's scope; if that scope is gone, into its own.
+    fn join_or_adopt(
+        &self,
+        scope: &AgentScope,
+        pid: u32,
+        start_time: Option<u64>,
+    ) -> Result<(AgentScope, usize, bool), Failure> {
+        match self.join(scope, pid, start_time) {
+            Ok(outside) => Ok((scope.clone(), outside, false)),
+            Err(failure) if failure.is_final() => Err(failure),
+            Err(_) => self
+                .adopt(pid, start_time)
+                .map(|(scope, outside)| (scope, outside, true)),
+        }
+    }
+
+    /// Start a scope with `args`, again without a property this manager does not know. What it
+    /// refused is remembered, so later scopes ask once.
+    fn start_scope(&self, args: impl Fn(Features) -> Vec<String>) -> Result<(), Failure> {
+        let mut features = self.features();
+        loop {
+            let Err(failure) = self.call(&args(features)) else {
+                return Ok(());
+            };
+            let Some(fewer) = features.without_refused(&failure.reason) else {
+                return Err(failure);
+            };
+            features = fewer;
+            let mut known = self.features.lock().unwrap_or_else(PoisonError::into_inner);
+            *known = known.without_refused(&failure.reason).unwrap_or(*known);
+        }
+    }
+
+    /// Start the scope `unit` for `pid` with `args`, wait (bounded) until it is there, then bring
+    /// the processes it started meanwhile.
+    fn enter(
+        &self,
+        unit: String,
+        pid: u32,
+        start_time: Option<u64>,
+        args: impl Fn(&str, Features) -> Vec<String>,
+    ) -> Result<(AgentScope, usize), Failure> {
+        if !same_process(pid, start_time) {
+            return Err(CHILD_GONE.into());
+        }
+        self.start_scope(|features| args(&unit, features))?;
         let deadline = Instant::now() + JOIN_DEADLINE;
         loop {
             match cgroup_of(pid) {
@@ -449,8 +612,49 @@ fn processes() -> Vec<(u32, u32, i32)> {
         .collect()
 }
 
+/// Raise `pid`'s `oom_score_adj` to `target` unless it is that high already. Best effort: the process may
+/// be gone or belong to another user. True when it was raised.
+fn raise_oom_score(pid: u32, target: i32) -> bool {
+    let file = format!("/proc/{pid}/oom_score_adj");
+    std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .is_some_and(|score| score < target)
+        && std::fs::write(&file, target.to_string()).is_ok()
+}
+
+/// [raise_oom_score] for the command `root` and everything it started before that (later processes
+/// inherit the score). Each pid is checked right before the write: it still is the same process, in
+/// `scope`.
+fn raise_oom_scores(scope: &AgentScope, root: u32, start_time: Option<u64>) {
+    let suffix = format!("/{}", scope.unit());
+    if !same_process(root, start_time) {
+        return;
+    }
+    raise_oom_score(root, TOOL_OOM_SCORE_ADJ);
+    // A process not raised yet may start another one meanwhile: look again while there are any.
+    for _ in 0..3 {
+        let mut raised = false;
+        for pid in policy::descendants(root, &processes()) {
+            let started = self::start_time(pid);
+            if cgroup_of(pid).is_some_and(|path| path.ends_with(&suffix))
+                && same_process(pid, started)
+            {
+                raised |= raise_oom_score(pid, TOOL_OOM_SCORE_ADJ);
+            }
+        }
+        if !raised {
+            return;
+        }
+    }
+}
+
 fn note(counter: &AtomicU64, reason: String) {
     counter.fetch_add(1, Ordering::Relaxed);
+    set_last_fallback(reason);
+}
+
+fn set_last_fallback(reason: String) {
     *LAST_FALLBACK.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason);
 }
 
@@ -484,17 +688,15 @@ pub(super) fn place_with(
             .adopt(pid, start_time)
             .map(|(scope, outside)| (scope, outside, true)),
         // A session process joins the session's scope; if that scope is gone, its own.
-        MemoryLimit::Join(scope) => match probe.join(scope, pid, start_time) {
-            Ok(outside) => Ok((scope.clone(), outside, false)),
-            Err(failure) if failure.timed_out || failure.reason == CHILD_GONE => Err(failure),
-            Err(_) => probe
-                .adopt(pid, start_time)
-                .map(|(scope, outside)| (scope, outside, true)),
-        },
+        MemoryLimit::Join(scope) => probe.join_or_adopt(scope, pid, start_time),
+        MemoryLimit::ToolOf(agent) => probe.place_tool(agent, pid, start_time),
     };
     match placed {
         Ok((scope, outside, owned)) => {
             CONFINED.fetch_add(1, Ordering::Relaxed);
+            if owned && scope.unit().starts_with(policy::TOOL_PREFIX) {
+                TOOLS_CONFINED.fetch_add(1, Ordering::Relaxed);
+            }
             // The manager answers: stops that failed earlier get another try.
             retry_pending_stops(probe);
             if outside > 0 {
@@ -630,6 +832,11 @@ fn same_process(pid: u32, start_time: Option<u64>) -> bool {
     }
 }
 
+/// True when `pid` ended (reaped or not).
+fn ended(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| policy::stat_ended(&s))
+}
+
 const CHILD_GONE: &str = "the child exited before it was placed";
 
 pub(super) fn status() -> LimitStatus {
@@ -639,9 +846,12 @@ pub(super) fn status() -> LimitStatus {
         state: probe.state,
         memory_max: config.map(|c| c.max_text.clone()),
         memory_high: config.and_then(|c| c.high.as_ref().map(|(_, text)| text.clone())),
+        oom_policy: probe.oom_policy().map(str::to_owned),
+        tool_memory_max: probe.tool.as_ref().map(|c| c.max_text.clone()),
         bound_to: probe.bound.clone(),
         reason: probe.reason.clone(),
         confined: CONFINED.load(Ordering::Relaxed),
+        tool_scopes_confined: TOOLS_CONFINED.load(Ordering::Relaxed),
         partial: PARTIAL.load(Ordering::Relaxed),
         fell_back: FELL_BACK.load(Ordering::Relaxed),
         last_fallback: LAST_FALLBACK

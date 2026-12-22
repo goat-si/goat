@@ -375,13 +375,160 @@ pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receivers: &
             result = &mut sealing => panic!("timer sealed despite blocked receiver: {result:?}"),
             result = tokio::time::timeout(std::time::Duration::from_secs(15), wait_any_offered(&all_gates)) => result.unwrap(),
         }
-        // A later writer could supersede this claim and lose its firing.
-        assert!(gates(owner).unwrap().writes.try_read().is_err());
+        // The claim is captured. A bot write must not wait for the receiver.
+        assert!(gates(owner).unwrap().writes.try_read().is_ok());
         drop(blocked);
         sealing.await.unwrap();
     }
     assert_eq!(claims, 1);
     assert!(View::read(owner).await.unwrap().hub.clean.is_some());
+}
+
+/// Runs a copy whose receivers do not answer and starts an ordinary bot write next to it. The
+/// write must be admitted while the copy still waits, under a revision of its own.
+pub(in crate::bot) async fn write_during_copy<T>(
+    owner: &Host,
+    receivers: &[&Host],
+    copy: impl Future<Output = T>,
+) -> T {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    wait_receivers_caught_up(owner, receivers).await;
+    let all_gates = receiver_gates(receivers);
+    let blocked = lock_gates(&all_gates).await;
+    tokio::pin!(copy);
+    tokio::select! {
+        _ = &mut copy => panic!("copy finished despite blocked receivers"),
+        result = timeout(Duration::from_secs(15), wait_any_offered(&all_gates)) => result.expect("copy offered"),
+    }
+    let copied = View::read(owner).await.unwrap().hub;
+    let write = timeout(
+        Duration::from_secs(5),
+        owner.bot_runtime().begin_bot_write(owner),
+    )
+    .await
+    .expect("a bot write waited for a slow receiver")
+    .unwrap();
+    let pending = View::read(owner).await.unwrap().hub;
+    assert!(
+        pending.revision > copied.revision && pending.clean.is_none(),
+        "the write needs a revision of its own"
+    );
+    write.finish(owner).await.unwrap();
+    drop(blocked);
+    copy.await
+}
+
+/// Copies the pending revision to a receiver that does not answer and to a healthy one. The healthy
+/// one gets the whole copy meanwhile, and the stalled one gives up its own copy after a bound.
+pub(in crate::bot::auto_hub) async fn stalled_receiver(
+    owner: &Host,
+    stalled: &Host,
+    healthy: &Host,
+) {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let g = gates(owner).unwrap();
+    let write = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    write.finish(owner).await.unwrap();
+    let v = View::read(owner).await.unwrap();
+    let dirty = HubDirty {
+        previous_revision: v.hub.revision,
+        replicas: ["second".to_owned(), "third".to_owned()].into(),
+        ..v.hub.dirty.clone().unwrap()
+    };
+    v.apply(HubCommand::Dirty { dirty }).await.unwrap();
+    wait_receivers_caught_up(owner, &[stalled, healthy]).await;
+    let v = View::read(owner).await.unwrap();
+    let key = v.stream().unwrap();
+    let blocked_gate = receiver_gates(&[stalled]);
+    let blocked = lock_gates(&blocked_gate).await;
+    // Far beyond this test: only a concurrent copy can reach the healthy receiver.
+    *g.stall.lock().unwrap() = Some(Duration::from_secs(600));
+    {
+        let copying = seal_once(owner, &v, g.drain().unwrap());
+        tokio::pin!(copying);
+        let received = timeout(Duration::from_secs(15), async {
+            loop {
+                let key = key.clone();
+                if spool(healthy, move |db| db.load(COPY, &key)).await.is_ok() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        tokio::select! {
+            _ = &mut copying => panic!("the copy ignored its stalled receiver"),
+            result = received => result.expect("a stalled receiver held up the healthy one"),
+        }
+    }
+
+    // The bound ends the stalled copy, and the healthy voter certifies the revision instead.
+    *g.stall.lock().unwrap() = Some(Duration::from_millis(300));
+    timeout(Duration::from_secs(20), super::super::tests::clean(owner))
+        .await
+        .expect("a stalled receiver kept the copy from finishing");
+    assert!(g.copying.try_lock().is_ok());
+    let hub = View::read(owner).await.unwrap().hub;
+    let receipts = hub.clean.unwrap().receipts;
+    assert_eq!(
+        receipts.iter().map(|r| &r.replica).collect::<Vec<_>>(),
+        ["third"]
+    );
+    drop(blocked);
+    *g.stall.lock().unwrap() = None;
+}
+
+/// Every receiver refuses the copy: selecting another standby must not restart the export at once.
+pub(in crate::bot::auto_hub) async fn refused_copies_back_off(owner: &Host) {
+    let write = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    write.finish(owner).await.unwrap();
+    let mut last: Option<Outcome<()>> = None;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !matches!(&last, Some(Err(e)) if e.contains("Hub retry in")) {
+            last = Some(tick(owner).await);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("a refused copy never backed off: {last:?}"));
+    let waiting = View::read(owner).await.unwrap().hub.revision;
+    assert!(tick(owner).await.is_err());
+    assert_eq!(View::read(owner).await.unwrap().hub.revision, waiting);
+}
+
+/// A move that starts while a timer claim is being sealed would install the claim's saved copy.
+pub(in crate::bot::auto_hub) async fn move_waits_for_claim(owner: &Host, target: &str) {
+    super::super::tests::clean(owner).await;
+    let g = gates(owner).unwrap();
+    let claim = g.claim.try_lock().unwrap();
+    let error = switch(owner, target, false).await.unwrap_err();
+    assert_eq!(error, "Hub is sealing a timer claim");
+    let hub = View::read(owner).await.unwrap().hub;
+    assert!(hub.transfer.is_none() && hub.dirty.is_none());
+    drop(claim);
+}
+
+pub(in crate::bot::auto_hub) async fn flush_admits_writes(owner: &Host, receivers: &[&Host]) {
+    let first = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    first.finish(owner).await.unwrap();
+    let flushed = write_during_copy(
+        owner,
+        receivers,
+        owner.bot_runtime().finish_bot_write(owner, true),
+    )
+    .await;
+    assert!(
+        flushed.is_err(),
+        "a superseded copy cannot confirm the flush"
+    );
+    assert!(View::read(owner).await.unwrap().hub.clean.is_none());
+    super::super::tests::clean(owner).await;
+    owner
+        .bot_runtime()
+        .finish_bot_write(owner, true)
+        .await
+        .expect("an undisturbed flush confirms");
 }
 
 /// Debug builds give each await of a nested future its own stack slot, so a large leaf future is

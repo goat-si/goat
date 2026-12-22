@@ -7,6 +7,17 @@
 //!
 //! 100% additive, sync-only, panic-contained, zero `.unwrap()`/`.expect()` in production paths.
 
+mod tool_visibility;
+mod turn_compaction;
+mod turn_state;
+
+#[cfg(test)]
+mod tests;
+
+pub use tool_visibility::*;
+pub use turn_compaction::*;
+pub use turn_state::*;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
@@ -829,6 +840,8 @@ pub struct FfiThreadControlFoldSnapshot {
     pub all_open_requests: Vec<FfiProjectedOpenRequest>,
     pub start_hold: Option<FfiProjectedStartHold>,
     pub switch_blocker: FfiSwitchBlockerState,
+    /// The running turn without this device's clock, setting and rights. See turn_control.
+    pub turn: FfiTurnControlState,
 }
 
 impl From<ThreadControlFoldSnapshot> for FfiThreadControlFoldSnapshot {
@@ -858,6 +871,7 @@ impl From<ThreadControlFoldSnapshot> for FfiThreadControlFoldSnapshot {
             all_open_requests: v.all_open_requests.into_iter().map(Into::into).collect(),
             start_hold: v.start_hold.map(Into::into),
             switch_blocker: v.switch_blocker.into(),
+            turn: v.turn.into(),
         }
     }
 }
@@ -970,25 +984,5 @@ impl ThreadControlFoldProjectorHandle {
             proj.reset();
             Ok(())
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guard_handle_exposes_modes_and_expiry() {
-        let plan = r#"{"instanceId":"codex","model":"m","interactionMode":"plan"}"#;
-        let guard = ModelSwitchGuardHandle::with_timeouts(10, 10);
-        let pending = guard
-            .begin_switch("t".into(), "r".into(), plan.into(), None, None, 0)
-            .expect("begin");
-        assert_eq!(pending.target_interaction_mode.as_deref(), Some("plan"));
-        let config = guard.effective_config("t".into()).expect("config");
-        assert_eq!(config.and_then(|c| c.interaction_mode), Some("plan".into()));
-        assert_eq!(guard.expire_switch("t".into(), 9), Ok(None));
-        let expired = guard.expire_switch("t".into(), 10).expect("expire");
-        assert!(expired.is_some_and(|result| result.pending.is_none()));
     }
 }

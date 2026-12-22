@@ -4,7 +4,8 @@ use goat2_client_ffi::usage_omitted_ffi::{
     FfiDeferredTurnRange, FfiDeferredWorkReadPagePlanInput, FfiFileChangeInlineDiffStatus,
     FfiFleetHubUsageInput, FfiFleetLedgerStatus, FfiFleetUsageCollapseInput,
     FfiHydratedTurnItemStatus, FfiPairedNodeMapping, FfiParsedTurnItemKind,
-    FfiPeerScopedUsageStatus, FfiScreenCellStatus, FfiScreenCellTargetKind, FfiTurnSeqAnchor,
+    FfiPeerScopedUsageStatus, FfiScreenCellStatus, FfiScreenCellTargetKind,
+    FfiToolOutputImageSource as Source, FfiToolOutputImageState as State, FfiTurnSeqAnchor,
     FfiUsageOmittedError, FfiUsagePeerCollapseScope, FfiUsagePeerLimitCard,
     deferred_merge_paginated_turn_lines_json, deferred_parse_folded_turn_ranges_json,
     deferred_plan_next_read_page, deferred_plan_read_page, deferred_resolve_turn_range,
@@ -356,4 +357,43 @@ fn ffi_turn_detail_carries_the_screen_cell_and_native_summary_fields() {
     .unwrap();
     assert_eq!(search.search_patterns, vec!["a", "b"]);
     assert_eq!(search.full_output_text.as_deref(), Some("T\nhttps://t.dev"));
+}
+
+#[test]
+fn ffi_work_item_images_come_in_one_list_with_their_source_and_state() {
+    let line = json!({
+        "type": "dynamic_tool", "status": "completed", "toolName": "view_image",
+        "toolSummary": "/repo/a.png", "outputOmitted": true
+    });
+    let parsed = omitted_parse_turn_item_summary_json(line.to_string()).unwrap();
+    let image = &parsed.output_images[0];
+    assert_eq!(
+        (image.source, image.state),
+        (Source::ViewedFile, State::PendingFetch)
+    );
+    assert_eq!(image.viewed_image_path.as_deref(), Some("/repo/a.png"));
+
+    let full = json!({ "turnItem": {
+        "type": "dynamic_tool", "status": "completed", "toolName": "view_image",
+        "toolSummary": "/repo/a.png",
+        "output": [
+            { "type": "image_omitted", "mimeType": "image/png",
+              "reason": "viewed_image_path_present", "viewedImagePath": "/repo/a.png" },
+            { "type": "image", "mimeType": "image/png", "attachmentId": "timg_1" },
+            { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
+        ]
+    } });
+    let detail = omitted_parse_get_turn_item_response_json(full.to_string(), None).unwrap();
+    let sources: Vec<Source> = detail.images.iter().map(|image| image.source).collect();
+    assert_eq!(
+        sources,
+        [Source::ViewedFile, Source::Attachment, Source::InlineBase64]
+    );
+    assert!(
+        detail
+            .images
+            .iter()
+            .all(|image| image.state == State::Loadable)
+    );
+    assert_eq!(detail.output_text, None);
 }

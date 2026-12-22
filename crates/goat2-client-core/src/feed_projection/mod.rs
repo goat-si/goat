@@ -10,6 +10,7 @@ pub mod log_lines;
 pub mod pagination;
 pub mod replay_gap;
 pub mod requests;
+pub mod steer_attempts;
 pub mod turn_items;
 pub mod usage_limit;
 
@@ -17,6 +18,8 @@ pub mod usage_limit;
 mod tests;
 #[cfg(test)]
 mod tests_replay_gap;
+#[cfg(test)]
+mod tests_steer_attempts;
 #[cfg(test)]
 mod tests_typed_items;
 #[cfg(test)]
@@ -75,6 +78,7 @@ pub use requests::{
     ProjectedRequestOpened, ProjectedRequestResolutionState, ProjectedRequestResolved,
     ProjectedRequestSecret, project_inbox_item, project_request_opened, project_request_resolved,
 };
+pub use steer_attempts::{ProjectedSteerCutAttempt, project_steer_cut_attempts};
 pub use turn_items::{
     InheritedInputRole, ProjectedCommandAction, ProjectedFileChangeDetail,
     ProjectedFileSearchResult, ProjectedMessageRole, ProjectedToolOutputMeta, ProjectedTurnItem,

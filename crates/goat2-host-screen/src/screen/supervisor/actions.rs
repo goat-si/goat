@@ -93,7 +93,7 @@ impl CellActions {
         match method {
             LaunchApp => self.launch = true,
             Click | RightClick | Hover | Drag | Scroll | TypeText | FillSecret | FillLogin
-            | PressKey | SetValue | SelectText | InvokeMenu => self.input = true,
+            | PressKey | SetValue | SelectText | InvokeMenu | SelectOption => self.input = true,
             ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
             | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | WaitFor => {}
         }
@@ -121,6 +121,7 @@ impl CellActions {
             SetValue => "setValue",
             SelectText => "selectText",
             InvokeMenu => "invokeMenu",
+            SelectOption => "selectOption",
             WaitFor => "waitFor",
         };
         self.push_step(verb);

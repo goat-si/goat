@@ -1,7 +1,16 @@
 use super::*;
+use std::time::Duration;
 
 pub(super) const OUT: &str = "sender";
 pub(super) const COPY: &str = "replica";
+pub(super) const SUPERSEDED: &str = "mismatched Hub manifest";
+/// Longest wait for one answer while copying. A block is at most 64 KiB.
+const STALL: Duration = Duration::from_secs(15);
+/// Longest copy to one computer. The next attempt resumes the same revision at the receiver's
+/// next block, and a newer revision reuses the blocks it shares.
+const COPY_LIMIT: Duration = Duration::from_secs(600);
+/// A leader probes its peers for one election timeout before it answers a reservation.
+pub(super) const RESERVE_ROUNDS: u32 = 3;
 
 pub(super) async fn spool<T: Send + 'static>(
     host: &Host,
@@ -53,7 +62,7 @@ impl Manifest {
                 && self.dirty.roster_revision == v.hub.roster_revision
                 && self.body_hash.len() == 64
                 && (1..=archive::MAX_BYTES).contains(&self.bytes),
-            "mismatched Hub manifest",
+            SUPERSEDED,
         )
     }
 
@@ -119,6 +128,7 @@ pub(super) fn sole_owner(v: &View) -> bool {
     v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count >= 2
 }
 
+/// Every online computer that answers and can read the copy. [standbys] picks from them.
 pub(super) async fn reachable(
     host: &Host,
     v: &View,
@@ -167,7 +177,7 @@ pub(super) fn local_owner(v: &View) -> bool {
 /// These are receipt requirements, not evidence that the peers are online.
 /// The quorum invalidates Clean before the first effect. Probe at seal time
 /// so a slow or older application peer cannot hold up every input and permit.
-pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
+pub(super) fn local_reservation(host: &Host, v: &View, sealed: bool) -> Outcome<HubDirty> {
     let fence = v.fence.ok_or("Hub needs a live lease")?;
     if !sealed
         && let Some(d) = &v.hub.dirty
@@ -177,18 +187,29 @@ pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
     {
         return Ok(d.clone());
     }
-    let mut replicas = v.members.clone();
-    replicas.remove(&v.hub.owner);
+    let mut replicas = standbys(host, v, &v.members);
+    if replicas.is_empty() {
+        // Nobody the person chose is a member. The write still needs receivers to name.
+        let named = ranked(v, &v.members).into_iter().take(standby_count(v));
+        replicas = named.cloned().collect();
+    }
     if sealed && v.hub.dirty.as_ref().is_some_and(|d| d.replicas == replicas) {
         // OUT is immutable. A different nonempty set forces a new revision
         // under the existing CAS, fencing even a delayed complete receipt.
-        // The sole voter of a two-machine fleet can also commit an
-        // unprotected revision. It cannot use that revision for a move.
-        require(
-            replicas.len() > 1 || sole_owner(v),
-            "Hub copy awaiting acknowledgment",
-        )?;
-        replicas.pop_last();
+        // Name the least likely candidate too: the next copy selects the
+        // standbys again before it sends, and so keeps the current ones.
+        let ranked = ranked(v, &v.members);
+        if let Some(spare) = ranked.into_iter().rfind(|m| !replicas.contains(*m)) {
+            replicas.insert(spare.clone());
+        } else {
+            // The sole voter of a two-machine fleet can also commit an
+            // unprotected revision. It cannot use that revision for a move.
+            require(
+                replicas.len() > 1 || sole_owner(v),
+                "Hub copy awaiting acknowledgment",
+            )?;
+            replicas.pop_last();
+        }
     }
     Ok(reservation(v, fence, replicas))
 }
@@ -207,7 +228,7 @@ pub(super) async fn reserve_follower(
         v
     } else {
         // The leader probes standby machines first. Without copies no write waits for them.
-        if !paused && let Ok(reply) = leader_rpc(host, v, Request::Reserve {}).await {
+        if !paused && let Ok(reply) = leader_rpc(host, v, Request::Reserve {}, 1).await {
             return Ok(reply);
         }
         // Reserve can commit before its reply is lost. Do not invent a
@@ -215,27 +236,34 @@ pub(super) async fn reserve_follower(
         refreshed = confirmed_owner(host, v).await?.0;
         &refreshed
     };
-    let dirty = local_reservation(v, sealed)?;
+    let dirty = local_reservation(host, v, sealed)?;
+    let index = forward_dirty(v, &dirty).await?;
+    Ok(Reply::Reserved { dirty, index })
+}
+
+async fn forward_dirty(v: &View, dirty: &HubDirty) -> Outcome<u64> {
+    let dirty = dirty.clone();
     let (index, response) = v
         .node
-        .propose_or_forward(
-            HubCommand::Dirty {
-                dirty: dirty.clone(),
-            }
-            .into(),
-        )
+        .propose_or_forward(HubCommand::Dirty { dirty }.into())
         .await
         .map_err(|e| e.to_string())?;
     require(
         matches!(response, Response::HubApplied { .. }),
         "Hub reservation refused",
     )?;
-    Ok(Reply::Reserved { dirty, index })
+    Ok(index)
 }
 
-async fn leader_rpc(host: &Host, v: &View, request: Request) -> Outcome<Reply> {
-    let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
-    tokio::time::timeout(budget, call(host, v, &v.leader, request))
+/// Ask the leader, waiting at most this many election timeouts.
+pub(super) async fn leader_rpc(
+    host: &Host,
+    v: &View,
+    request: Request,
+    rounds: u32,
+) -> Outcome<Reply> {
+    let budget = Duration::from_millis(v.node.raft().config().election_timeout_max);
+    tokio::time::timeout(budget * rounds, call(host, v, &v.leader, request))
         .await
         .map_err(|_| "Hub leader RPC timed out")?
 }
@@ -248,15 +276,20 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
     // unrelated receiver that was online when the previous write began.
     let replicas = if let Some(m) = target {
         let features = probe(host, v, m).await?;
-        if !features.boards && v.me == v.hub.owner {
-            require(
-                !archive::boards::required(host, &v.hub.roster).await?,
-                "Hub target cannot receive boards",
-            )?;
+        if !features.boards {
+            // Only the owner reads the board journals. Another leader accepts this target only
+            // if it already holds the copy: a prepared move that cannot be sent never ends.
+            let refused = if v.me == v.hub.owner {
+                archive::boards::required(host, &v.hub.roster).await?
+            } else {
+                let clean = v.hub.clean.as_ref();
+                !clean.is_some_and(|c| c.receipts.iter().any(|r| r.replica == m))
+            };
+            require(!refused, "Hub target cannot receive boards")?;
         }
         BTreeSet::from([m.to_owned()])
     } else {
-        reachable(host, v, None).await?
+        standbys(host, v, &reachable(host, v, None).await?)
     };
     if replicas.is_empty() {
         if solo(v) {
@@ -440,6 +473,26 @@ async fn current(host: &Host, v: &View, m: &Manifest, to: Option<&str>) -> Outco
     )
 }
 
+fn stall_limit(_host: &Host) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = gates(_host).ok().and_then(|g| *g.stall.lock().unwrap()) {
+        return limit;
+    }
+    STALL
+}
+
+/// One RPC of a copy. A receiver that stops answering ends its own copy only.
+async fn copy_call(
+    host: &Host,
+    v: &View,
+    to: &str,
+    request: Request,
+) -> Outcome<(Reply, super::super::FleetHubFeatures)> {
+    tokio::time::timeout(stall_limit(host), call_with_features(host, v, to, request))
+        .await
+        .map_err(|_| "Hub receiver stopped answering")?
+}
+
 async fn send_copy(
     host: &Host,
     v: &View,
@@ -450,7 +503,7 @@ async fn send_copy(
 ) -> Outcome<()> {
     current(host, v, manifest, Some(to)).await?;
     let operation = v.stream()?;
-    let (Reply::Next { index: start }, features) = call_with_features(
+    let (Reply::Next { index: start }, features) = copy_call(
         host,
         v,
         to,
@@ -479,10 +532,10 @@ async fn send_copy(
             digest: digest.clone(),
             data,
         };
-        let mut reply = call(host, v, to, block(None)).await?;
+        let (mut reply, _) = copy_call(host, v, to, block(None)).await?;
         if matches!(reply, Reply::Need {}) {
             current(host, v, manifest, Some(to)).await?;
-            reply = call(host, v, to, block(Some(bytes.to_vec()))).await?;
+            (reply, _) = copy_call(host, v, to, block(Some(bytes.to_vec()))).await?;
         }
         require(
             matches!(reply,Reply::Next{index:next} if next==index+1),
@@ -493,10 +546,12 @@ async fn send_copy(
     Ok(())
 }
 
-async fn seal_once(
+/// Copies one revision to its receivers. `writes` keeps bot writes out until the immutable copy is
+/// saved, never while a receiver is asked.
+pub(super) async fn seal_once(
     host: &Host,
     v: &View,
-    background: Option<OwnedRwLockWriteGuard<()>>,
+    writes: OwnedRwLockWriteGuard<()>,
 ) -> Outcome<Reply> {
     let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
     if v.hub.transfer.is_none() {
@@ -505,11 +560,12 @@ async fn seal_once(
     if dirty.replicas.is_empty() {
         // Never cache a sealed sender snapshot for an unprotected revision.
         // Subsequent writes can share it until the learner returns.
+        drop(writes);
         if v.me != v.leader {
             return call(host, v, &v.leader, Request::Reserve {}).await;
         }
         v.require_leader()?;
-        let replicas = reachable(host, v, None).await?;
+        let replicas = standbys(host, v, &reachable(host, v, None).await?);
         if replicas.is_empty() {
             require(sole_owner(v), "no independent Hub replica available")?;
             return Ok(Reply::Ok {});
@@ -519,15 +575,22 @@ async fn seal_once(
     let (manifest, body, boards) = snapshot(host, v).await?;
     // OUT is immutable. New writes must commit a different revision, and
     // current() and the Clean CAS both reject receipts for this one then.
-    drop(background);
-    for to in dirty
-        .replicas
-        .iter()
-        .filter(|to| standby::receives(host, v, to))
-    {
+    drop(writes);
+    let receivers = dirty.replicas.iter();
+    let receivers = receivers.filter(|to| standby::receives(host, v, to));
+    let (sent, bytes) = (&manifest, &body);
+    let copies = receivers.map(|to| async move {
+        let copy = send_copy(host, v, to, sent, bytes, boards);
+        let result = tokio::time::timeout(COPY_LIMIT, copy).await;
+        (
+            to,
+            result.unwrap_or_else(|_| Err("Hub copy took too long".into())),
+        )
+    });
+    for (to, result) in futures_util::future::join_all(copies).await {
         // A lost final reply may still have left a complete durable copy.
         // The leader independently checks every receipt before deciding.
-        if let Err(error) = send_copy(host, v, to, &manifest, &body, boards).await {
+        if let Err(error) = result {
             if v.hub.transfer.is_some() {
                 return Err(error);
             }
@@ -648,21 +711,38 @@ async fn confirm_pending(host: &Host, v: &View) -> Outcome<()> {
 async fn replicate_once(
     host: &Host,
     v: &View,
-    background: Option<OwnedRwLockWriteGuard<()>>,
+    writes: OwnedRwLockWriteGuard<()>,
 ) -> Outcome<Reply> {
     if local_owner(v) && v.me != v.leader {
         // Only a leader has caught-up metrics. Check its scoped RPC instead.
-        if leader_rpc(host, v, Request::Probe {})
+        if leader_rpc(host, v, Request::Probe {}, 1)
             .await
             .and_then(expect_ok)
             .is_err()
         {
             return confirm_pending(host, v).await.map(|()| Reply::Ok {});
         }
-        seal_once(host, v, background).await
+        let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
+        if v.hub.grant.is_none() && standby::chosen(host, v).is_some() {
+            // The leader reserved without knowing the person's list. Name those who answer.
+            let replicas = standby::answering(host, v).await;
+            if !replicas.is_empty() && replicas != dirty.replicas {
+                let dirty = replacement(dirty, v.hub.revision, replicas)?;
+                let index = forward_dirty(v, &dirty).await?;
+                return Ok(Reply::Reserved { dirty, index });
+            }
+        } else if dirty.replicas.len() > standby_count(v) {
+            // A revision that fenced a saved copy names a spare receiver. Let the leader
+            // select the standbys again. An older leader can answer with the same set.
+            let reply = leader_rpc(host, v, Request::Reserve {}, RESERVE_ROUNDS).await?;
+            if matches!(&reply, Reply::Reserved { dirty: next, .. } if next != dirty) {
+                return Ok(reply);
+            }
+        }
+        seal_once(host, v, writes).await
     } else if local_owner(v) {
         let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
-        let replicas = reachable(host, v, None).await?;
+        let replicas = standbys(host, v, &reachable(host, v, None).await?);
         v.require_leader()?;
         if replicas.is_empty() {
             // Leave the committed revision dirty and the sender unsealed.
@@ -677,34 +757,40 @@ async fn replicate_once(
         if replicas != dirty.replicas {
             replace_receivers(v, dirty, replicas).await
         } else {
-            seal_once(host, v, background).await
+            seal_once(host, v, writes).await
         }
     } else {
-        seal_once(host, v, background).await
+        seal_once(host, v, writes).await
     }
 }
 
 pub(super) async fn replicate(
     host: &Host,
     v: &View,
-    background: Option<OwnedRwLockWriteGuard<()>>,
+    writes: OwnedRwLockWriteGuard<()>,
 ) -> Outcome<()> {
-    // Explicit seal callers retain the drain through receipt verification.
-    let release = background.is_some();
-    let reply = replicate_once(host, v, background).await?;
-    let Reply::Reserved { dirty, index } = reply else {
-        return expect_ok(reply);
-    };
-    // One bounded retry under the exclusive writer gate. Further churn
-    // stays pending for tick and cannot confer a clean receipt.
-    let guard = release.then(|| gates(host)?.drain()).transpose()?;
-    let now = applied_replacement(host, v, dirty, index).await?;
-    match seal_once(host, &now, guard).await? {
-        Reply::Reserved { dirty, index } if local_owner(&now) => {
+    let mut reply = replicate_once(host, v, writes).await?;
+    let mut last: Option<View> = None;
+    // Two bounded retries, each under the exclusive writer gate: one after the receivers were
+    // selected again, one after a receiver failed. Further churn stays pending for tick and
+    // cannot confer a clean receipt.
+    for _ in 0..2 {
+        let Reply::Reserved { dirty, index } = reply else {
+            return expect_ok(reply);
+        };
+        let writes = gates(host)?.drain()?;
+        let next = applied_replacement(host, last.as_ref().unwrap_or(v), dirty, index).await?;
+        reply = seal_once(host, &next, writes).await?;
+        last = Some(next);
+    }
+    match (reply, last) {
+        (Reply::Reserved { dirty, index }, Some(now)) if local_owner(&now) => {
             let pending = applied_replacement(host, &now, dirty, index).await?;
-            confirm_pending(host, &pending).await
+            confirm_pending(host, &pending).await?;
+            // Report it, so the caller backs off instead of exporting for the next one at once.
+            Err("Hub standbys did not confirm the copy".into())
         }
-        reply => expect_ok(reply),
+        (reply, _) => expect_ok(reply),
     }
 }
 
@@ -864,8 +950,10 @@ pub(super) async fn complete(
     require(!d.replicas.is_empty(), "unprotected Hub revision")?;
     let mut receipts = Vec::new();
     let mut failure = None;
-    for peer in &d.replicas {
-        match verified_receipt(host, v, digest, peer).await {
+    let checks = d.replicas.iter();
+    let checks = checks.map(|peer| verified_receipt(host, v, digest, peer));
+    for result in futures_util::future::join_all(checks).await {
+        match result {
             Ok(receipt) => receipts.push(receipt),
             Err(error) => failure = Some(error),
         }
@@ -876,11 +964,22 @@ pub(super) async fn complete(
         }
         // Re-select only under a quorum commit. The old receipts select
         // candidates but cannot certify the new manifest.
-        let replicas = if receipts.is_empty() {
-            reachable(host, v, sealed_boards).await?
+        // Keep who confirmed and fill up with computers that did not just fail.
+        let mut candidates: BTreeSet<_> = receipts.into_iter().map(|r| r.replica).collect();
+        // Another leader cannot tell whom the person allows, so it settles for any receipt.
+        let enough = if v.me == v.hub.owner {
+            standby_count(v)
         } else {
-            receipts.into_iter().map(|r| r.replica).collect()
+            1
         };
+        if candidates.len() < enough {
+            let online = reachable(host, v, sealed_boards).await?;
+            candidates.extend(online.difference(&d.replicas).cloned());
+            if candidates.is_empty() {
+                candidates = online;
+            }
+        }
+        let replicas = standbys(host, v, &candidates);
         if replicas == d.replicas || (replicas.is_empty() && !sole_owner(v)) {
             return Err(error);
         }

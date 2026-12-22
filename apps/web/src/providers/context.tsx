@@ -3,11 +3,12 @@
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { HostProviderPort, PortProviderState } from "./hostProviderPort.ts";
 import type { ServerProviderEntry } from "./wire.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod } from "./providerPortTypes.ts";
 import { webT } from "../i18n/index.ts";
 
-interface ProvidersValue { port: HostProviderPort | null; entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null }
-const Ctx = createContext<ProvidersValue>({ port: null, entries: null, refused: null, feed: null });
+interface ProvidersValue { port: HostProviderPort | null; entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null; machine: MachineRef | null }
+const Ctx = createContext<ProvidersValue>({ port: null, entries: null, refused: null, feed: null, machine: null });
 
 type Held = { entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null };
 
@@ -185,22 +186,23 @@ function storeForPort(port: HostProviderPort): PortStore {
   return store;
 }
 
-export function ProvidersProvider({ port, children }: { port: HostProviderPort | null; children: ReactNode }) {
+/** `machine`: the other machine this port's providers belong to; none for this machine. */
+export function ProvidersProvider({ port, machine = null, children }: { port: HostProviderPort | null; machine?: MachineRef | null; children: ReactNode }) {
   const store = port ? storeForPort(port) : null;
   const held = useSyncExternalStore(store ? store.subscribe : emptySubscribe, store ? store.getSnapshot : emptySnapshot, emptySnapshot);
   const entries = held?.entries ?? null;
   const refused = held?.refused ?? null;
   const feed = held?.feed ?? null;
-  // React Compiler keeps this value while its four parts are unchanged, so a parent render or an unchanged list
+  // React Compiler keeps this value while its five parts are unchanged, so a parent render or an unchanged list
   // re-renders no provider reader.
-  return <Ctx.Provider value={{ port, entries, refused, feed }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ port, entries, refused, feed, machine }}>{children}</Ctx.Provider>;
 }
 
 /** The same providers context with another machine's provider list for one subtree (a page scoped to another
  * machine): its model pickers offer that machine's providers. */
-export function ScopedProviderEntries({ entries, children }: { readonly entries: ServerProviderEntry[] | null; readonly children: ReactNode }) {
+export function ScopedProviderEntries({ entries, machine = null, children }: { readonly entries: ServerProviderEntry[] | null; readonly machine?: MachineRef | null; readonly children: ReactNode }) {
   const outer = useContext(Ctx);
-  return <Ctx.Provider value={{ ...outer, entries, refused: null }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ ...outer, entries, refused: null, machine }}>{children}</Ctx.Provider>;
 }
 
 /** The providers feed state (null before the port attaches): whether the current subscription has sent a list. */
@@ -211,6 +213,8 @@ export const useProvidersRefused = () => useContext(Ctx).refused;
 
 /** The host's provider entries (null until the first providers frame). */
 export const useProviderEntries = () => useContext(Ctx).entries;
+/** The other machine the provider entries belong to (a page scoped to it), or null for this machine. */
+export const useProvidersMachine = () => useContext(Ctx).machine;
 /** The port to this machine's provider list (null when not connected); one per page, so it can key a subscription. */
 export const useProviderPort = () => useContext(Ctx).port;
 

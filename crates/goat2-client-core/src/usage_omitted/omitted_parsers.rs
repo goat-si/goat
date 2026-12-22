@@ -5,21 +5,12 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::MAX_SAFE_WIRE_INTEGER;
-use super::omitted_hydration::{
-    SearchResultEntry, SearchResultKind, ToolOutputImage, ToolOutputLink,
-};
+use super::omitted_hydration::{SearchResultEntry, SearchResultKind, ToolOutputLink};
+use super::tool_images::{is_image_block, is_viewed_path_key, output_has_images};
 
-const MAX_BLOCK_DEPTH: usize = 4;
-const MAX_OUTPUT_IMAGES: usize = 8;
+pub(crate) const MAX_BLOCK_DEPTH: usize = 4;
 const MAX_OUTPUT_LINKS: usize = 128;
 const MAX_SEARCH_RESULTS: usize = 2000;
-const SUPPORTED_RASTER_IMAGE_MIMES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/jpg",
-    "image/webp",
-    "image/gif",
-];
 
 pub(crate) fn non_empty_str_any<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|&k| {
@@ -274,7 +265,7 @@ fn text_from_blocks(
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned);
                 }
-                Some("image") => {
+                _ if is_image_block(obj) => {
                     return Some(if omit_images {
                         String::new()
                     } else {
@@ -306,7 +297,7 @@ fn text_from_blocks(
                 let mut has_structured = false;
                 let mut has_other = false;
                 for k in obj.keys() {
-                    if k == "isError" || k == "is_error" {
+                    if k == "isError" || k == "is_error" || is_viewed_path_key(k) {
                         continue;
                     }
                     non_err_count += 1;
@@ -334,7 +325,7 @@ fn text_from_blocks(
                     {
                         return Some(pretty);
                     }
-                    if omit_images && !collect_output_images(content, depth + 1).is_empty() {
+                    if omit_images && output_has_images(content) {
                         return Some(String::new());
                     }
                     return content_res;
@@ -409,23 +400,7 @@ fn collect_links_into(val: &Value, depth: usize, out: &mut Vec<ToolOutputLink>) 
     }
 }
 
-pub(crate) fn collect_output_images(val: &Value, depth: usize) -> Vec<ToolOutputImage> {
-    let mut out = Vec::new();
-    let mut seen_att_ids = std::collections::BTreeSet::new();
-    collect_images_into(val, depth, &mut out, &mut seen_att_ids);
-    out
-}
-
-pub(crate) fn is_safe_attachment_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && !id.contains("..")
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn is_valid_nonempty_base64(raw: &str) -> bool {
+pub(crate) fn is_valid_nonempty_base64(raw: &str) -> bool {
     let bytes: Vec<u8> = raw.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if bytes.is_empty() || bytes.len() % 4 == 1 {
         return false;
@@ -454,118 +429,6 @@ fn is_valid_nonempty_base64(raw: &str) -> bool {
     let data_chars = bytes.len() - pad_count;
     // At least 2 base64 sextets are required to decode 1 non-empty byte.
     data_chars >= 2
-}
-
-fn collect_images_into(
-    val: &Value,
-    depth: usize,
-    out: &mut Vec<ToolOutputImage>,
-    seen_att_ids: &mut std::collections::BTreeSet<String>,
-) {
-    if depth > MAX_BLOCK_DEPTH || out.len() >= MAX_OUTPUT_IMAGES {
-        return;
-    }
-    match val {
-        Value::Array(arr) => {
-            for item in arr {
-                if out.len() >= MAX_OUTPUT_IMAGES {
-                    break;
-                }
-                collect_images_into(item, depth + 1, out, seen_att_ids);
-            }
-        }
-        Value::Object(obj) => {
-            if obj
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("image"))
-            {
-                let att_id = non_empty_str_any(obj, &["attachmentId", "attachment_id", "id"])
-                    .filter(|id| is_safe_attachment_id(id))
-                    .map(ToOwned::to_owned);
-                let source = obj.get("source").and_then(Value::as_object);
-                let mime = source
-                    .and_then(|s| non_empty_str_any(s, &["media_type", "mimeType"]))
-                    .or_else(|| non_empty_str_any(obj, &["mimeType", "mime_type"]))
-                    .unwrap_or(if att_id.is_some() { "image/png" } else { "" })
-                    .to_ascii_lowercase();
-                if !SUPPORTED_RASTER_IMAGE_MIMES.contains(&mime.as_str()) {
-                    return;
-                }
-                let b64 = if let Some(src) = source {
-                    non_empty_str_any(src, &["type"])
-                        .is_some_and(|t| t.eq_ignore_ascii_case("base64"))
-                        .then(|| {
-                            non_empty_str_any(src, &["data"])
-                                .filter(|s| is_valid_nonempty_base64(s))
-                                .map(ToOwned::to_owned)
-                        })
-                        .flatten()
-                } else {
-                    non_empty_str_any(obj, &["data"])
-                        .filter(|s| is_valid_nonempty_base64(s))
-                        .map(ToOwned::to_owned)
-                };
-                if let Some(ref id) = att_id
-                    && !seen_att_ids.insert(id.clone())
-                {
-                    return;
-                }
-                if att_id.is_some() || b64.is_some() {
-                    out.push(ToolOutputImage {
-                        index: u32::try_from(out.len()).unwrap_or(u32::MAX),
-                        attachment_id: att_id,
-                        mime_type: mime,
-                        base64_data: b64,
-                    });
-                }
-                return;
-            }
-            for key in ["content", "result", "images"] {
-                if let Some(child) = obj.get(key) {
-                    collect_images_into(child, depth + 1, out, seen_att_ids);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn collect_screen_cell_images(raw: Option<&Value>) -> Vec<ToolOutputImage> {
-    let Some(arr) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for entry in arr {
-        if out.len() >= MAX_OUTPUT_IMAGES {
-            break;
-        }
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(att_id) = non_empty_str_any(obj, &["attachmentId", "attachment_id", "id"])
-            .filter(|id| is_safe_attachment_id(id))
-        else {
-            continue;
-        };
-        if !seen.insert(att_id.to_owned()) {
-            continue;
-        }
-        let mime = non_empty_str_any(obj, &["mimeType", "mime_type"])
-            .unwrap_or("image/png")
-            .to_ascii_lowercase();
-        if !SUPPORTED_RASTER_IMAGE_MIMES.contains(&mime.as_str()) {
-            continue;
-        }
-        out.push(ToolOutputImage {
-            index: u32::try_from(out.len()).unwrap_or(u32::MAX),
-            attachment_id: Some(att_id.to_owned()),
-            mime_type: mime,
-            base64_data: None,
-        });
-    }
-    out
 }
 
 pub(crate) fn extract_screen_cell_receipts(raw: Option<&Value>) -> Vec<String> {

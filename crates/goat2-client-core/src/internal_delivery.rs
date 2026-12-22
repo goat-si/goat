@@ -17,6 +17,8 @@ pub mod wakes;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_child_wake;
+#[cfg(test)]
 mod tests_reply;
 
 pub use assistant_reply::sanitize_assistant_reply;
@@ -34,11 +36,11 @@ pub use types::{
     StrippedInternalEnvelope,
 };
 pub use wakes::{
-    BOARD_WAKE_TEXT_PREFIX, BoardWakeInfo, ChildCompletionWakeHeader, GateScriptOutputFrame,
-    PrWatchDetail, PrWatchEvent, PrWatchItem, PrWatchStatus, PrWatchWake, board_wake_board_id,
-    is_board_wake_text, parse_board_wake, parse_child_completion_wake_header,
-    parse_gate_script_output, parse_legacy_automation_message_id, parse_pr_watch_wake,
-    strip_legacy_automation_prefix,
+    BOARD_WAKE_TEXT_PREFIX, BoardWakeInfo, ChildCompletionWakeHeader, ChildWakeOutcome,
+    GateScriptOutputFrame, PrWatchDetail, PrWatchEvent, PrWatchItem, PrWatchStatus, PrWatchWake,
+    board_wake_board_id, child_wake_report, is_board_wake_text, parse_board_wake,
+    parse_child_completion_wake_header, parse_gate_script_output,
+    parse_legacy_automation_message_id, parse_pr_watch_wake, strip_legacy_automation_prefix,
 };
 
 // ---------------------------------------------------------------------------
@@ -435,7 +437,20 @@ pub fn classify_internal_delivery(
     }
 
     let after_runtime = strip_leading_runtime_notes(trimmed);
-    let stripped = strip_internal_envelope(trimmed);
+    let mut stripped = strip_internal_envelope(trimmed);
+    let child_wake = parse_child_completion_wake_header(&after_runtime);
+    if let Some(wake) = &child_wake {
+        // The title wins over the "[sender → target]" reading of the header line.
+        stripped.sender_label = Some(wake.label());
+        stripped.sender_thread_id = Some(wake.child_thread_id.clone());
+        stripped.summary = wake.summary();
+        let report = child_wake_report(&stripped.body);
+        stripped.body = if report.is_empty() {
+            stripped.summary.clone()
+        } else {
+            report.to_owned()
+        };
+    }
 
     let make = |kind: InternalDeliveryKind,
                 watchdog_code: Option<String>,
@@ -546,7 +561,6 @@ pub fn classify_internal_delivery(
                 ));
             }
         }
-        let child_wake = parse_child_completion_wake_header(&after_runtime);
         let explicit_cross_thread = sender_thread_id.is_some()
             || creation_source == Some("mcp")
             || match_sender_note_prefix(&after_runtime)
@@ -570,15 +584,13 @@ pub fn classify_internal_delivery(
             });
         }
         if created_by == Some("agent") || explicit_cross_thread {
-            let child_tid = child_wake.as_ref().map(|c| c.child_thread_id.clone());
-            let child_label = child_tid.as_deref().map(short_thread_id_label);
             return Some(make(
                 InternalDeliveryKind::CrossThread,
                 None,
                 stripped.summary,
                 stripped.body,
-                stripped.sender_label.or(child_label),
-                stripped.sender_thread_id.or(child_tid),
+                stripped.sender_label,
+                stripped.sender_thread_id,
                 stripped.sender_machine,
                 None,
                 None,
@@ -662,20 +674,17 @@ pub fn classify_internal_delivery(
         ));
     }
 
-    let child_wake = parse_child_completion_wake_header(&after_runtime);
     if match_sender_note_prefix(&after_runtime)
         || trimmed.starts_with("<goat_skill ")
         || child_wake.is_some()
     {
-        let child_tid = child_wake.as_ref().map(|c| c.child_thread_id.clone());
-        let child_label = child_tid.as_deref().map(short_thread_id_label);
         return Some(make(
             InternalDeliveryKind::CrossThread,
             None,
             stripped.summary,
             stripped.body,
-            stripped.sender_label.or(child_label),
-            stripped.sender_thread_id.or(child_tid),
+            stripped.sender_label,
+            stripped.sender_thread_id,
             stripped.sender_machine,
             None,
             None,

@@ -86,7 +86,8 @@ extension SmokeMain {
     defer { try? FileManager.default.removeItem(at: root) }
     let directory = root.appendingPathComponent(GoatConversationCacheHost.directoryName)
     let host = try GoatConversationCacheHost(directory: directory)
-    let files = GoatConversationCacheHost.databaseFiles(in: directory)
+    // This smoke opens the conversation cache only, never the shell store beside it.
+    let files = GoatConversationCacheHost.databaseFiles(in: directory).filter { $0.lastPathComponent.hasPrefix(GoatConversationCacheHost.fileName) }
     expect(!FileManager.default.fileExists(atPath: files[0].path), "the host opens no file before the first use")
     expect(protection(directory) == .completeUntilFirstUserAuthentication, "directory class: \(String(describing: protection(directory)))")
     expect(

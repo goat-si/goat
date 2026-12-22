@@ -38,7 +38,9 @@ use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_rest
 /// and sent nothing): past it the run ends and every stream closes, so a member removed meanwhile keeps no access.
 pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
 
-pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
+/// Where this machine's phones send push requests: the relay from `push-relay.json` and the account of this node's
+/// entitlement. None until both exist.
+pub fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
     let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
     let credentials = goat2_host_core::push::credentials::load(
         &pen_node(data_dir).dir,

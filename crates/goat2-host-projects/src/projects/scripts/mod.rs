@@ -649,6 +649,8 @@ impl ProjectScripts {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             plain_cmd = tokio::process::Command::new(shell);
             plain_cmd.no_console_window();
+            // As in runner.rs. The sandbox passes only an allow list of variables.
+            goat2_engine_api::process::scrub_host_runtime_env(plain_cmd.as_std_mut());
             plain_cmd
                 .arg("-c")
                 .arg(command)

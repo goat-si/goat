@@ -634,7 +634,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -651,7 +651,8 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
                         () => target.batch(bad),
                         () => target.getByRole(bad), () => target.locator(bad),
                         () => target.fillSecret(bad, 'secret'), ...(bad === undefined ? [] : [() => target.fillLogin('secret', bad),
-                        () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])] : [])]) {{
+                        () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])]
+                        : [() => target.selectOption(bad), () => target.selectOption(bad, 'x')])]) {{
                     try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
                 }}
             }}
@@ -960,7 +961,7 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
           const observed = await target.observe();
           const slots = {{...{slots}, rightClick:[0], pressKey:[0], typeText:[0], select:[0]}};
           const samples = {{ click:[1], hover:[1], type:['x',1], press:['Enter',1], scroll:[1,'down'],
-            setValue:[1,'x'], drag:[1,1], selectText:[1,'x'], fillSecret:[1,'secret'],
+            setValue:[1,'x'], drag:[1,1], selectText:[1,'x'], selectOption:[1,'x'], fillSecret:[1,'secret'],
             fillLogin:['secret',1], fillCard:['secret',1], fillOneTimeCode:['secret',1], upload:[1,[]],
             rightClick:[1], pressKey:[1], typeText:[1], select:[1] }};
           return Object.keys(slots);"#
@@ -2656,4 +2657,49 @@ fn refused_result_carries_the_hosts_detail_and_throws_it() {
     );
     // Without a host detail the result has no detail key and a throw keeps the refusal code.
     assert!(result["value"]["r3"].get("detail").is_none(), "{result}");
+}
+
+#[test]
+fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "select-option",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.example.editor', window_id: 7 });
+          await app.observe();
+          const codes = [];
+          for (const call of [() => app.selectOption(1, ''), () => app.selectOption(1, 'Red', { match: 'fuzzy' }),
+            () => app.selectOption([1, 2], 'Red'), () => app.selectOption(1, 'Red', { mach: 'prefix' })]) {
+            try { await call(); codes.push('sent'); } catch (e) { codes.push(e.code + ':' + e.nothingSent); }
+          }
+          const done = await app.selectOption(1, 'Re', { match: 'prefix' });
+          return { codes, verdict: done.verdict };
+        })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"select-option","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let read = p.next_work();
+    p.send(json!({"t":"reply","cellId":"select-option","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXPopUpButton \"Color\"","elements":[
+        {"index":1,"role":"AXPopUpButton","name":"Color","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
+    ]}}}));
+    let select = p.next_work();
+    assert_eq!(select["method"], "select_option", "{select}");
+    assert_eq!(select["args"][0]["title"], "Re", "{select}");
+    assert_eq!(select["args"][0]["match"], "prefix", "{select}");
+    assert_eq!(select["args"][0]["elementRef"]["id"], "e1", "{select}");
+    p.send(json!({"t":"reply","cellId":"select-option","callId":select["callId"],"result":{"v":{"status":"selected"},"c":"confirmed","e":["observed:dropdown_selected"]}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["value"]["verdict"], "confirmed", "{result}");
+    assert_eq!(
+        result["value"]["codes"],
+        json!([
+            "invalid_argument:true",
+            "invalid_argument:true",
+            "invalid_argument:true",
+            "invalid_argument:true"
+        ]),
+        "{result}"
+    );
 }

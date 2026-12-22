@@ -352,9 +352,9 @@ test("model list: a red-dot provider offers its sign-in in place of its list, it
   await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("button", { name: "Claude (needs you)" }).click();
-  await expect(picker).toContainText("Claude needs sign-in");
-  // The panel's sentence wraps inside the picker (the chip's one-line rule stops at its trigger, gap G10 review).
-  const body = picker.locator("[data-needs-you] > div").nth(1);
+  // The strip's sentence wraps inside the picker (the chip's one-line rule stops at its trigger, gap G10 review).
+  const body = picker.locator("[data-needs-you-copy]");
+  await expect(body).toHaveText("Sign in to Claude to use these models.");
   expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== "nowrap")).toBe(true);
   await expect(picker.getByRole("button", { name: "Claude Opus 5.5", exact: true })).toBeDisabled();
   await picker.getByRole("group", { name: "Claude" }).getByRole("button", { name: "Sign in", exact: true }).click();
@@ -706,7 +706,7 @@ test("a started thread: a red-dot provider still opens its sign-in; its models s
   await page.getByRole("button", { name: /^Reviewer model:/ }).click();
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("button", { name: "Claude (needs you)" }).click();
-  await expect(picker).toContainText("Claude needs sign-in");
+  await expect(picker.locator("[data-needs-you-copy]")).toHaveText("Sign in to Claude to use these models.");
   await expect(picker.getByRole("button", { name: "Claude Opus 5.5", exact: true })).toBeDisabled();
   await picker.getByRole("group", { name: "Claude" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect.poll(() => sent(page, "provider_auth_start")).toEqual([expect.objectContaining({ instanceId: "claudeAgent" })]);

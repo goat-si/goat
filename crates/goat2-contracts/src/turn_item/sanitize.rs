@@ -122,6 +122,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "close_tab" => "close tab",
         "select" => "select",
         "select_text" => "select text",
+        "select_option" => "select option",
         "invoke_menu" => "menu",
         "fetch_tab" => "fetch",
         "tab_dialog" => "dialog",

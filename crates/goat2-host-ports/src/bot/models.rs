@@ -102,6 +102,33 @@ pub fn validate_persistence_options(
     Ok(())
 }
 
+/// The session mode option and the empty choice under the names earlier builds saved.
+const LEGACY_SESSION_MODE_OPTION: &str = "_t3/session-mode";
+const LEGACY_EMPTY_CHOICE: &str = "_t3/empty";
+
+/// `options` with a pick saved under the old session mode id last: the first of two equal ids wins.
+fn earlier_names_last(
+    options: &[ProviderOptionSelection],
+) -> impl Iterator<Item = &ProviderOptionSelection> {
+    let earlier = |o: &&ProviderOptionSelection| o.id == LEGACY_SESSION_MODE_OPTION;
+    options
+        .iter()
+        .filter(move |o| !earlier(o))
+        .chain(options.iter().filter(earlier))
+}
+
+/// `option` with the names earlier builds saved replaced by the ones probes report now.
+fn with_current_names(option: &ProviderOptionSelection) -> ProviderOptionSelection {
+    let mut option = option.clone();
+    if option.id == LEGACY_SESSION_MODE_OPTION {
+        option.id = "_goat2/session-mode".into();
+    }
+    if matches!(&option.value, ProviderOptionSelectionValue::Text(v) if v == LEGACY_EMPTY_CHOICE) {
+        option.value = ProviderOptionSelectionValue::Text("_goat2/empty".into());
+    }
+    option
+}
+
 /// Filter and remap model `options` against a target model's `optionDescriptors`:
 /// - Keeps options whose `id` and value type/choice are supported by `descriptors`.
 /// - Remaps reasoning-effort option IDs across providers (e.g. `reasoningEffort` <-> `effort` /
@@ -116,7 +143,7 @@ pub fn sanitize_options_for_descriptors(
 ) -> Option<Vec<ProviderOptionSelection>> {
     let options = options?;
     let mut sanitized: Vec<ProviderOptionSelection> = Vec::new();
-    for opt in options {
+    for opt in earlier_names_last(options).map(with_current_names) {
         let mut matched: Option<ProviderOptionSelection> = None;
         for desc in descriptors {
             match desc {
@@ -441,7 +468,7 @@ fn model_options(
 ) -> (Option<Vec<ProviderOptionSelection>>, Vec<String>) {
     let mut kept: Vec<ProviderOptionSelection> = Vec::new();
     let mut dropped = Vec::new();
-    for opt in options.unwrap_or_default() {
+    for opt in earlier_names_last(options.unwrap_or_default()) {
         let mapped = if preserve_persistence
             && (opt.is_persistence_option()
                 || (opt.id == "reasoningEffort"
@@ -455,6 +482,8 @@ fn model_options(
         match mapped {
             Some(mapped) => match kept.iter().find(|k| k.id == mapped.id) {
                 Some(earlier) if earlier.value == mapped.value => {}
+                // The pick under the current id replaced it.
+                Some(_) if opt.id == LEGACY_SESSION_MODE_OPTION => {}
                 Some(_) => dropped.push(opt.id.clone()),
                 None => kept.push(mapped),
             },

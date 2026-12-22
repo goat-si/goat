@@ -273,6 +273,7 @@ pub fn fleet_control(
         voter_node_ids: Vec::new(),
         learner_node_ids: Vec::new(),
         switchable_node_ids: None,
+        standby_copy_node_ids: None,
         role: None,
         has_quorum: None,
         raft_service_healthy: service_healthy,

@@ -9950,6 +9950,16 @@
         "kind": {
           "$ref": "#/$defs/ProviderRequestKind"
         },
+        "options": {
+          "description": "The choices this request offers, as on its `approval_request` item: when present, a card\nshows only these (an \"Allow session\" button only for `acceptForSession`). Absent when the\nrequest names none, where the standard choices apply, and from hosts that predate the field.",
+          "items": {
+            "$ref": "#/$defs/ApprovalOption"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "prompt": {
           "type": [
             "string",
@@ -11507,6 +11517,17 @@
         "role": {
           "$ref": "#/$defs/FleetControlRole",
           "description": "This host's own role, while it is a member of a running record; absent otherwise (null is\ninvalid)."
+        },
+        "standbyCopyNodeIds": {
+          "description": "Machines that hold a verified, current standby copy of the bots. Empty when none does; absent\non hosts that do not report it.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
         },
         "state": {
           "$ref": "#/$defs/FleetControlPlaneState"

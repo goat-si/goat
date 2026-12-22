@@ -112,7 +112,7 @@ pub(super) fn authorize_bound_peer(
 /// is refused with nothing sent. A keyed call whose files cannot be admitted now still gets its
 /// first answer when the operation already happened (the owner is asked with an empty manifest).
 #[allow(clippy::too_many_arguments)] // reason: one remote operation's identity, as its callers hold it
-pub(super) async fn carry_agent_files(
+pub async fn carry_agent_files(
     host: &Host,
     client: &mut PeerRpcClient,
     caller: &Caller,

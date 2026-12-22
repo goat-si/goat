@@ -62,12 +62,16 @@ async fn prepare(host: &Host, target: &str, takeover: bool, adoption: bool) -> O
     let gates = gates(host)?;
     let _admission = gates.admission.lock().await;
     let _drained = if !takeover && v.me == v.hub.owner {
-        Some(
+        Some((
             gates
                 .writes
                 .try_write()
                 .map_err(|_| "Hub is draining active writes")?,
-        )
+            gates
+                .claim
+                .try_lock()
+                .map_err(|_| "Hub is sealing a timer claim")?,
+        ))
     } else {
         None
     };

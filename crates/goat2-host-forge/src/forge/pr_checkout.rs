@@ -15,7 +15,7 @@ use std::time::Duration;
 
 #[path = "pr_checkout_branch_name.rs"]
 mod branch_name;
-use branch_name::sanitize_branch_fragment;
+use branch_name::{checkout_branch, sanitize_branch_fragment};
 
 #[path = "pr_checkout_transaction.rs"]
 mod transaction;
@@ -416,14 +416,7 @@ async fn checkout_local(
     info: &CheckoutInfo,
 ) -> Result<(String, bool), ForgeHostError> {
     ensure_no_tracked_changes(git, cwd, info.number.get()).await?;
-    let mut branch_name = choose_branch(
-        git,
-        cwd,
-        info.number.get(),
-        &info.head_branch,
-        info.is_cross_repository,
-    )
-    .await?;
+    let mut branch_name = checkout_branch(git, cwd, info).await?;
     if branch_name_conflicts(git, cwd, &branch_name, info).await? {
         branch_name = unrelated_branch_alternative(git, cwd, info).await?;
     }
@@ -714,8 +707,7 @@ async fn checkout_worktree(
 ) -> Result<(String, PathBuf, bool), ForgeHostError> {
     let head = &info.head_branch;
     validate_branch(git, cwd, head).await?;
-    let mut branch =
-        choose_branch(git, cwd, info.number.get(), head, info.is_cross_repository).await?;
+    let mut branch = checkout_branch(git, cwd, info).await?;
     if branch_name_conflicts(git, cwd, &branch, info).await? {
         branch = unrelated_branch_alternative(git, cwd, info).await?;
     }

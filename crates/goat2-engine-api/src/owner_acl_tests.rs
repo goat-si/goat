@@ -557,3 +557,203 @@ fn a_junction_is_refused() {
     assert!(Pinned::open_readonly(&link, Kind::Dir).is_err());
     assert!(!is_owner_only(&link).unwrap());
 }
+
+fn strict_departure(text: &str) -> Option<&'static str> {
+    let sd = sddl(text).unwrap();
+    let user = TokenUser::current().unwrap();
+    owner_only_departure(sd.0, user.sid()).unwrap()
+}
+
+fn described(text: &str, kind: Kind) -> String {
+    let sd = sddl(text).unwrap();
+    let user = TokenUser::current().unwrap();
+    describe(sd.0, user.sid(), kind).unwrap()
+}
+
+/// #7004: the shapes of a file that names this user alone, though [Verdict] knows only two.
+#[test]
+fn the_strict_rule_accepts_every_shape_that_names_only_this_user() {
+    let me = user_sid();
+    for (dacl, why) in [
+        (format!("D:P(A;;FA;;;{me})"), "exact"),
+        (format!("D:(A;ID;FA;;;{me})"), "inherited"),
+        (format!("D:P(A;ID;FA;;;{me})"), "inherited but protected"),
+        (format!("D:(A;;FA;;;{me})"), "explicit, not protected"),
+        (format!("D:(A;;FA;;;{me})(A;ID;FA;;;{me})"), "two entries"),
+        (format!("D:P(A;;FA;;;{me})(A;;FR;;;{me})"), "full and read"),
+        (format!("D:P(A;;GA;;;{me})"), "generic full control"),
+        (format!("D:P(A;OICI;FA;;;{me})"), "OI|CI on a file"),
+    ] {
+        let text = format!("O:{me}{dacl}");
+        assert_eq!(strict_departure(&text), None, "{why}: {text}");
+    }
+}
+
+/// Everything else is refused, and the log line names the reason and the account.
+#[test]
+fn the_strict_rule_refuses_and_describes_each_departure() {
+    let me = user_sid();
+    let mine = format!("(A;;FA;;;{me})");
+    for (text, reason, shows) in [
+        (format!("O:WDD:P{mine}"), "owner_mismatch", "owner=S-1-1-0"),
+        (
+            format!("O:BAD:{mine}"),
+            "owner_mismatch",
+            "owner=S-1-5-32-544",
+        ),
+        (format!("D:P{mine}"), "no_owner", "owner=none"),
+        (format!("O:{me}"), "no_dacl", "dacl=missing"),
+        (
+            format!("O:{me}D:NO_ACCESS_CONTROL"),
+            "no_dacl",
+            "dacl=missing",
+        ),
+        (format!("O:{me}D:P"), "empty_dacl", "ace_count=0"),
+        (
+            format!("O:{me}D:{mine}(A;;FR;;;WD)"),
+            "foreign_account",
+            "sid=S-1-1-0)",
+        ),
+        (
+            format!("O:{me}D:{mine}(A;;FR;;;BU)"),
+            "foreign_account",
+            "sid=S-1-5-32-545)",
+        ),
+        (
+            format!("O:{me}D:{mine}(A;ID;FA;;;SY)"),
+            "foreign_account",
+            "sid=S-1-5-18)",
+        ),
+        (
+            format!("O:{me}D:{mine}(A;ID;FA;;;BA)"),
+            "foreign_account",
+            "sid=S-1-5-32-544)",
+        ),
+        (
+            format!("O:{me}D:(D;;FW;;;BG){mine}"),
+            "deny_entry",
+            "type=1 ",
+        ),
+        (
+            format!("O:{me}D:{mine}(OA;;FA;bf967aba-0de6-11d0-a285-00aa003049e2;;{me})"),
+            "unknown_entry",
+            "sid=unread)",
+        ),
+        (
+            format!("O:{me}D:{mine}(A;OICIIO;FA;;;{me})"),
+            "entry_flags",
+            "flags=0x0b",
+        ),
+        (
+            format!("O:{me}D:{mine}(A;OINP;FA;;;{me})"),
+            "entry_flags",
+            "flags=0x05",
+        ),
+        (
+            format!("O:{me}D:{mine}(A;;GR;;;{me})"),
+            "entry_mask",
+            "mask=0x80000000",
+        ),
+        (
+            format!("O:{me}D:P(A;;FR;;;{me})"),
+            "partial_access",
+            "mask=0x00120089",
+        ),
+        (
+            format!("O:{me}D:P(A;;FR;;;{me})(A;;FW;;;{me})"),
+            "partial_access",
+            "ace_count=2",
+        ),
+    ] {
+        assert_eq!(strict_departure(&text), Some(reason), "{text}");
+        let line = described(&text, Kind::File);
+        assert!(line.starts_with(&format!("reason={reason} ")), "{line}");
+        assert!(line.contains(shows), "missing {shows:?}: {line}");
+        assert!(line.contains(&format!("expected_user={me} ")), "{line}");
+    }
+}
+
+#[test]
+fn a_description_is_bounded_and_says_when_nothing_departs() {
+    let me = user_sid();
+    let exact = described(&format!("O:{me}D:P(A;;FA;;;{me})"), Kind::File);
+    assert!(exact.starts_with("reason=none "), "{exact}");
+    assert!(exact.contains("protected=true"), "{exact}");
+    let folder = described(&format!("O:{me}D:(A;OICI;FA;;;{me})"), Kind::Dir);
+    assert!(folder.starts_with("reason=not_exact "), "{folder}");
+    let many = format!("O:{me}D:P{}", format!("(A;;FA;;;{me})").repeat(11));
+    let many = described(&many, Kind::File);
+    assert!(many.contains("ace_count=11"), "{many}");
+    assert!(
+        many.contains(" ace7=(") && !many.contains(" ace8=("),
+        "{many}"
+    );
+    assert!(many.ends_with(" more_aces=3"), "{many}");
+}
+
+/// The rule read on a real file's handle, then made exact; a folder never qualifies.
+#[test]
+fn a_file_with_two_entries_for_this_user_is_made_exact() {
+    let root = tempfile::tempdir().unwrap();
+    let me = user_sid();
+    let file = root.path().join("side");
+    drop(Pinned::create(&file, Kind::File).unwrap());
+    set_protected_dacl(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;{me})"));
+    let pinned = Pinned::open(&file, Kind::File).unwrap();
+    assert_eq!(
+        pinned.verdict().unwrap(),
+        Verdict::Other,
+        "{}",
+        shown(&file)
+    );
+    assert!(pinned.is_strictly_owner_only_file().unwrap());
+    assert!(pinned.is_new_owner_only_file().unwrap());
+    pinned.make_exact().unwrap();
+    assert_eq!(
+        pinned.verdict().unwrap(),
+        Verdict::Exact,
+        "{}",
+        shown(&file)
+    );
+    drop(pinned);
+    set_protected_dacl(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;WD)"));
+    let pinned = Pinned::open(&file, Kind::File).unwrap();
+    assert!(!pinned.is_strictly_owner_only_file().unwrap());
+    assert!(!pinned.is_new_owner_only_file().unwrap());
+    let line = pinned.describe_acl().unwrap();
+    assert!(line.starts_with("reason=foreign_account "), "{line}");
+    let dir = Pinned::create(&root.path().join("dir"), Kind::Dir).unwrap();
+    assert!(!dir.is_strictly_owner_only_file().unwrap());
+    assert!(!dir.is_new_owner_only_file().unwrap());
+}
+
+/// A file another program holds is told apart from a path that holds something else.
+#[test]
+fn a_held_file_and_a_wrong_object_are_told_apart() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("held");
+    std::fs::write(&file, b"x").unwrap();
+    // Read and write: Windows may share an exclusive open that only reads with other readers
+    // (IoSetShareAccessEx), and then nothing is held.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    // Control: a plain open, without the pin's backup semantics, is refused too.
+    let plain = std::fs::File::open(&file).expect_err("the fixture does not hold the file");
+    assert!(is_transient_lock(&plain), "{plain}");
+    let err = Pinned::open_readonly(&file, Kind::File)
+        .expect_err("the pin opened a file that a plain open could not");
+    assert!(is_transient_lock(&err) && !WrongObject::is(&err), "{err}");
+    drop(held);
+    Pinned::open_readonly(&file, Kind::File).unwrap();
+    let err = Pinned::open_readonly(&file, Kind::Dir).unwrap_err();
+    assert!(WrongObject::is(&err) && !is_transient_lock(&err), "{err}");
+    let lock = std::io::Error::from_raw_os_error(ERROR_LOCK_VIOLATION as i32);
+    assert!(is_transient_lock(&lock));
+    let denied = std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
+    assert!(!is_transient_lock(&denied) && !WrongObject::is(&denied));
+}

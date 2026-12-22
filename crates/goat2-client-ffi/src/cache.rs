@@ -35,6 +35,9 @@ use goat2_client_cache::{CacheConfig, CacheWrite, ClientCache, LifecycleOutcome}
 #[path = "cache_records.rs"]
 mod records;
 pub use records::*;
+mod cursor_fence;
+pub(crate) use cursor_fence::CARD_CURSOR_PREFIX;
+use cursor_fence::CursorFence;
 
 /// Canonical native thread baseline scope key (`"{environment_id}:{thread_id}"`).
 #[uniffi::export]
@@ -145,6 +148,7 @@ pub struct ConversationCache {
     /// `self.state`.
     opening_atomic: AtomicU32,
     state: Mutex<State>,
+    cursor_fence: CursorFence,
 }
 
 fn lock(mutex: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -466,6 +470,7 @@ impl ConversationCache {
         kind: CacheWriteClass,
         op: CacheWrite,
     ) -> Result<CacheWriteReceipt, ConversationCacheError> {
+        self.cursor_fence.admit(&op)?;
         let cache = self.cache_for(generation, kind == CacheWriteClass::Essential)?;
         let receipt = cache.write(generation, kind.into(), op)?;
         Ok(CacheWriteReceipt {
@@ -604,6 +609,7 @@ impl ConversationCache {
                 opening_count: 0,
                 closed: false,
             }),
+            cursor_fence: CursorFence::default(),
         }))
     }
 

@@ -5954,6 +5954,56 @@ export const decision_item__open_decision = {
   "updatedAt": "2026-11-28T13:00:00Z"
 } satisfies DecisionItem;
 
+export const decision_item__pending_approval_options = {
+  "answer": null,
+  "answeredBy": null,
+  "botId": "bot-1",
+  "context": "curl https://registry.example.com/index.json",
+  "counted": true,
+  "createdAt": "2026-12-22T08:00:00Z",
+  "dock": {
+    "requestId": "req-8",
+    "threadId": "thr-worker-1"
+  },
+  "expiresAt": null,
+  "from": {
+    "parentThreadId": "thr-bot-1",
+    "parentThreadTitle": "GOAT Bot",
+    "threadId": "thr-worker-1",
+    "threadTitle": "Release worker"
+  },
+  "humanRequired": true,
+  "id": "pending:thr-worker-1:req-8",
+  "kind": "approval",
+  "options": [],
+  "pending": {
+    "approval": {
+      "kind": "command",
+      "options": [
+        {
+          "decision": "accept",
+          "label": "Allow",
+          "warning": "This command reaches the network."
+        },
+        {
+          "decision": "decline",
+          "label": "Decline"
+        }
+      ],
+      "prompt": "curl https://registry.example.com/index.json"
+    },
+    "questions": [],
+    "requestId": "req-8",
+    "threadId": "thr-worker-1"
+  },
+  "recommended": null,
+  "routedTo": "person",
+  "source": "pending_request",
+  "status": "open",
+  "title": "Connect to registry.example.com?",
+  "updatedAt": "2026-12-22T08:00:00Z"
+} satisfies DecisionItem;
+
 export const decision_item__pending_request = {
   "answer": "accept",
   "answeredBy": "person",

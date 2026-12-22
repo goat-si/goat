@@ -1,6 +1,11 @@
 pub(super) const DEFAULT_MAX: &str = "80%";
 pub(super) const DEFAULT_HIGH: &str = "70%";
 pub(super) const UNIT_PREFIX: &str = "goat2-agent-";
+/// Scopes of single commands an agent session runs through the host ([super::MemoryLimit::ToolOf]).
+pub(super) const TOOL_PREFIX: &str = "goat2-tool-";
+/// The largest default budget of one command: this share of physical RAM (units of 0.01 %).
+const DEFAULT_TOOL_SHARE: u32 = 6000;
+const DEFAULT_TOOL_MAX: &str = "60%";
 /// The smallest byte budget accepted: below it an agent is OOM-killed or throttled at start.
 pub(super) const MIN_BYTES: u64 = 64 << 20;
 
@@ -44,7 +49,7 @@ impl Size {
     fn parse_budget(text: &str) -> Result<Self, String> {
         match Self::parse(text)? {
             Self::Bytes(bytes) if bytes < MIN_BYTES => Err(format!(
-                "{:?} is below the 64M an agent needs to start (use e.g. 80% or 16G)",
+                "{:?} is below the 64M a process needs to start (use e.g. 80% or 16G)",
                 text.trim()
             )),
             size => Ok(size),
@@ -70,7 +75,7 @@ fn digits<T: std::str::FromStr>(text: &str) -> Option<T> {
         .flatten()
 }
 
-/// The limits each agent scope gets.
+/// The limits each agent scope, or each command's scope, gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Config {
     pub(super) max: Size,
@@ -118,6 +123,106 @@ pub(super) fn config(max: Option<&str>, high: Option<&str>) -> Result<Option<Con
     }))
 }
 
+/// The limits of one command's scope, from `GOAT2_TOOL_MEMORY_MAX` and
+/// `GOAT2_TOOL_MEMORY_HIGH`. Unset: the smaller of the agent's maximum and 60% of `physical` RAM, without a
+/// throttle. `Ok(None)`: turned off, commands share their agent's scope.
+pub(super) fn tool_config(
+    max: Option<&str>,
+    high: Option<&str>,
+    agent: &Config,
+    physical: Option<u64>,
+) -> Result<Option<Config>, String> {
+    let set = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let (max, max_text) = match set(max) {
+        Some(text) if is_off(&text) => return Ok(None),
+        Some(text) => (
+            Size::parse_budget(&text).map_err(|e| format!("GOAT2_TOOL_MEMORY_MAX: {e}"))?,
+            text,
+        ),
+        None => default_tool_max(agent, physical),
+    };
+    let high = match set(high).filter(|text| !is_off(text)) {
+        Some(text) => Some((
+            Size::parse_budget(&text).map_err(|e| format!("GOAT2_TOOL_MEMORY_HIGH: {e}"))?,
+            text,
+        )),
+        None => None,
+    };
+    Ok(Some(Config {
+        max,
+        max_text,
+        high,
+    }))
+}
+
+fn default_tool_max(agent: &Config, physical: Option<u64>) -> (Size, String) {
+    let agent_is_smaller = match (agent.max, physical) {
+        (Size::Permyriad(agent), _) => agent <= DEFAULT_TOOL_SHARE,
+        (Size::Bytes(agent), Some(total)) => {
+            agent <= total / 10_000 * u64::from(DEFAULT_TOOL_SHARE)
+        }
+        // Not comparable without the RAM size: never more than the agent itself.
+        (Size::Bytes(_), None) => true,
+    };
+    if agent_is_smaller {
+        (agent.max, agent.max_text.clone())
+    } else {
+        (
+            Size::Permyriad(DEFAULT_TOOL_SHARE),
+            DEFAULT_TOOL_MAX.to_owned(),
+        )
+    }
+}
+
+/// Physical RAM in bytes from `/proc/meminfo`.
+pub(super) fn mem_total(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// Scope properties a systemd manager may be too old for. Everything else, the memory limits
+/// first, is required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Features {
+    /// `OOMPolicy` on scopes.
+    pub(super) oom_policy: bool,
+    /// `ManagedOOMPreference` (systemd-oomd).
+    pub(super) managed_oom_preference: bool,
+}
+
+impl Features {
+    pub(super) const ALL: Self = Self {
+        oom_policy: true,
+        managed_oom_preference: true,
+    };
+
+    /// These features without the one `reason` (a refused `StartTransientUnit`) calls unknown. None
+    /// when the refusal is about anything else, so trying again would not help.
+    pub(super) fn without_refused(self, reason: &str) -> Option<Self> {
+        if !reason.contains("unknown property") {
+            return None;
+        }
+        let names = |property: &str| {
+            reason
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == property)
+        };
+        let fewer = Self {
+            oom_policy: self.oom_policy && !names("OOMPolicy"),
+            managed_oom_preference: self.managed_oom_preference && !names("ManagedOOMPreference"),
+        };
+        (fewer != self).then_some(fewer)
+    }
+}
+
 /// The cgroup v2 path in `/proc/<pid>/cgroup` (its `0::` line).
 pub(super) fn cgroup_path(proc_cgroup: &str) -> Option<&str> {
     proc_cgroup
@@ -127,10 +232,17 @@ pub(super) fn cgroup_path(proc_cgroup: &str) -> Option<&str> {
         .filter(|path| path.starts_with('/'))
 }
 
-/// True when a component of `path` is an agent scope: this process runs inside an agent.
+/// True when a component of `path` is an agent's or a command's scope: this process runs inside an
+/// agent.
 pub(super) fn inside_agent_scope(path: &str) -> bool {
-    path.split('/')
-        .any(|part| part.starts_with(UNIT_PREFIX) && part.ends_with(".scope"))
+    path.split('/').any(|part| scope_ids(part).is_some())
+}
+
+/// The `<host pid>-<pid>-<n>` part of an agent's or a command's scope name.
+fn scope_ids(unit: &str) -> Option<&str> {
+    unit.strip_prefix(UNIT_PREFIX)
+        .or_else(|| unit.strip_prefix(TOOL_PREFIX))?
+        .strip_suffix(".scope")
 }
 
 /// The service unit of the user's own manager that this cgroup `path` belongs to
@@ -156,49 +268,86 @@ pub(super) fn unit_name(host_pid: u32, pid: u32, n: u64) -> String {
     format!("{UNIT_PREFIX}{host_pid}-{pid}-{n}.scope")
 }
 
+pub(super) fn tool_unit_name(host_pid: u32, pid: u32, n: u64) -> String {
+    format!("{TOOL_PREFIX}{host_pid}-{pid}-{n}.scope")
+}
+
 /// `busctl call` arguments after the object for `StartTransientUnit`: `pid` in a new scope
 /// `unit` with the limits, delegated (so later processes can join), collected when empty, and,
-/// when the host is a user service, bound to it and stopped after it.
+/// when the host is a user service, bound to it and stopped after it. An out-of-memory kill in the
+/// scope leaves its other processes running, and systemd-oomd picks other scopes first.
 pub(super) fn start_args(
     unit: &str,
     pid: u32,
     config: &Config,
     bound: Option<&str>,
+    features: Features,
 ) -> Vec<String> {
-    let mut props: Vec<Vec<String>> = vec![
-        vec!["PIDs".into(), "au".into(), "1".into(), pid.to_string()],
+    let mut props = scope_props(pid, config, "GOAT agent memory limit", features);
+    if features.managed_oom_preference {
+        props.push(prop(&["ManagedOOMPreference", "s", "avoid"]));
+    }
+    if let Some(service) = bound {
+        props.push(prop(&["BindsTo", "as", "1", service]));
+        props.push(prop(&["Before", "as", "1", service]));
+    }
+    transient_unit_args(unit, props)
+}
+
+/// [start_args] for one command of the session in the scope `agent`: its own limits, stopped with
+/// the agent's scope (without one, with the host service), and never before the host service has
+/// stopped. systemd-oomd gets no preference, so it picks commands before agents.
+pub(super) fn tool_start_args(
+    unit: &str,
+    pid: u32,
+    config: &Config,
+    agent: Option<&str>,
+    bound: Option<&str>,
+    features: Features,
+) -> Vec<String> {
+    let mut props = scope_props(pid, config, "GOAT tool memory limit", features);
+    if let Some(owner) = agent.or(bound) {
+        props.push(prop(&["BindsTo", "as", "1", owner]));
+    }
+    if let Some(agent) = agent {
+        props.push(prop(&["PartOf", "as", "1", agent]));
+    }
+    if let Some(service) = bound {
+        props.push(prop(&["Before", "as", "1", service]));
+    }
+    transient_unit_args(unit, props)
+}
+
+fn prop(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+/// The properties every scope gets.
+fn scope_props(
+    pid: u32,
+    config: &Config,
+    description: &str,
+    features: Features,
+) -> Vec<Vec<String>> {
+    let mut props = vec![
+        prop(&["PIDs", "au", "1", &pid.to_string()]),
         config.max.property("MemoryMax").to_vec(),
     ];
     if let Some((high, _)) = &config.high {
         props.push(high.property("MemoryHigh").to_vec());
     }
-    props.push(vec!["Delegate".into(), "b".into(), "true".into()]);
-    props.push(vec![
-        "CollectMode".into(),
-        "s".into(),
-        "inactive-or-failed".into(),
-    ]);
-    props.push(vec![
-        "Description".into(),
-        "s".into(),
-        "GOAT agent memory limit".into(),
-    ]);
+    props.push(prop(&["Delegate", "b", "true"]));
+    props.push(prop(&["CollectMode", "s", "inactive-or-failed"]));
+    props.push(prop(&["Description", "s", description]));
     // A stop (session end, host gone) sends SIGTERM, then SIGKILL after 5 s.
-    props.push(vec!["TimeoutStopUSec".into(), "t".into(), "5000000".into()]);
-    if let Some(service) = bound {
-        props.push(vec![
-            "BindsTo".into(),
-            "as".into(),
-            "1".into(),
-            service.into(),
-        ]);
-        props.push(vec![
-            "Before".into(),
-            "as".into(),
-            "1".into(),
-            service.into(),
-        ]);
+    props.push(prop(&["TimeoutStopUSec", "t", "5000000"]));
+    if features.oom_policy {
+        props.push(prop(&["OOMPolicy", "s", "continue"]));
     }
+    props
+}
+
+fn transient_unit_args(unit: &str, props: Vec<Vec<String>>) -> Vec<String> {
     let mut args = vec![
         "StartTransientUnit".to_owned(),
         "ssa(sv)a(sa(sv))".to_owned(),
@@ -231,10 +380,11 @@ pub(super) fn stop_args(unit: &str) -> Vec<String> {
         .to_vec()
 }
 
-/// `busctl call` arguments that list every agent scope.
+/// `busctl call` arguments that list every agent's and command's scope.
 pub(super) fn list_args() -> Vec<String> {
-    let pattern = format!("{UNIT_PREFIX}*.scope");
-    ["ListUnitsByPatterns", "asas", "0", "1", &pattern]
+    let agents = format!("{UNIT_PREFIX}*.scope");
+    let tools = format!("{TOOL_PREFIX}*.scope");
+    ["ListUnitsByPatterns", "asas", "0", "2", &agents, &tools]
         .map(str::to_owned)
         .to_vec()
 }
@@ -247,25 +397,31 @@ pub(super) fn listed_units(json: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|unit| unit[0].as_str())
-        .filter(|name| name.starts_with(UNIT_PREFIX))
+        .filter(|name| scope_ids(name).is_some())
         .map(str::to_owned)
         .collect()
 }
 
-/// The host pid in an agent scope's name (`goat2-agent-<host pid>-<pid>-<n>.scope`).
+/// The host pid in the name of an agent's or a command's scope.
 pub(super) fn unit_host_pid(unit: &str) -> Option<u32> {
-    let rest = unit.strip_prefix(UNIT_PREFIX)?.strip_suffix(".scope")?;
-    rest.split('-').next()?.parse().ok()
+    scope_ids(unit)?.split('-').next()?.parse().ok()
 }
 
-/// The parent and process group in `/proc/<pid>/stat` (after the parenthesised name: state,
-/// ppid, pgrp).
+/// True when the state in `/proc/<pid>/stat` says the process ended (a zombie not reaped yet).
+pub(super) fn stat_ended(stat: &str) -> bool {
+    stat.rfind(')')
+        .and_then(|end| stat[end + 1..].split_whitespace().next())
+        .is_some_and(|state| matches!(state, "Z" | "X"))
+}
+
 /// The start time in `/proc/<pid>/stat` (field 22 of proc(5), the 20th after the name).
 pub(super) fn stat_start_time(stat: &str) -> Option<u64> {
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// The parent and process group in `/proc/<pid>/stat` (after the parenthesised name: state,
+/// ppid, pgrp).
 pub(super) fn stat_parent_group(stat: &str) -> Option<(u32, i32)> {
     let rest = &stat[stat.rfind(')')? + 1..];
     let mut fields = rest.split_whitespace().skip(1);

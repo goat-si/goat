@@ -99,6 +99,9 @@ pub(super) struct DaemonMetadata {
     #[serde(default)]
     #[allow(dead_code)]
     pub(super) pid: u32,
+    /// Optional answers the daemon offers (window_reads.rs). The pinned driver sends none.
+    #[serde(default)]
+    pub(super) capabilities: Vec<String>,
 }
 
 #[cfg(unix)]
@@ -440,6 +443,29 @@ pub(super) async fn daemon_exchange_cancellable(
             "embedded daemon closed".into(),
         )),
         res = daemon_exchange_raw(endpoint, request, deadline) => res,
+    }
+}
+
+impl EmbeddedDaemonClient {
+    /// Sends a control request on the control socket when the daemon has one, so a large read cannot hold it
+    /// up. The data socket gets it only when the control socket was never reached: a request that may
+    /// have been read is not sent twice.
+    pub(super) async fn exchange_control(
+        &self,
+        request: &DaemonRequest,
+        deadline: tokio::time::Instant,
+        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+        eof_rx: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<DaemonResponse, DaemonExchangeError> {
+        if self.reads.two_lane {
+            let control = window_reads::control_endpoint(&self.endpoint);
+            let unreached = format!("connect {control}: ");
+            match daemon_exchange_cancellable(&control, request, deadline, abort_rx, eof_rx).await {
+                Err(DaemonExchangeError::Transport(reason)) if reason.starts_with(&unreached) => {}
+                answered => return answered,
+            }
+        }
+        daemon_exchange_cancellable(&self.endpoint, request, deadline, abort_rx, eof_rx).await
     }
 }
 

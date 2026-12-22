@@ -1,7 +1,7 @@
 //! `goat2-host`: started by GOAT 2's Electron main (lane G), or `goat2-host serve` as this
 //! machine's service. See README.md.
 
-mod shell_environment;
+use goat2_host_kit::shell_environment;
 
 use std::io::Read;
 
