@@ -305,11 +305,13 @@ struct ThreadHistoryJumpModifier: ViewModifier {
     }
 
     private func action(_ title: String, perform: @escaping () -> Void) -> some View {
-        Button(title, action: perform)
-            .font(GoatTokens.Typography.caption.weight(.medium))
-            .foregroundStyle(palette.foreground.color)
-            .buttonStyle(.plain)
-            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
+        Button(action: perform) {
+            Text(title)
+                .font(GoatTokens.Typography.caption.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+                .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

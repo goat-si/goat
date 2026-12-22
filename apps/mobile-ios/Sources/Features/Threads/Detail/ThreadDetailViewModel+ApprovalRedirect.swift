@@ -72,6 +72,14 @@ extension ThreadDetailViewModel {
         return .proceed
     }
 
+    /// RN `isApprovalRequestNoLongerOpen`, plus the wording the host's refusal reaches this client with
+    /// (`goat2-host-core/src/core/actor/resolve.rs:134`, "request is not open").
+    static func isRequestSettledError(_ error: any Error) -> Bool {
+        if isApprovalNoLongerOpenError(error) { return true }
+        let message = error.localizedDescription.lowercased()
+        return message.contains("request is not open") || message.contains("no longer pending")
+    }
+
     static func feedbackAttachmentsMessage(locale: Locale) -> String {
         ThreadResendCardCopy.isKorean(locale)
             ? "승인 피드백은 첨부 파일 없이 보내세요."
@@ -95,7 +103,7 @@ extension ThreadDetailViewModel {
         do {
             try await operation()
         } catch {
-            if Self.isApprovalNoLongerOpenError(error) {
+            if Self.isRequestSettledError(error) {
                 closedApprovalDecisionIDs.insert(decisionID)
                 sendErrorMessage = Self.closedApprovalMessage(locale: GoatL10n.activeLocale)
             } else {

@@ -82,11 +82,6 @@ struct ThreadChildRequestsSection: View {
         .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in
             refresh()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .goatLiveThreadDidChange).receive(on: DispatchQueue.main)) { note in
-            guard note.userInfo?["deltaText"] == nil, let raw = note.userInfo?["rawThreadId"] as? String,
-                  model.invalidate(rawThreadID: raw) else { return }
-            refresh()
-        }
     }
 
     private func refresh() {

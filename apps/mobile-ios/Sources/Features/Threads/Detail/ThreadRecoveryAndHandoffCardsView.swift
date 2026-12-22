@@ -311,7 +311,8 @@ struct ThreadHumanHandoffCardView: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-                if let expiresAt = card.expiresAt, !expiresAt.isEmpty {
+                // A live computer use grant says when it ends below, so the request's expiry line is for open requests.
+                if card.isPending, let expiresAt = card.expiresAt, !expiresAt.isEmpty {
                     Text("Expires \(ThreadParityTimestampFormatter.displayString(for: expiresAt))")
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -375,7 +376,7 @@ struct ThreadHumanHandoffCardView: View {
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)
                 .padding(.horizontal, 16)
-                .frame(minHeight: 42)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(Capsule().fill(colors.background.color))
         }
         .buttonStyle(.plain)

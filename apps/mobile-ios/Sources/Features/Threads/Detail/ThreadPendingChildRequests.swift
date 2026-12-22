@@ -4,6 +4,9 @@ import Observation
 /// The thread cards a client holds, subagent children included.
 public protocol ThreadChildRequestsClient: Sendable {
     func threadCards() async throws -> [ThreadSummary]
+    /// A child's latest lines, read once. Loading it as an open thread would subscribe to it, and the client keeps only a
+    /// few thread subscriptions, so several waiting children could push out the thread on screen.
+    func childThreadMessages(threadID: String, machineID: String?) async throws -> [ThreadMessageItem]
 }
 
 /// RN `childThreadInputsAtom` (`packages/client-runtime/src/state/threadShell.ts:355-399`): every subagent below a thread
@@ -75,13 +78,6 @@ final class ThreadChildRequestsModel {
     var approvals: [Approval] { order.flatMap { loadedByChild[$0]?.approvals ?? [] } }
     var questions: [Question] { order.flatMap { loadedByChild[$0]?.questions ?? [] } }
 
-    /// Marks a shown child for reload when its thread changes. Returns whether this model shows that thread.
-    func invalidate(rawThreadID: String) -> Bool {
-        let shown = order.filter { HostScopedThreadID.rawThreadID(from: $0) == rawThreadID }
-        staleChildIDs.formUnion(shown)
-        return !shown.isEmpty
-    }
-
     /// Reads the waiting children again. Calls made while one runs are folded into one more pass.
     func refresh(for viewModel: ThreadDetailViewModel) async {
         if isRefreshing {
@@ -104,8 +100,9 @@ final class ThreadChildRequestsModel {
             keep([])
         }
         let cards: [ThreadSummary]
+        let source = viewModel.client as? any ThreadChildRequestsClient
         do {
-            if let source = viewModel.client as? any ThreadChildRequestsClient {
+            if let source {
                 cards = try await source.threadCards()
             } else {
                 cards = try await viewModel.client.loadWorkspaceSnapshot().threads
@@ -124,7 +121,12 @@ final class ThreadChildRequestsModel {
             let stale = staleChildIDs.remove(child.id) != nil
             if !stale, loadedByChild[child.id]?.signature == signature { continue }
             do {
-                let messages = try await viewModel.client.loadThreadDetail(threadID: child.id, machineID: child.machineID).messages
+                let messages: [ThreadMessageItem]
+                if let source {
+                    messages = try await source.childThreadMessages(threadID: child.id, machineID: child.machineID)
+                } else {
+                    messages = try await viewModel.client.loadThreadDetail(threadID: child.id, machineID: child.machineID).messages
+                }
                 guard scope == viewModel.loadTaskKey else { return }
                 loadedByChild[child.id] = Loaded(
                     signature: signature,
@@ -207,7 +209,7 @@ final class ThreadChildRequestsModel {
             try await operation()
         } catch {
             busyIDs.remove(id)
-            if ThreadDetailViewModel.isApprovalNoLongerOpenError(error) {
+            if ThreadDetailViewModel.isRequestSettledError(error) {
                 closedIDs.insert(id)
             } else {
                 errorsByID[id] = error.localizedDescription
@@ -222,6 +224,19 @@ final class ThreadChildRequestsModel {
 
 extension LiveGoatCoreClient: ThreadChildRequestsClient {
     public func threadCards() async throws -> [ThreadSummary] { frames.liveThreads() }
+
+    public func childThreadMessages(threadID: String, machineID: String?) async throws -> [ThreadMessageItem] {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        // A waiting request is at the tail of its thread, so the latest page holds it.
+        let page = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID, method: "read_page",
+            paramsJSON: buildReadPageParamsJSON(
+                target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
+                limit: ThreadHistoryPageMerger.defaultPageLimit
+            )
+        )
+        return LiveGoatCoreClientProjections.projectThreadPage(json: page, activeMarkdownOverride: nil).messages
+    }
 }
 
 extension CutoverGatedGoatCoreClient: ThreadChildRequestsClient {
@@ -232,6 +247,14 @@ extension CutoverGatedGoatCoreClient: ThreadChildRequestsClient {
         }
         return try await source.threadCards()
     }
+
+    public func childThreadMessages(threadID: String, machineID: String?) async throws -> [ThreadMessageItem] {
+        try await ensureCutoverAllowed(operation: "reading a child thread")
+        guard let source = underlying as? any ThreadChildRequestsClient else {
+            return try await underlying.loadThreadDetail(threadID: threadID, machineID: machineID).messages
+        }
+        return try await source.childThreadMessages(threadID: threadID, machineID: machineID)
+    }
 }
 
 extension DeferredLiveGoatCoreClient: ThreadChildRequestsClient {
@@ -241,5 +264,13 @@ extension DeferredLiveGoatCoreClient: ThreadChildRequestsClient {
             return try await resolved.loadWorkspaceSnapshot().threads
         }
         return try await source.threadCards()
+    }
+
+    public func childThreadMessages(threadID: String, machineID: String?) async throws -> [ThreadMessageItem] {
+        let resolved = resolveForPenPairing()
+        guard let source = resolved as? any ThreadChildRequestsClient else {
+            return try await resolved.loadThreadDetail(threadID: threadID, machineID: machineID).messages
+        }
+        return try await source.childThreadMessages(threadID: threadID, machineID: machineID)
     }
 }

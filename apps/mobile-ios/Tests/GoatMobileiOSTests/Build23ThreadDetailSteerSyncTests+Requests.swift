@@ -1,6 +1,10 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Build 23 L5 request cards: decline with feedback (B01), handoff details and computer use grant (I02, B11),
 /// approval choices and dead requests (I03), child requests in the parent (I04) and option previews (I15).
@@ -48,6 +52,18 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
 
         XCTAssertTrue(sent)
         XCTAssertEqual(spy.events, ["approval thr-parent mac-studio appr-live: deny", "dispatch Do something else"])
+    }
+
+    func testARequestTheHostAlreadySettledDoesNotBlockTheMessage() async {
+        let spy = RequestSpyClient(messages: [approvalMessage("appr-1", supportsFeedback: false)])
+        spy.failResponses = "request is not open"
+        let model = await loadedModel(spy)
+        model.draftText = "Carry on"
+
+        let sent = await model.sendDraft()
+
+        XCTAssertTrue(sent)
+        XCTAssertEqual(spy.events, ["dispatch Carry on"])
     }
 
     func testFeedbackWithAttachmentsIsRefusedAndKeepsTheDraft() async {
@@ -231,6 +247,24 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
         XCTAssertEqual(Set(waiting.map(\.id)), ["mac-studio::thr-asking", "mac-studio::thr-grandchild"])
     }
 
+    func testLiveClientReadsAChildOnceWithoutSubscribingToIt() async throws {
+        let bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { method, _ in
+            guard method == "read_page" else { return (true, "{}", nil) }
+            return (true, #"{"type":"page","threadId":"thr-child","hasMore":false,"lines":[{"type":"request.opened","seq":1,"requestId":"appr-child","kind":"approval","summary":"Run swift test"}]}"#, nil)
+        }
+        let client = try await connectedLiveClient(bridge)
+        let reader = try XCTUnwrap(client as Any as? any ThreadChildRequestsClient)
+        let subscriptionsBefore = bridge.subscribedTopics.count
+
+        let messages = try await reader.childThreadMessages(threadID: "env-hub::thr-child", machineID: "env-hub")
+
+        XCTAssertEqual(ThreadPendingRequests.approvals(in: messages).map(\.decisionID), ["appr-child"])
+        let rpc = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "read_page" })
+        XCTAssertEqual(json(rpc.paramsJSON)?["threadId"] as? String, "thr-child")
+        XCTAssertEqual(bridge.subscribedTopics.count, subscriptionsBefore)
+    }
+
     func testParentAnswersAChildApprovalOnTheChildThreadAndMachine() async throws {
         let spy = RequestSpyClient(messages: [])
         spy.cards = [card("mac-studio::thr-child", parent: "thr-parent", status: .approval)]
@@ -271,6 +305,27 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
     }
 
     // MARK: - I02 / B11 Human handoff
+
+    #if canImport(AppKit)
+    /// The wiring, not just the model: showing the pending card slot reads the waiting child and draws its card.
+    func testThePendingCardSlotReadsAndDrawsAWaitingChild() async throws {
+        let spy = RequestSpyClient(messages: [])
+        spy.cards = [card("mac-studio::thr-child", parent: "thr-parent", status: .approval)]
+        spy.childMessages["mac-studio::thr-child"] = [approvalMessage("appr-child", supportsFeedback: true)]
+        let model = await loadedModel(spy)
+        let host = NSHostingView(rootView: ThreadPendingRequestsView(viewModel: model).environment(\.goatPalette, .light).frame(width: 390))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.contentView = host
+
+        for _ in 0..<200 where host.fittingSize.height < 100 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(spy.childReads, ["mac-studio::thr-child"])
+        XCTAssertGreaterThan(host.fittingSize.height, 100)
+    }
+    #endif
 
     func testTakingAHandoffOverKeepsTheLinkCodeAndCommand() async {
         let handoff = ThreadHumanHandoffCard(decisionID: "hand-1", title: "Sign in", target: .browser)
@@ -421,6 +476,7 @@ private final class RequestSpyClient: GoatCoreClientForwarding, ThreadDetailRese
     var human: InboxHandoffHuman?
     var failResponses: String?
     private(set) var events: [String] = []
+    private(set) var childReads: [String] = []
 
     init(messages: [ThreadMessageItem]) { parentMessages = messages }
 
@@ -450,6 +506,13 @@ private final class RequestSpyClient: GoatCoreClientForwarding, ThreadDetailRese
     }
 
     func threadCards() async throws -> [ThreadSummary] { lock.withLock { cards } }
+
+    func childThreadMessages(threadID: String, machineID: String?) async throws -> [ThreadMessageItem] {
+        lock.withLock {
+            childReads.append(threadID)
+            return childMessages[threadID] ?? []
+        }
+    }
 
     func dispatchMessage(
         threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?,

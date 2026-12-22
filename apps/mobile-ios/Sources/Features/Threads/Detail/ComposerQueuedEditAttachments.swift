@@ -99,11 +99,16 @@ struct ComposerQueuedEditAttachmentsView: View {
                 note((isKorean
                     ? "이 메시지의 파일을 불러올 수 없습니다. 저장하면 글만 바뀌고 파일은 그대로 남습니다. "
                     : "Couldn't load this message's files. Saving changes only the text; the files stay with it. ") + message)
-                Button(isKorean ? "다시 시도" : "Retry") { attempt += 1 }
-                    .font(GoatTokens.Typography.caption.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .buttonStyle(.plain)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                Button {
+                    attempt += 1
+                } label: {
+                    Text(isKorean ? "다시 시도" : "Retry")
+                        .font(GoatTokens.Typography.caption.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             let kept = viewModel.stagedAttachments.count
             if kept > 0 {

@@ -55,7 +55,6 @@ extension ThreadDetailViewModel {
         let message = error.localizedDescription.lowercased()
         return message.contains("request_not_found")
             || message.contains("no longer open")
-            || message.contains("no longer pending")
             || message.contains("already resolved")
             || message.contains("request_not_open")
             || message.contains("not_pending")

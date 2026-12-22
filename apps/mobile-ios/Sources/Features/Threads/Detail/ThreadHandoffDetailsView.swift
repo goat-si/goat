@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What the host sent for each handoff a screen took over (link, code, command). Memory only: it goes with the view model,
-/// is never written to a snapshot, a draft or a log, and is dropped once the step is over.
+/// is never written to a snapshot, a draft or a log, and is dropped when the step is completed, declined or cancelled here.
 @Observable
 @MainActor
 final class ThreadHandoffHumanState {

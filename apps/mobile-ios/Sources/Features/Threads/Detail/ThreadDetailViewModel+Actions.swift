@@ -206,6 +206,9 @@ extension ThreadDetailViewModel {
             return false
         }
 
+        // Read while an approval is still open: RN steers the waiting turn after declining it rather than queueing
+        // behind it (`use-thread-composer-state.ts:815-819`).
+        let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
         // An open approval takes the message first: as its decline feedback, or after being declined.
         switch await redirectPendingApprovals(draft: rawDraft, attachments: attachmentsSnapshot) {
         case .proceed: break
@@ -220,7 +223,6 @@ extension ThreadDetailViewModel {
         // Starting a new turn clears any prior run's stop/unresponsive state so a fresh turn never inherits it.
         ThreadRunStopCoordinator.shared.clear(for: self)
 
-        let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
         let compactsFirst = dispatchMode == .auto && compactsBeforeSending(trimmed)
         // The saved copies stay while this send reads them, whatever is typed meanwhile.
         pinDraftAttachments(attachmentsSnapshot)
