@@ -32,6 +32,12 @@ extension LiveGoatCoreClient {
 
     // MARK: - Dial preparation
 
+    /// Also runs while the client is deallocated, so it only ends what exists and never creates state.
+    func stopConnectionRecovery() {
+        let existing = lock.withLock { objc_getAssociatedObject(self, &LiveConnectionRecoveryAssociation.key) as? LiveConnectionRecoveryState }
+        existing?.cancelEverything()
+    }
+
     /// Runs before every dial: a new socket starts with no refusal latched in Rust and no retry left from the old one.
     func prepareRecoveryForDial(environmentID: String) {
         let state = connectionRecovery

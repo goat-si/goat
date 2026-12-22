@@ -725,7 +725,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     func stopReconnectAndNetworkMonitoring() {
-        connectionRecovery.cancelEverything()
+        stopConnectionRecovery()
         if let state = LiveReconnectRoamingAssociation.existingState(for: self) {
             if let obs = state.setBackgroundObserver(nil) { NotificationCenter.default.removeObserver(obs) }
             state.disarmWatchdog()?.cancel()
