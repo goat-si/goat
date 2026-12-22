@@ -321,7 +321,9 @@ private struct ThreadBranchFileRestoreRow: View {
             }
             .tint(palette.primary.color)
             .disabled(viewModel.branchState.isBranchMutating)
-            switch restore.isOn && !viewModel.canRestoreFilesWithRewind ? .failed(ThreadBranchL10n.planBlockedByHost(locale)) : restore.plan {
+            // Without branching at all, the sheet gives that reason and nothing can be sent either way.
+            let lostRestore = restore.isOn && viewModel.canShowBranchControls && !viewModel.canRestoreFilesWithRewind
+            switch lostRestore ? .failed(ThreadBranchL10n.planBlockedByHost(locale)) : restore.plan {
             case .none: EmptyView()
             case .loading: line(ThreadBranchL10n.planLoading(locale))
             case .failed(let message): blockedLine(message, locale)

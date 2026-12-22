@@ -481,6 +481,16 @@ final class Build24ConversationBranchingTests: XCTestCase {
         }
     }
 
+    func testARefusedDryRunIsReadAsARefusal() {
+        for (reason, isStale) in [("busy", false), ("stalePlan", true)] {
+            let answer: [String: Any] = ["status": "refused", "refusal": ["reason": reason, "message": "Not now"]]
+            XCTAssertThrowsError(try ThreadBranchRestorePlan(turn: 1, root: ["answer": answer])) { error in
+                XCTAssertEqual((error as? ThreadBranchRestoreRefusal)?.message, "Not now")
+                XCTAssertEqual((error as? ThreadBranchRestoreRefusal)?.isStale, isStale)
+            }
+        }
+    }
+
     func testAStalePlanIsMadeAgainAndNothingIsReportedAsSent() async throws {
         let plans = Box(0)
         let (host, vm, task) = try await openEdit(flags: Self.restoring) { method, params in
