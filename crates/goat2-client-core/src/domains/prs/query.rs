@@ -24,7 +24,8 @@ pub enum PrReviewFilter {
     Approved,
     ChangesRequested,
     ReviewRequired,
-    None,
+    /// `review:none`.
+    NoReviews,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,7 +233,7 @@ impl QueryReader {
                     "approved" => PrReviewFilter::Approved,
                     "changes_requested" | "changes-requested" => PrReviewFilter::ChangesRequested,
                     "required" | "review-required" => PrReviewFilter::ReviewRequired,
-                    "none" => PrReviewFilter::None,
+                    "none" => PrReviewFilter::NoReviews,
                     _ => return false,
                 };
                 self.filters.review = Some(review);

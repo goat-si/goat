@@ -287,7 +287,7 @@ fn menu_choices_replace_the_typed_qualifier_and_nothing_else() {
     assert_eq!(change.query, "\"size:XL");
     let approved = apply_pull_request_filter_change("fix  review:approved   wip", &none, &{
         PrListFilters {
-            review: Some(PrReviewFilter::None),
+            review: Some(PrReviewFilter::NoReviews),
             ..Default::default()
         }
     });

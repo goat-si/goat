@@ -263,12 +263,13 @@ pub fn parse_issue_link(url: String) -> Result<FfiForgeLink, MvpDomainError> {
 // ---------------------------------------------------------------------------
 
 mirror_enum!(FfiPrDraftFilter = PrDraftFilter { Only, Hide });
+// A variant named `None` would read as nil in Swift, where the filter is optional.
 mirror_enum!(
     FfiPrReviewFilter = PrReviewFilter {
         Approved,
         ChangesRequested,
         ReviewRequired,
-        None
+        NoReviews
     }
 );
 mirror_enum!(FfiPrChecksFilter = PrChecksFilter { Passing, Failing });
@@ -767,7 +768,7 @@ mod tests {
         );
         let menu = FfiPrListFilters::default();
         let next = FfiPrListFilters {
-            review: Some(FfiPrReviewFilter::None),
+            review: Some(FfiPrReviewFilter::NoReviews),
             ..menu.clone()
         };
         let query = String::from("review:approved fix");

@@ -302,6 +302,7 @@ impl ForgeHost {
 #[cfg(test)]
 mod watching_tests {
     use super::*;
+    use crate::forge::{ForgeBackend, ForgeBackendError, protocol};
     use serde_json::{Value, json};
 
     fn summary(number: u32) -> PullRequestSummary {
@@ -384,5 +385,68 @@ mod watching_tests {
         std::fs::write(&file, "not json").unwrap();
         let status = read(&forge, &thread).await;
         assert!(status["pullRequest"].get("watching").is_none());
+    }
+
+    struct FreshReads;
+
+    #[async_trait::async_trait]
+    impl ForgeBackend for FreshReads {
+        async fn read_pull_request(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Ok(PullRequestSummary {
+                title: "fresh".into(),
+                ..summary(request.number.get())
+            })
+        }
+
+        async fn read_detail(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<protocol::PullRequestDetail, ForgeBackendError> {
+            Ok(protocol::PullRequestDetail {
+                merge_queue: None,
+                merge_queue_removal: None,
+                closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
+                summary: self.read_pull_request(request).await?,
+                body: None,
+                head_sha: None,
+                reviewers: None,
+                checks: None,
+                merge_state_status: None,
+                behind_by: None,
+                merge_capabilities: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn thread_pull_request_reports_watching_on_summaries_read_from_the_forge() {
+        let data = tempfile::tempdir().unwrap();
+        let config = ForgeHostConfig {
+            service: Some(ForgeService::new(Arc::new(FreshReads))),
+            ..Default::default()
+        };
+        let forge = ForgeHost::open(data.path().to_path_buf(), Some(config), None);
+        let thread = ThreadId::new("th-watching");
+        for number in [1, 2] {
+            forge.link_thread_pr(thread.clone(), data.path().to_path_buf(), summary(number));
+        }
+        let rows = json!([watch("th-watching", 2)]);
+        std::fs::write(data.path().join("pr-watches.json"), rows.to_string()).unwrap();
+
+        let status = read(&forge, &thread).await;
+        assert_eq!(status["pullRequest"]["title"], json!("fresh"));
+        assert_eq!(status["pullRequest"]["watching"], json!(true));
+        assert_eq!(status["detail"]["summary"]["watching"], json!(true));
+        assert_eq!(status["pullRequests"][0]["watching"], json!(true));
+        assert_eq!(status["pullRequests"][1]["watching"], json!(false));
+        // The refreshed summaries were stored without it.
+        for link in forge.linked_thread_prs(&thread) {
+            assert_eq!(link.summary.watching, None);
+        }
     }
 }
