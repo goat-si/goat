@@ -75,15 +75,61 @@ internal fun exceedsNodeBudget(
     return additionalNodes.toLong() > (maxNodes - currentNodes).toLong()
 }
 
-/** Supported Mermaid diagram families matching iOS `MermaidDiagramView.swift` and DESIGN.md. */
-enum class MermaidDiagramType(val displayName: String) {
-    FLOWCHART("Flowchart"),
-    SEQUENCE("Sequence"),
-    STATE("State"),
-    CLASS_DIAGRAM("Class"),
-    ER_DIAGRAM("ER Diagram"),
-    XY_CHART("XY Chart"),
-    UNKNOWN("Diagram"),
+/**
+ * All 33 Mermaid diagram families supported offline by `pele 1.8.0` (100% RN parity with
+ * `apps/mobile/src/native/mermaidDiagrams.ts`), plus [UNKNOWN] for unrecognized fences.
+ *
+ * The 6 families with [supportsNativeCanvas] = `true` use the fast-path pure-Kotlin
+ * [MermaidCanvasRenderer] when cleanly parsed; all other 27 families (and complex syntax in the
+ * 6 native families where the hand-rolled parser declines) render offline via the sandboxed
+ * `pele 1.8.0` WebView renderer.
+ */
+enum class MermaidDiagramType(
+    val displayName: String,
+    val peleType: String? = null,
+    val supportsNativeCanvas: Boolean = false,
+) {
+    FLOWCHART("Flowchart", peleType = "flowchart", supportsNativeCanvas = true),
+    SEQUENCE("Sequence", peleType = "sequence", supportsNativeCanvas = true),
+    STATE("State", peleType = "state", supportsNativeCanvas = true),
+    CLASS_DIAGRAM("Class", peleType = "class", supportsNativeCanvas = true),
+    ER_DIAGRAM("ER Diagram", peleType = "er", supportsNativeCanvas = true),
+    XY_CHART("XY Chart", peleType = "xychart", supportsNativeCanvas = true),
+    PIE("Pie", peleType = "pie"),
+    GANTT("Gantt", peleType = "gantt"),
+    GIT_GRAPH("Git Graph", peleType = "gitGraph"),
+    MINDMAP("Mindmap", peleType = "mindmap"),
+    TIMELINE("Timeline", peleType = "timeline"),
+    JOURNEY("Journey", peleType = "journey"),
+    QUADRANT_CHART("Quadrant Chart", peleType = "quadrantChart"),
+    REQUIREMENT("Requirement", peleType = "requirement"),
+    C4("C4", peleType = "c4"),
+    SANKEY("Sankey", peleType = "sankey"),
+    BLOCK("Block", peleType = "block"),
+    PACKET("Packet", peleType = "packet"),
+    KANBAN("Kanban", peleType = "kanban"),
+    ARCHITECTURE("Architecture", peleType = "architecture"),
+    RADAR("Radar", peleType = "radar"),
+    TREEMAP("Treemap", peleType = "treemap"),
+    INFO("Info", peleType = "info"),
+    AGENTFLOW("Agentflow", peleType = "agentflow"),
+    USECASE("Use Case", peleType = "usecase"),
+    RAILROAD("Railroad", peleType = "railroad"),
+    TREE_VIEW("Tree View", peleType = "treeView"),
+    VENN("Venn", peleType = "venn"),
+    CYNEFIN("Cynefin", peleType = "cynefin"),
+    WARDLEY("Wardley", peleType = "wardley"),
+    SWIMLANE("Swimlane", peleType = "swimlane"),
+    ISHIKAWA("Ishikawa", peleType = "ishikawa"),
+    EVENT_MODELING("Event Modeling", peleType = "eventmodeling"),
+    UNKNOWN("Diagram", peleType = null),
+    ;
+
+    companion object {
+        /** All 33 diagram families supported by bundled `pele 1.8.0`. */
+        val ALL_PELE_SUPPORTED: List<MermaidDiagramType> =
+            entries.filter { it.peleType != null }
+    }
 }
 
 /** Flow direction parsed from `flowchart TD|TB|LR|BT|RL` or `graph ...`. */

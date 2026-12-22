@@ -89,6 +89,10 @@ internal sealed interface MermaidRenderState {
         val portraitVerticalLayout: MermaidLayout? = null,
         val canReflowPortraitVertical: Boolean = portraitVerticalLayout != null,
     ) : MermaidRenderState
+    data class PeleWebView(
+        val diagramType: MermaidDiagramType,
+        val source: String,
+    ) : MermaidRenderState
     data class Error(val error: MermaidParseResult.Error) : MermaidRenderState
 }
 
@@ -136,7 +140,21 @@ internal suspend fun computeMermaidRenderState(
                 canReflowPortraitVertical = portraitVerticalLayout != null,
             )
         }
-        is MermaidParseResult.Error -> MermaidRenderState.Error(parsed)
+        is MermaidParseResult.Error -> {
+            if (MermaidParser.isResourceLimitError(parsed)) {
+                MermaidRenderState.Error(parsed)
+            } else {
+                val detectedType = MermaidParser.detectDiagramType(code)
+                if (detectedType != MermaidDiagramType.UNKNOWN) {
+                    MermaidRenderState.PeleWebView(
+                        diagramType = detectedType,
+                        source = code.trim(),
+                    )
+                } else {
+                    MermaidRenderState.Error(parsed)
+                }
+            }
+        }
     }
 }
 
@@ -200,14 +218,19 @@ fun MermaidCodeBlock(
     }
 
     val readyState = renderState as? MermaidRenderState.Ready
+    val peleState = renderState as? MermaidRenderState.PeleWebView
     val error = (renderState as? MermaidRenderState.Error)?.error
-    val errorMessage = error?.formatMessage(context.resources)
+    val parseErrorMessage = error?.formatMessage(context.resources)
 
     var showCode by remember(code) { mutableStateOf(false) }
+    var peleDimensions by remember(code) { mutableStateOf<Pair<Float, Float>?>(null) }
+    var peleRenderError by remember(code) { mutableStateOf<String?>(null) }
     var orientationOverride by remember(code) { mutableStateOf(MermaidOrientationOverride.AUTO) }
     var isExpanded by remember(code) { mutableStateOf(false) }
     var expandedUseVertical by remember(code) { mutableStateOf(false) }
     var expandedBitmap by remember(code) { mutableStateOf<Bitmap?>(null) }
+    val errorMessage = parseErrorMessage ?: peleRenderError
+    val canShowPeleDiagram = peleState != null && peleRenderError == null
     val mermaidLabel = stringResource(R.string.artifacts_kind_mermaid)
     val mermaidDiagramTitle = stringResource(R.string.mermaid_diagram_title)
     val openFullscreenHint = stringResource(R.string.mermaid_open_fullscreen_hint)
@@ -274,7 +297,7 @@ fun MermaidCodeBlock(
                         },
                     )
                 }
-                if (layout != null) {
+                if (layout != null || canShowPeleDiagram) {
                     CodeBlockHeaderButton(
                         icon = if (showCode) Icons.Outlined.AccountTree else Icons.Outlined.Code,
                         label = stringResource(
@@ -345,6 +368,29 @@ fun MermaidCodeBlock(
                             }
                         }
                     }
+                } else if (peleState != null && peleRenderError == null && !showCode) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MermaidPeleWebView(
+                            source = peleState.source,
+                            theme = theme,
+                            isDark = colors.isDark,
+                            fullscreen = false,
+                            reportedDimensions = peleDimensions,
+                            onDimensionsReported = { width, height ->
+                                peleDimensions = width to height
+                            },
+                            onError = { message ->
+                                peleRenderError = message
+                            },
+                            onTapToExpand = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                isExpanded = true
+                            },
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier
@@ -364,7 +410,22 @@ fun MermaidCodeBlock(
         }
     }
 
-    if (isExpanded) {
+    if (isExpanded && peleState != null && peleRenderError == null) {
+        MermaidPeleFullscreenDialog(
+            source = peleState.source,
+            theme = theme,
+            isDark = colors.isDark,
+            reportedDimensions = peleDimensions,
+            onDimensionsReported = { width, height ->
+                peleDimensions = width to height
+            },
+            onError = { message ->
+                peleRenderError = message
+                isExpanded = false
+            },
+            onDismiss = { isExpanded = false },
+        )
+    } else if (isExpanded) {
         val shareBitmap: (Bitmap) -> Unit = { bitmap ->
             val stream = ByteArrayOutputStream()
             if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
