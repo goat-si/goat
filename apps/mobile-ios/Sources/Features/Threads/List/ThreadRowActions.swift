@@ -46,10 +46,12 @@ extension ThreadRowAction {
 }
 
 extension ThreadRowMenuEntry {
+    /// A duration shows no clock time: it counts from the pick, and the menu may have been built well before that.
     static func snoozeChoices(_ presets: [ThreadListSnoozePreset]) -> [ThreadRowMenuEntry] {
         presets.map { preset in
             ThreadRowMenuEntry(
-                preset.label, preset.minutes.map { .snoozeFor(minutes: $0) } ?? .snooze(until: preset.until), subtitle: preset.whenLabel
+                preset.label, preset.minutes.map { .snoozeFor(minutes: $0) } ?? .snooze(until: preset.until),
+                subtitle: preset.minutes == nil ? preset.whenLabel : nil
             )
         }
     }

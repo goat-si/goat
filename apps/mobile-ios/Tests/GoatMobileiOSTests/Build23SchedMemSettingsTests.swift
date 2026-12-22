@@ -441,6 +441,28 @@ final class Build23SchedMemSettingsTests: XCTestCase {
 
     // MARK: C-Gate round 1
 
+    @MainActor
+    func testRefreshProvidersIsOfferedOnlyForAPairedMachine() async {
+        final class Machines: SettingsMachinesClienting {
+            let record: SettingsMachineRecord
+            init(record: SettingsMachineRecord) { self.record = record }
+            func loadMachines() async throws -> [SettingsMachineRecord] { [record] }
+            func removeMachine(id: String) async throws {}
+            func reconnectMachine(id: String) async throws -> SettingsMachineRecord { record }
+        }
+        for paired in [false, true] {
+            var record = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
+            if paired { record.directConnection = SettingsDirectConnectionInfo(symbol: "wifi", title: "", detail: "", activePathLabel: "") }
+            let machine = record
+            let model = SettingsMachineDetailViewModel(
+                environmentID: machine.id, client: Machines(record: machine), canOpen: { _ in true },
+                providerClient: PreviewGoatCoreClient(), scopeMachines: { [machine] }
+            )
+            await model.load()
+            XCTAssertEqual(model.canRefreshProviders, paired)
+        }
+    }
+
     private static func memoryEntry(_ path: String, kind: String) -> SettingsMemoryV2FileItem {
         SettingsMemoryV2Builder.toFileItem(GoatCoreMemoryFileEntry(
             path: path, kind: kind, bytes: 1, revision: "r", updatedAt: "2026-12-22T00:00:00Z", synced: true, virtualMerged: false, hasConflict: false
@@ -481,6 +503,9 @@ final class Build23SchedMemSettingsTests: XCTestCase {
         let preset = try XCTUnwrap(ThreadsSnoozePresets.resolve([.after(minutes: 60)], now: menuBuilt).first)
         let entry = try XCTUnwrap(ThreadRowMenuEntry.snoozeChoices([preset]).first)
         let action = try XCTUnwrap(entry.action)
+        XCTAssertNil(entry.subtitle, "A clock time from when the menu was built would be wrong by the pick")
+        let fixed = ThreadListSnoozePreset(id: "at", label: "Tomorrow", whenLabel: "9:00", until: menuBuilt)
+        XCTAssertEqual(ThreadRowMenuEntry.snoozeChoices([fixed]).first?.subtitle, "9:00")
         let picked = menuBuilt.addingTimeInterval(40 * 60)
         XCTAssertEqual(try XCTUnwrap(action.snoozeUntil(now: picked)).timeIntervalSince(picked), 3600, accuracy: 1)
     }

@@ -137,7 +137,8 @@ public final class SettingsMachineDetailViewModel {
     public var showsGoatVersion: Bool { false }
     public var showsProviders: Bool { !providerSignInActions.isEmpty }
     public var showsProviderSection: Bool { showsProviders || !providerStatusRows.isEmpty }
-    public var canRefreshProviders: Bool { isMachineOnline && providerConnected }
+    /// The host refuses this through a relay, and only a paired machine has direct-connection details.
+    public var canRefreshProviders: Bool { isMachineOnline && showsDirectConnection && providerConnected }
 
     /// The new state arrives on the provider subscription (observeProviders).
     public func refreshProviders() async {
