@@ -212,7 +212,7 @@ fn low(s: &str) -> bool {
 }
 /// Whether a value looks like a credential whatever its cookie is called: a run of 12 or more token
 /// characters with both letters and digits, or a value the static secret rules mask.
-pub(crate) fn opaque(value: &str) -> bool {
+fn opaque(value: &str) -> bool {
     value
         .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-".contains(c)))
         .any(|run| {
@@ -287,13 +287,53 @@ fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
     }
     true
 }
+type Needles = HashMap<u8, Vec<(String, bool)>>;
+
+/// Searched forms with whether each needs word boundaries, by first byte and longest first.
+fn by_first_byte(forms: impl IntoIterator<Item = (String, bool)>) -> Needles {
+    let mut needles = Needles::new();
+    for (form, bounded) in forms {
+        if let Some(&first) = form.as_bytes().first() {
+            needles.entry(first).or_default().push((form, bounded));
+        }
+    }
+    for bucket in needles.values_mut() {
+        bucket.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    }
+    needles
+}
+/// The length of the longest form that matches at byte pos of text.
+fn match_len(needles: &Needles, text: &str, pos: usize) -> Option<usize> {
+    needles
+        .get(text.as_bytes().get(pos)?)?
+        .iter()
+        .find(|(s, w)| {
+            matches_at(text, pos, s) && (!*w || word_boundaries(text, pos, pos + s.len()))
+        })
+        .map(|(s, _)| s.len())
+}
+/// text with every match of needles replaced.
+fn hide(needles: &Needles, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        if let Some(len) = match_len(needles, text, i) {
+            out.push_str(goat2_host_secrets::redact::replacement());
+            i += len;
+        } else {
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
 pub(crate) struct DynamicSecretRedactor {
     /// The searched forms by first byte (a match always starts with that exact byte), longest first.
-    needles: HashMap<u8, Vec<(String, bool)>>,
+    needles: Needles,
     raw_secrets: Vec<(String, bool)>,
     numbers: HashSet<u64>,
     /// The forms of values with 13 or more digits, which a card rule could cut before they match.
-    digit_forms: Vec<String>,
+    digit_forms: Needles,
 }
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
@@ -347,40 +387,22 @@ impl DynamicSecretRedactor {
         if needles.is_empty() && numbers.is_empty() {
             return None;
         }
-        let mut by_first: HashMap<u8, Vec<(String, bool)>> = HashMap::new();
-        for (needle, bounded) in needles {
-            if let Some(&first) = needle.as_bytes().first() {
-                by_first.entry(first).or_default().push((needle, bounded));
-            }
-        }
-        for bucket in by_first.values_mut() {
-            bucket.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-        }
         let digit_forms = raw_secrets
             .iter()
             .filter(|(s, _)| s.bytes().filter(u8::is_ascii_digit).count() >= 13)
             .flat_map(|(s, _)| forms(s))
-            .collect();
+            .map(|form| (form, false));
+        let digit_forms = by_first_byte(digit_forms);
         Some(Self {
             digit_forms,
-            needles: by_first,
+            needles: by_first_byte(needles),
             raw_secrets,
             numbers,
         })
     }
-    /// The length of the longest searched form that matches at byte pos.
-    fn match_len(&self, text: &str, pos: usize) -> Option<usize> {
-        self.needles
-            .get(text.as_bytes().get(pos)?)?
-            .iter()
-            .find(|(s, w)| {
-                matches_at(text, pos, s) && (!*w || word_boundaries(text, pos, pos + s.len()))
-            })
-            .map(|(s, _)| s.len())
-    }
-    /// Whether text holds a known value that a card rule could cut digits out of.
-    pub(crate) fn holds_long_digits(&self, text: &str) -> bool {
-        self.digit_forms.iter().any(|form| text.contains(form))
+    /// Hides the known values that hold 13 or more digits, which a card rule could cut before they match.
+    pub(crate) fn redact_long_digits(&self, text: &str) -> String {
+        hide(&self.digit_forms, text)
     }
     /// The secret values this redactor hides, as the page holds them.
     pub(crate) fn secret_values(&self) -> Vec<String> {
@@ -389,28 +411,19 @@ impl DynamicSecretRedactor {
     /// Whether [Self::redact_text] would hide anything in text.
     pub(crate) fn contains(&self, text: &str) -> bool {
         text.char_indices()
-            .any(|(at, _)| self.match_len(text, at).is_some())
+            .any(|(at, _)| match_len(&self.needles, text, at).is_some())
             || super::sensitive_redaction::redact_normalized_secrets_with_flags(
                 text,
                 &self.raw_secrets,
                 "",
             ) != text
     }
+    /// Hides the searched forms only: values written with invisible characters or other spacing stay.
+    pub(crate) fn redact_forms(&self, text: &str) -> String {
+        hide(&self.needles, text)
+    }
     pub(crate) fn redact_text(&self, text: &str) -> String {
-        let mut out = String::new();
-        let mut i = 0;
-        while i < text.len() {
-            if let Some(len) = self.match_len(text, i) {
-                out.push_str(goat2_host_secrets::redact::replacement());
-                i += len;
-            } else {
-                let Some(c) = text[i..].chars().next() else {
-                    break;
-                };
-                out.push(c);
-                i += c.len_utf8();
-            }
-        }
+        let out = self.redact_forms(text);
         super::sensitive_redaction::redact_normalized_secrets_with_flags(
             &out,
             &self.raw_secrets,

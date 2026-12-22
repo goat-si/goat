@@ -261,6 +261,23 @@ pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     }) || d.value.as_deref().is_some_and(contains_luhn_card_number)
 }
 pub(crate) fn redact_url(raw: &str) -> String {
+    rewrite_url(raw, None)
+}
+/// A query value without the known values it holds as written, decoded; None when it holds none, or when a
+/// static rule hides more of it. Writing the query anew spells a raw value in a way no searched form covers.
+fn hide_known(written: &str, redactor: Option<&DynamicSecretRedactor>) -> Option<String> {
+    let cut = redactor?.redact_forms(written);
+    if cut == written || redact::redact_text(written) != written {
+        return None;
+    }
+    let pair = format!("v={cut}");
+    url::form_urlencoded::parse(pair.as_bytes())
+        .next()
+        .map(|(_, value)| value.into_owned())
+}
+/// [redact_url], where redactor's values are matched in the query values as the page wrote them. Which
+/// parameters are secret is decided from their own names first.
+fn rewrite_url(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
     if raw.to_ascii_lowercase().starts_with("data:") {
         return "data:,…".into();
     }
@@ -273,9 +290,17 @@ pub(crate) fn redact_url(raw: &str) -> String {
     };
     let _ = u.set_username("");
     let _ = u.set_password(None);
+    let written: Vec<&str> = raw
+        .split('#')
+        .next()
+        .and_then(|address| address.split_once('?'))
+        .map(|(_, query)| query.split('&').filter(|pair| !pair.is_empty()).collect())
+        .unwrap_or_default();
+    let written = |at: usize| written.get(at).and_then(|pair| pair.split_once('='));
     let pairs: Vec<(String, String)> = u
         .query_pairs()
-        .map(|(k, v)| {
+        .enumerate()
+        .map(|(at, (k, v))| {
             let key = k.to_lowercase();
             let secret = redact::is_secret_name(&key)
                 || [
@@ -296,7 +321,9 @@ pub(crate) fn redact_url(raw: &str) -> String {
                 if secret {
                     "[REDACTED]".into()
                 } else {
-                    v.into_owned()
+                    written(at)
+                        .and_then(|(_, value)| hide_known(value, redactor))
+                        .unwrap_or_else(|| v.into_owned())
                 },
             )
         })
@@ -457,44 +484,26 @@ pub(crate) fn redact_observed_with(raw: &str, redactor: Option<&DynamicSecretRed
 }
 /// A page's URL as it may leave the host, with the tab's known values.
 pub(crate) fn redact_url_with(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
-    redact_layers(raw, redactor, &|s| {
-        redact_url(&known_after_host(s, redactor))
-    })
+    redact_layers(raw, redactor, &|s| rewrite_url(s, redactor))
 }
-/// Hides the known values in the path, query and fragment of a URL as it is written: rewriting the query
-/// re-encodes a value into a spelling no form covers.
-fn known_after_host(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
-    let Some(redactor) = redactor else {
-        return raw.to_owned();
-    };
-    let host = raw.find("://").map_or(0, |at| at + 3);
-    let Some(tail) = raw[host..].find(['/', '?', '#']).map(|at| host + at) else {
-        return raw.to_owned();
-    };
-    if !redactor.contains(&raw[tail..]) {
-        return raw.to_owned();
-    }
-    let cut = redactor.redact_text(&raw[tail..]);
-    format!("{}{}", &raw[..tail], absorb_glued(&cut))
-}
-/// The static rules, then the known values, then card numbers. A token can hold digits that look like a card
-/// number, and the static rules cut those out too, which would keep the rest of the token from matching.
-/// Text with such digits therefore gives up its known values first and loses whatever is glued to a cut.
+/// The static rules, then the known values, then card numbers. The static rules cut card-like digits out of a
+/// token too, which would keep the rest of it from matching: known values with that many digits go first, and
+/// any other token such digits were cut from goes whole. Nothing else goes before the static rules, which read
+/// parameter names and token prefixes that a short known value may be part of.
 pub(crate) fn redact_layers(
     raw: &str,
     redactor: Option<&DynamicSecretRedactor>,
     rules: &dyn Fn(&str) -> String,
 ) -> String {
-    let known = |text: String| match redactor {
-        Some(redactor) => redactor.redact_text(&text),
-        None => text,
-    };
-    let cuts_digits = holds_card_digits(raw) || redactor.is_some_and(|r| r.holds_long_digits(raw));
-    if !cuts_digits {
-        return mask_card_numbers(&known(rules(raw)));
+    let raw = redactor.map_or_else(|| raw.to_owned(), |r| r.redact_long_digits(raw));
+    let mut text = rules(&raw);
+    if holds_card_digits(&raw) {
+        text = absorb_glued(&text);
     }
-    let cut = absorb_glued(&known(raw.to_owned()));
-    known(mask_card_numbers(&absorb_glued(&rules(&cut))))
+    if let Some(redactor) = redactor {
+        text = redactor.redact_text(&text);
+    }
+    mask_card_numbers(&text)
 }
 /// Whether a card rule, here or in the static rules, would cut digits out of raw.
 fn holds_card_digits(raw: &str) -> bool {
@@ -505,35 +514,22 @@ fn holds_card_digits(raw: &str) -> bool {
 fn glued(b: &u8) -> bool {
     b.is_ascii_alphanumeric() || *b == b'_'
 }
-/// Widens every redaction mark in text over what is left of the token it was cut from: the ASCII letters and
-/// digits glued to it, and a dashed rest that itself looks like a credential.
+/// Widens every redaction mark in text over the ASCII letters and digits glued to it.
 fn absorb_glued(text: &str) -> String {
     const MARK: &str = "[REDACTED]";
-    fn rest(run: &str, near: impl Fn(&str) -> usize) -> usize {
-        if super::dynamic_secrets::opaque(run) {
-            run.len()
-        } else {
-            near(run)
-        }
-    }
-    let dashed = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let close = |c: char| c != '-';
+    let glued = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut parts = text.split(MARK);
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        let before = &out[out.trim_end_matches(dashed).len()..];
-        let left = rest(before, |run| run.len() - run.trim_end_matches(close).len());
-        out.truncate(out.len() - left);
+        out.truncate(out.trim_end_matches(glued).len());
         out.push_str(MARK);
-        let after = &part[..part.len() - part.trim_start_matches(dashed).len()];
-        let right = rest(after, |run| run.len() - run.trim_start_matches(close).len());
-        out.push_str(&part[right..]);
+        out.push_str(part.trim_start_matches(glued));
     }
     out
 }
 /// The static rules without card numbers: password bullets, URLs and known secret formats.
 ///
-/// A URL gives up its known values before it is rewritten ([known_after_host]).
+/// Known values in a URL's query are matched as written ([rewrite_url]).
 fn redact_static_text(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
     let bullet_masked = mask_password_bullets(raw);
     let raw = bullet_masked.as_str();
@@ -551,7 +547,7 @@ fn redact_static_text(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> St
                 })
                 .map_or(part.len(), |i| sep + 3 + i);
             out.push_str(&part[..start]);
-            out.push_str(&redact_url(&known_after_host(&part[start..end], redactor)));
+            out.push_str(&rewrite_url(&part[start..end], redactor));
             out.push_str(&part[end..]);
         } else if part.to_ascii_lowercase().starts_with("data:") {
             out.push_str(&redact_url(part.trim_end()));

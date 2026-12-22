@@ -322,11 +322,48 @@ fn known_values_are_matched_before_a_rule_can_change_them() {
         ),
         "https://a.[REDACTED]/[REDACTED]?b=1"
     );
-    // A known value inside a longer token takes the rest of the token with it.
+    // A token a static rule knows goes whole, also beside a card number and with a known value inside it.
     let inner = DynamicSecrets::of_values(&["hunter22"]);
     let text = "4242424242424242 sk-proj-hunter22-AbCdEfGhIjKlMnOpQrStUvWx0123 on 2026-01-02";
-    assert_eq!(
-        cleaned(text, &inner),
-        "[REDACTED] sk-proj-[REDACTED] on 2026-01-02"
+    assert_eq!(cleaned(text, &inner), "[REDACTED] [REDACTED] on 2026-01-02");
+}
+
+/// A known value that is part of a parameter's name never hides the name before it marks the value as secret.
+#[test]
+fn a_known_value_in_a_parameter_name_keeps_its_value_hidden() {
+    let secrets = DynamicSecrets {
+        cookies: vec![
+            ("auth_mode".to_owned(), "session".to_owned()),
+            ("login_type".to_owned(), "password".to_owned()),
+        ],
+        sensitive_values: vec!["access".to_owned()],
+    };
+    for url in [
+        "https://shop.example/done?session_id=cs_9fKq2LmZpWv7&x=1",
+        "https://shop.example/reset?password_reset_token=ABCDwxyz9",
+        "https://shop.example/done?session_id=cs_9fKq2LmZpWv7&n=4111111111111111",
+        "https://shop.example/reset#password=ABCDwxyz9",
+        "https://shop.example/cb#access_token=ABCDwxyz9",
+    ] {
+        for redactor in [
+            DynamicSecretRedactor::new(&secrets),
+            DynamicSecretRedactor::strict(&secrets),
+        ] {
+            let alone = redact_url_with(url, redactor.as_ref());
+            let inside = redact_observed_with(&format!("see {url} now"), redactor.as_ref());
+            for shown in [alone, inside] {
+                assert!(
+                    !shown.contains("cs_9fKq2LmZpWv7") && !shown.contains("ABCDwxyz9"),
+                    "{url} -> {shown}"
+                );
+            }
+        }
+    }
+    // The static rule hides a whole token that a known value is only part of.
+    let inner = DynamicSecrets::of_values(&["hunter22"]);
+    let shown = redact_url_with(
+        "https://a.example/?q=sk-proj-hunter22-AbCdEfGhIjKlMnOpQrStUvWxYz",
+        DynamicSecretRedactor::new(&inner).as_ref(),
     );
+    assert!(!shown.contains("AbCdEf"), "{shown}");
 }
