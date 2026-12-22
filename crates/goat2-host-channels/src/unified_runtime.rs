@@ -15,9 +15,10 @@ use goat2_contracts::{
     AppEventProvider, BotId, ChannelConnectionMode, ChannelConnectionStatus, ChannelPlatform,
     ChatAttachment, InputSource, ReplyAddress, RuntimeMode, ThreadId,
 };
+use goat2_host_api::ThreadLive;
 use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::node_id};
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::app_event_sink::{AppEventEnvelope, AppEventSink, AppEventSinkSlot};
@@ -35,6 +36,7 @@ use crate::discord::rest::DiscordRestError;
 use crate::discord::{
     DiscordAuthDenyReason, DiscordChannelManager, DiscordInboundEvent, DiscordIngestOutcome,
 };
+use crate::live_progress::LiveProgress;
 use crate::slack::{
     SLACK_OWNER_ACCOUNT_ID, SlackChannelManager, SlackInboundEvent, SlackIngestOutcome,
 };
@@ -209,8 +211,20 @@ pub trait UnifiedChannelInboundSink: Send + Sync {
     fn entitlement_credentials(&self) -> Option<(String, String)> {
         None
     }
-    /// Whether `thread_id` currently has an active agent run (used by Telegram typing/Stop).
+    /// Whether `thread_id` has an active agent run or input waiting for one (live progress, Stop).
     async fn is_thread_running(&self, _thread_id: &ThreadId) -> bool {
+        false
+    }
+    /// The live events of `thread_id` for its progress message; None when this host may not show
+    /// them now.
+    async fn watch_thread_live(
+        &self,
+        _thread_id: &ThreadId,
+    ) -> Option<broadcast::Receiver<ThreadLive>> {
+        None
+    }
+    /// Asked before anything derived from those events is written to a channel.
+    fn live_output_allowed(&self, _thread_id: &ThreadId) -> bool {
         false
     }
     /// Interrupts the active run of `thread_id` under `ceiling`. Returns `Ok(true)` if an active
@@ -296,6 +310,7 @@ struct RuntimeDeps {
     managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
     tg_notice_cooldown: Arc<Mutex<HashMap<(String, String), Instant>>>,
     telegram_turns: Arc<crate::telegram::TelegramTurnTracker>,
+    live: Arc<LiveProgress>,
     supervisor_state: Weak<Mutex<SupervisorState>>,
     app_event_sink: AppEventSinkSlot,
 }
@@ -338,6 +353,7 @@ impl UnifiedChannelSupervisor {
         let (managed_flush_ticks, _) = watch::channel(0u64);
         let state = Arc::new(Mutex::new(SupervisorState::default()));
         let managed_slack_convs = Arc::new(ManagedSlackConvs::open(&data_dir));
+        let live = Arc::new(LiveProgress::open(&data_dir));
         Self {
             slack_tool_http: tokio::sync::OnceCell::new(),
             deps: RuntimeDeps {
@@ -362,6 +378,7 @@ impl UnifiedChannelSupervisor {
                 managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
                 tg_notice_cooldown: Arc::new(Mutex::new(HashMap::new())),
                 telegram_turns: Arc::new(crate::telegram::TelegramTurnTracker::default()),
+                live,
                 supervisor_state: Arc::downgrade(&state),
                 app_event_sink,
             },
@@ -389,6 +406,7 @@ impl UnifiedChannelSupervisor {
                 return;
             }
             (st.started, st.sink) = (true, Some(sink.clone()));
+            self.deps.live.reopen();
             let (tx, srx) = watch::channel(false);
             let mut handles = Vec::new();
             if let Some(rx) = sink.subscribe_thread_updates() {
@@ -491,6 +509,7 @@ impl UnifiedChannelSupervisor {
                 }
             }
             ChannelPlatform::Telegram => {
+                self.deps.live.forget_failures(cid);
                 if let Some(prev) = self
                     .state
                     .lock()
@@ -522,6 +541,9 @@ impl UnifiedChannelSupervisor {
         self.sync_bridge_runner();
     }
     pub async fn stop_connection(&self, platform: ChannelPlatform, cid: &str) {
+        if platform == ChannelPlatform::Telegram {
+            self.deps.live.leave_connection(cid).await;
+        }
         let task = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             match platform {
@@ -543,7 +565,6 @@ impl UnifiedChannelSupervisor {
                 }
                 ChannelPlatform::Telegram => {
                     l.telegram.remove(cid);
-                    self.deps.telegram_turns.stop_connection(cid);
                 }
                 ChannelPlatform::Slack => {
                     l.slack.remove(cid);
@@ -602,7 +623,7 @@ impl UnifiedChannelSupervisor {
         )
     }
     pub async fn shutdown(&self) {
-        self.deps.telegram_turns.stop_all();
+        self.deps.live.shutdown().await;
         let tasks: Vec<_> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             (st.started, st.sink) = (false, None);
@@ -654,6 +675,8 @@ impl Drop for UnifiedChannelSupervisor {
     fn drop(&mut self) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         (st.started, st.sink) = (false, None);
+        // The tasks end on their own; each still holds the runtime until then.
+        drop(self.deps.live.cancel_all());
         for t in std::mem::take(&mut st.discord_workers)
             .into_values()
             .chain(std::mem::take(&mut st.telegram_workers).into_values())
@@ -1475,6 +1498,7 @@ fn spawn_telegram_byob_worker(
         .ok()
         .flatten()
         .map_or(0, |c| c.polling_offset);
+    unified_telegram_turns::sweep_telegram(&deps, &sink, &cid);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (d_p, c_p, rx_p) = (deps.clone(), cid.clone(), shutdown_rx.clone());
     let h_poll = tokio::spawn(async move {
@@ -2151,24 +2175,18 @@ async fn process_telegram_inbound(
                 return Err("Telegram conversation changed during delivery".into());
             }
             if routed_locally {
-                let transport = unified_telegram_turns::RuntimeTelegramTurnTransport::shared(
-                    deps.clone(),
-                    sink.clone(),
-                );
-                let sink_for_running = sink.clone();
-                let _ = deps.telegram_turns.start_turn(
-                    crate::telegram::StartTelegramTurnRequest {
-                        connection_id: cid.clone(),
-                        conversation_key: acc.conversation_key.clone(),
-                        chat_id: chat_id.clone(),
-                        message_thread_id: acc.normalized_message_thread_id,
-                        initiator_user_id: sender_id.clone(),
-                        thread_id: tid.clone(),
-                    },
-                    transport,
-                    move |thread_id| {
-                        let s = sink_for_running.clone();
-                        async move { s.is_thread_running(&thread_id).await }
+                unified_telegram_turns::follow_telegram_turn(
+                    deps,
+                    sink,
+                    unified_telegram_turns::TelegramTurn {
+                        connection: &cid,
+                        chat: &chat_id,
+                        topic: acc.normalized_message_thread_id,
+                        sender: &sender_id,
+                        thread: &tid,
+                        text: &acc.text,
+                        private_and_linked: is_direct_message && acc.linked,
+                        since_ms: now,
                     },
                 );
             }
