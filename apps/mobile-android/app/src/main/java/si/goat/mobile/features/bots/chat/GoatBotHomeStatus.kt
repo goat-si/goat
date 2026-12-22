@@ -62,8 +62,9 @@ internal fun goatBotHomeStatusLines(snapshot: GoatBotFullSnapshot?): List<GoatBo
 private fun unavailableModel(snapshot: GoatBotFullSnapshot): String? {
     val selected = snapshot.selectedModel?.takeIf { it.modelId.isNotBlank() } ?: return null
     if (snapshot.availableModels.isEmpty()) return null
+    val unready = snapshot.hostLink?.unreadyProviderIds.orEmpty()
     val offered = snapshot.availableModels.any { option ->
-        option.id == selected.modelId && !option.isUnavailable &&
+        option.id == selected.modelId && !option.isUnavailable && option.providerInstanceId !in unready &&
             (selected.providerInstanceId == null || option.providerInstanceId == null || option.providerInstanceId == selected.providerInstanceId)
     }
     return if (offered) null else selected.modelLabel.takeIf { it.isNotBlank() && it != "Choose model" } ?: selected.modelId

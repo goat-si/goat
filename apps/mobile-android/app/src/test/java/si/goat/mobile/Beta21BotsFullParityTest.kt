@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +34,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
@@ -42,6 +45,8 @@ import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.chat.registerGoatBot
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
+import si.goat.mobile.features.bots.work.approves
+import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderCache
@@ -90,8 +95,6 @@ class Beta21BotsFullParityTest {
         ShadowLooper.idleMainLooper()
         Locale.setDefault(previousLocale)
     }
-
-    // ---- harness ----
 
     private fun idle(count: Int = 10) = repeat(count) {
         ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
@@ -154,11 +157,8 @@ class Beta21BotsFullParityTest {
         val body = JSONObject()
         when (action.getString("action")) {
             "list_briefings" -> body.put("briefings", briefings).put("drafts", drafts)
-            "prepare_draft_send" -> body.put(
-                "draftChallenge",
-                JSONObject().put("draftId", action.getString("draftId")).put("approvalNonce", "nonce-1")
-                    .put("expiresAtMs", 9_999_999_999_999L).put("channelId", "C42").put("threadTs", "171.5"),
-            )
+            "prepare_draft_send" -> body.put("draftChallenge", JSONObject().put("draftId", action.getString("draftId"))
+                .put("approvalNonce", "nonce-1").put("expiresAtMs", 9_999_999_999_999L).put("channelId", "C42").put("threadTs", "171.5"))
             "dismiss_briefing" -> briefings = JSONArray()
         }
         return true to JSONObject().put("proactive", body).toString()
@@ -171,19 +171,29 @@ class Beta21BotsFullParityTest {
             "read_page" -> true to JSONObject().put("lines", lines).put("hasMore", false).toString()
             "list_bot_work" -> true to JSONObject().put("botWork", workRows).toString()
             "proactive_action" -> proactiveAnswer(params.getJSONObject("action"))
-            "pool_primary_set" -> true to JSONObject().put(
-                "poolPrimary",
-                JSONObject().apply { if (params.has("primary")) put("primarySet", params.getString("primary")) },
-            ).toString()
+            "pool_primary_set" -> true to JSONObject()
+                .put("poolPrimary", JSONObject().apply { if (params.has("primary")) put("primarySet", params.getString("primary")) }).toString()
             "update_bot" -> true to JSONObject().put("bot", updatedBot ?: bot).toString()
-            "bot_channel" -> true to JSONObject().put(
-                "botChannel",
-                JSONObject().put(
-                    "connections",
-                    JSONArray().put(JSONObject().put("connectionId", "c1").put("platform", "slack").put("status", "connected")),
-                ),
-            ).toString()
+            "bot_channel" -> true to JSONObject().put("botChannel", JSONObject().put("connections", JSONArray()
+                .put(JSONObject().put("connectionId", "c1").put("platform", "slack").put("status", "connected")))).toString()
             else -> true to "{}"
+        }
+    }
+
+    /** Sends [act]'s calls without an answer; the returned function answers the last [method] call. */
+    private fun holdAnswer(method: String, act: () -> Unit): (String) -> Unit {
+        bridge.rpcResponder = null
+        act()
+        bridge.rpcResponder = ::answer
+        val call = bridge.sentRpcs.last { it.method == method }
+        return { json ->
+            bridge.emitChange(
+                NativeClientChange(
+                    NativeChangeKind.RPC_RESPONSE_RECEIVED, environmentId = call.environmentId, requestId = call.requestId,
+                    method = method, ok = true, resultJson = json, revision = 9_000L,
+                ),
+            )
+            idle(20)
         }
     }
 
@@ -228,10 +238,7 @@ class Beta21BotsFullParityTest {
             GoatNativeTheme {
                 val state by viewModel.uiState.collectAsState()
                 GoatBotChatScreen(
-                    viewModel = viewModel,
-                    onBack = {},
-                    onOpenArtifact = null,
-                    canOpenThread = { _, _ -> true },
+                    viewModel = viewModel, onBack = {}, onOpenArtifact = null, canOpenThread = { _, _ -> true },
                     onOpenThread = { env, thread -> openedThreads.add("$env/$thread") },
                     richContentScope = goatBotRichContentScope(client, state.snapshot, navigator, viewModel),
                     approvalAuthorizer = authorizer,
@@ -246,18 +253,13 @@ class Beta21BotsFullParityTest {
         idle(40)
     }
 
-    private fun fleetMachine(id: String, name: String, online: Boolean) = JSONObject().put("interest", "on").put(
-        "status",
-        JSONObject().put("machine", JSONObject().put("nodeId", id).put("name", name)).put("state", if (online) "online" else "offline")
-            .put("online", online),
-    )
+    private fun fleetMachine(id: String, name: String, online: Boolean) = JSONObject().put("interest", "on").put("status", JSONObject()
+        .put("machine", JSONObject().put("nodeId", id).put("name", name)).put("state", if (online) "online" else "offline").put("online", online))
 
-    private fun emitFleet(laptopOnline: Boolean) = emit(
-        JSONObject().put("type", "fleet").put("subId", "fleet-1").put(
-            "snapshot",
-            JSONObject().put("machines", JSONArray().put(fleetMachine("env-1", "Studio", true)).put(fleetMachine("node-2", "Laptop", laptopOnline))),
-        ),
-    )
+    private fun emitFleet(laptopOnline: Boolean) {
+        val machines = JSONArray().put(fleetMachine("env-1", "Studio", true)).put(fleetMachine("node-2", "Laptop", laptopOnline))
+        emit(JSONObject().put("type", "fleet").put("subId", "fleet-1").put("snapshot", JSONObject().put("machines", machines)))
+    }
 
     private fun emitPool(answering: String?, primarySet: String? = null, failover: JSONObject? = null) {
         val brain = JSONObject().put("machine", "env-1").put("primary", primarySet ?: "env-1")
@@ -278,7 +280,6 @@ class Beta21BotsFullParityTest {
         openHome()
         shows("Primary computer")
         shows("Primary computer · Answering now")
-
         tap("Choose the primary computer")
         tap("Laptop")
         assertTrue("Asks before it switches", sent("pool_primary_set").isEmpty())
@@ -293,6 +294,24 @@ class Beta21BotsFullParityTest {
         tap("Switch")
         assertFalse("Auto names no computer", sent("pool_primary_set").last().has("primary"))
         shows("The primary computer is back on Auto.")
+    }
+
+    @Test
+    fun p113_aSwitchByAnotherPersonEndsTheConfirmation() {
+        connect()
+        emitFleet(laptopOnline = true)
+        emitPool(answering = "env-1", primarySet = "env-1")
+        openRoute()
+        openHome()
+        tap("Choose the primary computer")
+        tap("Laptop")
+        val answer = holdAnswer("pool_primary_set") { tap("Switch") }
+        // The status can arrive before the answer.
+        emitPool(answering = "node-2", primarySet = "node-2")
+        answer(JSONObject().put("poolPrimary", JSONObject().put("primarySet", "node-2")).toString())
+        shows("Laptop is now the primary computer.")
+        emitPool(answering = "env-1", primarySet = "env-1")
+        hides("Laptop is now the primary computer.")
     }
 
     @Test
@@ -413,10 +432,8 @@ class Beta21BotsFullParityTest {
 
     private fun briefing() = JSONObject().put("id", "b1").put("botId", "goat").put("kind", "morning_briefing")
         .put("triggerKind", "schedule").put("createdAtMs", 1L).put("title", "Two things need you").put("summary", "CI and Slack")
-        .put("status", "unread").put(
-            "provenance",
-            JSONObject().put("triggerKind", "schedule").put("sourcesScanned", JSONArray().put("github")),
-        ).put(
+        .put("status", "unread")
+        .put("provenance", JSONObject().put("triggerKind", "schedule").put("sourcesScanned", JSONArray().put("github"))).put(
             "items",
             JSONArray().put(
                 JSONObject().put("causeKey", "pr:42").put("sourceKind", "github").put("title", "CI is red").put("summary", "Lint fails")
@@ -443,26 +460,32 @@ class Beta21BotsFullParityTest {
         shows("CI is red")
         tap("Why this fired, CI is red")
         shows("The check failed twice")
-
         tap("Snooze, CI is red")
         tap("1 hour")
         val snooze = proactive("snooze_item").single()
         assertEquals("pr:42", snooze.getString("causeKey"))
         assertTrue(snooze.getLong("untilMs") > System.currentTimeMillis())
-
         tap("Mute, Ana asked about the release")
         val mute = proactive("mute_source").single()
         assertEquals("slack", mute.getString("kind"))
         assertEquals("slack:C42", mute.getString("sourceId"))
         assertTrue(mute.getBoolean("muted"))
-
         tap("Open thread")
         assertEquals(listOf("env-1/thr-ci"), opened)
         assertEquals("b1", proactive("mark_briefing_read").single().getString("briefingId"))
-
         tap("Dismiss briefing")
         assertEquals("b1", proactive("dismiss_briefing").single().getString("briefingId"))
         hides("Two things need you")
+    }
+
+    @Test
+    fun p115_aBriefingThatArrivesWhileTheChatIsOpenShows() {
+        openChat()
+        hides("Two things need you")
+        briefings.put(briefing())
+        emit(JSONObject().put("type", "proactive_changed").put("subId", "cards-1").put("status", JSONObject().put("unreadCount", 1)))
+        idle(20)
+        shows("Two things need you")
     }
 
     @Test
@@ -506,14 +529,10 @@ class Beta21BotsFullParityTest {
 
     @Test
     fun p116_anHtmlRenderPageShowsInTheMainBotChat() {
-        lines.put(
-            JSONObject().put("seq", 3).put("at", "2026-12-22T00:10:00Z").put("type", "item.completed").put("runId", "run-1").put(
-                "item",
-                JSONObject().put("id", "item-html").put("type", "dynamic_tool").put("toolName", "html.render").put("status", "completed")
-                    .put("input", JSONObject().put("title", "Latency"))
-                    .put("outputMeta", JSONObject().put("htmlRender", JSONObject().put("attachmentId", "att-html").put("title", "Latency chart"))),
-            ),
-        )
+        val page = JSONObject().put("attachmentId", "att-html").put("title", "Latency chart")
+        val item = JSONObject().put("id", "item-html").put("type", "dynamic_tool").put("toolName", "html.render").put("status", "completed")
+            .put("input", JSONObject().put("title", "Latency")).put("outputMeta", JSONObject().put("htmlRender", page))
+        lines.put(JSONObject().put("seq", 3).put("at", "2026-12-22T00:10:00Z").put("type", "item.completed").put("runId", "run-1").put("item", item))
         connect()
         ThreadHtmlRenderCache.put(
             ThreadHtmlRenderCache.cacheKey(ThreadHtmlRenderCache.hostScopeTag(client), "env-1", "thr-bot", "run-1", "item-html"),
@@ -528,15 +547,13 @@ class Beta21BotsFullParityTest {
 
     @Test
     fun p117_sentPhotosVideosAndFilesOpenFromTheChat() {
+        fun file(type: String, id: String, name: String, mime: String, size: Int) =
+            JSONObject().put("type", type).put("id", id).put("name", name).put("mimeType", mime).put("sizeBytes", size)
+        val files = JSONArray().put(file("image", "att-1", "shot.png", "image/png", 2048))
+            .put(file("file", "att-2", "demo.mp4", "video/mp4", 4096)).put(file("file", "att-3", "notes.txt", "text/plain", 3072))
         lines.put(
             JSONObject().put("seq", 2).put("at", "2026-12-22T00:05:00Z").put("type", "input.accepted").put("inputId", "in-1")
-                .put("text", "Look at these").put(
-                    "attachments",
-                    JSONArray()
-                        .put(JSONObject().put("type", "image").put("id", "att-1").put("name", "shot.png").put("mimeType", "image/png").put("sizeBytes", 2048))
-                        .put(JSONObject().put("type", "file").put("id", "att-2").put("name", "demo.mp4").put("mimeType", "video/mp4").put("sizeBytes", 4096))
-                        .put(JSONObject().put("type", "file").put("id", "att-3").put("name", "notes.txt").put("mimeType", "text/plain").put("sizeBytes", 3072)),
-                ),
+                .put("text", "Look at these").put("attachments", files),
         )
         openRoute()
         val seen = texts()
@@ -553,37 +570,34 @@ class Beta21BotsFullParityTest {
 
     // ---- P1-18: approvals of delegated threads ----
 
-    private fun card(id: String, title: String, parent: String?) = emit(
-        JSONObject().put("type", "card_changed").put("subId", "cards-1").put(
-            "card",
-            JSONObject().put("id", id).put("title", title).put("status", "running").apply { parent?.let { put("parent", JSONObject().put("threadId", it)) } },
-        ),
-    )
+    private fun card(id: String, title: String, parent: String?) {
+        val card = JSONObject().put("id", id).put("title", title).put("status", "running")
+        parent?.let { card.put("parent", JSONObject().put("threadId", it)) }
+        emit(JSONObject().put("type", "card_changed").put("subId", "cards-1").put("card", card))
+    }
 
     private fun inboxItem(id: String, thread: String, title: String) = JSONObject().put("id", id).put("source", "pending_request")
         .put("kind", "approval").put("title", title).put("context", "npm publish").put("status", "open")
         .put("createdAt", "2026-12-22T00:00:00Z").put("updatedAt", "2026-12-22T00:00:00Z")
-        .put(
-            "pending",
-            JSONObject().put("threadId", thread).put("requestId", "req-$id")
-                .put("approval", JSONObject().put("kind", "command").put("prompt", "Publish the package")),
-        )
+        .put("pending", JSONObject().put("threadId", thread).put("requestId", "req-$id")
+            .put("approval", JSONObject().put("kind", "command").put("prompt", "Publish the package")))
 
-    private fun openWithChildApprovals(opened: MutableList<String> = ArrayList(), authorizer: M4CBiometricAuthorizer? = null) {
-        connect()
+    private fun openWithChildApprovals(
+        opened: MutableList<String> = ArrayList(),
+        authorizer: M4CBiometricAuthorizer? = null,
+        more: List<JSONObject> = emptyList(),
+    ) {
+        if (!::client.isInitialized) connect()
         card("thr-child", "Release worker", "thr-bot")
         card("thr-deep", "Deep worker", "thr-child")
         card("thr-other", "Someone else", null)
         emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
         idle(40)
         openChat(opened, authorizer)
-        emit(
-            JSONObject().put("type", "inbox").put("subId", "inbox-1").put(
-                "items",
-                JSONArray().put(inboxItem("a", "thr-child", "Publish")).put(inboxItem("b", "thr-deep", "Tag"))
-                    .put(inboxItem("c", "thr-other", "Unrelated")),
-            ),
-        )
+        val items = JSONArray().put(inboxItem("a", "thr-child", "Publish")).put(inboxItem("b", "thr-deep", "Tag"))
+            .put(inboxItem("c", "thr-other", "Unrelated"))
+        more.forEach(items::put)
+        emit(JSONObject().put("type", "inbox").put("subId", "inbox-1").put("items", items))
         idle(20)
     }
 
@@ -595,7 +609,7 @@ class Beta21BotsFullParityTest {
         shows("Approval from Release worker")
         shows("Approval from Deep worker")
         hides("Approval from Someone else")
-
+        hides("Allow session, Release worker")
         tap("Allow once, Release worker")
         assertEquals(1, prompts)
         assertTrue("A cancelled check approves nothing", sent("resolve_request").isEmpty())
@@ -617,6 +631,37 @@ class Beta21BotsFullParityTest {
         emit(JSONObject().put("type", "inbox").put("subId", "inbox-1").put("items", JSONArray().put(inboxItem("a", "thr-child", "Publish"))))
         hides("Approval from Deep worker")
         shows("Approval from Release worker")
+    }
+
+    @Test
+    fun p118_aLongRequestIsShownToItsEnd() {
+        val command = (1..30).joinToString("; ") { "step $it" }
+        openWithChildApprovals(more = listOf(inboxItem("long", "thr-child", "Long").put("context", command)))
+        val node = nodes().single { command in it.labels() }
+        val layouts = ArrayList<TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        // Robolectric's fonts never wrap, so the limit itself is checked.
+        assertEquals("Nothing of the request is cut off", Int.MAX_VALUE, layouts.single().layoutInput.maxLines)
+    }
+
+    @Test
+    fun p118_aRequestThisPhoneCannotAnswerStillPointsToItsWorker() {
+        val opened = ArrayList<String>()
+        val unanswerable = inboxItem("far", "thr-far", "Deploy").put("from", JSONObject().put("threadId", "thr-far").put("threadTitle", "Far worker"))
+            .apply { remove("pending") }
+        connect()
+        card("thr-far", "Far worker", "thr-bot")
+        openWithChildApprovals(opened, more = listOf(unanswerable))
+        shows("Approval from Far worker")
+        hides("Allow once, Far worker")
+        tap("Open worker, Far worker")
+        assertEquals(listOf("env-1/thr-far"), opened)
+    }
+
+    @Test
+    fun p118_onlyARefusalSkipsTheBiometricCheck() {
+        listOf("accept", "acceptForSession", "somethingNew").forEach { assertTrue(it, InboxApprovalOption(it, it).approves()) }
+        listOf("decline", "cancel").forEach { assertFalse(it, InboxApprovalOption(it, it).approves()) }
     }
 
     @Test
@@ -654,49 +699,78 @@ class Beta21BotsFullParityTest {
 
     @Test
     fun p230_homeSaysWhenTheModelIsNotAvailable() {
-        bot.put("defaultModelSelection", JSONObject().put("instanceId", "codex").put("model", "gone-model"))
-        connect()
-        emit(
-            JSONObject().put("type", "providers").put(
-                "providers",
-                JSONArray().put(
-                    JSONObject().put("instanceId", "codex").put("driver", "codex").put("displayName", "Codex").put(
-                        "probe",
-                        JSONObject().put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4"))),
-                    ),
-                ),
-            ),
-        )
-        openRoute()
-        openHome()
+        openHomeWithModel("gone-model", providerStatus = "ready")
         shows("Model unavailable: gone-model")
         shows("Choose another model")
     }
 
     @Test
-    fun p229_messagesHeldInAPausedQueueCanBeSentNow() {
+    fun p230_aModelOfAProviderThatIsNotReadyIsUnavailable() {
+        openHomeWithModel("gpt-5.4", providerStatus = "error")
+        assertTrue("${texts()}", texts().any { it.startsWith("Model unavailable: ") })
+    }
+
+    @Test
+    fun p230_aModelOfAReadyProviderIsNotMentioned() {
+        openHomeWithModel("gpt-5.4", providerStatus = "ready")
+        assertFalse("${texts()}", texts().any { it.startsWith("Model unavailable: ") })
+    }
+
+    private fun openHomeWithModel(model: String, providerStatus: String) {
+        bot.put("defaultModelSelection", JSONObject().put("instanceId", "codex").put("model", model))
+        connect()
+        val probe = JSONObject().put("status", providerStatus).put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4")))
+        val codex = JSONObject().put("instanceId", "codex").put("driver", "codex").put("displayName", "Codex").put("probe", probe)
+        emit(JSONObject().put("type", "providers").put("providers", JSONArray().put(codex)))
+        openRoute()
+        openHome()
+    }
+
+    private fun openWithPausedQueue() {
         lines.put(
-            JSONObject().put("seq", 4).put("at", "2026-12-22T00:00:00Z").put("type", "checkpoint").put(
-                "fold",
-                JSONObject().put("queueRevision", 7).put(
-                    "queuedInputs",
-                    JSONArray().put(JSONObject().put("inputId", "in-9").put("text", "Then ship it").put("mode", "followup")),
-                ),
-            ),
+            JSONObject().put("seq", 4).put("at", "2026-12-22T00:00:00Z").put("type", "checkpoint").put("fold", JSONObject()
+                .put("queueRevision", 7).put("queuedInputs", JSONArray().put(JSONObject().put("inputId", "in-9").put("text", "Then ship it")))),
         )
         openRoute()
         hides("Waiting in the queue")
-        // Compose waits out the grace period in real time.
+        waitForQueueRow()
+    }
+
+    private fun waitForQueueRow() {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while ("Waiting in the queue" !in texts() && System.nanoTime() < deadline) {
+            // discipline-allow: test-fixed-sleep bounded poll: Compose runs the row's grace delay in real time
             Thread.sleep(50)
             idle(2)
         }
         shows("Waiting in the queue")
+    }
+
+    private fun threadLine(line: JSONObject) = emit(
+        JSONObject().put("type", "thread_event").put("subId", "sub-bot").put("threadId", "thr-bot").put("line", line.put("at", "2026-12-22T00:01:00Z")),
+    )
+
+    @Test
+    fun p229_messagesHeldInAPausedQueueCanBeSentNow() {
+        openWithPausedQueue()
         tap("Send now")
         val resume = sent("resume_queue").single()
         assertEquals("thr-bot", resume.getString("threadId"))
         assertEquals(7L, resume.getLong("expectedQueueRevision"))
+    }
+
+    @Test
+    fun p229_sendNowWorksAgainWhenTheRowLeftBeforeTheAnswer() {
+        openWithPausedQueue()
+        val answer = holdAnswer("resume_queue") { tap("Send now") }
+        threadLine(JSONObject().put("seq", 5).put("type", "run.started").put("runId", "run-9").put("inputIds", JSONArray().put("in-9")))
+        hides("Waiting in the queue")
+        answer("{}")
+        threadLine(JSONObject().put("seq", 6).put("type", "run.finished").put("runId", "run-9").put("outcome", "completed"))
+        threadLine(JSONObject().put("seq", 7).put("type", "input.accepted").put("inputId", "in-10").put("text", "One more").put("mode", "followup"))
+        waitForQueueRow()
+        tap("Send now")
+        assertEquals(2, sent("resume_queue").size)
     }
 
     @Test

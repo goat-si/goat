@@ -41,9 +41,16 @@ internal object LiveGoatBotParityCalls {
                     finalConfirm = profile?.finalConfirm == true,
                     defaultWorkMachineId = profile?.defaultWorkMachineId,
                 ),
+                unreadyProviderIds = if (route.isRemoteHub) emptySet() else unreadyProviders(transport, runtime),
+                proactiveStatus = runtime.frames.proactiveStatusByEnv.value[transport]?.toString(),
             ),
         )
     }
+
+    /** The phone keeps this only for the computers it is paired with. */
+    private fun unreadyProviders(transport: String, runtime: LiveGoatCoreClientRuntime): Set<String> =
+        runtime.frames.usageAndCatalog.providerAccountsStore.entries(transport).orEmpty()
+            .filter { it.status != "ready" }.mapTo(HashSet()) { it.instanceId }
 
     private fun mayOperate(route: BotTargetRoute, transport: String, runtime: LiveGoatCoreClientRuntime): Boolean {
         val machines = runtime.frames.botRoster.machines.value

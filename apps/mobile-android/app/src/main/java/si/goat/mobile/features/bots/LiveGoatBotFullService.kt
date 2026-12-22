@@ -777,7 +777,7 @@ internal class LiveGoatBotFullService(
         val activeWorkFlow = runtime.workspaceFlow.map { LiveGoatBotFullSupport.activeWorkSignature(it.threads, botId ?: "goat", rawActiveId, envId) }.distinctUntilChanged().drop(1).map { Unit }
         val base = mutableListOf(
             runtime.frames.botRoster.machines.drop(1).map { Unit }, runtime.frames.botRoster.syncVersion.drop(1).map { Unit },
-            runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, activeWorkFlow, runtime.frames.botWorkByBotKey.drop(1).map { Unit },
+            runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, activeWorkFlow, runtime.frames.botWorkByBotKey.drop(1).map { Unit }, runtime.frames.proactiveStatusByEnv.drop(1).map { Unit },
         )
         if (scopedKey != null) {
             base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.drop(1).map { Unit })

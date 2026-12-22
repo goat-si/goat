@@ -67,7 +67,7 @@ internal fun BotProactiveBriefing(
 ) {
     // Only the bot's own computer answers briefings, and only the main bot has them.
     val link = snapshot?.hostLink?.takeIf { it.isDirect && !snapshot.isMember && !snapshot.isTaskView } ?: return
-    LaunchedEffect(controller, link.transportEnvironmentId, resumed) { if (resumed) controller.refresh() }
+    LaunchedEffect(controller, link.transportEnvironmentId, link.proactiveStatus, resumed) { if (resumed) controller.refresh() }
     val state by controller.state.collectAsStateWithLifecycle()
     val text = rememberBotText()
     state.review?.let { DraftReviewSheet(it, controller, text) }

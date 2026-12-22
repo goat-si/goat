@@ -46,6 +46,8 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
     val flow = remember(scopedThread) { ServerQueueAndHoldStore.observe(scopedThread) }
     val queue by flow.collectAsStateWithLifecycle()
     val ready = snapshot.isOnline && snapshot.refusedBy == null && snapshot.availability == GoatBotAvailability.READY
+    // The row can leave before the host answers, so its scope lives as long as the chat does.
+    val scope = rememberCoroutineScope()
     val held = ready && queue.queuedInputs.isNotEmpty() && queue.startingInputIds.isEmpty() && snapshot.activeRunId.isNullOrBlank()
     var waited by remember(scopedThread) { mutableStateOf(false) }
     var sending by remember(scopedThread) { mutableStateOf(false) }
@@ -59,7 +61,6 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
         }
     }
     if (!held || !waited) return
-    val scope = rememberCoroutineScope()
     val text = rememberBotText()
     val colors = GoatTheme.colors
     Row(
@@ -83,8 +84,11 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
                 sending = true
                 failed = false
                 scope.launch {
-                    failed = controls.resumeQueue(scopedThread, queue.queueRevision) != CoreActionResult.Accepted
-                    sending = false
+                    try {
+                        failed = controls.resumeQueue(scopedThread, queue.queueRevision) != CoreActionResult.Accepted
+                    } finally {
+                        sending = false
+                    }
                 }
             },
             about = text.of("The queue resumes from the first message", "대기열은 첫 메시지부터 다시 보내요"),

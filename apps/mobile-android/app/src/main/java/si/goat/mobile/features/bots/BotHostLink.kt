@@ -23,6 +23,10 @@ data class GoatBotHostLink(
     val relayRouteJson: String? = null,
     val machines: List<BotPoolMachine> = emptyList(),
     val settings: BotProfileSettings = BotProfileSettings(),
+    /** Providers of the bot's computer that cannot run a model now, for example because they are signed out. */
+    val unreadyProviderIds: Set<String> = emptySet(),
+    /** Changes with every briefing status the computer pushes. */
+    val proactiveStatus: String? = null,
 ) {
     val isDirect: Boolean get() = relayRouteJson == null
 

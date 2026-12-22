@@ -90,7 +90,7 @@ internal fun BotPoolPrimaryCard(snapshot: GoatBotFullSnapshot?) {
     val current = brain.primarySet
     val done = kept as? Phase.Done
     val phase = if (done != null && current != done.seen && current != done.target) Phase.Idle else kept
-    LaunchedEffect(current) {
+    LaunchedEffect(current, kept) {
         val result = kept as? Phase.Done ?: return@LaunchedEffect
         if (current == result.target) kept = result.copy(seen = current) else if (current != result.seen) kept = Phase.Idle
     }

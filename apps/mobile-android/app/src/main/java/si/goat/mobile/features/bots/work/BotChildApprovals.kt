@@ -83,15 +83,21 @@ internal fun botChildApprovals(
     return InboxFleetFanInDedup.deduplicateQueueItems(items).mapNotNull { item ->
         val environmentId = item.environmentId ?: return@mapNotNull null
         val key = environmentId to raw(item.threadId)
-        if (item.kind != InboxQueueKind.APPROVAL || item.requestRef() == null || key in own || !startedByBot(key)) return@mapNotNull null
+        if (item.kind != InboxQueueKind.APPROVAL || key in own || !startedByBot(key)) return@mapNotNull null
         BotChildApproval(item, environmentId, key.second, byKey[key]?.title?.takeIf { it.isNotBlank() } ?: item.threadTitle.ifBlank { item.title })
     }
 }
 
-internal fun InboxApprovalOption.approves(): Boolean = decision in setOf("accept", "acceptForSession", "acceptAlways")
+/** Anything but a refusal needs the device check, including an answer this version does not know. */
+internal fun InboxApprovalOption.approves(): Boolean = decision !in setOf("decline", "cancel")
 
+/** A request that lists no answers may not allow a session grant, so only the two plain answers are offered. */
+private fun InboxQueueItem.offeredOptions(): List<InboxApprovalOption> =
+    approvalOptions ?: listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))
+
+/** A request without an id here, such as one of a computer this phone cannot reach, is answered in its worker. */
 private fun InboxQueueItem.answerable(): Boolean =
-    canOperate && !paused && !responding && InboxFleetFanInDedup.isApprovalResumable(this, grouped = true)
+    requestRef() != null && canOperate && !paused && !responding && InboxFleetFanInDedup.isApprovalResumable(this, grouped = true)
 
 @Stable
 private class ChildApprovalAnswers(
@@ -130,7 +136,7 @@ private class ChildApprovalAnswers(
     private suspend fun dispatch(shown: InboxQueueItem, option: InboxApprovalOption): String? {
         val live = inbox.inboxQueue.value.items.firstOrNull { it.id == shown.id && it.requestRef() == shown.requestRef() }
         val unchanged = live != null && live.answerable() && live.title == shown.title && live.detail == shown.detail &&
-            live.approvalReason == shown.approvalReason && live.groupedApprovalOptions == shown.groupedApprovalOptions
+            live.approvalReason == shown.approvalReason && live.offeredOptions() == shown.offeredOptions()
         val ref = live?.requestRef()
         if (!unchanged || ref == null) return text.of("This request changed or was already answered.", "이 요청은 바뀌었거나 이미 답했어요.")
         return when (val result = inbox.respondInboxApproval(ref, option.decision)) {
@@ -202,11 +208,11 @@ private fun ChildApprovalCard(approval: BotChildApproval, answers: ChildApproval
         )
         Text(item.approvalAppName ?: item.title, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
         listOfNotNull(item.detail, item.approvalReason).map { it.trim() }.filter { it.isNotEmpty() && it != item.title }.distinct().forEach {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (item.answerable()) {
-                item.groupedApprovalOptions.forEach { option ->
+                item.offeredOptions().forEach { option ->
                     BotPill(
                         label = option.localizedLabel(text),
                         onClick = { answers.answer(approval, option) },
