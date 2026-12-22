@@ -104,6 +104,7 @@ public struct ThreadPendingRequestsView: View {
                             ThreadHumanHandoffCardView(
                                 card: handoff,
                                 isResponding: viewModel.isDecisionBusy(handoff.decisionID),
+                                isUnconfirmed: !viewModel.opening.requestsConfirmed,
                                 human: viewModel.handoffHuman(decisionID: handoff.decisionID),
                                 isOffline: viewModel.isMachineOffline,
                                 onAction: { action in
@@ -119,6 +120,7 @@ public struct ThreadPendingRequestsView: View {
                         ThreadPendingApprovalCard(
                             approval: approval,
                             isResponding: viewModel.isDecisionBusy(approval.decisionID),
+                            isUnconfirmed: !viewModel.opening.requestsConfirmed,
                             isClosed: viewModel.closedApprovalDecisionIDs.contains(approval.decisionID),
                             onRespond: { action in
                                 Task { await viewModel.resolveInlineApproval(decisionID: approval.decisionID, action: action) }
@@ -267,6 +269,8 @@ struct ThreadPendingApprovalCard: View {
     @Environment(\.goatPalette) private var palette
     let approval: ThreadInlineApprovalCard
     let isResponding: Bool
+    /// The request comes from a saved page. Its buttons are off, but no answer is on its way.
+    var isUnconfirmed = false
     var isClosed: Bool = false
     let onRespond: (InboxDecisionAction) -> Void
 
@@ -323,7 +327,7 @@ struct ThreadPendingApprovalCard: View {
                             decision(option, disabled: disabled)
                         }
                     }
-                    if isResponding {
+                    if isResponding, !isUnconfirmed {
                         Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }

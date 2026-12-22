@@ -12,15 +12,12 @@ public final class ThreadTurnControlViewState {
     var steerOrder = ThreadSteerOrderFacts.empty
     /// Why the host refused a queued message's "Steer now", by input id.
     public internal(set) var steerRefusals: [String: String] = [:]
-    /// The thread is loaded and is being brought up to date.
-    public internal(set) var isSyncing = false
     public internal(set) var busyAction: ThreadTurnAction?
     public internal(set) var actionError: String?
     /// The person chose to send without compacting first.
     public var keepsFullHistory = false
     /// The message that waits for /compact. The saved draft still holds it, and the composer does not take it back.
     @ObservationIgnored var heldDraft: (text: String, attachmentIDs: Set<String>)?
-    @ObservationIgnored var syncRequest: UInt64 = 0
 
     public init() {}
 }
@@ -117,42 +114,26 @@ extension ThreadDetailViewModel {
 
     // MARK: Sync
 
-    /// The header's status line while messages load or catch up (RN threadContentPresentation.ts:58-67).
-    func syncLabel(locale: Locale) -> String? {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
-        switch loadState {
-        case .idle, .loading: return isKorean ? "메시지 불러오는 중…" : "Loading messages…"
-        case .failed: return nil
-        case .loaded:
-            guard turnControl.isSyncing || connection.phase == .connecting || connection.phase == .reconnecting else { return nil }
-            return isKorean ? "메시지 동기화 중…" : "Syncing messages…"
-        }
-    }
+    /// The header's status line while messages load, catch up or cannot arrive.
+    func syncLabel(locale: Locale) -> String? { openPresentation(locale: locale).subtitle }
 
-    /// Refreshes in place and says so in the header once it takes longer than a moment.
-    func refreshShowingSync(labelDelay: Duration = .milliseconds(300)) async {
-        let state = turnControl
-        state.syncRequest &+= 1
-        let request = state.syncRequest
-        let label = Task { @MainActor in
-            if labelDelay > .zero { try? await Task.sleep(for: labelDelay) }
-            guard !Task.isCancelled, state.syncRequest == request else { return }
-            state.isSyncing = true
-        }
-        await refreshSilently(afterSave: false)
-        label.cancel()
-        if state.syncRequest == request { state.isSyncing = false }
+    /// Refreshes in place, and the header says so once it takes longer than a moment.
+    func refreshShowingSync() async {
+        await refreshInPlace(afterSave: false, isAsked: true)
     }
 
     /// Pull to refresh and Retry: repairs the connection first, then loads what the thread missed.
     public func refreshFromPull() async {
-        let state = turnControl
-        state.syncRequest &+= 1
-        let request = state.syncRequest
-        state.isSyncing = true
-        if let live = Self.readyLiveClient(client) { await live.recoverThreadConnection(threadID: threadID, machineID: machineID) }
-        if isDetailLoaded { await refreshSilently(afterSave: false) } else { await load() }
-        if state.syncRequest == request { state.isSyncing = false }
+        let request = opening.beginRequest(announcesSync: true)
+        defer { opening.endRequest(request) }
+        syncSocketStatus()
+        if let live = Self.readyLiveClient(client) {
+            if live.threadSocketStatus(threadID: threadID, machineID: machineID) == .down { opening.setReconnecting(true) }
+            await live.recoverThreadConnection(threadID: threadID, machineID: machineID)
+            opening.setReconnecting(false)
+            syncSocketStatus()
+        }
+        if isDetailLoaded { await refreshInPlace(afterSave: false, isAsked: true) } else { await load() }
     }
 
     // MARK: Provider wait
