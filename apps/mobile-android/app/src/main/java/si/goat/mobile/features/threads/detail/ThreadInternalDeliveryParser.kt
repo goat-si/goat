@@ -412,7 +412,19 @@ object ThreadInternalDeliveryClassifier {
     /** Delegates Bot Chat D3 clean-view suppression to Rust R-19C (with headless `uniffiStub` parity). */
     fun evaluateBotChatCleanView(input: RustBotChatCleanViewInput): RustBotChatCleanViewDecision {
         (evaluateBotChatCleanViewOverride?.invoke(input)
-            ?: DirectWave19RoutingAndDeliveryUniFfi.evaluateBotChatCleanView(input))?.let { return it }
+            ?: DirectWave19RoutingAndDeliveryUniFfi.evaluateBotChatCleanView(input))?.let { rust ->
+            if (input.itemKind == RustBotChatItemKind.ASSISTANT_MESSAGE && !rust.hidden) {
+                val base = rust.sanitizedText ?: input.text
+                if (ThreadMessageParseCache.containsProtocolTagToken(base)) {
+                    val clean = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(base)
+                    if (!input.streaming && clean.isBlank() && !input.hasAttachments) {
+                        return RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.EMPTY_AFTER_PROTOCOL_SANITIZE, null, null)
+                    }
+                    return rust.copy(sanitizedText = clean.takeIf { it != input.text })
+                }
+            }
+            return rust
+        }
         return when (input.itemKind) {
             RustBotChatItemKind.TURN_MEMORY ->
                 if (input.isBotChat) RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.BOT_CHAT_RECALLED_MEMORY_HIDDEN, null, null)
@@ -424,21 +436,99 @@ object ThreadInternalDeliveryClassifier {
                 else RustBotChatCleanViewDecision(false, null, null, null)
             }
             RustBotChatItemKind.ASSISTANT_MESSAGE -> {
-                if (!input.hasAttachments && isSuppressedAssistantMessage(input.text, input.streaming)) {
+                if (!input.hasAttachments && (!input.streaming || input.isBotChat) &&
+                    isSuppressedAssistantMessage(input.text, input.streaming)
+                ) {
                     RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.SILENT_OR_NO_REPLY, null, null)
                 } else {
                     val clean = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(input.text)
-                    if (!input.hasAttachments && clean.isBlank() && input.text.isNotBlank()) {
-                        RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.EMPTY_AFTER_PROTOCOL_SANITIZE, "", null)
-                    } else RustBotChatCleanViewDecision(false, null, clean, null)
+                    if (!input.streaming && clean.isBlank() && !input.hasAttachments) {
+                        RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.EMPTY_AFTER_PROTOCOL_SANITIZE, null, null)
+                    } else RustBotChatCleanViewDecision(false, null, clean.takeIf { it != input.text }, null)
                 }
             }
-            RustBotChatItemKind.USER_MESSAGE, RustBotChatItemKind.SYSTEM_ROW -> {
-                val isSys = input.itemKind == RustBotChatItemKind.SYSTEM_ROW || input.createdBy in setOf("system", "agent", "automation", "t3code")
-                val hidden = input.isBotChat && isHiddenInBotChat(input.text, isSystemRole = isSys)
-                RustBotChatCleanViewDecision(hidden, if (hidden) RustBotChatSuppressionReason.INTERNAL_DELIVERY else null, null, null)
+            RustBotChatItemKind.USER_MESSAGE -> evaluateTurnDeliveryCleanView(input, input.createdBy)
+            RustBotChatItemKind.SYSTEM_ROW -> {
+                if (input.isBotChat && RECALLED_MEMORIES_REGEX.matches(input.text.trim())) {
+                    RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.BOT_CHAT_RECALLED_MEMORY_HIDDEN, null, null)
+                } else evaluateTurnDeliveryCleanView(input, input.createdBy ?: "system")
             }
         }
+    }
+
+    private fun evaluateTurnDeliveryCleanView(
+        input: RustBotChatCleanViewInput,
+        effectiveCreatedBy: String?,
+    ): RustBotChatCleanViewDecision {
+        val cb = effectiveCreatedBy?.trim()?.lowercase(Locale.US)
+        val isScheduled = !input.scheduledTaskId.isNullOrBlank() || cb == "automation" || input.messageId?.startsWith("sched-") == true
+        val isSystemRole = cb == "system" || cb == "agent" || cb == "t3code" ||
+            input.creationSource.equals("mcp", ignoreCase = true) || !input.senderThreadId.isNullOrBlank()
+        val pres = classify(input.text, isSystemRole = isSystemRole)
+        val classification = when {
+            pres != null -> RustInternalDeliveryClassification(
+                kind = when (pres.kind) {
+                    ThreadInternalDeliveryKind.REMOTE_REPORTS -> RustInternalDeliveryKind.REMOTE_REPORTS
+                    ThreadInternalDeliveryKind.PR_WATCH -> RustInternalDeliveryKind.PR_WATCH
+                    ThreadInternalDeliveryKind.BOARD_WAKE -> RustInternalDeliveryKind.BOARD_WAKE
+                    ThreadInternalDeliveryKind.CROSS_THREAD -> RustInternalDeliveryKind.CROSS_THREAD
+                    ThreadInternalDeliveryKind.WATCHDOG -> RustInternalDeliveryKind.WATCHDOG
+                    ThreadInternalDeliveryKind.RUNTIME_NOTE -> RustInternalDeliveryKind.RUNTIME_NOTE
+                    ThreadInternalDeliveryKind.DECISION -> RustInternalDeliveryKind.DECISION
+                    ThreadInternalDeliveryKind.SYSTEM_NOTICE -> RustInternalDeliveryKind.SYSTEM_NOTICE
+                },
+                watchdogCode = pres.watchdogCode,
+                scheduledTaskId = input.scheduledTaskId,
+                senderLabel = pres.senderLabel,
+                senderThreadId = pres.senderThreadId ?: input.senderThreadId,
+                senderMachine = pres.senderMachine,
+                summary = pres.summary,
+                body = pres.body,
+                gateScriptOutput = null,
+                remoteReports = null,
+                prWatch = null,
+                boardWake = null,
+            )
+            isScheduled -> RustInternalDeliveryClassification(
+                kind = RustInternalDeliveryKind.AUTOMATION,
+                watchdogCode = null,
+                scheduledTaskId = input.scheduledTaskId,
+                senderLabel = null,
+                senderThreadId = input.senderThreadId,
+                senderMachine = null,
+                summary = firstNonEmptyLine(input.text),
+                body = input.text.trim(),
+                gateScriptOutput = null,
+                remoteReports = null,
+                prWatch = null,
+                boardWake = null,
+            )
+            isSystemRole && input.text.isNotBlank() -> RustInternalDeliveryClassification(
+                kind = if (cb == "agent" || !input.senderThreadId.isNullOrBlank() || input.creationSource.equals("mcp", ignoreCase = true)) {
+                    RustInternalDeliveryKind.CROSS_THREAD
+                } else RustInternalDeliveryKind.SYSTEM_NOTICE,
+                watchdogCode = null,
+                scheduledTaskId = null,
+                senderLabel = input.senderThreadId?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
+                senderThreadId = input.senderThreadId,
+                senderMachine = null,
+                summary = firstNonEmptyLine(input.text),
+                body = input.text.trim(),
+                gateScriptOutput = null,
+                remoteReports = null,
+                prWatch = null,
+                boardWake = null,
+            )
+            else -> null
+        }
+        if (classification != null && input.isBotChat) {
+            if (classification.kind == RustInternalDeliveryKind.DECISION) {
+                val cleaned = stripLeadingRuntimeNotes(input.text)
+                return RustBotChatCleanViewDecision(false, null, cleaned.takeIf { it != input.text }, classification)
+            }
+            return RustBotChatCleanViewDecision(true, RustBotChatSuppressionReason.INTERNAL_DELIVERY, null, classification)
+        }
+        return RustBotChatCleanViewDecision(false, null, null, classification)
     }
 
     /** True when raw text begins with a host/cross-thread/watchdog/remote_reports envelope prefix. */

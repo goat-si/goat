@@ -542,4 +542,165 @@ class Beta20FfiWire3HostFramesTest {
         ThreadInternalDeliveryClassifier.isHiddenInBotChatOverride = { inp -> inp.createdBy == "system" }
         assertFalse(ThreadInternalDeliveryClassifier.isHiddenInBotChat("Plain system info", isSystemRole = true))
     }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun cGateR2Regressions_botChatParityGitScopeGroupsCursorBackfillAndHasMore() {
+        // 1. P1-1: Bot Chat D3 clean-view parity (ItemParser + uniffiStub fallback)
+        val contextCleared = ThreadFeedItem(
+            id = "sys-1", kind = ThreadMessageKind.SYSTEM, authorLabel = "System",
+            body = "Context cleared", timestampLabel = "now", isInternalDelivery = false,
+        )
+        var capturedInput: RustBotChatCleanViewInput? = null
+        ThreadInternalDeliveryClassifier.evaluateBotChatCleanViewOverride = { inp ->
+            capturedInput = inp
+            null
+        }
+        assertFalse(LiveGoatCoreClientItemParser.evaluateBotChatCleanView(contextCleared, isBotChat = true).hidden)
+        assertEquals("user", capturedInput?.createdBy)
+
+        val internalSys = ThreadFeedItem(
+            id = "sys-2", kind = ThreadMessageKind.SYSTEM, authorLabel = "System",
+            body = "Internal wake", timestampLabel = "now", isInternalDelivery = true,
+        )
+        assertTrue(LiveGoatCoreClientItemParser.evaluateBotChatCleanView(internalSys, isBotChat = true).hidden)
+        assertEquals("system", capturedInput?.createdBy)
+
+        val scheduledUser = ThreadFeedItem(
+            id = "usr-sched", kind = ThreadMessageKind.USER, authorLabel = "Automation",
+            body = "Run nightly digest", timestampLabel = "now", revision = "scheduledTask:task-99",
+        )
+        assertTrue(LiveGoatCoreClientItemParser.evaluateBotChatCleanView(scheduledUser, isBotChat = true).hidden)
+        assertEquals("automation", capturedInput?.createdBy)
+        assertEquals("task-99", capturedInput?.scheduledTaskId)
+        ThreadInternalDeliveryClassifier.resetTestOverrides()
+
+        // SYSTEM_ROW "Recalled 3 memories" hidden in Bot Chat
+        val recalledMem = ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
+            RustBotChatCleanViewInput(isBotChat = true, itemKind = RustBotChatItemKind.SYSTEM_ROW, text = "Recalled 3 memories"),
+        )
+        assertTrue(recalledMem.hidden)
+        assertEquals(RustBotChatSuppressionReason.BOT_CHAT_RECALLED_MEMORY_HIDDEN, recalledMem.reason)
+
+        // Streaming ASSISTANT_MESSAGE in coding thread (isBotChat=false) is NOT suppressed
+        assertFalse(
+            ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
+                RustBotChatCleanViewInput(isBotChat = false, itemKind = RustBotChatItemKind.ASSISTANT_MESSAGE, text = "NO_REPLY", streaming = true),
+            ).hidden,
+        )
+        assertFalse(
+            ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
+                RustBotChatCleanViewInput(isBotChat = true, itemKind = RustBotChatItemKind.ASSISTANT_MESSAGE, text = "</remote_reports>", streaming = true),
+            ).hidden,
+        )
+        // Decision with leading runtime note keeps visible + strips runtime note in sanitizedText
+        val decision = ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
+            RustBotChatCleanViewInput(
+                isBotChat = true,
+                itemKind = RustBotChatItemKind.USER_MESSAGE,
+                text = "[GOAT runtime note: resumed]\nDecision answered: approved",
+                createdBy = "system",
+            ),
+        )
+        assertFalse(decision.hidden)
+        assertEquals("Decision answered: approved", decision.sanitizedText)
+
+        // 2. P1-2: GitLiveSubscriptionStore env/machine isolation, clearEnvironment restart reset & bounded progress
+        val (frames, _, _) = newFrames()
+        frames.handleInboundFrame("env-a", "s1", """{"type":"vcs_status_changed","subId":"vs-a","cwd":"/repo/goat","revision":10,"status":{"clean":true}}""")
+        frames.handleInboundFrame("env-b", "s2", """{"type":"vcs_status_changed","subId":"vs-b","cwd":"/repo/goat","revision":2,"status":{"clean":false}}""")
+        assertEquals(10L, GitLiveSubscriptionStore.vcsStatusByScopedCwd.value["env-a::/repo/goat"]?.revision)
+        assertEquals(2L, GitLiveSubscriptionStore.vcsStatusByScopedCwd.value["env-b::/repo/goat"]?.revision)
+        for (i in 1..70) {
+            frames.handleInboundFrame("env-a", "s1", """{"type":"git_action_progress","reqId":"ga-$i","cwd":"/repo/goat","action":"push"}""")
+        }
+        assertEquals(64, GitLiveSubscriptionStore.gitActionProgressByReqId.value.values.count { it.environmentId == "env-a" })
+        frames.clearEnvironment("env-a")
+        assertNull(GitLiveSubscriptionStore.vcsStatusByScopedCwd.value["env-a::/repo/goat"])
+        assertEquals(2L, GitLiveSubscriptionStore.vcsStatusByScopedCwd.value["env-b::/repo/goat"]?.revision)
+        // After restart, env-a revision resets to 1 and is accepted
+        frames.handleInboundFrame("env-a", "s1", """{"type":"vcs_status_changed","subId":"vs-a2","cwd":"/repo/goat","revision":1,"status":{"clean":true}}""")
+        assertEquals(1L, GitLiveSubscriptionStore.vcsStatusByScopedCwd.value["env-a::/repo/goat"]?.revision)
+
+        // 3. P1-3: thread_groups dedupes on groupId and ignores stale subId continuations
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"thread_groups","subId":"tg-1","groups":[{"groupId":"g1","name":"V1"}],"nextCursor":"c1","hasMore":true}""")
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"thread_groups","subId":"tg-1","cursor":"c1","groups":[{"groupId":"g1","name":"V2"},{"groupId":"g2","name":"Second"}],"hasMore":false}""")
+        val tgMerged = frames.threadGroupsByEnv.value["env-mac"]
+        assertEquals(2, tgMerged?.groups?.size)
+        assertEquals("V2", tgMerged?.groups?.first()?.optString("name"))
+        // Stale continuation with mismatched subId is dropped
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"thread_groups","subId":"tg-old","cursor":"c1","groups":[{"groupId":"g9","name":"Stale"}],"hasMore":false}""")
+        assertEquals(2, frames.threadGroupsByEnv.value["env-mac"]?.groups?.size)
+
+        // 4. P2-1: agent_cursor enforces (generation, sequence) monotonic ordering
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"agent_cursor","threadId":"thr-c","snapshot":{"identity":{"targetId":"tab-1","generation":2,"sequence":5},"phase":"acting"}}""")
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"agent_cursor","threadId":"thr-c","snapshot":{"identity":{"targetId":"tab-1","generation":2,"sequence":4},"phase":"hidden"}}""")
+        assertEquals("acting", frames.agentCursorsByThread.value["env-mac::thr-c"]?.get("tab-1")?.optString("phase"))
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"agent_cursor","threadId":"thr-c","snapshot":{"identity":{"targetId":"tab-1","generation":1,"sequence":99},"phase":"hidden"}}""")
+        assertEquals("acting", frames.agentCursorsByThread.value["env-mac::thr-c"]?.get("tab-1")?.optString("phase"))
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"agent_cursor","threadId":"thr-c","snapshot":{"identity":{"targetId":"tab-1","generation":2,"sequence":6},"phase":"hidden"}}""")
+        assertNull(frames.agentCursorsByThread.value["env-mac::thr-c"])
+        // Stale visible frame at lower sequence cannot resurrect hidden cursor
+        frames.handleInboundFrame("env-mac", "s1", """{"type":"agent_cursor","threadId":"thr-c","snapshot":{"identity":{"targetId":"tab-1","generation":2,"sequence":5},"phase":"acting"}}""")
+        assertNull(frames.agentCursorsByThread.value["env-mac::thr-c"])
+
+        // 5. P2-2: scoped backfill waiter cleanup + evictThread cleans browserTabOwnerEpoch & replayGap
+        val clearedGaps = mutableListOf<String>()
+        frames.setThreadSessionForTests(object : RustThreadSessionBinding {
+            override fun setActiveSurface(surface: NativeClientSurface) = Unit
+            override fun openThreadSession(environmentId: String, threadId: String, nowMs: Long) = true
+            override fun closeThreadSession(environmentId: String, threadId: String) = true
+            override fun applyThreadCaughtUpJson(environmentId: String, caughtUpJson: String) =
+                RustThreadBackfillState(environmentId, "thr-x", "e", 10L, null, null, null, false)
+            override fun replayGapState(environmentId: String, threadId: String) = null
+            override fun beginHistoryBackfill(environmentId: String, threadId: String, reqId: String, machine: RustBackfillMachineRef?, limit: Int, maxBytes: Int?) =
+                RustHistoryBackfillCommand(reqId, threadId, machine, 1L, 1L, limit, maxBytes, "{}")
+            override fun applyHistoryBackfillJson(environmentId: String, backfillJson: String) =
+                RustHistoryBackfillApplyResult(false, "", "", 0, false, null, null, false)
+            override fun failHistoryBackfill(environmentId: String, threadId: String, reqId: String, errorMessage: String) = true
+            override fun reconcilePageReadWithReplayGap(environmentId: String, threadId: String, requestedBeforeSeq: Long?, lineSeqs: List<Long>, hasMore: Boolean, isInternal: Boolean) = null
+            override fun noteThreadWindowEvicted(environmentId: String, threadId: String, oldestRetainedSeq: Long) = null
+            override fun clearReplayGap(environmentId: String, threadId: String): Boolean {
+                clearedGaps.add("$environmentId::$threadId"); return true
+            }
+            override fun routeHostFrameJson(environmentId: String, rawJson: String) = throw UnsupportedOperationException()
+            override fun enqueueSessionDelta(environmentId: String, threadId: String, delta: String, nowMs: Long) = RustSessionCoalesceDecision(null, null, 16L)
+            override fun flushDueSessionDeltas(nowMs: Long) = emptyList<RustSessionDeltaPacket>()
+            override fun nextSessionFlushDeadlineMs(): Long? = null
+            override fun evictSessionsOnMemoryWarning(keepActiveSurface: Boolean) = RustThreadSessionMemoryEviction(emptyList(), 0, 0L)
+            override fun sessionStats() = RustThreadSessionStats(0, 0, 0, 0)
+            override fun handleStats() = RustActivityHandleStats(0, 0, 0, 0, 0)
+        })
+        frames.handleInboundFrame("env-1", "s1", """{"type":"browser_tab_owners_caught_up","threadId":"thr-ev","ownerEpoch":"ep-ev"}""")
+        assertEquals("ep-ev", frames.browserTabOwnerEpochFor("env-1::thr-ev"))
+        frames.evictThread("env-1::thr-ev")
+        assertNull(frames.browserTabOwnerEpochFor("env-1::thr-ev"))
+        assertTrue("env-1::thr-ev" in clearedGaps)
+
+        val waiterEnv1 = frames.registerBackfillWaiter("bf-e1", "env-1", "env-1::thr-1")
+        val waiterEnv2 = frames.registerBackfillWaiter("bf-e2", "env-2", "env-2::thr-2")
+        frames.clearEnvironment("env-1")
+        assertTrue(waiterEnv1.isCompleted)
+        assertFalse(waiterEnv2.isCompleted)
+        frames.handleInboundFrame("env-2", "s2", """{"type":"thread_reset","subId":"s2","threadId":"thr-2","epoch":"ep-2"}""")
+        assertTrue(waiterEnv2.isCompleted)
+
+        // 6. P2-3: parseThreadPage hasMore parity when omitted or minSeq==1
+        val omittedMin10 = LiveGoatCoreClientFeedParser.parseThreadPage(
+            """{"lines":[{"seq":10,"type":"item.completed","item":{"id":"u10","type":"user_message","text":"Hi","createdBy":"user"}}]}""",
+        )
+        assertTrue(omittedMin10.hasMore)
+        val omittedMin1 = LiveGoatCoreClientFeedParser.parseThreadPage(
+            """{"lines":[{"seq":1,"type":"item.completed","item":{"id":"u1","type":"user_message","text":"Hi","createdBy":"user"}}]}""",
+        )
+        assertFalse(omittedMin1.hasMore)
+        val explicitTrueMin1 = LiveGoatCoreClientFeedParser.parseThreadPage(
+            """{"hasMore":true,"lines":[{"seq":1,"type":"item.completed","item":{"id":"u1","type":"user_message","text":"Hi","createdBy":"user"}}]}""",
+        )
+        assertFalse(explicitTrueMin1.hasMore)
+        val syntheticNoSeq = LiveGoatCoreClientFeedParser.parseThreadPage(
+            """{"hasMore":true,"lines":[{"type":"item.completed","item":{"id":"u0","type":"user_message","text":"Hi","createdBy":"user"}}]}""",
+        )
+        assertTrue(syntheticNoSeq.hasMore)
+    }
 }

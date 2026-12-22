@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -279,7 +278,8 @@ internal class LiveGoatCoreClientFrames(
     ): RustThreadBackfillState? = threadFrames.reconcilePageReadWithReplayGap(environmentId, rawThreadId, requestedBeforeSeq, lineSeqs, hasMore, isInternal)
     fun noteThreadWindowEvicted(environmentId: String, rawThreadId: String, oldestRetainedSeq: Long): RustThreadBackfillState? =
         threadFrames.noteThreadWindowEvicted(environmentId, rawThreadId, oldestRetainedSeq)
-    fun registerBackfillWaiter(reqId: String) = threadFrames.registerBackfillWaiter(reqId)
+    fun registerBackfillWaiter(reqId: String, environmentId: String = "", scopedThreadId: String = "") =
+        threadFrames.registerBackfillWaiter(reqId, environmentId, scopedThreadId)
     fun removeBackfillWaiter(reqId: String) = threadFrames.removeBackfillWaiter(reqId)
 
     fun memoryStatusFor(environmentId: String): MemoryStatus? = memoryStatusByEnv[environmentId]
@@ -353,6 +353,7 @@ internal class LiveGoatCoreClientFrames(
         _temporaryWebSessionAlertsByEnv.update { it - environmentId }
         _botWorkByBotKey.update { map -> map.filterKeys { !it.startsWith("$environmentId::") } }
         terminalResumeByKey.keys.removeAll { it.startsWith("$environmentId::") }
+        GitLiveSubscriptionStore.clearEnvironment(environmentId)
         PullRequestLiveSubscriptionStore.clearEnvironment(environmentId)
         SettingsLiveSubscriptionStore.clearEnvironment(environmentId)
         _fleetVersion.value += 1L
@@ -477,7 +478,7 @@ internal class LiveGoatCoreClientFrames(
             "item_started" -> threadFrames.handleItemStarted(environmentId, root)
             "text_append" -> threadFrames.handleTextAppend(environmentId, root)
             "vcs_branch_changed", "workspace_watching", "workspace_changed", "vcs_status_changed", "git_action_progress" ->
-                GitLiveSubscriptionStore.acceptFrame(root)
+                GitLiveSubscriptionStore.acceptFrame(root, targetEnv)
             "pull_request_changed", "pull_request_refreshes" ->
                 PullRequestLiveSubscriptionStore.acceptFrame(targetEnv, root)
             "fleet_usage", "fleet_usage_delta", "project_clones", "storage_cleanup_report", "storage_cleanup_run",
@@ -556,19 +557,22 @@ internal class LiveGoatCoreClientFrames(
     private fun handleThreadGroupsFrame(targetEnv: String, root: JSONObject) {
         val incoming = root.optJSONArray("groups")?.let(::collectJsonObjects).orEmpty()
         val isContinuation = !root.optNullableString("cursor").isNullOrBlank()
-        val nextCursor = root.optNullableString("nextCursor")
-        val hasMore = root.optBoolean("hasMore", false)
         val subId = root.optNonNullString("subId")
-        val updated = _threadGroupsByEnv.updateAndGet { current ->
+        fun groupKey(g: JSONObject) = g.optNonNullString("groupId").ifEmpty { g.optNonNullString("id") }.ifEmpty { g.toString() }
+        var applied: ThreadGroupsSnapshot? = null
+        _threadGroupsByEnv.update { current ->
+            val prev = current[targetEnv]
+            if (isContinuation && (prev == null || prev.subId != subId)) return@update current
             val merged = if (isContinuation) {
-                val byId = LinkedHashMap<String, JSONObject>()
-                current[targetEnv]?.groups.orEmpty().forEach { g -> byId[g.optNonNullString("id").ifEmpty { g.toString() }] = g }
-                incoming.forEach { g -> byId[g.optNonNullString("id").ifEmpty { g.toString() }] = g }
-                byId.values.toList()
+                LinkedHashMap<String, JSONObject>().apply {
+                    prev?.groups.orEmpty().forEach { put(groupKey(it), it) }
+                    incoming.forEach { put(groupKey(it), it) }
+                }.values.toList()
             } else incoming
-            current + (targetEnv to ThreadGroupsSnapshot(subId, merged, nextCursor, hasMore))
-        }[targetEnv]
-        if (updated != null) onThreadGroupsFrame?.invoke(targetEnv, updated)
+            ThreadGroupsSnapshot(subId, merged, root.optNullableString("nextCursor"), root.optBoolean("hasMore", false))
+                .also { applied = it }.let { current + (targetEnv to it) }
+        }
+        applied?.let { onThreadGroupsFrame?.invoke(targetEnv, it) }
     }
 
     private fun handlePhoneHello(environmentId: String, socketId: String, root: JSONObject) {
@@ -612,23 +616,16 @@ internal class LiveGoatCoreClientFrames(
         }
     }
 
-    private fun publishPhoneCapabilities(
-        environmentId: String,
-        hasExplicitCaps: Boolean = hostCapabilitiesByEnv.containsKey(environmentId),
-    ) {
-        val caps = hostCapabilitiesByEnv[environmentId].orEmpty()
-        val supportsHostMemory = if (hasExplicitCaps && caps.isNotEmpty()) "host_memory" in caps else true
-        val supportsBotLibrary = hostArtifactsEnabledByEnv[environmentId] == true || "artifacts" in caps || "goat_bot_library" in caps || "bot_library" in caps
-        _phoneCapabilities.update { it + (environmentId to LibraryPhoneCapabilities(supportsBotLibrary, true, supportsHostMemory)) }
+    private fun publishPhoneCapabilities(envId: String, hasExplicitCaps: Boolean = hostCapabilitiesByEnv.containsKey(envId)) {
+        val caps = hostCapabilitiesByEnv[envId].orEmpty()
+        val supportsHostMemory = !(hasExplicitCaps && caps.isNotEmpty()) || "host_memory" in caps
+        val supportsBotLibrary = hostArtifactsEnabledByEnv[envId] == true || "artifacts" in caps || "goat_bot_library" in caps || "bot_library" in caps
+        _phoneCapabilities.update { it + (envId to LibraryPhoneCapabilities(supportsBotLibrary, true, supportsHostMemory)) }
     }
 
     private fun handleMemoryStatusFrame(environmentId: String, root: JSONObject) {
-        val statusObj = root.optJSONObject("status") ?: root
-        memoryStatusByEnv[environmentId] = MemoryStatus(
-            fileCount = statusObj.optInt("fileCount", 0).coerceAtLeast(0),
-            conflictCount = statusObj.optInt("conflictCount", 0).coerceAtLeast(0),
-            syncEnabled = statusObj.optBoolean("syncEnabled", false),
-        )
+        val s = root.optJSONObject("status") ?: root
+        memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false))
     }
 
     private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject, routedMachineNodeId: String? = null): String {

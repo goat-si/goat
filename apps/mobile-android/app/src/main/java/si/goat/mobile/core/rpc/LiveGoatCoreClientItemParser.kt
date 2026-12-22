@@ -46,6 +46,15 @@ internal object LiveGoatCoreClientItemParser {
             ThreadMessageKind.SYSTEM, ThreadMessageKind.DIFF, ThreadMessageKind.APPROVAL, ThreadMessageKind.ASK, ThreadMessageKind.SUBAGENT ->
                 RustBotChatItemKind.SYSTEM_ROW
         }
+        val scheduledTaskId = item.revision?.takeIf { it.startsWith(SCHEDULED_TASK_REVISION_PREFIX) }
+            ?.removePrefix(SCHEDULED_TASK_REVISION_PREFIX)?.trim()?.ifEmpty { null }
+        val isScheduledAutomation = scheduledTaskId != null ||
+            (item.kind == ThreadMessageKind.USER && item.authorLabel == AUTOMATION_AUTHOR_LABEL)
+        val createdBy = when {
+            isScheduledAutomation -> "automation"
+            item.isInternalDelivery -> "system"
+            else -> "user"
+        }
         return ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
             RustBotChatCleanViewInput(
                 isBotChat = isBotChat,
@@ -55,8 +64,9 @@ internal object LiveGoatCoreClientItemParser {
                 hasAttachments = item.attachments.isNotEmpty() || item.artifacts.isNotEmpty(),
                 toolName = item.toolCall?.toolName,
                 messageId = item.id,
-                createdBy = if (item.kind == ThreadMessageKind.SYSTEM || item.isInternalDelivery) "system" else "user",
+                createdBy = createdBy,
                 senderThreadId = item.deliverySenderThreadId,
+                scheduledTaskId = scheduledTaskId,
             ),
         )
     }

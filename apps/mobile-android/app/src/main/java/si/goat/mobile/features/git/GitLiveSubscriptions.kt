@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
@@ -29,6 +30,8 @@ data class VcsBranchChangedEvent(
     val cwd: String,
     val refName: String?,
     val isRepo: Boolean,
+    val environmentId: String = "",
+    val machineNodeId: String? = null,
 )
 
 /** Live push event for `subscribe_workspace` (`host_frame/workspace_watching.json`). */
@@ -36,6 +39,7 @@ data class WorkspaceWatchingEvent(
     val subId: String,
     val directories: List<String>,
     val failed: List<String>,
+    val environmentId: String = "",
 )
 
 /** Live push event for `subscribe_workspace` (`host_frame/workspace_changed.json` & `workspace_changed_overflow.json`). */
@@ -43,6 +47,7 @@ data class WorkspaceChangedEvent(
     val subId: String,
     val directories: List<String>,
     val overflow: Boolean,
+    val environmentId: String = "",
 )
 
 /** Live push event for `subscribe_vcs_status` (`HostFrame::VcsStatusChanged`). */
@@ -53,6 +58,7 @@ data class VcsStatusChangedEvent(
     val updateKind: String?,
     val statusJson: JSONObject?,
     val machineNodeId: String? = null,
+    val environmentId: String = "",
 )
 
 /** Live push event for `HostFrame::GitActionProgress`. */
@@ -62,34 +68,38 @@ data class GitActionProgressEvent(
     val action: String,
     val eventJson: JSONObject?,
     val machineNodeId: String? = null,
+    val environmentId: String = "",
 )
 
 /** Decodes canonical Git/Workspace live subscription push frames from the host. */
 object GitLiveSubscriptionDecoder {
 
-    fun decodeVcsBranchChanged(frame: JSONObject): VcsBranchChangedEvent? {
+    fun decodeVcsBranchChanged(frame: JSONObject, environmentId: String = ""): VcsBranchChangedEvent? {
         if (frame.optString("type") != "vcs_branch_changed") return null
         val cwd = frame.optString("cwd").trim()
         if (cwd.isEmpty()) return null
         val refName = if (frame.isNull("refName")) null else frame.optString("refName").trim().ifEmpty { null }
-        return VcsBranchChangedEvent(frame.optString("subId"), cwd, refName, frame.optBoolean("isRepo", true))
+        val nodeId = frame.optJSONObject("machine")?.optString("nodeId")?.trim()?.ifEmpty { null }
+        return VcsBranchChangedEvent(frame.optString("subId"), cwd, refName, frame.optBoolean("isRepo", true), environmentId.trim(), nodeId)
     }
 
-    fun decodeWorkspaceWatching(frame: JSONObject): WorkspaceWatchingEvent? =
+    fun decodeWorkspaceWatching(frame: JSONObject, environmentId: String = ""): WorkspaceWatchingEvent? =
         if (frame.optString("type") != "workspace_watching") null else WorkspaceWatchingEvent(
             subId = frame.optString("subId"),
             directories = frame.optJSONArray("directories").toStringList(),
             failed = frame.optJSONArray("failed").toStringList(),
+            environmentId = environmentId.trim(),
         )
 
-    fun decodeWorkspaceChanged(frame: JSONObject): WorkspaceChangedEvent? =
+    fun decodeWorkspaceChanged(frame: JSONObject, environmentId: String = ""): WorkspaceChangedEvent? =
         if (frame.optString("type") != "workspace_changed") null else WorkspaceChangedEvent(
             subId = frame.optString("subId"),
             directories = frame.optJSONArray("directories").toStringList(),
             overflow = frame.optBoolean("overflow", false),
+            environmentId = environmentId.trim(),
         )
 
-    fun decodeVcsStatusChanged(frame: JSONObject): VcsStatusChangedEvent? {
+    fun decodeVcsStatusChanged(frame: JSONObject, environmentId: String = ""): VcsStatusChangedEvent? {
         if (frame.optString("type") != "vcs_status_changed") return null
         val cwd = frame.optString("cwd").trim()
         if (cwd.isEmpty()) return null
@@ -100,10 +110,11 @@ object GitLiveSubscriptionDecoder {
             updateKind = if (frame.isNull("updateKind")) null else frame.optString("updateKind").trim().ifEmpty { null },
             statusJson = frame.optJSONObject("status"),
             machineNodeId = frame.optJSONObject("machine")?.optString("nodeId")?.trim()?.ifEmpty { null },
+            environmentId = environmentId.trim(),
         )
     }
 
-    fun decodeGitActionProgress(frame: JSONObject): GitActionProgressEvent? {
+    fun decodeGitActionProgress(frame: JSONObject, environmentId: String = ""): GitActionProgressEvent? {
         if (frame.optString("type") != "git_action_progress") return null
         val reqId = frame.optString("reqId").trim()
         val cwd = frame.optString("cwd").trim()
@@ -114,6 +125,7 @@ object GitLiveSubscriptionDecoder {
             action = frame.optString("action").trim(),
             eventJson = frame.optJSONObject("event"),
             machineNodeId = frame.optJSONObject("machine")?.optString("nodeId")?.trim()?.ifEmpty { null },
+            environmentId = environmentId.trim(),
         )
     }
 
@@ -125,6 +137,9 @@ object GitLiveSubscriptionDecoder {
 
 /** Reactive store holding the latest decoded VCS branch, status, action progress, and workspace watch push frames. */
 object GitLiveSubscriptionStore {
+    private const val MAX_PROGRESS_PER_ENV = 64
+
+    private val _branchesByScopedCwd = MutableStateFlow<Map<String, VcsBranchChangedEvent>>(emptyMap())
     private val _branchesByCwd = MutableStateFlow<Map<String, VcsBranchChangedEvent>>(emptyMap())
     val branchesByCwd: StateFlow<Map<String, VcsBranchChangedEvent>> = _branchesByCwd.asStateFlow()
 
@@ -134,44 +149,95 @@ object GitLiveSubscriptionStore {
     private val _workspaceWatchingBySubId = MutableStateFlow<Map<String, WorkspaceWatchingEvent>>(emptyMap())
     val workspaceWatchingBySubId: StateFlow<Map<String, WorkspaceWatchingEvent>> = _workspaceWatchingBySubId.asStateFlow()
 
+    private val _vcsStatusByScopedCwd = MutableStateFlow<Map<String, VcsStatusChangedEvent>>(emptyMap())
+    val vcsStatusByScopedCwd: StateFlow<Map<String, VcsStatusChangedEvent>> = _vcsStatusByScopedCwd.asStateFlow()
+
     private val _vcsStatusByCwd = MutableStateFlow<Map<String, VcsStatusChangedEvent>>(emptyMap())
     val vcsStatusByCwd: StateFlow<Map<String, VcsStatusChangedEvent>> = _vcsStatusByCwd.asStateFlow()
 
     private val _gitActionProgressByReqId = MutableStateFlow<Map<String, GitActionProgressEvent>>(emptyMap())
     val gitActionProgressByReqId: StateFlow<Map<String, GitActionProgressEvent>> = _gitActionProgressByReqId.asStateFlow()
 
-    fun acceptFrame(frame: JSONObject): Boolean {
-        GitLiveSubscriptionDecoder.decodeVcsBranchChanged(frame)?.let { event ->
+    private fun scopedCwdKey(environmentId: String, machineNodeId: String?, cwd: String): String =
+        "${machineNodeId?.trim()?.ifEmpty { null } ?: environmentId.trim()}::$cwd"
+
+    fun acceptFrame(frame: JSONObject, environmentId: String = ""): Boolean {
+        val cleanEnv = environmentId.trim()
+        GitLiveSubscriptionDecoder.decodeVcsBranchChanged(frame, cleanEnv)?.let { event ->
+            val key = scopedCwdKey(cleanEnv, event.machineNodeId, event.cwd)
+            _branchesByScopedCwd.update { it + (key to event) }
             _branchesByCwd.update { it + (event.cwd to event) }
             return true
         }
-        GitLiveSubscriptionDecoder.decodeWorkspaceChanged(frame)?.let { event ->
+        GitLiveSubscriptionDecoder.decodeWorkspaceChanged(frame, cleanEnv)?.let { event ->
             _workspaceChangesBySubId.update { it + (event.subId to event) }
             return true
         }
-        GitLiveSubscriptionDecoder.decodeWorkspaceWatching(frame)?.let { event ->
+        GitLiveSubscriptionDecoder.decodeWorkspaceWatching(frame, cleanEnv)?.let { event ->
             _workspaceWatchingBySubId.update { it + (event.subId to event) }
             return true
         }
-        GitLiveSubscriptionDecoder.decodeVcsStatusChanged(frame)?.let { event ->
-            _vcsStatusByCwd.update { cur ->
-                val prev = cur[event.cwd]
-                if (prev != null && prev.revision > event.revision) cur else cur + (event.cwd to event)
+        GitLiveSubscriptionDecoder.decodeVcsStatusChanged(frame, cleanEnv)?.let { event ->
+            val key = scopedCwdKey(cleanEnv, event.machineNodeId, event.cwd)
+            var accepted = false
+            _vcsStatusByScopedCwd.update { cur ->
+                val prev = cur[key]
+                if (prev != null && prev.revision > event.revision) cur
+                else {
+                    accepted = true
+                    cur + (key to event)
+                }
             }
+            if (accepted) _vcsStatusByCwd.update { it + (event.cwd to event) }
             return true
         }
-        GitLiveSubscriptionDecoder.decodeGitActionProgress(frame)?.let { event ->
-            val key = event.reqId.ifEmpty { event.cwd }
-            _gitActionProgressByReqId.update { it + (key to event) }
+        GitLiveSubscriptionDecoder.decodeGitActionProgress(frame, cleanEnv)?.let { event ->
+            val key = event.reqId.ifEmpty { scopedCwdKey(cleanEnv, event.machineNodeId, event.cwd) }
+            _gitActionProgressByReqId.update { cur ->
+                val next = LinkedHashMap<String, GitActionProgressEvent>(cur.size + 1)
+                cur.forEach { (k, v) -> if (k != key) next[k] = v }
+                next[key] = event
+                var envCount = next.values.count { it.environmentId == cleanEnv }
+                if (envCount > MAX_PROGRESS_PER_ENV) {
+                    val iter = next.entries.iterator()
+                    while (iter.hasNext() && envCount > MAX_PROGRESS_PER_ENV) {
+                        if (iter.next().value.environmentId == cleanEnv) {
+                            iter.remove()
+                            envCount -= 1
+                        }
+                    }
+                }
+                next
+            }
             return true
         }
         return false
     }
 
+    fun clearEnvironment(environmentId: String) {
+        val cleanEnv = environmentId.trim()
+        if (cleanEnv.isEmpty()) return
+        val remainingBranches = _branchesByScopedCwd.updateAndGet { cur ->
+            cur.filterValues { it.environmentId != cleanEnv && it.machineNodeId != cleanEnv }
+        }
+        _branchesByCwd.value = remainingBranches.values.associateBy { it.cwd }
+        _workspaceChangesBySubId.update { cur -> cur.filterValues { it.environmentId != cleanEnv } }
+        _workspaceWatchingBySubId.update { cur -> cur.filterValues { it.environmentId != cleanEnv } }
+        val remainingStatuses = _vcsStatusByScopedCwd.updateAndGet { cur ->
+            cur.filterValues { it.environmentId != cleanEnv && it.machineNodeId != cleanEnv }
+        }
+        _vcsStatusByCwd.value = remainingStatuses.values.associateBy { it.cwd }
+        _gitActionProgressByReqId.update { cur ->
+            cur.filterValues { it.environmentId != cleanEnv && it.machineNodeId != cleanEnv }
+        }
+    }
+
     internal fun resetForTesting() {
+        _branchesByScopedCwd.value = emptyMap()
         _branchesByCwd.value = emptyMap()
         _workspaceChangesBySubId.value = emptyMap()
         _workspaceWatchingBySubId.value = emptyMap()
+        _vcsStatusByScopedCwd.value = emptyMap()
         _vcsStatusByCwd.value = emptyMap()
         _gitActionProgressByReqId.value = emptyMap()
     }

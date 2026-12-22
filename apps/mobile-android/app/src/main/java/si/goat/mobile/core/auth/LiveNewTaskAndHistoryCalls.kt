@@ -637,7 +637,7 @@ internal class LiveNewTaskAndHistoryCalls(
                     }
                     val cmd = runtime.frames.beginHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, rustMachine, limit = 100)
                     if (cmd != null) {
-                        val waiter = runtime.frames.registerBackfillWaiter(bfReqId)
+                        val waiter = runtime.frames.registerBackfillWaiter(bfReqId, scoped.environmentId, scoped.compositeId)
                         try {
                             runtime.bridge.sendRawTextFrame(socket.socketId, cmd.wireJson)
                             val appliedMinSeq = withTimeoutOrNull(5_000L) { waiter.await() }

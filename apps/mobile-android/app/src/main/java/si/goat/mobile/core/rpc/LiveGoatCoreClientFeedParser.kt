@@ -43,25 +43,34 @@ internal object LiveGoatCoreClientFeedParser {
         Beta18TurnItemHelpers.recordFoldedTurns(root, pageObj)
         val rustCursors = rustProjected?.optJSONObject("cursors")
         val rustMeta = rustProjected?.optJSONObject("metadata")
-        val rustHasSeq = (rustCursors?.optLong("minSeq", 0L) ?: 0L) > 0L || root.has("inheritedHistory") || pageObj?.has("inheritedHistory") == true
-        val hasMore = when {
-            rustProjected != null && rustProjected.has("hasMore") && rustHasSeq -> rustProjected.optBoolean("hasMore", false)
-            root.has("hasMore") -> root.optBoolean("hasMore", false)
-            pageObj != null && pageObj.has("hasMore") -> pageObj.optBoolean("hasMore", false)
-            else -> false
+        val explicitHasMore: Boolean? = when {
+            pageObj != null && pageObj.has("hasMore") && !pageObj.isNull("hasMore") -> pageObj.optBoolean("hasMore", false)
+            root.has("hasMore") && !root.isNull("hasMore") -> root.optBoolean("hasMore", false)
+            else -> null
         }
+        val hasInheritedHistory = root.has("inheritedHistory") || pageObj?.has("inheritedHistory") == true
         val array = root.optJSONArray("lines")
             ?: root.optJSONArray("items")
             ?: pageObj?.optJSONArray("lines")
             ?: pageObj?.optJSONArray("items")
             ?: root.optJSONArray("messages")
-            ?: return ParsedThreadPage(
-                items = emptyList(),
-                maxSeq = rustCursors?.optLong("maxSeq", 0L)?.coerceAtLeast(0L) ?: 0L,
-                minSeq = rustCursors?.optLong("minSeq", 0L)?.coerceAtLeast(0L) ?: 0L,
-                hasMore = hasMore,
-                oldestSeq = rustCursors?.optLong("oldestSeq", 0L)?.takeIf { it > 0L },
-            )
+            ?: run {
+                val emptyMinSeq = rustCursors?.optLong("minSeq", 0L)?.coerceAtLeast(0L) ?: 0L
+                val emptyHasMore = when {
+                    rustProjected != null && rustProjected.has("hasMore") && (emptyMinSeq > 0L || hasInheritedHistory) ->
+                        rustProjected.optBoolean("hasMore", false)
+                    explicitHasMore == false -> false
+                    explicitHasMore == true -> emptyMinSeq == 0L || emptyMinSeq > 1L
+                    else -> emptyMinSeq > 1L
+                }
+                return ParsedThreadPage(
+                    items = emptyList(),
+                    maxSeq = rustCursors?.optLong("maxSeq", 0L)?.coerceAtLeast(0L) ?: 0L,
+                    minSeq = emptyMinSeq,
+                    hasMore = emptyHasMore,
+                    oldestSeq = rustCursors?.optLong("oldestSeq", 0L)?.takeIf { it > 0L },
+                )
+            }
 
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
         val coveredInputIds = HashSet<String>()
@@ -165,6 +174,13 @@ internal object LiveGoatCoreClientFeedParser {
             ?: maxSeq
         val resolvedOldestSeq = rustCursors?.takeIf { it.has("oldestSeq") && !it.isNull("oldestSeq") }?.optLong("oldestSeq", 0L)?.takeIf { it > 0L }
             ?: resolvedMinSeq.takeIf { it > 0L }
+        val hasMore = when {
+            rustProjected != null && rustProjected.has("hasMore") && (resolvedMinSeq > 0L || hasInheritedHistory) ->
+                rustProjected.optBoolean("hasMore", false)
+            explicitHasMore == false -> false
+            explicitHasMore == true -> resolvedMinSeq == 0L || resolvedMinSeq > 1L
+            else -> resolvedMinSeq > 1L
+        }
         return ParsedThreadPage(
             items = orderedNewestFirst,
             maxSeq = resolvedMaxSeq,
