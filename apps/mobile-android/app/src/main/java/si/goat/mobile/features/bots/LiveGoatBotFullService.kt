@@ -270,12 +270,6 @@ internal class LiveGoatBotFullService(
 
     override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshotInternal(forceReadPage = false)
 
-    override suspend fun resumeLiveUpdates() {
-        val route = resolveRoute()
-        val rawTid = activeRawThreadId(route, if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route)) ?: return
-        ensureThreadLoaded(route, rawTid, forceReadPage = false)
-    }
-
     override suspend fun refreshSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshotInternal(forceReadPage = true)
 
     override suspend fun loadBotFiles(): M4CResult<GoatBotFilesListingResult> {
@@ -295,6 +289,7 @@ internal class LiveGoatBotFullService(
     override suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route)
+        activeRawThreadId(route, profile)?.let { LiveGoatBotRelay.followOnScreen(route, it, subscribedRemoteThreadSockets, runtime) }
         return M4CResult.Success(buildSnapshot(route, profile))
     }
 

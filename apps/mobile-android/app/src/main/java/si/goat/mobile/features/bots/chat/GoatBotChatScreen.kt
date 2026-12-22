@@ -223,8 +223,9 @@ private fun GoatBotChatScreenContent(
         presenceClient = presenceClient,
         resumed = lifecycleResumed,
     )
+    // The app stops following a thread that something covered. The live service follows it again on this call.
     LaunchedEffect(viewModel, isReadingOnScreen, snapshot?.activeThreadId) {
-        if (isReadingOnScreen) viewModel.service.resumeLiveUpdates()
+        if (isReadingOnScreen) viewModel.service.refreshFromLocalState()
     }
 
     val canDraftRoutine = snapshot?.isOnline == true &&

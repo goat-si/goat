@@ -51,6 +51,20 @@ internal object LiveGoatBotRelay {
         runtime.ensureThreadSubscribed(scoped, loadInitialPage = false)
     }
 
+    /** Follows the chat again when it is in front but the app dropped its subscription while something covered it. */
+    fun followOnScreen(
+        route: BotTargetRoute,
+        rawThreadId: String,
+        unlisted: MutableMap<String, String>,
+        runtime: LiveGoatCoreClientRuntime,
+    ) {
+        val machine = route.effectiveEnvId ?: return
+        if (runtime.activeThreadIdsByEnv[machine] != rawThreadId) return
+        if (HostScopedThreadId(machine, rawThreadId).compositeId in runtime.subscribedThreads || !runtime.isConnected(machine)) return
+        val socket = runtime.attachedSockets[route.transportEnvId ?: return] ?: return
+        follow(route, rawThreadId, socket.socketId, unlisted, runtime)
+    }
+
     /** Null when nothing can carry the call: no computer is connected, or the Hub is not ready to take it. */
     fun carrier(route: BotTargetRoute, runtime: LiveGoatCoreClientRuntime): Carrier? {
         LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)?.let { return Carrier(it, null, runtime) }

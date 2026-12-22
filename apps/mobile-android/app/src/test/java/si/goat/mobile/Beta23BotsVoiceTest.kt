@@ -59,12 +59,14 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -219,7 +221,13 @@ class Beta23BotsVoiceTest {
         bridge.rpcResponder = { req ->
             if (req.method == "read_page") true to JSONObject().put("lines", lines).put("hasMore", false).toString() else true to "{}"
         }
-        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
+        val live = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
+        // The app reaches the live client through this wrapper, which forwards bot calls one by one.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { cleanups.addLast(it::cancel) }
+        val client = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV, cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData), underlyingProvider = { live },
+            scope = scope, ioDispatcher = Dispatchers.Main.immediate,
+        )
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
         emit(
             JSONObject().put("type", "bot_changed").put("subId", "cards-1").put(
@@ -526,7 +534,8 @@ class Beta23BotsVoiceTest {
             client.setActiveThreadPresence("hub", "thr-hub")
             client.clearActiveThreadPresence("hub", "thr-hub")
             assertNull("Covering the chat stops following it", client.runtime.threadSubIdsByScopedId["hub::thr-hub"])
-            service.resumeLiveUpdates()
+            client.setActiveThreadPresence("hub", "thr-hub")
+            service.refreshFromLocalState()
             assertNotNull("Coming back follows it again", client.runtime.threadSubIdsByScopedId["hub::thr-hub"])
         } finally {
             client.disconnectHost("desk")
