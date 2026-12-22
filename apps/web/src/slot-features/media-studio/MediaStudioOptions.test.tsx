@@ -226,6 +226,23 @@ describe("Media Studio options", () => {
     await view.unmount();
   });
 
+  it("never shows or announces a reused file format the model does not offer", async () => {
+    stub();
+    const view = await mount();
+    await pick(view.container, "gpt-image");
+    // The host records the real file format, so Reuse can bring back one this model does not list.
+    const { setMediaStudioDraft, getMediaStudioDraft } = await import("../../media-gen/studio.ts");
+    await act(async () => setMediaStudioDraft({ ...getMediaStudioDraft(), outputFormat: "gif" }));
+    await act(async () => q(view.container, "[data-media-more]")!.click());
+    const formats = [...view.container.querySelectorAll<HTMLElement>('[data-media-choice="format"] [role="radio"]')].map((b) => b.textContent);
+    expect(formats).toEqual(["PNG", "JPEG", "WebP"]);
+    expect(q(view.container, '[data-media-choice="format"] [aria-checked="true"]')?.textContent).toBe("PNG");
+    expect(q(view.container, "[data-media-more]")?.textContent).not.toContain("GIF");
+    await pick(view.container, "grok-img");
+    expect(q(view.container, "[data-media-switch-notice]")).toBeNull();
+    await view.unmount();
+  });
+
   it("remembers each mode's options across a restart, never the prompt", async () => {
     stub();
     let view = await mount();

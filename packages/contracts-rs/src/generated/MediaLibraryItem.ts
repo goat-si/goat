@@ -20,7 +20,7 @@ resolution?: string,
  */
 quality?: string,
 /**
- * Output file format the request asked for, when known.
+ * Actual file format of the output, read from its bytes, when known.
  */
 outputFormat?: string,
 /**

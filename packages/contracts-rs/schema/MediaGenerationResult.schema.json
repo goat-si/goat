@@ -175,7 +175,7 @@
       "$ref": "#/$defs/MediaOperation"
     },
     "outputFormat": {
-      "description": "Output file format (`png`, `jpeg`, `webp`) the request asked for, when the model offers one.",
+      "description": "Actual file format of the output, read from its bytes (`png`, `jpeg`, `webp`).",
       "type": [
         "string",
         "null"

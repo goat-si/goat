@@ -16,9 +16,42 @@ import {
   type MediaValidationIssue,
 } from "./mediaGen.ts";
 import type { MediaStudioGenerateRequest } from "./mediaStudioStore.ts";
-import { isMediaPixelSize, mediaStudioEffectiveOptions, mediaStudioShapes, withRememberedMediaStudioOptions, type MediaStudioOptionsMemory } from "./mediaStudioDraftOptions.ts";
+import { isMediaPixelSize, mediaModelOutputFormats, mediaStudioEffectiveOptions, mediaStudioShapes, withRememberedMediaStudioOptions, type MediaStudioOptionsMemory } from "./mediaStudioDraftOptions.ts";
 
-export * from "./mediaStudioDraftOptions.ts";
+// The option rules' public surface, named so a removed rule fails here: the web studio and mobile read these.
+export {
+  defaultMediaStudioFormat,
+  defaultMediaStudioQuality,
+  defaultMediaStudioTier,
+  isLargeMediaTier,
+  isMediaPixelSize,
+  MEDIA_STUDIO_OPTIONS_STORAGE_KEY,
+  mediaModelOutputFormats,
+  mediaModelOutputSizes,
+  mediaModelQualities,
+  mediaStudioEffectiveOptions,
+  mediaStudioExpectedOutput,
+  mediaStudioFormats,
+  mediaStudioRememberedOptions,
+  mediaStudioShapes,
+  mediaStudioSupportsTransparent,
+  mediaStudioTiers,
+  mediaTierMagnitude,
+  parseMediaStudioOptionsMemory,
+  rememberMediaStudioOptions,
+  serializeMediaStudioOptionsMemory,
+  withMediaStudioModel,
+  withMediaStudioShape,
+  withMediaStudioTransparent,
+  withRememberedMediaStudioOptions,
+  type MediaStudioEffectiveOptions,
+  type MediaStudioExpectedOutput,
+  type MediaStudioModelSwitch,
+  type MediaStudioOptionChange,
+  type MediaStudioOptionField,
+  type MediaStudioOptionsMemory,
+  type MediaStudioRememberedOptions,
+} from "./mediaStudioDraftOptions.ts";
 
 export type MediaStudioMode = "image" | "edit" | "video";
 
@@ -125,11 +158,17 @@ export function withMediaStudioMode(draft: MediaStudioDraft, mode: MediaStudioMo
 
 export type MediaStudioItemIntent = "edit" | "reuse" | "reference";
 
-/** How a library item fills the draft: Edit starts an edit from it, Reuse copies its settings, Reference adds it. */
+/**
+ * How a library item fills the draft: Edit starts an edit from it, Reuse copies its settings, Reference adds it.
+ * `itemModel` (the item's model, when the platform knows it) keeps Reuse from restoring a recorded file format that
+ * model does not offer: the host records the real file format, so a PNG from a model without a format choice is not
+ * the person's pick.
+ */
 export function mediaStudioDraftFromItem(
   draft: MediaStudioDraft,
   item: MediaLibraryItem,
   intent: MediaStudioItemIntent,
+  itemModel?: MediaModelCapability | null,
 ): MediaStudioDraft {
   const reference: MediaStudioReference = { path: item.inputPath, previewUrl: item.thumbUrl ?? item.url ?? null, itemId: item.id };
   if (intent === "edit") {
@@ -153,7 +192,10 @@ export function mediaStudioDraftFromItem(
     aspectRatio: item.aspectRatio ?? draft.aspectRatio,
     resolution,
     quality: item.quality ?? draft.quality,
-    outputFormat: item.outputFormat ?? draft.outputFormat,
+    outputFormat:
+      item.outputFormat && (!itemModel || mediaModelOutputFormats(itemModel).some((f) => f.toLowerCase() === item.outputFormat?.toLowerCase()))
+        ? item.outputFormat
+        : draft.outputFormat,
     transparentBackground: item.transparentBackground ?? draft.transparentBackground,
     durationSeconds: seconds ?? draft.durationSeconds,
     audio: item.kind === "video" && typeof item.hasAudio === "boolean" ? item.hasAudio : draft.audio,
