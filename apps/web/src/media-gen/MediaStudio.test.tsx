@@ -318,7 +318,8 @@ describe("Media Studio page", () => {
     await act(async () => {
       (view.container.querySelector("[data-media-providers-toggle]") as HTMLElement).click();
     });
-    expect(view.container.querySelector("[data-media-providers-panel]")).not.toBeNull();
+    // The panel loads on demand (its own chunk).
+    await vi.waitFor(() => expect(view.container.querySelector("[data-media-providers-panel]")).not.toBeNull());
     // Env-provided BYOK key (detected=true, hasStoredKey=false) shows "From environment" and no Remove button.
     const googleRow = view.container.querySelector('[data-media-provider-row="google"]');
     expect(googleRow?.textContent).toContain("From environment");
