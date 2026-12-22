@@ -74,6 +74,16 @@ The tests for the status, the embedded frame and the lost switch-off fail with t
 
 ## Left as they are
 
+Review round 3 read `84f014c2f8`: 0 P0, 0 P1. Its open notes, all on attached Chrome tabs:
+
+- P2, the first requests of a page can be missing from the record, and `networkIdle` can then be met early. After an attach
+  recording starts only once the next document is committed, and until the tab's URL is refreshed early requests are
+  compared with the previous one.
+- P2, a page that hangs while it loads can still hold the next navigation behind `Network.enable`. The extension has
+  network events on from its attach, so it can answer that command at once.
+- P3, `networkIdle` with a short timeout can take 5 s on a busy page.
+- P3, a debugger that detaches and attaches again while a route is being added can leave interception on after the cell.
+
 A tab's private download folder is removed while the browser state is locked, so it is always
 gone when the tab is. A popup opened by `target="_blank"` may miss adoption, which the base commit does too.
 
