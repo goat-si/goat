@@ -280,8 +280,6 @@ fun ThreadDetailScreen(
                     ThreadMessageActionsResolver.mergeQuotedIntoDraft(viewModel.uiState.value.draftText, quoted),
                 )
             },
-            onEditAndResend = if (branchDispatcher.isAvailable) branchDispatcher::editAndResend else null,
-            onSwitchBranch = if (branchDispatcher.isAvailable) branchDispatcher::switchBranch else null,
             onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
             branchOptions = { runId -> ThreadLogFactsStore.branchesFor(rawId).optionsFor(runId) { resources.getString(R.string.b22t_version, it) } },
             pendingMessages = pendingMessages,
@@ -292,6 +290,8 @@ fun ThreadDetailScreen(
 
     ThreadModelPickerSlot(viewModel = viewModel)
     ThreadStatusSheetSlot(viewModel, coreClient, threadKey, branchDispatcher)
+    val branchControls = rememberThreadBranchControls(session, draftStore, resolvedOnOpenThread)
+    ThreadBranchEditSheet(branchControls)
 
     Column(
         modifier = modifier
@@ -317,18 +317,21 @@ fun ThreadDetailScreen(
         }
         Wave11FAutomationStripSlot(wave11f)
 
-        ThreadFeedPane(
-            coreClient = coreClient,
-            ref = ref,
-            viewModel = viewModel,
-            feedController = feedController,
-            controlCoordinator = controlCoordinator,
-            wave11f = wave11f,
-            listState = listState,
-            feedActions = feedActions,
-            uiScope = uiScope,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+        CompositionLocalProvider(LocalThreadBranchControls provides branchControls) {
+            ThreadFeedPane(
+                coreClient = coreClient,
+                ref = ref,
+                viewModel = viewModel,
+                feedController = feedController,
+                controlCoordinator = controlCoordinator,
+                wave11f = wave11f,
+                listState = listState,
+                feedActions = feedActions,
+                uiScope = uiScope,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+        ThreadRewoundBranchBanner(branchControls)
 
         ThreadComposerSection(
             threadId = threadId,
