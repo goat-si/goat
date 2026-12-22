@@ -217,19 +217,15 @@ private fun PinnedRows(
                         .zIndex(if (dragged != null) 1f else 0f)
                         .graphicsLayer { translationY = dragged?.offsetPx ?: animatedShift }
                         .background(if (dragged != null) GoatTheme.colors.card else GoatTheme.colors.sheet)
-                        .height(rowHeight)
-                        .semantics {
-                            if (canMove) {
-                                customActions = listOfNotNull(
-                                    CustomAccessibilityAction(moveUp) { onMove(index, index - 1); true }.takeIf { index > 0 },
-                                    CustomAccessibilityAction(moveDown) { onMove(index, index + 1); true }.takeIf { index < pinned.lastIndex },
-                                )
-                            }
-                        },
+                        .height(rowHeight),
                 ) {
                     ArrangeDragHandle(
                         title = thread.title,
                         enabled = canMove,
+                        moves = if (!canMove) emptyList() else listOfNotNull(
+                            CustomAccessibilityAction(moveUp) { onMove(index, index - 1); true }.takeIf { index > 0 },
+                            CustomAccessibilityAction(moveDown) { onMove(index, index + 1); true }.takeIf { index < pinned.lastIndex },
+                        ),
                         onStart = {
                             haptics.longPress()
                             val from = currentPinned.indexOfFirst { it.id == thread.id }
@@ -252,7 +248,15 @@ private fun PinnedRows(
 }
 
 @Composable
-private fun ArrangeDragHandle(title: String, enabled: Boolean, onStart: () -> Unit, onDrag: (Float) -> Unit, onEnd: (isDropped: Boolean) -> Unit) {
+private fun ArrangeDragHandle(
+    title: String,
+    enabled: Boolean,
+    /** What a screen reader offers in place of the drag. It focuses the handle, so they belong here. */
+    moves: List<CustomAccessibilityAction>,
+    onStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onEnd: (isDropped: Boolean) -> Unit,
+) {
     val description = stringResource(R.string.b22_list_reorder_thread, title)
     val start by rememberUpdatedState(onStart)
     val move by rememberUpdatedState(onDrag)
@@ -260,7 +264,10 @@ private fun ArrangeDragHandle(title: String, enabled: Boolean, onStart: () -> Un
     Box(
         modifier = Modifier
             .size(GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = description }
+            .semantics {
+                contentDescription = description
+                if (moves.isNotEmpty()) customActions = moves
+            }
             .then(
                 if (!enabled) Modifier else Modifier.pointerInput(Unit) {
                     detectDragGestures(

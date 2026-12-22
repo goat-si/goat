@@ -70,6 +70,13 @@ internal fun resolveDefaultThreadsSearchDebounceMs(scope: CoroutineScope): Long 
     return THREADS_SEARCH_DEBOUNCE_MS
 }
 
+/** Tests on virtual time read the state right after a change; the tests of the interval pass it themselves. */
+internal fun resolveDefaultThreadsProjectionIntervalMs(scope: CoroutineScope): Long {
+    val interceptor = scope.coroutineContext[ContinuationInterceptor]
+    val isTest = interceptor != null && interceptor::class.java.name.startsWith("kotlinx.coroutines.test.")
+    return if (isTest) 0L else ThreadsProjectionPacer.MIN_INTERVAL_MS
+}
+
 class ThreadsViewModel(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
@@ -81,8 +88,9 @@ class ThreadsViewModel(
     initialSearchQuery: String = "",
     private val computeDispatcher: CoroutineDispatcher = resolveDefaultThreadsComputeDispatcher(scope),
     private val searchDebounceMs: Long = resolveDefaultThreadsSearchDebounceMs(scope),
+    projectionIntervalMs: Long = resolveDefaultThreadsProjectionIntervalMs(scope),
 ) {
-    private val pacer = ThreadsProjectionPacer.forScope(scope)
+    private val pacer = ThreadsProjectionPacer(minIntervalMs = projectionIntervalMs)
 
     /** The groups and bot attention of the connected machines; null when this client has no live host. */
     internal val groupsHub: ThreadGroupsHub? = (coreClient as? LiveViewHostRpc)?.let { ThreadGroupsHub(it, scope) }

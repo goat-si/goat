@@ -1,19 +1,31 @@
 package si.goat.mobile.features.threads.list
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.isSubagentExcludedFromThreadsList
@@ -82,7 +94,15 @@ internal data class ThreadsGroupsMount(
         }
         val creation = machines.firstOrNull { it.environmentId == creationEnvironmentId && it.canCreateGroup }
             ?: machines.firstOrNull { it.canCreateGroup }
-        if (creation != null && machines.all { it.groups.groups.isEmpty() }) {
+        val offersFirstGroup = creation != null && machines.all { it.groups.groups.isEmpty() }
+        // A machine without a section of its own still says why it refused a change.
+        machines.filter { it.shownGroups.isEmpty() && !(offersFirstGroup && it === creation) }.forEach { machine ->
+            val message = machine.groups.errorMessage ?: return@forEach
+            item(key = "threads-groups-error:${machine.environmentId}", contentType = ThreadsListItemContentType.THREAD_GROUPS) {
+                ThreadGroupsErrorNotice(message, machine.machineLabel.takeIf { machines.size > 1 }, onDismiss = machine.controller::clearError)
+            }
+        }
+        if (creation != null && offersFirstGroup) {
             item(key = "threads-create-first-group", contentType = ThreadsListItemContentType.THREAD_GROUPS) {
                 ThreadGroupsCreateEntry(
                     state = creation.groups,
@@ -242,6 +262,25 @@ private fun rememberMachineGroups(
 }
 
 @Composable
+private fun ThreadGroupsErrorNotice(message: String, machineLabel: String?, onDismiss: () -> Unit) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (machineLabel != null) {
+                Text(stringResource(R.string.b22_list_groups_on_machine, machineLabel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+            }
+            Text(message, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+        }
+        TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
+            Text(stringResource(R.string.action_dismiss), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+        }
+    }
+}
+
+@Composable
 private fun MachineThreadGroups(machine: ThreadsListGroupsMountState, machineLabel: String?, onOpenThreadByRef: (String, String) -> Unit) {
     val controller = machine.controller
     ThreadGroupsSection(
@@ -293,5 +332,6 @@ internal fun threadGroupCards(
             wireMachineId = wireMachineId,
             canJoinGroup = !thread.isArchived && thread.id !in hiddenThreadIds &&
                 groupsEnvironmentId != null && (onGroupsHost || wireMachineId != null),
+            canForceStop = status == ThreadListStatus.WORKING || thread.isRunning,
         )
     }

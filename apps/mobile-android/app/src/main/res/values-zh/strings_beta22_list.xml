@@ -29,4 +29,6 @@
     <string name="b22_list_status_ready">空闲</string>
     <string name="b22_list_search_unavailable">%1$s 没有响应，结果可能不完整。</string>
     <string name="b22_list_search_more_hosts">%1$s 及另外 %2$d 台</string>
+    <string name="b22_list_create">创建</string>
+    <string name="b22_list_group_title">分组名称</string>
 </resources>

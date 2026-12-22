@@ -179,6 +179,11 @@ internal class ArrangeThreadsModel(
         val order = shown.map { it.id }.toMutableList().apply { add(target, removeAt(from)) }
         val threadsById = shown.associateBy { it.id }
         val writes = PinOrderKeys.plan(moved.id, order, rows.pinOrderKeys + _state.value.writtenKeys.filterKeys(rows.pinOrderKeys::containsKey))
+        // A key this phone may not write would leave the order half made.
+        if (writes.any { (id, _) -> id !in rows.movableIds }) {
+            _state.update { it.copy(failure = "") }
+            return
+        }
         _state.update { it.copy(pendingOrder = order, isBusy = true, failure = null) }
         run {
             for ((id, key) in writes) {

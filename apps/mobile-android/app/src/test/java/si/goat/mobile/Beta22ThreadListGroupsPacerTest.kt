@@ -389,7 +389,10 @@ class Beta22ThreadListGroupsPacerTest {
 
     private fun TestScope.pacedModel(client: GoatCoreClient): ThreadsViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        return ThreadsViewModel(coreClient = client, scope = CoroutineScope(dispatcher + backgroundScope.coroutineContext[kotlinx.coroutines.Job]!!), computeDispatcher = dispatcher)
+        return ThreadsViewModel(
+            coreClient = client, scope = CoroutineScope(dispatcher + backgroundScope.coroutineContext[kotlinx.coroutines.Job]!!), computeDispatcher = dispatcher,
+            projectionIntervalMs = ThreadsProjectionPacer.MIN_INTERVAL_MS,
+        )
     }
 
     @Test
@@ -685,7 +688,7 @@ class Beta22ThreadListGroupsPacerTest {
     // ---- IA1-08: what does not wait ----
 
     @Test
-    fun aFoldASearchAndARowActionDoNotWaitForTheInterval() = runTest {
+    fun aFilterAFoldASearchAndARowActionDoNotWaitForTheInterval() = runTest {
         val working = thread("thr_1", "Working one", status = ThreadListStatus.WORKING)
         val client = ListClient(threads = listOf(working), metadata = listOf(meta(working).copy(isWorkingShelfCandidate = true)))
         val model = pacedModel(client)
@@ -700,6 +703,14 @@ class Beta22ThreadListGroupsPacerTest {
         delay(1)
         assertEquals("A filter projects the newest data at once", "goat", model.uiState.value.selectedProjectKey)
         assertEquals("Second", model.uiState.value.allThreads.single().title)
+        rename("Before the fold")
+        model.toggleBotsFold()
+        delay(1)
+        assertEquals("A fold too", "Before the fold", model.uiState.value.allThreads.single().title)
+        rename("Before the search")
+        model.updateSearchQuery("before")
+        delay(300)
+        assertEquals("A search too", "Before the search", model.uiState.value.allThreads.single().title)
         model.togglePin("env_1::thr_1")
         rename("Third")
         delay(1)

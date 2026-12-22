@@ -29,4 +29,6 @@
     <string name="b22_list_status_ready">アイドル</string>
     <string name="b22_list_search_unavailable">%1$sから応答がありません。結果が不完全な可能性があります。</string>
     <string name="b22_list_search_more_hosts">%1$s ほか%2$d台</string>
+    <string name="b22_list_create">作成</string>
+    <string name="b22_list_group_title">グループ名</string>
 </resources>

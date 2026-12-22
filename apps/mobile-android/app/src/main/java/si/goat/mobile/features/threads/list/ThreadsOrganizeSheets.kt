@@ -56,13 +56,12 @@ internal fun ThreadsOrganizeSheets(
         },
     )
     organize.namingGroupFor?.let { target ->
-        val ko = rememberGroupsKorean()
         GroupTitleInputDialog(
             title = stringResource(R.string.b22_list_new_group_with_thread),
             initialValue = "",
-            confirmLabel = if (ko) "만들기" else "Create",
-            cancelLabel = if (ko) "취소" else "Cancel",
-            placeholder = if (ko) "그룹 이름" else "Group title",
+            confirmLabel = stringResource(R.string.b22_list_create),
+            cancelLabel = stringResource(R.string.action_cancel),
+            placeholder = stringResource(R.string.b22_list_group_title),
             onDismiss = { organize.namingGroupFor = null },
             onConfirm = { title ->
                 organize.namingGroupFor = null

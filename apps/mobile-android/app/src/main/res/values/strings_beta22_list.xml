@@ -29,4 +29,6 @@
     <string name="b22_list_status_ready">Idle</string>
     <string name="b22_list_search_unavailable">No answer from %1$s. Results may be incomplete.</string>
     <string name="b22_list_search_more_hosts">%1$s and %2$d more</string>
+    <string name="b22_list_create">Create</string>
+    <string name="b22_list_group_title">Group title</string>
 </resources>

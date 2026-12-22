@@ -162,7 +162,8 @@ internal class ThreadGroupsAndAttentionController(
                 _attentionState.update { current ->
                     // After a reconnect the host may send events again that this phone already had or dropped.
                     val fresh = parsed.events.filter { event -> current.lastSequence?.let { event.sequence > it } != false }
-                    val replayed = if (current.lastSequence != null) emptySet() else fresh.filter(::isOldNews).mapTo(HashSet()) { it.eventId }
+                    // The host sends its history in pages, so a later page can hold old events too.
+                    val replayed = fresh.filter(::isOldNews).mapTo(HashSet()) { it.eventId }
                     val mergedById = LinkedHashMap<String, ChannelAttentionEventRecord>()
                     current.events.forEach { mergedById[it.eventId] = it }
                     fresh.forEach { mergedById[it.eventId] = it }

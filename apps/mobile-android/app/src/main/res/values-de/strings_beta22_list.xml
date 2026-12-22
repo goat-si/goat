@@ -29,4 +29,6 @@
     <string name="b22_list_status_ready">Inaktiv</string>
     <string name="b22_list_search_unavailable">Keine Antwort von %1$s. Die Ergebnisse sind möglicherweise unvollständig.</string>
     <string name="b22_list_search_more_hosts">%1$s und %2$d weitere</string>
+    <string name="b22_list_create">Erstellen</string>
+    <string name="b22_list_group_title">Gruppenname</string>
 </resources>

@@ -63,8 +63,11 @@ data class ThreadGroupCardInfo(
     /** The machine id the groups' host uses for this thread; null when the thread is on that host itself. */
     val wireMachineId: String? = null,
     val canJoinGroup: Boolean = false,
+    /** The thread has a run of its own to stop. One that only waits for its subagents has none. */
+    val canForceStop: Boolean = status == ThreadListStatus.WORKING,
 ) {
-    val isRunning: Boolean get() = status == ThreadListStatus.WORKING
+    /** Work goes on, also while the run is held or waits for its subagents (iOS `ThreadGroupsModels.swift:253`). */
+    val isRunning: Boolean get() = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING
 
     /** The groups' machine has this thread: it runs there, or on a machine it relays. */
     fun isKnownTo(environmentId: String): Boolean = machineId == environmentId || wireMachineId != null

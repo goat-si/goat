@@ -3,8 +3,6 @@ package si.goat.mobile.features.threads.list
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.ContinuationInterceptor
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -117,11 +115,5 @@ internal class ThreadsProjectionPacer(
 
         fun intervalAfter(passMs: Long, minIntervalMs: Long = MIN_INTERVAL_MS): Long =
             if (minIntervalMs <= 0L) 0L else (passMs * REST_PER_WORK).coerceIn(minIntervalMs, MAX_INTERVAL_MS)
-
-        /** Tests that run everything in place read the state right after a change, so nothing waits there. */
-        fun forScope(scope: CoroutineScope): ThreadsProjectionPacer {
-            val inPlace = scope.coroutineContext[ContinuationInterceptor]?.javaClass?.name.orEmpty().contains("UnconfinedTestDispatcher")
-            return if (inPlace) ThreadsProjectionPacer(minIntervalMs = 0L) else ThreadsProjectionPacer()
-        }
     }
 }

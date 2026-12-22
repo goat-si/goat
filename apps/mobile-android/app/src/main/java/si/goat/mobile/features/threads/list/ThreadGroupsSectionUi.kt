@@ -589,7 +589,6 @@ private fun ThreadGroupCardSection(
                 HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                 rowsToShow.forEach { (member, card) ->
                     val memberTitle = card?.title?.takeIf { it.isNotBlank() } ?: if (ko) "제목 없는 스레드" else "Untitled thread"
-                    val isRunning = card?.isRunning == true
                     val stopping = member.threadId in stoppingThreadIds
                     Row(
                         modifier = Modifier
@@ -620,7 +619,7 @@ private fun ThreadGroupCardSection(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (boardOpen && isRunning) {
+                        if (boardOpen && card?.canForceStop == true) {
                             AutomationPillButton(
                                 label = when {
                                     stopping -> if (ko) "중지 중…" else "Stopping…"
