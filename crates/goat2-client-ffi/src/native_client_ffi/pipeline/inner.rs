@@ -536,6 +536,9 @@ impl MegazordInner {
     }
 
     /// The authenticated refusal reason the Pen bridge recorded for exactly this close, if any.
+    ///
+    /// Pen gives one only when it refuses a dial, before the socket attaches. The managed socket
+    /// listener hands that reason to the app, which decides whether the device was removed.
     fn close_refusal(
         &self,
         environment_id: &str,
