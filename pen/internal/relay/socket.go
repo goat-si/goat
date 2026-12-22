@@ -63,6 +63,7 @@ func newRelayClient(dial func(ctx context.Context, network, addr string) (net.Co
 	if dial != nil {
 		t.DialContext = dial
 	}
+	t.DialContext = countHandshakes(t.DialContext)
 	return &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport:     t,
@@ -84,7 +85,8 @@ func dialWSWithHeadersStatus(ctx context.Context, wsURL string, client *http.Cli
 		if TLSConfig != nil {
 			client = &http.Client{
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-				Transport:     &http.Transport{TLSClientConfig: TLSConfig, DisableKeepAlives: true},
+				Transport: &http.Transport{TLSClientConfig: TLSConfig, DisableKeepAlives: true,
+					DialContext: countHandshakes((&net.Dialer{}).DialContext)},
 			}
 		}
 	}
@@ -462,7 +464,17 @@ func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Clien
 			headers = http.Header{"Authorization": {"Bearer " + tok}}
 		}
 	}
+	var hs *handshake
+	if client == nil {
+		if hs, err = relayHandshakes.take(ctx, relayURL); err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, handshakeKey{}, hs)
+	}
 	ws, err := dialWSWithHeaders(ctx, u, client, headers)
+	if hs != nil {
+		hs.done(err == nil)
+	}
 	if err != nil {
 		return nil, err
 	}
