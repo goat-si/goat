@@ -196,15 +196,19 @@ impl ProvidersHost for PausedPublish {
 
 /// Publishing holds the providers state and then writes the list. Status needs that state to know
 /// which provider can start, so it must not hold the list meanwhile, or the two wait for each other.
-#[tokio::test(flavor = "multi_thread")]
-async fn status_beside_a_publish_does_not_deadlock() {
+#[test]
+fn status_beside_a_publish_does_not_deadlock() {
     let dir = tempfile::tempdir().unwrap();
-    let (host, _store) = open(dir.path(), None);
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host.providers_ready(Duration::from_secs(10))
-        .await
-        .expect("the first provider list");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let host = runtime.block_on(async {
+        let (host, _store) = open(dir.path(), None);
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.providers_ready(Duration::from_secs(10))
+            .await
+            .expect("the first provider list");
+        host
+    });
     let (locked_tx, locked) = mpsc::channel();
     let (go, go_rx) = mpsc::channel();
     let (done_tx, done) = mpsc::channel();
@@ -232,9 +236,13 @@ async fn status_beside_a_publish_does_not_deadlock() {
     // Status now runs into the state lock the publish holds; it cannot finish before the publish.
     assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
     go.send(()).unwrap();
-    for _ in 0..2 {
-        done.recv_timeout(Duration::from_secs(10))
-            .expect("status and publish wait for each other");
+    let finished = (0..2)
+        .filter(|_| done.recv_timeout(Duration::from_secs(10)).is_ok())
+        .count();
+    if finished < 2 {
+        // Dropping either would wait for the stuck threads.
+        std::mem::forget((host, runtime));
+        panic!("status and publish wait for each other");
     }
 }
 

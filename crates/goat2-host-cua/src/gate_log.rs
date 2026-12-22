@@ -2,10 +2,11 @@
 //! upstream t3code perf invariant of `e1b810e48f` #48089 / `02fe7262e0` #47115 / `ab091dfedd`
 //! #47544: a command reads what it needs, never every completed run of the thread again).
 //!
-//! Two groups of readers use it, each with its own [Selector] (the events it keeps) and its own
+//! Three groups of readers use it, each with its own [Selector] (the events it keeps) and its own
 //! [LogViews]: the person-only approvals of `grants.rs` (terminal.*), `control/gate.rs`
-//! (control-plane writes) and `scheduled_tasks/gate.rs` (schedule writes) through [GateLogs], and
-//! the computer use desk (`cua/desk.rs`, `DeskEvents`). Each used to read and decode the whole
+//! (control-plane writes) and `scheduled_tasks/gate.rs` (schedule writes) through [GateLogs], the
+//! computer use desk (`cua/desk.rs`, `DeskEvents`), and the checks of who started a run
+//! (goat2-host-ports `core/run_origin.rs`). Each used to read and decode the whole
 //! `goat.jsonl` on every call: an agent polling `terminal.read` or driving an app in a long thread
 //! decoded megabytes per call. A view keeps, per thread, only the selected events and the last
 //! line read, so a call reads just that line and the lines written after it.
@@ -81,6 +82,13 @@ pub trait Selector: Default + Send + 'static {
     fn witnesses(&self, thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool>;
     /// Rebuilds the selector's own state from the events a compaction kept.
     fn rebuild(&mut self, _kept: &[LogEvent]) {}
+    /// Called for every event a compaction drops, for a selector whose readers must know that the
+    /// view no longer holds it ([LogViews::with_events_or_whole]).
+    fn dropped(&mut self, _event: &LogEvent) {}
+    /// Whether the selector's own state is too large to keep between calls.
+    fn outgrown(&self) -> bool {
+        false
+    }
 }
 
 /// A view compacts once it holds this many events (or finished runs); after a compaction the
@@ -415,6 +423,9 @@ impl<S: Selector> View<S> {
             }
             keep
         };
+        for (event, _) in events.iter().zip(&keep).filter(|(_, keep)| !**keep) {
+            self.selector.dropped(event);
+        }
         self.events = events
             .into_iter()
             .zip(keep)
@@ -483,6 +494,23 @@ impl<S: Selector> LogViews<S> {
         thread: &ThreadId,
         decide: impl Fn(&[&LogEvent]) -> R,
     ) -> StoreResult<R> {
+        self.with_events_or_whole(store, thread, |_, _| true, decide)
+    }
+
+    /// [Self::with_events] for readers whose answer may need events a compaction dropped: when
+    /// `covers` says the view's events are not enough, `decide` gets those of one whole read.
+    pub fn with_events_or_whole<R>(
+        &self,
+        store: &dyn ThreadStore,
+        thread: &ThreadId,
+        covers: impl Fn(&S, &[&LogEvent]) -> bool,
+        decide: impl Fn(&[&LogEvent]) -> R,
+    ) -> StoreResult<R> {
+        let whole = || -> StoreResult<R> {
+            let mut whole = View::<S>::default();
+            whole.fold(&store.read_after(thread, 0)?);
+            Ok(decide(&whole.events.iter().collect::<Vec<_>>()))
+        };
         let view = self.view(thread);
         let mut view = view.lock().unwrap_or_else(|p| p.into_inner());
         view.used = self
@@ -493,11 +521,7 @@ impl<S: Selector> LogViews<S> {
                 // No incarnation to bind a view to (a missing thread, or a store that cannot
                 // tell): one whole read, kept for nothing, as before this view existed.
                 view.restart(None);
-                let lines = store.read_after(thread, 0)?;
-                let mut whole = View::<S>::default();
-                whole.fold(&lines);
-                let events: Vec<&LogEvent> = whole.events.iter().collect();
-                return Ok(decide(&events));
+                return whole();
             };
             if view.incarnation != Some(incarnation) {
                 view.restart(Some(incarnation));
@@ -506,12 +530,22 @@ impl<S: Selector> LogViews<S> {
                 view.restart(None);
                 return Err(error);
             }
-            let answer = {
+            let viewed = {
                 let events: Vec<&LogEvent> = view.events.iter().collect();
-                decide(&events)
+                covers(&view.selector, &events).then(|| decide(&events))
+            };
+            let answer = match viewed {
+                Some(answer) => answer,
+                None => match whole() {
+                    Ok(answer) => answer,
+                    Err(error) => {
+                        view.restart(None);
+                        return Err(error);
+                    }
+                },
             };
             if store.thread_incarnation(thread) == Some(incarnation) {
-                if view.held() > MAX_HELD {
+                if view.held() > MAX_HELD || view.selector.outgrown() {
                     // More than a view may keep even compacted: decide from whole reads.
                     view.restart(None);
                 }

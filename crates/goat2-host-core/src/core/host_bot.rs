@@ -31,6 +31,8 @@ pub struct BotState {
     bot_channels: Mutex<Option<Arc<UnifiedBotChannelsManager>>>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
+    /// Who started a run, for `thread.send` and the remote cross-thread check.
+    run_origins: goat2_host_ports::core::run_origin::RunOrigins,
     /// Multi-client surface presence registry (WS UI & paired phones; 0 new Inner fields).
     presence: Arc<goat2_host_kit::presence_registry::PresenceRegistry>,
 }
@@ -53,6 +55,7 @@ impl BotState {
             slack: Mutex::new(None),
             bot_channels: Mutex::new(None),
             scheduled_tasks,
+            run_origins: Default::default(),
             presence: Arc::new(goat2_host_kit::presence_registry::PresenceRegistry::new()),
         }
     }
@@ -75,6 +78,11 @@ impl BotState {
     /// The open decision items every `subscribe_inbox` reads.
     pub fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
         &self.inbox_feed
+    }
+
+    /// Who started a run, read from its thread's log.
+    pub fn run_origins(&self) -> &goat2_host_ports::core::run_origin::RunOrigins {
+        &self.run_origins
     }
 
     /// Multi-client presence registry for connected desktop/web/mobile surfaces.

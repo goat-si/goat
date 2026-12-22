@@ -33,6 +33,8 @@ mod remote_mcp_tunnel_tests;
 #[cfg(test)]
 mod repo_map_tests;
 #[cfg(test)]
+mod run_origin_tests;
+#[cfg(test)]
 mod thread_send_validation_tests;
 #[cfg(test)]
 mod thread_start_replay_tests;

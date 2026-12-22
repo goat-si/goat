@@ -19,6 +19,8 @@ pub mod escalation;
 pub mod expiry;
 #[cfg(test)]
 mod expiry_tests;
+#[cfg(test)]
+mod run_origin_tests;
 // Pure, host-free: lives in goat2-host-ports (host-core-src-lines), kept at this path.
 pub use goat2_host_ports::bot::fast_tier;
 mod hooks;
