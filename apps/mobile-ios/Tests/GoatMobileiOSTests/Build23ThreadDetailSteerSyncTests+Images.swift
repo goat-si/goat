@@ -313,7 +313,9 @@ final class Build23ThreadDetailSteerSyncImagesTests: XCTestCase {
 
     private func waitUntil(_ condition: () -> Bool, seconds: Double = 10) async {
         let deadline = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))  // discipline-allow: test-fixed-sleep bounded poll
+        }
     }
 
     /// Counts every TCP connection, and apart from that every connection that sends a request.
@@ -365,13 +367,12 @@ final class Build23ThreadDetailSteerSyncImagesTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
         view.loadHTMLString(ThreadSafeSVG.document(Data(hostile.utf8)), baseURL: nil)
         await waitUntil { !view.isLoading }
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .seconds(1))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         XCTAssertEqual(connections.count, 0, "the SVG loaded something over the network")
 
         view.load(URLRequest(url: try XCTUnwrap(URL(string: base + "/navigate"))))
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .seconds(1))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         // WebKit may open the connection before it asks the policy; no request may follow.
         XCTAssertEqual(requests.count, 0, "the view navigated away from its own document")
     }
 }
-

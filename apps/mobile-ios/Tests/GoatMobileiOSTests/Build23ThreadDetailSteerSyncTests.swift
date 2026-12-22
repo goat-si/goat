@@ -396,7 +396,7 @@ extension Build23ThreadDetailSteerSyncTests {
                     ))
                     return
                 }
-                try? await Task.sleep(for: .milliseconds(10))
+                try? await Task.sleep(for: .milliseconds(10))  // discipline-allow: test-fixed-sleep bounded poll
             }
         }
     }

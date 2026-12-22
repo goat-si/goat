@@ -335,9 +335,7 @@ public struct ThreadDetailView: View {
         }
         // Shell hook (S1): visit, Pen active scope and return landing while the screen is focused (P14B-01, P14B-08).
         .threadScreenFocusEffects(viewModel: viewModel, isDraft: chrome.snapshot.isDraft)
-        .task(id: ThreadChromeReloadKey(threadID: viewModel.threadID, thread: gitActionThread, store: .shared)) {
-            await chrome.load()
-        }
+        .modifier(ThreadChromeLoader(chrome: chrome, viewModel: viewModel, thread: gitActionThread))
         // Restarts once the loaded thread names its machine (RN reads agents for the resolved environment).
         .task(id: floatingTaskKey) {
             await floating.run(

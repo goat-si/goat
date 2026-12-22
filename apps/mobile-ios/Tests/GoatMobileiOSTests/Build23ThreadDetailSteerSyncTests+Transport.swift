@@ -220,7 +220,7 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
         let (client, bridge) = makeClient()
         let screen = ThreadScreenFocusState(claims: ThreadFocusSurfaceClaims())
         screen.gain(viewModel: viewModel(client, "thr-local"), isDraft: false, landAtLatest: {})
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(200))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         screen.lose()
         XCTAssertEqual(interest(bridge), [])
     }
@@ -232,9 +232,9 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
         first.gain(viewModel: viewModel(client, Self.relayedThreadID), isDraft: false, landAtLatest: {})
         await waitUntil("interest raised") { self.interest(bridge).count == 2 }
         second.gain(viewModel: viewModel(client, "goat2-remote:node-studio:thr-10"), isDraft: false, landAtLatest: {})
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(200))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         first.lose()
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(100))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         XCTAssertEqual(interest(bridge).count, 2, "the second screen still holds the machine")
 
         second.threadChanged(viewModel(client, "goat2-remote:node-mini:thr-1"))
@@ -259,7 +259,7 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
         screen.appLeft()
         // A live update can still reach the screen while the app is in the background.
         screen.shellChanged(thread)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(200))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         XCTAssertEqual(interest(bridge).dropFirst(2), ["set_machine_interest node-studio summary"])
 
         screen.appReturned(thread)
@@ -300,9 +300,10 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
         let store = makeDraftStore()
         let key = ComposerDraftStore.key(environmentID: "env-1", threadID: "thr-9")
         store.setDraft("my own words", attachments: [], for: key)
+        ThreadLinkedPromptNotices.shared.clear(key)
 
         navigator.open(url: try XCTUnwrap(URL(string: "goat2://threads/env-1/thr-9?prompt=linked")), draftStore: store)
-        try await Task.sleep(for: .milliseconds(200))
+        await waitUntil("the linked prompt was handled") { ThreadLinkedPromptNotices.shared.byDraftKey[key] != nil }
 
         XCTAssertEqual(store.draft(for: key)?.text, "my own words")
     }
@@ -316,8 +317,9 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
         earlier.flush()
 
         let store = ComposerDraftStore(fileURL: fileURL)
+        ThreadLinkedPromptNotices.shared.clear(key)
         makeNavigator().open(url: try XCTUnwrap(URL(string: "goat2://threads/env-1/thr-9?prompt=linked")), draftStore: store)
-        try await Task.sleep(for: .milliseconds(300))
+        await waitUntil("the linked prompt was handled") { ThreadLinkedPromptNotices.shared.byDraftKey[key] != nil }
 
         XCTAssertEqual(store.draft(for: key)?.text, "typed yesterday")
     }
@@ -425,7 +427,9 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
 
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(3)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))  // discipline-allow: test-fixed-sleep bounded poll
+        }
         XCTAssertTrue(condition(), what)
     }
 }

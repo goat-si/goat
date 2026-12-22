@@ -319,7 +319,7 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
 
         for _ in 0..<200 where host.fittingSize.height < 100 {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(20))  // discipline-allow: test-fixed-sleep bounded poll
         }
 
         XCTAssertEqual(spy.childReads, ["mac-studio::thr-child"])

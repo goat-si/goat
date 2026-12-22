@@ -20,6 +20,10 @@ final class LiveThreadTurnControlStore: @unchecked Sendable {
     private var buckets: [ObjectIdentifier: Bucket] = [:]
 
     func ingest(frameType: String, root: [String: Any], environmentID: String, client: LiveGoatCoreClient) {
+        LiveThreadFirstSeenStore.shared.ingest(
+            frameType: frameType, root: root, transport: environmentID,
+            node: node(of: root, transport: environmentID, client: client), client: client
+        )
         let cards: [[String: Any]]
         switch frameType {
         case "card_changed", "thread_caught_up": cards = (root["card"] as? [String: Any]).map { [$0] } ?? []

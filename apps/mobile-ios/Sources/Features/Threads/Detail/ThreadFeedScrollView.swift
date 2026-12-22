@@ -80,7 +80,7 @@ public struct ThreadFeedScrollView: View {
         let openArtifact = openArtifact
         // Rows take a plain closure; nil keeps child rows from drawing a tap that opens nothing.
         let rowOpenThread: ((String) -> Void)? = openThread == nil ? nil : { threadID in openThread?(threadID) }
-        let resolved = feedState.resolved(for: detail)
+        let resolved = feedState.resolved(for: detail, steerOrder: viewModel.turnControl.steerOrder)
         let rows = feedState.rows(for: resolved)
         let lastRowID = rows.last?.id
         ScrollViewReader { proxy in
@@ -439,7 +439,7 @@ public struct ThreadFeedScrollView: View {
     }
 
     private var currentRows: [ThreadFeedRow] {
-        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0)) } ?? []
+        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0, steerOrder: viewModel.turnControl.steerOrder)) } ?? []
     }
 
     private func scrollToEnd(proxy: ScrollViewProxy, viaRowFromEnd fromEnd: Int? = nil) {

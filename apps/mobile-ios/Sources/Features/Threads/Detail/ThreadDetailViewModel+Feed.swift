@@ -32,8 +32,9 @@ extension ThreadDetailViewModel {
     public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
         let rowID = "streaming-tail"
         let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
-        if let itemID {
+        if let itemID, itemID != activeDeltaItemID {
             activeDeltaItemID = itemID
+            noteStreamShown(itemID: itemID)
         }
         if streamingTail.messageID != rowID {
             if let previousID = streamingTail.messageID, previousID != rowID {

@@ -8,6 +8,8 @@ public final class ThreadTurnControlViewState {
     public internal(set) var control = ThreadTurnControlState()
     /// The run started, but its provider has not taken the message yet.
     public internal(set) var isProviderStarting = false
+    /// Where the feed puts each steer among the rows of its run.
+    var steerOrder = ThreadSteerOrderFacts.empty
     /// Why the host refused a queued message's "Steer now", by input id.
     public internal(set) var steerRefusals: [String: String] = [:]
     /// The thread is loaded and is being brought up to date.
@@ -46,6 +48,7 @@ extension ThreadDetailViewModel {
             let starting = live.isThreadProviderStarting(threadID: threadID, machineID: machineID) && streamingTail.messageID == nil
             if state.isProviderStarting != starting { state.isProviderStarting = starting }
         }
+        refreshSteerOrder()
         let queued = Set(hostQueuedInputs.map(\.inputID))
         if state.steerRefusals.keys.contains(where: { !queued.contains($0) }) {
             state.steerRefusals = state.steerRefusals.filter { queued.contains($0.key) }

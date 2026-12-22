@@ -225,6 +225,7 @@ extension LiveGoatCoreClient {
         }
         let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
+        noteMessageSent(clientRequestID: clientRequestID, threadID: threadID)
 
         let isInitiallyConnected = lock.withLock {
             socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)

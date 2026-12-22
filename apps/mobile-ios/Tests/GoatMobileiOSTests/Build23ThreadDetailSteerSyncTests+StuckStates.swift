@@ -27,7 +27,9 @@ final class Build23ThreadDetailSteerSyncStuckStateTests: XCTestCase {
 
     private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) async {
         let end = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+        while !condition(), Date() < end {
+            try? await Task.sleep(for: .milliseconds(20))  // discipline-allow: test-fixed-sleep bounded poll
+        }
     }
 
     // MARK: SL-01
@@ -55,7 +57,7 @@ final class Build23ThreadDetailSteerSyncStuckStateTests: XCTestCase {
         await waitUntil { attempts.value >= 2 }
         XCTAssertEqual(attempts.value, 2, "The retry must not wait for a new socket")
         XCTAssertEqual(inner.openedSockets.count, dials)
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(400))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
         XCTAssertEqual(attempts.value, 2, "Nothing is left to send")
         withExtendedLifetime(client) {}
     }
