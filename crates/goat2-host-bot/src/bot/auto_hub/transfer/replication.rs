@@ -127,16 +127,17 @@ pub(super) async fn reachable(
     // Only the owner has the live roster journals. A remote leader can
     // select provisional candidates; the owner also checks the actual offer.
     let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
-    let peers = futures_util::future::join_all(v.online.iter().filter(|m| **m != v.hub.owner).map(
-        |m| async move {
+    let allowed =
+        |m: &&String| **m != v.hub.owner && (v.me != v.hub.owner || standby::receives(host, v, m));
+    let peers =
+        futures_util::future::join_all(v.online.iter().filter(allowed).map(|m| async move {
             let features = tokio::time::timeout(budget, probe(host, v, m))
                 .await
                 .ok()?
                 .ok()?;
             Some((m, features))
-        },
-    ))
-    .await;
+        }))
+        .await;
     let boards = match sealed_boards {
         Some(required) => required,
         // Only the owner reads the roster journals. Elsewhere a peer without board/1 stays a
@@ -513,7 +514,11 @@ async fn seal_once(
     // OUT is immutable. New writes must commit a different revision, and
     // current() and the Clean CAS both reject receipts for this one then.
     drop(background);
-    for to in &dirty.replicas {
+    for to in dirty
+        .replicas
+        .iter()
+        .filter(|to| standby::receives(host, v, to))
+    {
         // A lost final reply may still have left a complete durable copy.
         // The leader independently checks every receipt before deciding.
         if let Err(error) = send_copy(host, v, to, &manifest, &body, boards).await {

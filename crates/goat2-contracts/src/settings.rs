@@ -374,6 +374,23 @@ pub struct HostSettings {
     /// `autoResumeLimitedThreads`, settings.ts:1266). Default false.
     #[serde(default)]
     pub auto_resume_limited_threads: bool,
+    /// Copy this machine's bots to a standby machine in the background while it is the bots' home
+    /// (Auto Hub). Default false: bot archives leave this machine only when a person moves the home.
+    /// A person's setting: only `update_settings` changes it. Always written, so a client can tell
+    /// a host that knows the setting from an older one.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub hub_standby_replication: bool,
+    /// Node ids that may hold the standby copy; empty lets GOAT choose. Only read while
+    /// [Self::hub_standby_replication] is on. A person's setting; left out while empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "hub_standby_machines::deserialize_file"
+    )]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 256)))]
+    pub hub_standby_machines: Vec<String>,
     /// Keep this machine awake while agents work (C5-35, G6 S5; v1 `keepAwakeWhileAgentsWork`,
     /// settings.ts:1217 @916b5ccc1b2). Default true, so a settings.json written before reads true.
     /// A person's setting (v1 agentSurface/settingsAccess.ts:64: "A person controls whether this
@@ -751,6 +768,8 @@ impl Default for HostSettings {
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
             keep_awake_display: false,
+            hub_standby_replication: false,
+            hub_standby_machines: Vec::new(),
             lan_connections: None,
             direct_mode: None,
             pen_impl: crate::PenImplChoice::Go,
@@ -858,6 +877,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: bool,
         #[serde(default)]
         keep_awake_display: bool,
+        #[serde(default)]
+        hub_standby_replication: bool,
+        #[serde(default, deserialize_with = "hub_standby_machines::deserialize_file")]
+        hub_standby_machines: Vec<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         lan_connections: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -974,6 +997,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         keep_awake_display: f.keep_awake_display,
+        hub_standby_replication: f.hub_standby_replication,
+        hub_standby_machines: f.hub_standby_machines,
         lan_connections: f.lan_connections,
         direct_mode: f.direct_mode,
         pen_impl: f.pen_impl,
@@ -1074,6 +1099,45 @@ pub mod provider_order {
         d: D,
     ) -> Result<Vec<String>, D::Error> {
         Vec::<String>::deserialize(d).map(keep_valid)
+    }
+}
+
+/// [HostSettings::hub_standby_machines]: at most 64 distinct machine node ids.
+pub mod hub_standby_machines {
+    use serde::{Deserialize, Deserializer, de};
+
+    const MAX: usize = 64;
+
+    fn valid(id: &str) -> bool {
+        !id.is_empty()
+            && id.trim() == id
+            && id.chars().count() <= 256
+            && !id.chars().any(char::is_control)
+    }
+
+    /// For `update_settings`: absent stays absent, null and invalid ids are refused.
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Vec<String>>, D::Error> {
+        let mut ids = Vec::<String>::deserialize(d)?;
+        if ids.len() > MAX || !ids.iter().all(|id| valid(id)) {
+            return Err(de::Error::custom("invalid hubStandbyMachines"));
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(Some(ids))
+    }
+
+    /// For `settings.json`: drops invalid and repeated ids so a hand-edited file still reads.
+    pub(crate) fn deserialize_file<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<String>, D::Error> {
+        let mut ids = Vec::<String>::deserialize(d)?;
+        ids.retain(|id| valid(id));
+        ids.sort();
+        ids.dedup();
+        ids.truncate(MAX);
+        Ok(ids)
     }
 }
 

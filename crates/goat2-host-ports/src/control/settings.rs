@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 38] = [
+pub const PERSON_ONLY_KEYS: [&str; 40] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -166,6 +166,8 @@ pub const PERSON_ONLY_KEYS: [&str; 38] = [
     "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
     "keepAwakeDisplay",
+    "hubStandbyReplication",
+    "hubStandbyMachines",
     "lanConnections",
     "directMode",
     "penImpl",
@@ -196,7 +198,7 @@ pub const PERSON_ONLY_KEYS: [&str; 38] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 59] = [
+pub const ALL_KNOWN_KEYS: [&str; 61] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -230,6 +232,8 @@ pub const ALL_KNOWN_KEYS: [&str; 59] = [
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
     "keepAwakeDisplay",
+    "hubStandbyReplication",
+    "hubStandbyMachines",
     "lanConnections",
     "directMode",
     "penImpl",
@@ -424,6 +428,18 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 59] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Also keep the display awake while keep-awake assertions are active.",
+    },
+    SettingDescriptor {
+        key: "hubStandbyReplication",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Copy this machine's bots to a standby machine in the background while it is the bots' home (off by default).",
+    },
+    SettingDescriptor {
+        key: "hubStandbyMachines",
+        value_type: "string[]",
+        agent_writable: false,
+        description: "Node ids that may hold the standby copy of this machine's bots; empty lets GOAT choose.",
     },
     SettingDescriptor {
         key: "lanConnections",
@@ -657,6 +673,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
         "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
+        "hubStandbyReplication" | "hubStandbyMachines" => {
+            "A person decides whether bot data leaves its home machine."
+        }
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
         "penImpl" => {
             "A person chooses which Pen implementation carries this machine's connections."
@@ -747,6 +766,13 @@ pub fn invalid_value_error(key: &str) -> Box<SurfaceError> {
 
 pub fn parse_bool_value(key: &str, value: &Value) -> Result<bool, Box<SurfaceError>> {
     value.as_bool().ok_or_else(|| invalid_value_error(key))
+}
+
+fn parse_standby_machines(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
+    goat2_contracts::settings::hub_standby_machines::deserialize_present(value)
+        .ok()
+        .flatten()
+        .ok_or_else(|| invalid_value_error(key))
 }
 
 pub fn parse_title_instructions(key: &str, value: &Value) -> Result<String, Box<SurfaceError>> {
@@ -1312,6 +1338,8 @@ pub fn build_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        hub_standby_replication: None,
+        hub_standby_machines: None,
         lan_connections: None,
         direct_mode: None,
         pen_impl: None,
@@ -1380,6 +1408,8 @@ pub fn text_generation_update_frame(
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        hub_standby_replication: None,
+        hub_standby_machines: None,
         lan_connections: None,
         direct_mode: None,
         pen_impl: None,
@@ -1540,6 +1570,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         }
         "keepAwakeWhileAgentsWork"
         | "keepAwakeDisplay"
+        | "hubStandbyReplication"
         | "lanConnections"
         | "automaticRuntimeUpdates"
         | "automaticServerUpdates"
@@ -1609,6 +1640,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parsed.validate().map_err(|_| invalid_value_error(key))?;
             Ok(())
         }
+        "hubStandbyMachines" => parse_standby_machines(key, value).map(drop),
         "allowedModelProviders" => {
             let raw: Vec<String> =
                 serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
@@ -1724,6 +1756,8 @@ pub fn build_human_update_frame(
     let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
     let mut keep_awake_display = None;
+    let mut hub_standby_replication = None;
+    let mut hub_standby_machines = None;
     let mut lan_connections = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
@@ -1800,6 +1834,12 @@ pub fn build_human_update_frame(
             }
             "keepAwakeDisplay" => {
                 keep_awake_display = Some(parse_bool_value(key, value)?);
+            }
+            "hubStandbyReplication" => {
+                hub_standby_replication = Some(parse_bool_value(key, value)?);
+            }
+            "hubStandbyMachines" => {
+                hub_standby_machines = Some(parse_standby_machines(key, value)?);
             }
             "lanConnections" => {
                 lan_connections = Some(parse_bool_value(key, value)?);
@@ -1989,6 +2029,8 @@ pub fn build_human_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
         keep_awake_display,
+        hub_standby_replication,
+        hub_standby_machines,
         lan_connections,
         direct_mode,
         pen_impl,
@@ -2185,6 +2227,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "sidebarAutoSettleKeepPullRequests"
             | "keepAwakeWhileAgentsWork"
             | "keepAwakeDisplay"
+            | "hubStandbyReplication"
             | "lanConnections"
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"
@@ -2243,6 +2286,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "mcpServers"
             | "notifications"
             | "proactiveBot"
+            | "hubStandbyMachines"
             | "allowedModelProviders" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }

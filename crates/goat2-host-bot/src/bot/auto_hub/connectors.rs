@@ -77,10 +77,14 @@ fn view(host: &Host) -> Result<View> {
             && h.grant.is_none()
             && h.clean.is_none()
             && h.dirty.as_ref().is_some_and(|d| d.replicas.is_empty());
+        // The owner sends a reply only once it is sealed here, so its peer relies on that check. An
+        // owner that keeps no standby copy has nothing to wait for.
+        let unsealed_ok = h.owner != me
+            || h.grant.is_none() && !host.watch_settings().borrow().hub_standby_replication;
         Some(View {
             me,
             roster: h.roster.clone(),
-            sealed: h.dirty.is_none() || solo,
+            sealed: h.dirty.is_none() || solo || unsealed_ok,
             fence: Fence {
                 cluster: s.lineage.id.clone(),
                 generation: h.generation,

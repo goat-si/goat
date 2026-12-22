@@ -1394,6 +1394,44 @@ async fn auto_hub_remote_leader_keeps_a_legacy_replica_without_boards() {
     }
 }
 
+async fn standby_off(names: &[&str]) {
+    use crate::bot::auto_hub::standby_tests as standby;
+    let (_dirs, hosts) = solo_hosts(names).await;
+    let owner = &hosts["first"];
+    standby::off_on_off(&hosts, async |text| {
+        talk_to_main(owner, text).await;
+        eventually("turn released its Hub write", || {
+            owner.bot_admission().drained_for_tests()
+        })
+        .await;
+    })
+    .await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_standby_is_off_until_a_person_turns_it_on_with_a_learner() {
+    standby_off(&["first", "second"]).await;
+}
+
+#[tokio::test]
+async fn auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters() {
+    standby_off(&["first", "second", "third"]).await;
+}
+
+#[tokio::test]
+async fn auto_hub_standby_copies_only_to_the_chosen_machine() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::standby_tests::chosen_machine(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn auto_hub_oversized_attachment_cannot_poison_future_writes() {
     use crate::bot::auto_hub::tests::{clean, connect_learner, join_learners};

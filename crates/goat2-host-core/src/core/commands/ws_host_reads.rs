@@ -181,7 +181,6 @@ impl Host {
                         let owner = state.hub.as_ref()?;
                         if !owner.ready()
                             || owner.grant.is_some()
-                            || owner.dirty.is_some()
                             || metrics.leader.is_none()
                             || (metrics.leading && !metrics.quorum_fresh)
                         {
@@ -192,14 +191,35 @@ impl Host {
                             &owner.owner,
                         );
                         let mut ids = Vec::new();
+                        if online {
+                            // The owner copies its bots to the target as part of the move, so an
+                            // online move needs no earlier copy.
+                            for id in metrics.voters.iter().chain(&metrics.learners) {
+                                if id != &owner.owner
+                                    && !state.pool_is_worker(id)
+                                    && owner.reservations.get(id).is_some_and(|node| {
+                                        state.entry_format_of(*node)
+                                            >= goat2_control::state::HUB_ENTRY_VERSION
+                                    })
+                                    && crate::control_plane::hub_ops::is_machine_online(
+                                        &snapshot, id,
+                                    )
+                                    && crate::control_plane::hub_ops::check_machine_eligibility(
+                                        &snapshot, id,
+                                    )
+                                    .is_ok()
+                                {
+                                    ids.push(id.clone());
+                                }
+                            }
+                            return Some(ids);
+                        }
+                        if owner.dirty.is_some() {
+                            return None;
+                        }
                         for receipt in &owner.clean.as_ref()?.receipts {
                             let id = &receipt.replica;
-                            let voter = metrics.voters.contains(id);
-                            let eligible = if online {
-                                voter || metrics.learners.contains(id)
-                            } else {
-                                voter && metrics.voters.len() >= 3
-                            };
+                            let eligible = metrics.voters.contains(id) && metrics.voters.len() >= 3;
                             if receipt.generation == owner.generation
                                 && receipt.revision == owner.revision
                                 && receipt.roster_revision == owner.roster_revision
