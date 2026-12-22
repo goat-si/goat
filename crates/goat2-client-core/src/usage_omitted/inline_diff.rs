@@ -78,9 +78,11 @@ pub fn inline_diff_line_count(patch: &str) -> u32 {
 /// `false`. That text is right only for a patch known to hold one edit's own files. A caller that
 /// searches a turn or checkpoint diff must drop it, or it shows another file's changes.
 ///
-/// An absolute path inside `workspace_root` is compared exactly. A relative path, or an absolute one
-/// when the root is unknown or elsewhere, matches by its trailing components, so pass both when a
-/// patch can hold two files with the same name.
+/// Patch paths start at the repository root, which this function does not know. An absolute path
+/// inside `workspace_root` therefore matches its workspace-relative path, or that path below a folder
+/// the workspace path ends with. If the patch holds both files, neither is reported as a match. A
+/// relative path, or an absolute one when the root is unknown or elsewhere, matches by its trailing
+/// components.
 pub fn extract_file_patch(
     patch: &str,
     target_paths: &[String],
@@ -549,18 +551,37 @@ fn parse_git_sections(normalized_patch: &str) -> Vec<ParsedPatchSection> {
     sections
 }
 
-/// Section starts of a patch without `diff --git` lines. A file starts at a `---`, `+++`, `@@` run,
-/// so a removed line that begins with `--` is not taken for one. The first section keeps any
-/// preamble. Empty when the patch names no file.
+/// Section starts of a patch without `diff --git` lines. Hunk line counts tell a file header from
+/// changed lines that look like one. Empty when the patch names no file.
 fn plain_section_starts(lines: &[&str]) -> Vec<usize> {
-    let mut starts: Vec<usize> = lines
-        .windows(3)
-        .enumerate()
-        .filter(|(_, w)| {
-            w[0].starts_with("--- ") && w[1].starts_with("+++ ") && w[2].starts_with("@@")
-        })
-        .map(|(idx, _)| idx)
-        .collect();
+    let mut starts: Vec<usize> = Vec::new();
+    let (mut old_left, mut new_left) = (0_u32, 0_u32);
+    for (idx, line) in lines.iter().enumerate() {
+        if old_left > 0 || new_left > 0 {
+            match line.as_bytes().first() {
+                Some(b'+') => new_left = new_left.saturating_sub(1),
+                Some(b'-') => old_left = old_left.saturating_sub(1),
+                Some(b'\\') => {}
+                _ => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                }
+            }
+        } else if line.starts_with("@@") {
+            (old_left, new_left) = hunk_line_counts(line);
+        } else if line.starts_with("--- ")
+            && lines.get(idx + 1).is_some_and(|l| l.starts_with("+++ "))
+            && lines.get(idx + 2).is_some_and(|l| l.starts_with("@@"))
+        {
+            // `Index:` and its ruler belong to the file they introduce.
+            let preamble = lines[..idx]
+                .iter()
+                .rev()
+                .take_while(|l| l.starts_with("Index: ") || l.starts_with("====="))
+                .count();
+            starts.push(idx - preamble);
+        }
+    }
     match starts.first_mut() {
         Some(first) => *first = 0,
         None => {
@@ -571,6 +592,22 @@ fn plain_section_starts(lines: &[&str]) -> Vec<usize> {
         }
     }
     starts
+}
+
+/// Old and new line counts of an `@@ -a,b +c,d @@` header, or zeros when it has none.
+fn hunk_line_counts(header: &str) -> (u32, u32) {
+    let count = |sign: char| {
+        header
+            .split_whitespace()
+            .skip(1)
+            .take(2)
+            .find_map(|range| range.strip_prefix(sign))
+            .map_or(0, |range| {
+                let lines = range.split_once(',').map_or("1", |(_, lines)| lines);
+                lines.parse().unwrap_or(0)
+            })
+    };
+    (count('-'), count('+'))
 }
 
 fn parse_header_paths(lines: &[&str]) -> (Option<String>, Option<String>) {
@@ -777,7 +814,10 @@ fn matching_section_indices(
         };
         // Git paths start at the repository, which can be above the workspace. The folder in
         // front of the file must then be the end of the workspace path.
-        inside_root.is_none_or(|r| r == folder || r.ends_with(&format!("/{folder}")))
+        inside_root.is_none_or(|r| {
+            workspace_prefix_key(r) == workspace_prefix_key(folder)
+                || r.ends_with(&format!("/{folder}"))
+        })
     };
 
     let mut best: Option<(String, isize)> = None;
@@ -789,6 +829,9 @@ fn matching_section_indices(
             let cand = normalize_diff_path(raw);
             if !matches(&cand) {
                 continue;
+            }
+            if inside_root.is_some() && best.as_ref().is_some_and(|(path, _)| *path != cand) {
+                return Vec::new();
             }
             let len_i = isize::try_from(cand.len()).unwrap_or(isize::MAX);
             let score = if relative.is_some() { -len_i } else { len_i };

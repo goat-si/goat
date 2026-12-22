@@ -77,6 +77,37 @@ fn extract_file_patch_does_not_match_a_same_named_file_elsewhere() {
 }
 
 #[test]
+fn extract_file_patch_refuses_two_candidates_inside_the_workspace() {
+    let section = |path: &str| {
+        format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n")
+    };
+    let both = section("package.json") + &section("packages/app/package.json");
+    let target = ["/repo/packages/app/package.json".to_owned()];
+    // The repository root is unknown, so either file could be the requested one.
+    assert!(!extract_file_patch(&both, &target, Some("/repo/packages/app")).matched);
+    let exact = extract_file_patch(&both, &target, Some("/repo"));
+    assert!(exact.matched);
+    assert_eq!(exact.patch, section("packages/app/package.json").trim_end());
+
+    // Windows drive letters compare without case.
+    let drive = "--- c:/repo/a.ts\n+++ c:/repo/a.ts\n@@ -1 +1 @@\n-a\n+b\n";
+    let target = ["C:\\repo\\a.ts".to_owned()];
+    assert!(extract_file_patch(drive, &target, Some("C:\\repo")).matched);
+}
+
+#[test]
+fn plain_patch_split_ignores_header_lookalikes_inside_a_hunk() {
+    let first = "Index: a.sql\n=====\n--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,2 @@\n--- old note\n+++ new note\n ctx\n@@ -9 +9 @@\n-x\n+y";
+    let second = "Index: b.sql\n=====\n--- a/b.sql\n+++ b/b.sql\n@@ -1 +1 @@\n-1\n+2";
+    let patch = format!("{first}\n{second}\n");
+    for (path, section) in [("a.sql", first), ("b.sql", second)] {
+        let found = extract_file_patch(&patch, &[path.to_owned()], None);
+        assert!(found.matched, "{path}");
+        assert_eq!(found.patch, section);
+    }
+}
+
+#[test]
 fn extract_file_patch_splits_a_plain_patch_by_file() {
     let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a1\n+a2\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n--- not a header\n+b2\n";
     let first = extract_file_patch(patch, &["a.rs".to_owned()], None);
