@@ -148,6 +148,7 @@ internal object ThreadLogFactsStore {
         var deliveries: Map<String, ThreadInputDelivery> = emptyMap()
         var branches: ThreadBranchProjection = ThreadBranchProjection.LINEAR
         var modelOverrideRuns: Set<String> = emptySet()
+        val resolutions = LinkedHashMap<String, JSONObject>()
     }
 
     private val entries = ConcurrentHashMap<String, Entry>()
@@ -162,6 +163,10 @@ internal object ThreadLogFactsStore {
         lines.forEach(AcceptedRequestIds::record)
         val fresh = lines.mapNotNull(ThreadLogFacts::of)
         val key = rawThreadId?.trim()?.ifEmpty { null } ?: fresh.firstNotNullOfOrNull { fact -> fact.runId?.let(threadByRunId::get) }
+        val resolved = lines.filter { it.optString("type") == "request.resolved" && !it.optString("requestId").isNullOrBlank() }
+        if (key != null && resolved.isNotEmpty()) entries.computeIfAbsent(key) { Entry() }.let { entry ->
+            synchronized(entry) { resolved.forEach { entry.resolutions[it.optString("requestId").trim()] = it } }
+        }
         if (key == null || fresh.any { it.seq <= 0L }) return ThreadLogFacts.deliveries(fresh)
         if (fresh.isEmpty()) return deliveriesFor(key)
         val entry = entries.computeIfAbsent(key) { Entry() }
@@ -186,6 +191,10 @@ internal object ThreadLogFactsStore {
 
     fun deliveriesFor(rawThreadId: String): Map<String, ThreadInputDelivery> =
         entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.deliveries } }.orEmpty()
+
+    /** The answers seen so far, for a request whose question loads later than its answer. */
+    fun resolutionsFor(rawThreadId: String): List<JSONObject> =
+        entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.resolutions.values.toList() } }.orEmpty()
 
     fun modelOverrideRunsFor(rawThreadId: String): Set<String> =
         entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.modelOverrideRuns } }.orEmpty()

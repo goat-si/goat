@@ -87,6 +87,8 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.agents.SubagentEntry
@@ -423,6 +425,42 @@ class Beta22ThreadSteerSyncBranchesTest {
         assertEquals(0, parts)
         val texts = client.observeThread(HostScopedThreadId.format(HUB, "thr-1")).value?.items.orEmpty().map { it.body }
         assertTrue("The missed messages must show: $texts", texts.containsAll(listOf("Missed 300", "Missed 11")))
+    }
+
+    @Test
+    fun ts13_thePastChangesNothingAboutNow() = runTest(UnconfinedTestDispatcher()) {
+        val client = liveClient(FakeNativeClientBridge(), UnconfinedTestDispatcher(testScheduler))
+        val thread = HostScopedThreadId.format(HUB, "thr-1")
+        client.observeThread(thread)
+        val question = PendingApproval("req-now", ProviderRequestKind.COMMAND, detail = "ls")
+        fun said(id: String, kind: ThreadMessageKind, seq: Long?, run: String, live: Boolean = false) =
+            ThreadFeedItem(id, kind, "", id, "now", runId = run, seq = seq, isStreaming = live, createdAtEpochMs = seq)
+        val flow = client.runtime.threadFlows.getValue(thread)
+        flow.value = snapshot(streaming = true, approvals = listOf(question), more = true).copy(
+            threadId = thread,
+            items = listOf(said("stream-now", ThreadMessageKind.ASSISTANT, null, "r9", live = true), said("now", ThreadMessageKind.USER, 900, "r9"), said("before", ThreadMessageKind.USER, 5, "r1")),
+            runBoundaries = listOf(ThreadRunBoundary("r1", 1_000, 2_000), ThreadRunBoundary("r9", 9_000_000_000_000)),
+        )
+        val delta = client.runtime.streamingDeltaFlows.getOrPut(thread) { MutableStateFlow("") }.apply { value = "Half a sen" }
+        // The answer to req-old is on the newer part, which comes first.
+        ThreadLogFactsStore.record("thr-1", listOf(JSONObject("""{"seq":500,"type":"request.resolved","requestId":"req-old","outcome":"accept"}""")))
+        client.runtime.frames.handleInboundFrame(HUB, client.runtime.attachedSockets.getValue(HUB).socketId, """{"type":"history_backfill","reqId":"x","threadId":"thr-1","hasMore":false,"lines":[
+            {"seq":300,"type":"checkpoint","at":"2026-12-20T09:00:00Z","fold":{"queuedInputs":[],"pendingRequests":[]}},
+            {"seq":301,"type":"input.accepted","inputId":"missed","mode":"followup","from":{"kind":"user"},"text":"Missed"},
+            {"seq":302,"type":"run.started","runId":"r5","inputIds":["missed"],"at":"2026-12-20T09:00:01Z"},
+            {"seq":303,"type":"request.opened","requestId":"req-old","kind":"approval","runId":"r5","summary":"Run it?"},
+            {"seq":304,"type":"item.completed","runId":"r5","item":{"id":"a5","type":"assistant_message","status":"completed","text":"Old answer"}},
+            {"seq":305,"type":"run.finished","runId":"r5","at":"2026-12-20T09:00:09Z"},
+            {"seq":306,"type":"run.started","runId":"r6","inputIds":[],"at":"2026-12-20T09:01:00Z"}]}""")
+        val after = requireNotNull(flow.value)
+        assertTrue("The turn still runs", after.isStreaming)
+        assertEquals("r9", after.runBoundaries.last().runId)
+        assertEquals(listOf("r9"), after.runBoundaries.filter { it.finishedAtEpochMs == null }.map { it.runId })
+        assertEquals("Half a sen", delta.value)
+        assertEquals(listOf("req-now"), after.openApprovals().map { it.requestId })
+        assertTrue("Earlier pages stay reachable", after.hasMoreHistory)
+        val order = after.items.map { it.id }.filter { it in setOf("stream-now", "now", "a5", "missed", "before") }
+        assertEquals("Newest first, the missed part in between", listOf("stream-now", "now", "a5", "missed", "before"), order)
     }
 
     @Test

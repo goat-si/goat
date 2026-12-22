@@ -37,6 +37,11 @@ for child reports and hidden; that a refresh used `disconnectHost`; that the ref
 counted; that the gap filler's answers were dropped by the Rust session; that three more delivery texts reached the person; and
 that a declined steer kept its badge. All are fixed with tests. The two transport tests drive the real `LiveGoatCoreClient`.
 
+Round 2 (one P1, one P2) found that the filled gap ran through the code for live lines: old turns closed the running one, cleared
+its text and replaced open requests, and "Load earlier" went away once the gap was closed. A part of the past now has its own
+merge (`ThreadHistoryMerge.kt`), which only adds messages and finished turns. The notice before compacting also stays away after a
+change of provider and after "Don't ask again".
+
 ## Integration notes
 
 - `LiveGoatCoreClientActions.kt` (another lane) ignores the result of `cancelOutboxEntry`. A message that is being sent at that
@@ -51,7 +56,7 @@ that a declined steer kept its badge. All are fixed with tests. The two transpor
 
 ## Verification
 
-- `Beta22ThreadSteerSyncBranchesTest`: 29 tests pass. With 14 behaviours put back to their old form 14 tests fail, and with the
+- `Beta22ThreadSteerSyncBranchesTest`: 30 tests pass. With 14 behaviours put back to their old form 14 tests fail, and with the
   review fixes taken out the tests for them fail.
 - `check-native-mobile-ratchets.ts` 0/0/0 and `check-discipline.ts` 0 findings.
 - Existing tests changed because the contract changed: the 500-message cap (`ThreadPerfE120HzTest`), "Resume at reset"

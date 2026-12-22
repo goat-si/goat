@@ -30,6 +30,7 @@ import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadReplayGap
 import si.goat.mobile.features.threads.detail.withDelivery
+import si.goat.mobile.features.threads.detail.withHistory
 import si.goat.mobile.features.threads.detail.keepLiveCommandOutput
 import si.goat.mobile.features.threads.detail.withLiveCommandOutput
 import java.util.Collections
@@ -413,13 +414,16 @@ internal class LiveGoatCoreClientThreadFrames(
         if (rustApplied != null && !rustApplied.applied) return
         val lines = root.optJSONArray("lines")?.let(::collectJsonObjects).orEmpty()
         val minAppliedSeq = lines.mapNotNull { it.optLong("seq", 0L).takeIf { s -> s > 0L } }.minOrNull()
-        if (lines.isNotEmpty()) {
-            applyThreadLines(targetEnv, rawThreadId, lines, replace = false, transportEnvId = environmentId)
+        val past = LiveGoatCoreClientFeedParser.parseThreadPage(rawJson)
+        past.items.forEach { item ->
+            (item.approval?.approvalId ?: item.ask?.askId)?.let { recordThreadRequestTarget(it, targetEnv, rawThreadId) }
+            item.attachments.forEach { recordAttachmentThread(targetEnv, rawThreadId, it.id) }
         }
-        val nextHasMore = rustApplied?.hasOlder ?: root.optBoolean("hasMore", false)
-        threadFlows[scopedId]?.update { current ->
-            val base = current ?: defaultThreadSnapshot(scopedId)
-            base.copy(hasMoreHistory = nextHasMore, hasLoadedHistory = base.hasLoadedHistory || lines.isNotEmpty())
+        val resolutions = ThreadLogFactsStore.resolutionsFor(rawThreadId)
+        val deliveries = ThreadLogFactsStore.deliveriesFor(rawThreadId)
+        val hasOlder = rustApplied?.hasOlder ?: root.optBoolean("hasMore", false)
+        threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
+            (current ?: defaultThreadSnapshot(scopedId)).withHistory(past.items, past.runBoundaries, resolutions, deliveries, hasOlder)
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }

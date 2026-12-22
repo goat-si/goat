@@ -27,6 +27,10 @@ import si.goat.mobile.features.usage.ProviderSlashCommandParser
 
 private const val COMPACT_COMMAND = "/compact"
 
+/** Claude asks this itself when an old session resumes (packages/goat2-client/src/shared/claudeCompaction.ts). */
+private const val RESUME_QUESTION_START = "This session is "
+private const val NEVER_COMPACT_ANSWER = "Don't ask again"
+
 /** A draft like "/status" or "/compact": the app or the provider handles it, and it is no message to the agent. */
 internal fun isCommandDraft(text: String): Boolean = text.trimStart().startsWith("/")
 
@@ -95,12 +99,17 @@ internal fun rememberCompactBeforeSend(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(isIdle) { while (isIdle) { nowMs = System.currentTimeMillis(); delay(60_000) } }
     val selection = state.composerSelection
-    LaunchedEffect(reading, catalogVersion, nowMs, isIdle, selection.providerInstanceId, selection.modelId) {
+    // A message to another provider starts a conversation of its own there, and "never" is an answer to keep.
+    val declined = remember(state.items) { state.items.any { it.ask?.selectedAnswer == NEVER_COMPACT_ANSWER && it.ask.question.startsWith(RESUME_QUESTION_START) } }
+    LaunchedEffect(reading, catalogVersion, nowMs, isIdle, declined, selection.providerInstanceId, selection.modelId) {
         val environmentId = HostScopedThreadId.parse(threadKey).environmentId
         val catalog = ProviderSlashCommandParser.resolveFor(environmentId, selection.providerInstanceId, selection.modelId)
-        val settings = resolveLiveThreadRuntime(coreClient)?.frames?.hostSettingsFor(environmentId)
+        val frames = resolveLiveThreadRuntime(coreClient)?.frames
+        val settings = frames?.hostSettingsFor(environmentId)
+        val current = frames?.threadModels?.current(threadKey)?.providerInstanceId
+        val changesProvider = current != null && selection.providerInstanceId != null && current != selection.providerInstanceId
         compact.tokens = ThreadCompactBeforeSend.tokens(
-            reading, catalog.driver, isIdle = isIdle, nowMs = nowMs,
+            reading, catalog.driver, isIdle = isIdle && !declined && !changesProvider, nowMs = nowMs,
             canCompact = catalog.slashCommands.any { it.name == "compact" } &&
                 ThreadCompactBeforeSend.compactsOnReturn(settings, selection.providerInstanceId),
         )

@@ -44,7 +44,7 @@ internal class ThreadRefresher(
 
     /**
      * Any answer, a refusal too, proves the connection works. Silence and a send that cannot leave do not. The question names
-     * no other machine: one that is slow must not cost the working connection to the computer in between.
+     * no other machine: a full request queue counts as silence too, since on a dead connection nothing leaves it. One that is slow must not cost the working connection to the computer in between.
      */
     private suspend fun answers(hostId: String, rawThreadId: String): Boolean {
         val rpc = coreClient as? LiveViewHostRpc ?: return true
