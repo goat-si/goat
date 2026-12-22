@@ -287,6 +287,34 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
+    fun aBotChatThatWasCoveredKeepsItsOwnSubscriptionAndPages() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        var pages = 0
+        bridge.rpcResponder = { req -> if (req.method == "read_page") pages++; false to "offline" }
+        val runtime = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 1_797_768_000_000L },
+        ).runtime
+        bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-b", socketId = "sock-b", connected = true, attachmentEpoch = 1L, revision = 1L))
+        fun subscriptions() = bridge.wireEventLog.count { it == "subscribe:" + LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD }
+        fun coverAndReturn(thread: String) {
+            runtime.setActiveThreadPresence("env-b", thread)
+            runtime.clearActiveThreadPresence("env-b", thread)
+            runtime.setActiveThreadPresence("env-b", thread)
+        }
+        // LiveGoatBotFullService.ensureThreadLoaded, for a bot behind a Hub and for one on this computer.
+        runtime.threadFlows["env-b::far"] = MutableStateFlow(runtime.defaultThreadSnapshot("env-b::far"))
+        runtime.subscribeOnHost("bot-thread:env-b::far", "env-b", LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD, JSONObject().put("threadId", "far"))
+        coverAndReturn("far")
+        assertEquals("A second one would show every streamed word twice", 1, subscriptions())
+
+        runtime.threadFlows["env-b::near"] = MutableStateFlow(runtime.defaultThreadSnapshot("env-b::near"))
+        runtime.ensureThreadSubscribed(HostScopedThreadId("env-b", "near"), loadInitialPage = false)
+        coverAndReturn("near")
+        assertEquals("It goes on from its last line", 3, subscriptions())
+        assertEquals("Its older pages stay", 0, pages)
+    }
+
+    @Test
     fun aChangedFilesCardOpensItsOwnTurn() {
         val client = PreviewGoatCoreClient()
         val ref = GoatThreadRef(env, rawThread)

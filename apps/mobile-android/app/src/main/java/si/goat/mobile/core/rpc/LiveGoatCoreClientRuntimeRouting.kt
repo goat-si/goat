@@ -384,6 +384,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             if (rt.threadFlows.remove(scopedId, flow)) {
                 currentSize -= 1
                 rt.streamingDeltaFlows.remove(scopedId)
+                rt.coveredThreads.remove(scopedId)
                 rt.latestSeqByThread.remove(scopedId)
                 rt.oldestLoadedSeqByThread.remove(scopedId)
                 rt.outboxSync.evictThread(scopedId)
@@ -440,6 +441,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             )
             if (subId != null) {
                 rt.threadSubIdsByScopedId[scoped.compositeId] = targetEnv to subId
+                rt.threadLoadsPage[scoped.compositeId] = loadInitialPage
                 if (loadInitialPage) loadPageTracked(rt, scoped.compositeId)
             } else {
                 rt.subscribedThreads.remove(scoped.compositeId)
@@ -461,8 +463,15 @@ internal object LiveGoatCoreClientRuntimeRouting {
         unsubscribeThreadScoped(rt, HostScopedThreadId.format(environmentId, rawThreadId))
     }
 
+    private fun coverThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String) {
+        val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
+        if (scopedId in rt.subscribedThreads) rt.coveredThreads[scopedId] = rt.threadLoadsPage[scopedId] ?: true
+        unsubscribeThread(rt, environmentId, rawThreadId)
+    }
+
     private fun unsubscribeThreadScoped(rt: LiveGoatCoreClientRuntime, scopedId: String) {
         rt.subscribedThreads.remove(scopedId)
+        rt.threadLoadsPage.remove(scopedId)
         val subEntry = rt.threadSubIdsByScopedId.remove(scopedId) ?: return
         rt.rpcCoordinator.removeScope(subEntry.first, "thread:$scopedId")
         rt.unsubscribeOnHost(subEntry.first, subEntry.second)
@@ -478,10 +487,11 @@ internal object LiveGoatCoreClientRuntimeRouting {
         if (environmentId.isBlank() || rawThreadId.isBlank()) return
         val prev = rt.activeThreadIdsByEnv.put(environmentId, rawThreadId)
         if (prev != rawThreadId) rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
-        // A thread that another page covered keeps its state but lost its subscription (clearActiveThreadPresence). The app's gate
-        // hands out one flow for each thread, so observing it again does not reach this client.
+        // The page above this thread closed. The app's gate hands out one flow for each thread, so observing it again does not
+        // reach this client. Only what coverThread took is given back: a bot behind a Hub has a subscription of its own.
         val scoped = HostScopedThreadId(environmentId, rawThreadId)
-        if (scoped.compositeId !in rt.subscribedThreads && rt.threadFlows.containsKey(scoped.compositeId)) ensureThreadSubscribed(rt, scoped)
+        val loadsPage = rt.coveredThreads.remove(scoped.compositeId) ?: return
+        if (rt.threadFlows.containsKey(scoped.compositeId)) ensureThreadSubscribed(rt, scoped, loadInitialPage = loadsPage)
     }
 
     fun clearActiveThreadPresence(
@@ -494,7 +504,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             val cleared = rt.activeThreadIdsByEnv.entries.map { it.key to it.value }
             rt.activeThreadIdsByEnv.clear()
             rt.attachedSockets.values.forEach { reportPresence(rt, it) }
-            for ((env, tid) in cleared) unsubscribeThread(rt, env, tid)
+            for ((env, tid) in cleared) coverThread(rt, env, tid)
             evictIdleThreadFlowsIfNeeded(rt)
             return
         }
@@ -502,7 +512,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             val clearedThreadId = rt.activeThreadIdsByEnv.remove(environmentId)
             if (clearedThreadId != null) {
                 rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
-                unsubscribeThread(rt, environmentId, clearedThreadId)
+                coverThread(rt, environmentId, clearedThreadId)
                 evictIdleThreadFlowsIfNeeded(rt)
             }
             return
@@ -511,7 +521,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
         }
         if (rt.activeThreadIdsByEnv[environmentId] != rawThreadId) {
-            unsubscribeThread(rt, environmentId, rawThreadId)
+            coverThread(rt, environmentId, rawThreadId)
             evictIdleThreadFlowsIfNeeded(rt)
         }
     }

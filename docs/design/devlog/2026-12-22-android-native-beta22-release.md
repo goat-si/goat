@@ -43,8 +43,9 @@ and the release build are in the pull request and the release notes.
   changes nothing for real data.
 - A thread stopped updating after another page (terminal, files) covered it, until the app was started again. Sent messages reached the
   host but never showed. The page keeps its state and gives up its subscription, and the call that should subscribe again stops at
-  `CutoverGatedGoatCoreClient`, which hands out one flow for each thread. `setActiveThreadPresence` subscribes again now. Found on
-  the emulator. `aThreadThatWasCoveredByAnotherPageGoesOnUpdating` fails without the fix.
+  `CutoverGatedGoatCoreClient`, which hands out one flow for each thread. `setActiveThreadPresence` now gives back exactly what
+  `clearActiveThreadPresence` took. A first version also subscribed bots behind a Hub a second time, which review caught. Found on the
+  emulator. `aThreadThatWasCoveredByAnotherPageGoesOnUpdating` and `aBotChatThatWasCoveredKeepsItsOwnSubscriptionAndPages` cover it.
 - A cold compile of the three debug variants ran out of memory at the 4 GB that `native-android.yml` gave the Kotlin compiler. It
   passes at 6 GB, the value in `gradle.properties`. The job limit is now 45 minutes, because the terminal library is built there too.
 - The build picks the Rust bindings as soon as `generated/` holds them. `-PgoatPenRsBindingsDir` with a missing folder gives the

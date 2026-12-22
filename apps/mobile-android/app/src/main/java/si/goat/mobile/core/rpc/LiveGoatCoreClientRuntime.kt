@@ -88,6 +88,12 @@ internal class LiveGoatCoreClientRuntime(
     internal val latestEpochByEnv = ConcurrentHashMap<String, Long>()
     internal val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
     internal val subscribedThreads = ConcurrentHashMap.newKeySet<String>()
+
+    /** Whether each subscribed thread also loads its newest page. A bot chat loads its own pages. */
+    internal val threadLoadsPage = ConcurrentHashMap<String, Boolean>()
+
+    /** Threads that gave up their subscription because another page covered them, with their [threadLoadsPage]. */
+    internal val coveredThreads = ConcurrentHashMap<String, Boolean>()
     internal val threadSubIdsByScopedId = ConcurrentHashMap<String, Pair<String, String>>()
     internal val threadFlowLruLock = Any()
     internal val threadFlowLru = LinkedHashMap<String, Long>(32, 0.75f, true)
