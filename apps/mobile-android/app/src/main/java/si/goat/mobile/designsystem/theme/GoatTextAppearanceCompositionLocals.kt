@@ -39,7 +39,7 @@ data class GoatTextAppearance(
 
     /** [style] at the custom code size, or at the text size while there is none. */
     fun code(style: TextStyle): TextStyle =
-        if (codeFontPt == null) text(style) else style.resized(codeFontPt.coerceIn(CODE_SIZE_RANGE))
+        if (codeFontPt == null) text(style) else style.resized(max(MIN_FONT_SP, codeFontPt.coerceIn(CODE_SIZE_RANGE)))
 
     /** Keeps the line height in proportion and never below the Hangul floor (INV-07). */
     private fun TextStyle.resized(size: Int): TextStyle {
@@ -52,7 +52,8 @@ data class GoatTextAppearance(
 
     companion object {
         const val DEFAULT_TEXT_SIZE_PT: Int = 16
-        private const val MIN_FONT_SP = 8
+        /** The hard floor for text on every surface (DESIGN.md INV-07). */
+        private const val MIN_FONT_SP = 12
         private val TEXT_SIZE_RANGE = 11..22
         private val CODE_SIZE_RANGE = 8..18
     }
@@ -63,6 +64,12 @@ data class GoatTextAppearance(
  * [GoatTokens.MonoStyle] or [GoatType] directly pick up the new sizes in the same pass.
  */
 val LocalGoatTextAppearance = staticCompositionLocalOf { GoatTextAppearance() }
+
+/** [style] at the reader's text size, for a style outside the type scale. Read it while composing, like [GoatTokens.MonoStyle]. */
+internal fun readerTextStyle(style: TextStyle): TextStyle = GoatTextAppearanceStore.current.text(style)
+
+/** [style] at the reader's code size, for a monospace style outside the type scale. */
+internal fun readerCodeStyle(style: TextStyle): TextStyle = GoatTextAppearanceStore.current.code(style)
 
 /** Process-wide holder behind [LocalGoatTextAppearance]: the settings write to it and the root theme reads it. */
 internal object GoatTextAppearanceStore {

@@ -36,7 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -218,17 +217,14 @@ private fun TurnThreadCardItem(
             ) {
                 Text(
                     text = presentation.title,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = detailLine,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    style = ThreadWorkLogMetrics.ProseNoteStyle,
                     color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -249,8 +245,7 @@ private fun TurnThreadCardItem(
                         )
                         Text(
                             text = statusLabel,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
+                            style = ThreadWorkLogMetrics.ProseNoteStyle,
                             color = colors.foregroundMuted,
                             maxLines = 1,
                         )

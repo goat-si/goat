@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">Voir en direct</string>
+    <string name="b22_tools_open_live_view">Ouvrir la vue en direct</string>
+    <string name="b22_tools_step_running">En cours</string>
+    <string name="b22_tools_step_generic">Exécuter l’étape du navigateur</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">Prise de contrôle</string>
+    <string name="b22_tools_step_clicking">Clic</string>
+    <string name="b22_tools_step_filling">Remplissage</string>
+    <string name="b22_tools_step_focusing">Mise au premier plan</string>
+    <string name="b22_tools_step_navigating">Navigation</string>
+    <string name="b22_tools_step_observing">Observation</string>
+    <string name="b22_tools_step_opening_app">Ouverture d\'app</string>
+    <string name="b22_tools_step_pressing_key">Appui touche</string>
+    <string name="b22_tools_step_reading">Lecture</string>
+    <string name="b22_tools_step_reloading">Rechargement</string>
+    <string name="b22_tools_step_scrolling">Défilement</string>
+    <string name="b22_tools_step_swiping">Glissement</string>
+    <string name="b22_tools_step_tapping">Appui tactile</string>
+    <string name="b22_tools_step_typing">Saisie</string>
+    <string name="b22_tools_step_waiting">Attente</string>
+    <string name="b22_tools_media_failed">Échec de génération</string>
+    <string name="b22_tools_media_interrupted">Génération interrompue</string>
+    <string name="b22_tools_media_generating_video">Génération de la vidéo…</string>
+    <string name="b22_tools_media_editing_image">Modification de l\'image…</string>
+    <string name="b22_tools_media_generating_image">Génération de l\'image…</string>
+    <string name="b22_tools_media_generated_video">Vidéo générée</string>
+    <string name="b22_tools_media_edited_image">Image modifiée</string>
+    <string name="b22_tools_media_generated_image">Image générée</string>
+    <string name="b22_tools_media_ref_one">1 réf.</string>
+    <string name="b22_tools_media_refs">%1$d réf.</string>
+    <string name="b22_tools_media_keyframe_one">1 image clé</string>
+    <string name="b22_tools_media_keyframes">%1$d images clés</string>
+    <string name="b22_tools_media_audio">Audio</string>
+    <string name="b22_tools_media_alpha">Alpha</string>
+    <string name="b22_tools_media_loading">Chargement de l\'image…</string>
+    <string name="b22_tools_media_unavailable">Aperçu indisponible</string>
+    <string name="b22_tools_media_retry">Réessayer</string>
+</resources>
