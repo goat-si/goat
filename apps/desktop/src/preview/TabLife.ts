@@ -128,7 +128,7 @@ export const createTabLife = (deps: {
           return new BrowserWindow(windowOptions);
         }
       : undefined);
-  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onBeforeUnload ? { onBeforeUnload: deps.onBeforeUnload } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), onDialogEvent: (id, record) => { if (record.type === "beforeunload" && record.autoAccepted) port.log(`Left an agent page with unsaved work. webContentsId=${id} origin=${record.origin}`); }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onBeforeUnload ? { onBeforeUnload: deps.onBeforeUnload } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
   /** false: a person controls the tab; true: the agent drives it; undefined: a person's tab, where focus decides "background" for alerts (a beforeunload still asks, #5783). */ const isAgentDrivenFor = (tabId: string): boolean | undefined => { const tab = store.get().get(tabId); if (input.isHumanControlling?.(tabId) === true || input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false; return deps.isAgentTab?.(tabId) === true || tab?.controller === "agent" || input.isAgentInjectingInput?.(tabId) === true ? true : undefined; };
   const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {
     const driven = isAgentDrivenFor(tabId);

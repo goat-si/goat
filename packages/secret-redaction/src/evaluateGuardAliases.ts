@@ -78,6 +78,8 @@ interface DelimIndex {
   readonly end: Int32Array;
   /** For a closer: the index of its matching opener, else -1. */
   readonly open: Int32Array;
+  /** The opener of the innermost group holding each token, else -1. */
+  readonly parent: Int32Array;
   /** For "(": the innermost "(" reached by unwrapping groups that exactly wrap one another. */
   readonly unwrap: Int32Array;
   /** Prefix count of identifiers in DOC_PROTOTYPE_TARGETS. */
@@ -112,6 +114,14 @@ function delimIndex(tokens: ReadonlyArray<EvalTok>): DelimIndex {
       }
     }
   }
+  const parent = new Int32Array(n).fill(-1);
+  for (let i = 1; i < n; i += 1) {
+    // Inside the group just opened, after the group just closed, or beside the token before.
+    const before = i - 1;
+    if (isOpener(tokens[before])) parent[i] = before;
+    else if (isCloser(tokens[before])) parent[i] = open[before] === -1 ? -1 : (parent[open[before] as number] as number);
+    else parent[i] = parent[before] as number;
+  }
   const unwrap = new Int32Array(n).fill(-1);
   for (let i = n - 1; i >= 0; i -= 1) {
     if (tokens[i]?.kind !== "lParen") continue;
@@ -127,7 +137,7 @@ function delimIndex(tokens: ReadonlyArray<EvalTok>): DelimIndex {
   for (let i = n - 1; i >= 0; i -= 1) {
     nextReturn[i] = isIdent(tokens[i], "return") ? i : (nextReturn[i + 1] as number);
   }
-  const index: DelimIndex = { end, open, unwrap, docProtoPrefix, nextReturn };
+  const index: DelimIndex = { end, open, parent, unwrap, docProtoPrefix, nextReturn };
   DELIM_CACHE.set(tokens, index);
   return index;
 }
@@ -174,17 +184,9 @@ export function findMatchingBracketEnd(tokens: ReadonlyArray<EvalTok>, openBrack
   return findMatchingDelimEnd(tokens, openBracket, "lBracket", "rBracket");
 }
 
-/** The opener of the innermost group holding pos, else -1; closed groups before pos are jumped over. */
+/** The opener of the innermost group holding pos, else -1. */
 export function findOpeningDelim(tokens: ReadonlyArray<EvalTok>, pos: number): number {
-  const opens = delimIndex(tokens).open;
-  let i = pos - 1;
-  while (i >= 0) {
-    if (isOpener(tokens[i])) return i;
-    const open = isCloser(tokens[i]) ? (opens[i] as number) : i;
-    if (open === -1) return -1;
-    i = open - 1;
-  }
-  return -1;
+  return delimIndex(tokens).parent[pos] ?? -1;
 }
 
 /**

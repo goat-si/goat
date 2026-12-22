@@ -428,4 +428,13 @@ describe("waiting for a page's dialogs to close", () => {
     tab.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
     assert.deepEqual(dialogs.recentAlerts(303), []);
   });
+
+  it("logs a page's refused popups once, however many it opens", () => {
+    const lines: string[] = [];
+    const notice = noticePopupLimit(() => null, createBrowserJavaScriptDialogs(), (line) => lines.push(line));
+    for (let i = 0; i < 1_000; i += 1) notice("tab-a", "12 tabs are still open");
+    for (let i = 0; i < 1_000; i += 1) notice("popup-" + i, "12 tabs are still open");
+    assert.equal(lines.filter((line) => line.includes("sourceTabId=tab-a ")).length, 1);
+    assert.equal(lines.length, 64);
+  });
 });

@@ -26,14 +26,22 @@ export type EvalTok =
         | "other";
     };
 
+const SINGLE_ESCAPES: Readonly<Record<string, string>> = {
+  b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
+  // An escaped line break continues the string and adds nothing.
+  "\n": "", "\r": "", "\r\n": "", "\u2028": "", "\u2029": "",
+};
+const JS_ESCAPE = /\\(?:u\{([0-9A-Fa-f]+)\}|u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([0-3][0-7]{0,2}|[4-7][0-7]?)|(\r\n|[\s\S]))/g;
+
+/** The value of a string's source text, read once from left to right as V8 does: `\i` is `i` and `\143` is `c`. */
 function decodeJsEscapes(raw: string): string {
-  return raw
-    .replace(/\\u\{([0-9A-Fa-f]{1,6})\}/g, (match, hex: string) => {
-      const cp = parseInt(hex, 16);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    })
-    .replace(/\\u([0-9A-Fa-f]{4})/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\x([0-9A-Fa-f]{2})/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  if (!raw.includes("\\")) return raw;
+  return raw.replace(JS_ESCAPE, (match, braced?: string, four?: string, two?: string, octal?: string, single?: string) => {
+    if (octal !== undefined) return String.fromCharCode(parseInt(octal, 8));
+    if (single !== undefined) return SINGLE_ESCAPES[single] ?? single;
+    const code = parseInt((braced ?? four ?? two) as string, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+  });
 }
 
 function isIdentStart(ch: string): boolean {

@@ -8,8 +8,8 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 67 of the 91 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
-  and 7 of its allowed ones (methods named `eval`) were refused.
+- Observed: 88 of the 122 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+  and 8 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
 - Observed (Electron 45.7.0, Chromium 156, scratch probes with a local server):
@@ -21,11 +21,13 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
   - Chromium's own `alert`, `confirm` and `prompt` are own properties of the window, not of `Window.prototype`.
 
 ## Decisions
-- (lane) `obj.eval(...)` is allowed only when every argument is a constant that itself passes the guard as code. The receiver
-  can be a named frame the analysis cannot see, so an argument it cannot read stays refused.
+- (lane) `obj.eval(...)` is allowed only when every argument is a number or a string of plain arithmetic. The receiver can be a
+  window the analysis cannot see, and then even `obj.eval('document')` hands back a value whose keys are not checked.
+- (lane) String escapes are decoded as V8 reads them. Before, `document['cook\ie']`, octal escapes, an escaped line break and a
+  zero-padded `\u{...}` passed both guards.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
-  copy buttons in a person's embedded frames keep working.
+  copy buttons in a person's embedded frames keep working unless an agent's tab shows the same embedding site.
 - (request) `window.prompt()` sits on `Window.prototype`. Popups get their own preload that holds only that function.
 - (lane) An agent-driven page needs no gesture for `window.open()` and may hold 12 live popups (a person's page: 4). The next
   one is refused with a notice in the tab's recent alerts.
@@ -39,7 +41,20 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 | `goat2_bu2_desktop_sec_eval_perms_stealth` | Browser hardening lane | All of the above | see the PR (2026-12-23) |
 
 ## Verification Proofs
-@@PROOFS@@
+Linux x64, 2026-12-22, on the reviewed tree:
+- `cd packages/secret-redaction && npx tsc -p tsconfig.json && npx vitest run`: 597 passed, 0 failed.
+- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo test -p goat2-host-screen --lib`: 879 passed,
+  0 failed, 1 ignored. Both guards run the same case file.
+- `cd apps/desktop && npx tsc -p tsconfig.json`: clean.
+  `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 865 passed, 0 failed, 1 skipped,
+  2 cancelled. The cancelled two (`reclaims after an abandoned admission expires` and
+  `forgets in-memory certificate approvals and clears session hooks on release`) are cancelled on the baseline too.
+- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 13 ms at 4K characters, 65 ms at 15K, 129 ms at 60K, 210 ms at 180K.
+- 2,755 evaluate expressions found in this repository, old guard against new: 10 newly refused, 0 newly allowed.
+- One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
+- First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
+
+NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 
 ## Open Gaps
 - A sign-in page reached by a redirect, or loading before its guest attached, reads the clean user agent until it has loaded.
@@ -47,4 +62,8 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
   browser starts. The request header is right in both cases.
 - `prompt` on the prototype differs from Chromium's own shape, so a page that looks for it can tell.
 - Console messages of a document that was left before anyone read the logs are gone.
-- The evaluate guard remains a static check. It cannot see values that arrive from the page itself.
+- While an agent's tab shows a site, a cross-origin frame in a person's tab of that same site cannot write the clipboard either:
+  Electron names only the origins for that check, and both tabs give the same ones.
+- The evaluate guard remains a static check. It cannot see values that arrive from the page itself. Some harmless expressions
+  stay refused: a computed tag name, and a constant `innerHTML` write beside a decoder such as `decodeURIComponent`. The refusal
+  now names the rules, so the expression can be changed.

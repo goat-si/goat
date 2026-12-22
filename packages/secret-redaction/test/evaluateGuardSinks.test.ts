@@ -12,12 +12,20 @@ describe("evaluate guard: enumeration, untracked hosts, script text and methods 
     expect(cases.allowed.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
   });
 
+  it("says which rule refused, so the expression can be changed", () => {
+    const reason = (expr: string) => (checkBlockedEvaluateExpression(expr) as { reason?: string }).reason ?? "";
+    expect(reason("document.createElement(tag)")).toContain("computed tag name");
+    expect(reason("document.cookie")).toContain("cookies");
+  });
+
   it("stays linear on repeated and nested sinks", () => {
     const shapes = [
       "Object.entries(".repeat(4_000) + "x" + ")".repeat(4_000),
       "Object.create(".repeat(4_000) + "x" + ")".repeat(4_000),
       "{...".repeat(8_000) + "x" + "}".repeat(8_000),
       "({" + "eval(){},".repeat(6_000) + "})",
+      "({" + "a(){},eval(){},".repeat(12_000) + "})",
+      "Object.values(" + "a||".repeat(12_000) + "b)",
       "x='<" + "on".repeat(30_000) + "'",
       "x='<" + " on".repeat(20_000) + "'",
       "a.innerHTML='';".repeat(4_000),

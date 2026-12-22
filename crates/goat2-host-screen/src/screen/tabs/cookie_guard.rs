@@ -19,7 +19,7 @@ use self::aliases::{
     find_matching_paren_end, is_dot, match_method_after, match_simple_member_name, skip_opt_dot,
     slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
-use self::sinks::{constant_call_texts, defines_eval_method, reaches_guarded_sink};
+use self::sinks::{defines_eval_method, reaches_guarded_sink, takes_only_arithmetic};
 use self::timers::{timer_callbacks, timer_runs_text};
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
 use std::collections::{HashMap, HashSet};
@@ -338,22 +338,15 @@ fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
 }
 
 /// Whether the `eval` at `i` is an object's own method: one being defined, or `obj.eval(...)` on a named
-/// receiver whose arguments are all constants that pass this guard as code. The receiver may still be a
-/// window under a name the analysis cannot see (a named frame), so its text is checked as if the global
-/// `eval` ran it; anything it cannot read stays refused. The alias rules refuse `window.eval` whatever it
-/// is given.
-fn is_method_named_eval(tokens: &Toks, i: usize, regex_depth: u8) -> bool {
+/// receiver given only numbers and arithmetic. The receiver may still be a window under a name the analysis
+/// cannot see (a named frame, a prototype), and its result is not followed, so text that names anything
+/// (`o.eval('document')[k]`) stays refused. The alias rules refuse `window.eval` whatever it is given.
+fn is_method_named_eval(tokens: &Toks, i: usize) -> bool {
     if !(i > 0 && is_dot(tokens.get(i - 1))) {
         return defines_eval_method(tokens, i);
     }
-    if i.checked_sub(2).and_then(|p| ident_at(tokens, p)).is_none() {
-        return false;
-    }
-    constant_call_texts(tokens, i + 1).is_some_and(|texts| {
-        texts
-            .iter()
-            .all(|text| !is_blocked_at_depth(text, 0, regex_depth))
-    })
+    i.checked_sub(2).and_then(|p| ident_at(tokens, p)).is_some()
+        && takes_only_arithmetic(tokens, i + 1)
 }
 
 /// Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12). In code
@@ -423,7 +416,7 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                 if !in_string
                     && id == "eval"
                     && tokens.get(i + 1) != Some(&EvalTok::Colon)
-                    && !is_method_named_eval(tokens, i, regex_depth) =>
+                    && !is_method_named_eval(tokens, i) =>
             {
                 return true;
             }

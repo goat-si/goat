@@ -38,8 +38,12 @@ export function noticePopupLimit(
   dialogs: { recordNotice(webContentsId: number, message: string): void },
   log: (line: string) => void,
 ): (sourceTabId: string, limit: string) => void {
+  // One line per page and limit: a page that keeps opening windows cannot fill the log.
+  const logged = new Set<string>();
   return (sourceTabId, limit) => {
-    log(`Refused an agent popup. sourceTabId=${sourceTabId} limit=${limit}`);
+    const key = sourceTabId + "|" + limit;
+    if (!logged.has(key) && logged.size < 64) log(`Refused an agent popup. sourceTabId=${sourceTabId} limit=${limit}`);
+    if (logged.size < 64) logged.add(key);
     const id = webContentsIdOf(sourceTabId);
     if (id !== null) dialogs.recordNotice(id, `[GOAT] The page's new tab or popup was not opened: ${limit}. Close one, then try again.`);
   };

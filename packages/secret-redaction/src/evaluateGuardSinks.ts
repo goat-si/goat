@@ -3,8 +3,8 @@
 // (a dynamic <script>, document.write, inline handlers). Mirrors
 // crates/goat2-host-screen/src/screen/tabs/cookie_guard/sinks.rs rule for rule.
 import {
-  classifyHostExpr,
   classifySpreadableHost,
+  findExprEnd,
   findMatchingDelimEnd,
   findMatchingParenEnd,
   findOpeningDelim,
@@ -50,13 +50,23 @@ function callParenAt(tokens: ReadonlyArray<EvalTok>, pos: number): number {
   return tokens[p]?.kind === "lParen" ? p : -1;
 }
 
+/** Whether lower-case HTML spells a javascript: URL as the parser reads it: character references decoded, tabs and line breaks dropped. */
+function namesScriptUrl(lower: string): boolean {
+  const decoded = lower.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|(tab|newline|colon));?/g, (_match, hex?: string, dec?: string, name?: string) => {
+    if (name !== undefined) return name === "colon" ? ":" : "";
+    const code = hex !== undefined ? parseInt(hex, 16) : parseInt(dec as string, 10);
+    return code < 128 ? String.fromCharCode(code).toLowerCase() : " ";
+  });
+  return decoded.replace(/[\t\n\r]/g, "").includes("javascript:");
+}
+
 const HANDLER_LEADS = " \t\n\f\r/\"'";
 
 /** Whether HTML text runs code once parsed: a script element, a nested document, a javascript: URL or an inline handler. */
 export function hasActiveHtml(text: string): boolean {
   if (!text.includes("<")) return false;
   const lower = text.toLowerCase();
-  if (lower.includes("<script") || lower.includes("srcdoc") || lower.includes("javascript:")) return true;
+  if (lower.includes("<script") || lower.includes("srcdoc") || namesScriptUrl(lower)) return true;
   for (let at = lower.indexOf("on", 1); at !== -1; at = lower.indexOf("on", at + 2)) {
     if (!HANDLER_LEADS.includes(lower[at - 1] as string)) continue;
     let p = at + 2;
@@ -97,20 +107,40 @@ function createsInertElement(tokens: ReadonlyArray<EvalTok>, next: number, tagIn
   return tag.slice(tag.lastIndexOf(":") + 1) !== "script";
 }
 
+/** Whether any operand of start..end (`a ? b : c`, `x = y`, `a || b`) is a window or a document. */
+function holdsHost(tokens: ReadonlyArray<EvalTok>, start: number, end: number, aliases: SensitiveAliases): boolean {
+  for (let at = start; at < end; ) {
+    const stop = Math.min(findExprEnd(tokens, at), end);
+    if (isHost(classifySpreadableHost(tokens, at, stop, aliases))) return true;
+    // `document.querySelector('iframe').contentWindow`: a window or document reached through an unknown value.
+    const last = tokens[stop - 1];
+    if (stop - at > 2 && last?.kind === "ident" && isDot(tokens[stop - 2]) && (aliases.globalProps.has(last.value) || aliases.docProps.has(last.value))) return true;
+    at = stop + 1;
+  }
+  return false;
+}
+
 /** Whether an argument of the call at paren (from index first on) is a window or a document; a call left open counts. */
 function takesHost(tokens: ReadonlyArray<EvalTok>, paren: number, first: number, aliases: SensitiveAliases): boolean {
   const args = splitTopLevelArgs(tokens, paren);
   if (args === null) return true;
-  return args.slice(first).some((arg) => isHost(classifySpreadableHost(tokens, arg.start, arg.end, aliases)));
+  return args.slice(first).some((arg) => holdsHost(tokens, arg.start, arg.end, aliases));
 }
 
-/** How the Object or Reflect at i is used: an enumeration of a host, an enumerator taken as a value, or neither. */
-function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, owner: string, aliases: SensitiveAliases): "host" | "value" | null {
-  const member = matchSimpleMemberName(tokens, i + 1);
+/** Whether the value at i is only compared (`x === Object`): one operator before it, where `||` and `&&` are two tokens. */
+function isCompared(tokens: ReadonlyArray<EvalTok>, i: number): boolean {
+  return tokens[i - 1]?.kind === "other" && tokens[i - 2] !== undefined && tokens[i - 2]?.kind !== "other";
+}
+
+/** How the Object or Reflect at i, ending before next, is used: to enumerate a host, as a value, or neither. */
+function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, next: number, owner: string, aliases: SensitiveAliases): "host" | "value" | null {
+  const member = matchSimpleMemberName(tokens, next);
   if (member === null) {
-    // `const { entries } = Object`, `const O = Object`, `Object[name]`; `Object(x)` and `x instanceof Object` read nothing.
-    if (tokens[i + 1]?.kind === "colon" || callParenAt(tokens, i + 1) !== -1 || isIdent(tokens[i - 1], "instanceof")) return null;
-    return "value";
+    // `const { entries } = Object`, `const O = Object`, `Object[name]`; a call, a type test and a comparison read nothing.
+    const before = tokens[i - 1]?.kind;
+    if (tokens[next]?.kind === "colon") return before === "lBrace" || before === "comma" ? null : "value";
+    if (callParenAt(tokens, next) !== -1 || isIdent(tokens[i - 1], "instanceof")) return null;
+    return isCompared(tokens, i) ? null : "value";
   }
   if (!ENUMERATORS[owner]?.has(member.name)) return null;
   const paren = callParenAt(tokens, member.next);
@@ -140,11 +170,10 @@ function spreadsWindow(tokens: ReadonlyArray<EvalTok>, open: number, aliases: Se
   );
 }
 
-/** Whether the member name ending before next is assigned to (`=`, `+=`, `||=`) or set as an object key. */
+/** Whether the member name ending before next is assigned to (`=`, `+=`, `||=`). */
 function isAssigned(tokens: ReadonlyArray<EvalTok>, next: number): boolean {
   const kinds = [0, 1, 2].map((step) => tokens[next + step]?.kind);
-  if (kinds[0] === "colon") return true;
-  if (kinds[0] === "eq") return kinds[1] !== "eq";
+  if (kinds[0] === "eq") return true;
   if (kinds[0] === "plus") return kinds[1] === "eq";
   return kinds[0] === "other" && kinds[1] === "other" && kinds[2] === "eq";
 }
@@ -175,19 +204,17 @@ export function definesEvalMethod(tokens: ReadonlyArray<EvalTok>, i: number): bo
   return (before === "eq" || before === "lParen" || before === "lBracket") && (separator === "lBrace" || separator === "comma");
 }
 
-/** The constant strings a member call `x.eval(...)` passes when every argument is a constant, else null. */
-export function constantCallTexts(tokens: ReadonlyArray<EvalTok>, next: number): ReadonlyArray<string> | null {
+/** Whether the callee ending before next is called with nothing but numbers and strings of plain arithmetic. */
+export function takesOnlyArithmetic(tokens: ReadonlyArray<EvalTok>, next: number): boolean {
   const paren = callParenAt(tokens, next);
   const args = paren === -1 ? null : splitTopLevelArgs(tokens, paren);
-  if (args === null) return null;
-  const texts: string[] = [];
-  for (const arg of args) {
-    const tok = tokens[arg.start];
-    if (arg.end !== arg.start + 1) return null;
-    if (tok?.kind === "str") texts.push(tok.value);
-    else if (tok?.kind !== "num" && !(tok?.kind === "ident" && ["true", "false", "null"].includes(tok.value))) return null;
-  }
-  return texts;
+  return (
+    args !== null &&
+    args.every((arg) => {
+      const tok = tokens[arg.start];
+      return arg.end === arg.start + 1 && (tok?.kind === "num" || (tok?.kind === "str" && /^[0-9 .+\-*/%()]*$/.test(tok.value)));
+    })
+  );
 }
 
 /** Whether code reaches a guarded value by enumeration or an untracked Proxy, or has the page run script text. */
@@ -195,6 +222,8 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
   let enumeratorValue = false;
   let hostHandedOver = false;
   let setsHtml = false;
+  let namesHtmlKey = false;
+  let assignsKeys = false;
   let hidesText = false;
   const htmlWriterAt = (pos: number, kind: HostKind): boolean => {
     const member = kind === "doc" ? matchSimpleMemberName(tokens, pos) : null;
@@ -217,8 +246,9 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
     const next = bracketed ? i + 2 : i + 1;
     if (kind === "str" && hasActiveHtml(word)) hidesText = true;
     if (TEXT_DECODERS.has(word)) hidesText = true;
-    if (kind === "ident" && (word === "Object" || word === "Reflect")) {
-      const use = enumeratorUse(tokens, i, word, aliases);
+    if (word === "assign") assignsKeys = true;
+    if ((kind === "ident" || bracketed) && (word === "Object" || word === "Reflect")) {
+      const use = enumeratorUse(tokens, i, next, word, aliases);
       if (use === "host") return true;
       if (use === "value") enumeratorValue = true;
     } else if (word === "Proxy") {
@@ -232,17 +262,20 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
       // A write on a value that is not known to be a document (`document.open().write(...)`) counts only with hidden text.
       setsHtml = true;
     } else if (HTML_SETTERS.has(word)) {
-      if (isAssigned(tokens, next) || (kind === "str" && !bracketed)) setsHtml = true;
+      if (isAssigned(tokens, next) || (kind === "str" && !bracketed && tokens[next]?.kind !== "colon")) setsHtml = true;
+      // `{ innerHTML: ... }` is usually output; Object.assign can write it to an element.
+      if (tokens[next]?.kind === "colon") namesHtmlKey = true;
     } else if (word === "setAttribute" || word === "setAttributeNS") {
       const paren = callParenAt(tokens, next);
       const args = paren === -1 ? null : splitTopLevelArgs(tokens, paren);
       const nameArg = args?.[word === "setAttribute" ? 0 : 1];
       const name = nameArg !== undefined && nameArg.end === nameArg.start + 1 ? tokens[nameArg.start] : undefined;
+      if (nameArg !== undefined && tokens[nameArg.start]?.kind === "dot") return true;
       if (name?.kind !== "str") setsHtml = true;
       else if (/^(?:on|srcdoc$)/i.test(name.value)) return true;
     } else if (kind === "ident" && dotted && aliases.docProps.has(word) && htmlWriterAt(next, "doc")) {
       return true;
     }
   }
-  return (enumeratorValue && hostHandedOver) || (setsHtml && hidesText);
+  return (enumeratorValue && hostHandedOver) || ((setsHtml || (namesHtmlKey && assignsKeys)) && hidesText);
 }

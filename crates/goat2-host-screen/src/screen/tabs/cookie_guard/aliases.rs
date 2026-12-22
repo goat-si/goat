@@ -115,6 +115,8 @@ pub(super) struct Toks {
     end: Vec<usize>,
     /// For a closer: the index of its matching opener, else `NONE`.
     open: Vec<usize>,
+    /// The opener of the innermost group holding each token, else `NONE`.
+    parent: Vec<usize>,
     /// For "(": the innermost "(" reached by unwrapping groups that exactly wrap one another.
     unwrap: Vec<usize>,
     /// Prefix count of identifiers in `DOC_PROTOTYPE_TARGETS`.
@@ -162,6 +164,22 @@ impl Toks {
                 open[i] = o;
             }
         }
+        let mut parent = vec![NONE; n];
+        for i in 1..n {
+            // Inside the group just opened, after the group just closed, or beside the token before.
+            let before = i - 1;
+            parent[i] = match toks[before] {
+                EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace => before,
+                EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace => {
+                    if open[before] == NONE {
+                        NONE
+                    } else {
+                        parent[open[before]]
+                    }
+                }
+                _ => parent[before],
+            };
+        }
         let mut unwrap = vec![NONE; n];
         for i in (0..n).rev() {
             if toks[i] != EvalTok::LParen {
@@ -193,6 +211,7 @@ impl Toks {
             toks,
             end,
             open,
+            parent,
             unwrap,
             doc_proto_prefix,
             next_return,
@@ -420,19 +439,9 @@ pub(super) fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(u
     segs
 }
 
-/// The opener of the innermost group holding `pos`; closed groups before `pos` are jumped over.
+/// The opener of the innermost group holding `pos`.
 pub(super) fn find_opening_delim(tokens: &Toks, pos: usize) -> Option<usize> {
-    let mut i = pos;
-    while let Some(at) = i.checked_sub(1) {
-        match tokens.get(at) {
-            Some(EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace) => return Some(at),
-            Some(EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace) => {
-                i = tokens.open_of(at)?
-            }
-            _ => i = at,
-        }
-    }
-    None
+    tokens.parent.get(pos).copied().filter(|&o| o != NONE)
 }
 
 pub(super) fn split_top_level_args(

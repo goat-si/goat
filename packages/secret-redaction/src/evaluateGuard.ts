@@ -26,7 +26,7 @@ import {
   walkHostChain,
   type HostKind,
 } from "./evaluateGuardAliases.ts";
-import { constantCallTexts, definesEvalMethod, reachesGuardedSink } from "./evaluateGuardSinks.ts";
+import { definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -35,6 +35,9 @@ export type EvaluateGuardVerdict =
 
 const COOKIE_BLOCK_REASON =
   "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).";
+
+const SINK_BLOCK_REASON =
+  "evaluate cannot list a window's or document's properties (Object.entries / values / getOwnPropertyNames, Reflect.ownKeys, spread), wrap them in an untracked Proxy, create script elements or elements with a computed tag name, or set HTML that runs or decodes script.";
 
 const BLOCKED_GLOBALS: ReadonlySet<string> = new Set([
   "cookieStore",
@@ -178,7 +181,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
   if (typeof expression !== "string") {
     return { blocked: false };
   }
-  return isBlockedAtDepth(expression, 0, 0) ? { blocked: true, reason: COOKIE_BLOCK_REASON } : { blocked: false };
+  return verdictAtDepth(expression, 0, 0);
 }
 
 /** The constant string a "[" at open indexes with (the tokenizer folds `'ev' + 'al'`), else null. */
@@ -437,16 +440,14 @@ function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: Re
 }
 
 /**
- * Whether the `eval` at i is an object's own method: one being defined, or `obj.eval(...)` on a named receiver whose
- * arguments are all constants that pass this guard as code. The receiver may still be a window under a name the
- * analysis cannot see (a named frame), so its text is checked as if the global `eval` ran it; anything it cannot read
- * stays refused. The alias rules refuse `window.eval` whatever it is given.
+ * Whether the `eval` at i is an object's own method: one being defined, or `obj.eval(...)` on a named receiver given only
+ * numbers and arithmetic. The receiver may still be a window under a name the analysis cannot see (a named frame, a
+ * prototype), and its result is not followed, so text that names anything (`o.eval('document')[k]`) stays refused. The alias
+ * rules refuse `window.eval` whatever it is given.
  */
-function isMethodNamedEval(tokens: ReadonlyArray<EvalTok>, i: number, regexDepth: number): boolean {
+function isMethodNamedEval(tokens: ReadonlyArray<EvalTok>, i: number): boolean {
   if (!isDot(tokens[i - 1])) return definesEvalMethod(tokens, i);
-  if (identAt(tokens, i - 2) === null) return false;
-  const texts = constantCallTexts(tokens, i + 1);
-  return texts !== null && texts.every((text) => !isBlockedAtDepth(text, 0, regexDepth));
+  return identAt(tokens, i - 2) !== null && takesOnlyArithmetic(tokens, i + 1);
 }
 
 /**
@@ -485,7 +486,7 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       ) {
         return true;
       }
-      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon" && !isMethodNamedEval(tokens, i, regexDepth)) return true;
+      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon" && !isMethodNamedEval(tokens, i)) return true;
       if (
         !inString &&
         tok.value === "Function" &&
@@ -533,16 +534,19 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
  * at the same depth too, because should V8 read a division where the tokenizer read a regular expression (a token it
  * misreads), that body runs (`x++ /(c = document.cookie)/ 1`).
  */
-function isBlockedAtDepth(expression: string, depth: number, regexDepth: number): boolean {
-  if (expression.length === 0) return false;
+function verdictAtDepth(expression: string, depth: number, regexDepth: number): EvaluateGuardVerdict {
+  if (expression.length === 0) return { blocked: false };
   const tokenized = tokenizeJsForCookieGuard(expression);
   // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
-  if (tokenized.ambiguousRegex) return true;
+  if (tokenized.ambiguousRegex) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   for (const body of tokenized.regexBodies) {
-    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body, depth, regexDepth + 1)) return true;
+    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body, depth, regexDepth + 1)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   }
-  const verdict = checkTokens(tokenized.tokens, depth, regexDepth);
-  return verdict.blocked;
+  return checkTokens(tokenized.tokens, depth, regexDepth);
+}
+
+function isBlockedAtDepth(expression: string, depth: number, regexDepth: number): boolean {
+  return verdictAtDepth(expression, depth, regexDepth).blocked;
 }
 
 function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): EvaluateGuardVerdict {
@@ -555,7 +559,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
     isBlockedAt: (pos: number, kind: HostKind) => isSensitiveHostMemberBlocked(tokens, pos, kind),
   };
 
-  if (!inString && reachesGuardedSink(tokens, aliases)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+  if (!inString && reachesGuardedSink(tokens, aliases)) return { blocked: true, reason: SINK_BLOCK_REASON };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;

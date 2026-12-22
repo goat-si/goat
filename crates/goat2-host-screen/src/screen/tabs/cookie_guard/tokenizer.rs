@@ -25,53 +25,75 @@ pub(super) enum EvalTok {
     Other,
 }
 
-fn decode_js_escapes(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'x' if i + 3 < bytes.len() => {
-                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4])
-                        && let Ok(val) = u8::from_str_radix(hex, 16)
-                    {
-                        out.push(char::from(val));
-                        i += 4;
-                        continue;
-                    }
-                }
-                b'u' if i + 2 < bytes.len() && bytes[i + 2] == b'{' => {
-                    if let Some(rel_end) = bytes[i + 3..].iter().position(|&b| b == b'}') {
-                        let hex_slice = &bytes[i + 3..i + 3 + rel_end];
-                        if (1..=6).contains(&hex_slice.len())
-                            && let Ok(hex) = std::str::from_utf8(hex_slice)
-                            && let Ok(cp) = u32::from_str_radix(hex, 16)
-                            && let Some(ch) = char::from_u32(cp)
-                        {
-                            out.push(ch);
-                            i += 4 + rel_end;
-                            continue;
-                        }
-                    }
-                }
-                b'u' if i + 5 < bytes.len() => {
-                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6])
-                        && let Ok(val) = u32::from_str_radix(hex, 16)
-                        && let Some(ch) = char::from_u32(val)
-                    {
-                        out.push(ch);
-                        i += 6;
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let ch = raw[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
+/// The number at the start of `text`, of `min` to `max` digits, and the bytes it takes.
+fn leading_number(text: &str, radix: u32, min: usize, max: usize) -> Option<(u32, usize)> {
+    let count = text
+        .chars()
+        .take(max)
+        .take_while(|c| c.is_digit(radix))
+        .count();
+    (count >= min).then(|| {
+        let value = text[..count].chars().fold(0u32, |sum, c| {
+            sum.saturating_mul(radix)
+                .saturating_add(c.to_digit(radix).unwrap_or(0))
+        });
+        (value, count)
+    })
+}
+
+/// The value of the numeric escape at the start of `text` (after its backslash) and the bytes it takes.
+fn numeric_escape(text: &str) -> Option<(u32, usize)> {
+    if let Some(braced) = text.strip_prefix("u{") {
+        let (value, count) = leading_number(braced, 16, 1, usize::MAX)?;
+        return (value <= 0x0010_ffff && braced[count..].starts_with('}'))
+            .then_some((value, count + 3));
     }
+    if let Some(four) = text.strip_prefix('u') {
+        return leading_number(four, 16, 4, 4).map(|(value, count)| (value, count + 1));
+    }
+    if let Some(two) = text.strip_prefix('x') {
+        return leading_number(two, 16, 2, 2).map(|(value, count)| (value, count + 1));
+    }
+    let max = if text.starts_with(|c| matches!(c, '0'..='3')) {
+        3
+    } else {
+        2
+    };
+    leading_number(text, 8, 1, max)
+}
+
+/// The value of a string's source text, read once from left to right as V8 does: `\i` is `i` and `\143` is `c`.
+fn decode_js_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some((value, taken)) = numeric_escape(rest) {
+            // Half of a surrogate pair is no Rust char, and no guarded name holds one.
+            out.push(char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER));
+            rest = &rest[taken..];
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            out.push('\\');
+            break;
+        };
+        rest = &rest[ch.len_utf8()..];
+        match ch {
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'v' => out.push('\u{b}'),
+            // An escaped line break continues the string and adds nothing.
+            '\r' => rest = rest.strip_prefix('\n').unwrap_or(rest),
+            '\n' | '\u{2028}' | '\u{2029}' => {}
+            other => out.push(other),
+        }
+    }
+    out.push_str(rest);
     out
 }
 
