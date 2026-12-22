@@ -30,6 +30,8 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
             socketID: socketID,
             rawJSON: #"{"type":"phone_hello","label":"Demo Mac"}"#
         )
+        // The drain queue sends the first subscriptions just after it registers the socket.
+        await client.waitForDrainIdle()
         return (client, bridge)
     }
 

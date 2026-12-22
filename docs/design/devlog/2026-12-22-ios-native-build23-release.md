@@ -4,7 +4,7 @@ TestFlight 1.0.0 (23) of the native iOS app. The branches and decisions behind i
 `2026-12-22-ios-build23-central-integration.md`.
 
 - Built and uploaded from b2fa936e05, which merges goat2 0d6a765007. Later commits on the branch change only this
-  entry and three test files, not the app.
+  entry, test files and the time limit of the Native iOS job, not the app.
 - App Store Connect build 2133dd7f-b2c0-4345-89a8-0dc43028f04f, in testing for GOAT 2 Native Beta and Internal since
   2026-12-22 23:20 KST.
 - The owner chose to upload before the pull request merged, and to distribute with the test failures below known.
@@ -66,6 +66,18 @@ The first run on 40fefe7343 never got a runner. The second ran 4,884 tests and 4
   race the test. It is now queued offline.
 - Build23StorageMediaCacheTests, two GIF tests: only the first frame was ever seen. That is the app's behaviour with
   Reduce Motion on, which is the likely setting on the runner. The tests now check the behaviour for either setting.
+
+On 032cf77c6b the job twice got no runner. The third attempt ran: those four tests passed and two others failed. The
+same commit passed all three steps on another Mac (Xcode 27.0): 4,884 tests, 84 skipped, 0 failures.
+
+- Build13RealPoolBotsP0FixesTests, bots still loading: the test read the attempt count, then the workspace. The second
+  attempt can answer in between. The test now reads the count again after the workspace.
+- M3IntiOSThreadList6718Tests, provider subscription: the client registers a socket just before it sends the first
+  subscriptions, and the test could look between the two. It now waits for the drain queue.
+
+With a delay added at each of those points both tests failed the same way, and passed once fixed. The app sends the
+subscriptions and keeps the loading state either way. Build and tests took 18 min 39 s of the job's 20 minutes, with the
+iOS Simulator build still to run, so its limit is now 40 minutes.
 
 ## Open gaps
 
