@@ -217,8 +217,10 @@ extension GoatBotFullViewModel {
     }
 
     static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
-        if case GoatCoreError.environmentOffline = error {
-            return (nil, .connection)
+        switch error {
+        // The busy connection says so in the app's language.
+        case GoatCoreError.environmentOffline, GoatCoreError.transportBackpressure: return (nil, .connection)
+        default: break
         }
         // The error's own words, before any translation.
         let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()

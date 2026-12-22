@@ -186,8 +186,26 @@ extension Build24BotsTests {
             model.homeWorkItems.first { $0.thread.title == "Work" }?.activityEntries.map(\.text),
             [BotL10n.untitledThread(GoatL10n.activeLocale)]
         )
+        XCTAssertEqual(untitledElsewhere(in: "ja", thread("other", title: "Untitled thread", parent: "chat")), Array(repeating: "無題のスレッド", count: 2))
         XCTAssertEqual(BotL10n.threadTitle("Untitled thread", Locale(identifier: "ja")), "無題のスレッド", "The list's English stand-in")
         XCTAssertEqual(BotL10n.threadTitle("Fix audio", Locale(identifier: "ja")), "Fix audio")
+        let closed = LiveGoatCoreClient.decodeClosedChats(
+            profile: ["chatTabs": [["threadId": "old", "closedAt": "2026-12-01T00:00:00Z"]]], botName: "Helper",
+            liveThreadsByRawID: ["old": thread("old", title: "Untitled thread", parent: "chat")]
+        )
+        XCTAssertEqual(closed.map(\.title), ["Helper"], "A chat without a title goes by its bot's name")
+    }
+
+    /// The titles in the running work above the composer and in the @ list.
+    private func untitledElsewhere(in language: String, _ thread: ThreadSummary) -> [String] {
+        let before = GoatL10n.activeLocale
+        GoatL10n.setActiveLocale(Locale(identifier: language))
+        defer { GoatL10n.setActiveLocale(before) }
+        let model = model(Build24ChatCalls()), workspace = WorkspaceSnapshot(
+            accountInitials: "G", activeMachine: nil, machines: [], bots: [], threads: [thread], inboxItems: [], librarySections: []
+        )
+        model.syncWorkspaceContext(from: workspace)
+        return model.activeWork.map(\.title) + (GoatBotRouteScreen.triggerSources(workspace)?.threads.map(\.title) ?? [])
     }
 
     /// A failed send is sorted by the words of its error, and those must not change with the app's language.
@@ -200,6 +218,12 @@ extension Build24BotsTests {
             GoatL10n.setActiveLocale(locale)
             XCTAssertEqual(GoatBotFullViewModel.classifySendFailure(gone).1, .preparing, language.rawValue)
             XCTAssertEqual(GoatBotFullViewModel.message(for: gone), BotL10n.botUnavailable(locale))
+            XCTAssertEqual(GoatBotFullViewModel.classifySendFailure(GoatCoreError.transportBackpressure).1, .connection, language.rawValue)
+            guard language != .en else { continue }
+            for error in [GoatCoreError.rpcFailure(message: "Permission required to steer a queued message."), .environmentOffline(environmentID: "Studio")] {
+                XCTAssertNotEqual(GoatBotFullViewModel.message(for: error), error.localizedDescription, language.rawValue)
+                XCTAssertEqual(GoatBotFullViewModel.parityMessage(error), GoatBotFullViewModel.message(for: error))
+            }
         }
     }
 

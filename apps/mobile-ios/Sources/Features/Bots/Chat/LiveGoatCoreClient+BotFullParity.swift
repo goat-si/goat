@@ -122,7 +122,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         return waiting.compactMap { item in
             guard let thread = threads[item.threadID], HostScopedThreadID.rawThreadID(from: thread.id) != chatID else { return nil }
             guard lineage.isStarted(thread, by: [chatID]), seen.insert(item.id).inserted else { return nil }
-            return GoatBotChildApproval(item: item, title: thread.title)
+            return GoatBotChildApproval(item: item, title: BotL10n.threadTitle(thread.title, GoatL10n.activeLocale))
         }
     }
 

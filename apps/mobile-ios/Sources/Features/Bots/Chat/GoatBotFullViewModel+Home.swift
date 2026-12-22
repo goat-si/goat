@@ -553,7 +553,9 @@ extension GoatBotFullViewModel {
             return left != right ? left > right : lhs.offset < rhs.offset
         }
         let running = newestFirst.map { _, thread in
-            GoatBotActiveWorkItem(id: thread.id, title: thread.title, threadID: thread.id, machineID: thread.machineID)
+            GoatBotActiveWorkItem(
+                id: thread.id, title: BotL10n.threadTitle(thread.title, GoatL10n.activeLocale), threadID: thread.id, machineID: thread.machineID
+            )
         }
         if workspaceActiveWork != running {
             workspaceActiveWork = running

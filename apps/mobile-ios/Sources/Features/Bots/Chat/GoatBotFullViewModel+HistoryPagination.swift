@@ -372,10 +372,20 @@ extension GoatBotFullViewModel {
 
     static func message(for error: any Error) -> String {
         if let serviceError = error as? GoatBotServiceError { return serviceError.message }
-        // The client's own sentence stays English in the error, because send failures are sorted by its words.
-        if case GoatCoreError.rpcFailure(let message) = error, message == BotL10n.botUnavailable(Locale(identifier: "en")) {
-            return BotL10n.botUnavailable(GoatL10n.activeLocale)
+        return translated(error) ?? error.localizedDescription
+    }
+
+    /// The client's own sentences stay English in the error, because send failures are sorted by their words. Nil for any
+    /// other error.
+    static func translated(_ error: any Error) -> String? {
+        let locale = GoatL10n.activeLocale
+        switch error {
+        case GoatCoreError.environmentOffline(let name): return BotL10n.computerOffline(name, locale)
+        case GoatCoreError.rpcFailure(BotL10n.botUnavailable(Locale(identifier: "en"))): return BotL10n.botUnavailable(locale)
+        case GoatCoreError.rpcFailure(let message) where message.hasPrefix("Permission required to "):
+            // English names the action.
+            return GoatSupportedLocale.resolve(from: locale) == .en ? message : BotL10n.notPermitted(locale)
+        default: return nil
         }
-        return error.localizedDescription
     }
 }

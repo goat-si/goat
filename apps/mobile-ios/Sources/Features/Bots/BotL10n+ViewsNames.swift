@@ -9,11 +9,14 @@ extension BotL10n {
         )
     }
 
-    /// A thread's title as it shows. The thread list fills an empty title in with the English words.
-    static func threadTitle(_ title: String, _ l: Locale) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || trimmed == "Untitled thread" ? untitledThread(l) : title
+    /// Nil for a thread without a title. The thread list fills an empty title in with the English words.
+    static func ownTitle(_ title: String?) -> String? {
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty || trimmed == "Untitled thread" ? nil : trimmed
     }
+
+    /// A thread's title as it shows.
+    static func threadTitle(_ title: String, _ l: Locale) -> String { ownTitle(title) ?? untitledThread(l) }
 
     static func loadEarlierMessages(_ l: Locale) -> String {
         text(
@@ -61,6 +64,25 @@ extension BotL10n {
     }
 
     // MARK: - Why a call was refused
+
+    static func computerOffline(_ name: String, _ l: Locale) -> String {
+        text(
+            l, en: "Machine \(name) is offline.", de: "\(name) ist offline.", es: "\(name) está sin conexión.",
+            fr: "\(name) est hors ligne.", ja: "\(name)はオフラインです。", ko: "\(name)이(가) 오프라인입니다.",
+            ptBR: "\(name) está offline.", ru: "\(name) не в сети.", zh: "\(name)处于离线状态。"
+        )
+    }
+
+    /// Stands for every "Permission required to …" of the client, which name the action in English.
+    static func notPermitted(_ l: Locale) -> String {
+        text(
+            l, en: "This device does not have permission to do that.", de: "Dieses Gerät hat dafür keine Berechtigung.",
+            es: "Este dispositivo no tiene permiso para hacer eso.", fr: "Cet appareil n’a pas l’autorisation de faire cela.",
+            ja: "このデバイスにはその操作の権限がありません。", ko: "이 기기에는 그 작업을 할 권한이 없어요.",
+            ptBR: "Este dispositivo não tem permissão para fazer isso.", ru: "У этого устройства нет разрешения на это действие.",
+            zh: "此设备没有执行该操作的权限。"
+        )
+    }
 
     static func pairToManageRoutines(_ host: String, _ l: Locale) -> String {
         text(

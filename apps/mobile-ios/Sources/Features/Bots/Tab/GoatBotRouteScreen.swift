@@ -157,7 +157,7 @@ public struct GoatBotRouteScreen: View {
             threads: newestFirst(snapshot.threads.filter { !$0.isArchived }).map { thread in
                 GoatBotTriggerThread(
                     id: thread.id,
-                    title: thread.title,
+                    title: BotL10n.threadTitle(thread.title, GoatL10n.activeLocale),
                     machine: names[thread.machineID] ?? thread.machineID,
                     machineID: thread.machineID
                 )
