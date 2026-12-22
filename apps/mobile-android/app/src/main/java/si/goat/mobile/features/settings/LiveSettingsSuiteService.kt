@@ -330,7 +330,7 @@ internal class LiveSettingsSuiteService(
         val statusPair = performHostHttp(envId, "GET", "/api/account/status")
         if (statusPair != null && statusPair.first in 200..299) {
             runCatching { JSONObject(statusPair.second) }.getOrNull()?.let {
-                cachedAccountState = LiveSettingsSuiteParsers.parseAccountStatus(it, hostLabel, runningCount)
+                cachedAccountState = mergeRefreshedAccountStatusImpl(it, hostLabel, runningCount)
                 accountStatusError = null
             }
         } else {

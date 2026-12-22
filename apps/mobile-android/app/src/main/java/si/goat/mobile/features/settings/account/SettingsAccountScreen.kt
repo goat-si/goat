@@ -112,13 +112,21 @@ internal fun SettingsAccountScreen(
                 )
             }
         }
-        if (account.statusLoaded && account.deletionPending) {
-            item { AccountPendingDeletionCard(account, actions) }
+        val showPendingRecovery = AccountRecoveryLogic.shouldShowPendingDeletionRecovery(account)
+        if (showPendingRecovery) {
+            item {
+                AccountPendingDeletionRecoveryCard(
+                    account = account,
+                    actionError = state.actionErrorMessage,
+                    actions = actions,
+                    onRefreshStatus = viewModel::refreshAccountStatus,
+                )
+            }
         }
-        if (account.deleted && !account.signedIn && !account.deletionPending) {
+        if (account.deleted && !account.signedIn && !showPendingRecovery) {
             item { AccountDeletedBannerCard(account) }
         }
-        if (account.statusLoaded && account.signedIn && !account.deletionPending) {
+        if (AccountRecoveryLogic.shouldShowPlanBillingCard(account)) {
             item {
                 AccountSignedInIdentityCard(
                     account = account,
@@ -127,6 +135,7 @@ internal fun SettingsAccountScreen(
                     onToggleReveal = { viewModel.setRevealAccountId(!state.revealAccountId) },
                 )
             }
+            item { AccountPlanBillingCard(account = account) }
             item {
                 AccountSessionCard(
                     account = account,
@@ -149,11 +158,11 @@ internal fun SettingsAccountScreen(
                     viewModel = viewModel,
                 )
             }
-        } else if (account.statusLoaded && !account.signedIn && !account.deletionPending) {
+        } else if (account.statusLoaded && !account.signedIn && !showPendingRecovery) {
             item { AccountNotSignedInCard(account.deletionHold) }
         }
 
-        if (account.statusLoaded && !account.deletionPending && (account.signedIn || account.meshBound)) {
+        if (account.statusLoaded && !showPendingRecovery && (account.signedIn || account.meshBound)) {
             item {
                 AccountDangerZoneCard(
                     account = account,
@@ -282,69 +291,6 @@ private fun AccountErrorCard(message: String, loading: Boolean, onRetry: () -> U
                 }
             }
             AutomationPillButton(label = "Retry", enabled = !loading, onClick = onRetry)
-        }
-    }
-}
-
-@Composable
-private fun AccountPendingDeletionCard(account: SettingsAccountState, actions: SettingsActions) {
-    val colors = GoatTheme.colors
-    val deleteTarget = SettingsTarget.Page(SettingsRoute.ACCOUNT_DELETE)
-    val cardShape = RoundedCornerShape(GoatRadius.Card)
-    val ctaShape = RoundedCornerShape(12.dp)
-    Surface(
-        color = colors.card,
-        shape = cardShape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(GoatLayout.BorderWidth, colors.dangerBorder, cardShape),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.danger, modifier = Modifier.size(18.dp))
-                Text(
-                    "Account deletion pending",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.danger,
-                )
-            }
-            Text(
-                "A previous account deletion did not finish remotely. Your local state was preserved so you can retry safely.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foregroundMuted,
-            )
-            val pendingEmail = account.pendingDeletionEmail?.takeIf { it.isNotBlank() }
-            val pendingId = account.pendingDeletionAccountId?.takeIf { it.isNotBlank() }
-            if (pendingEmail != null || pendingId != null) {
-                HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
-                pendingEmail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
-                pendingId?.let {
-                    Text(
-                        SettingsAccountState.maskAccountId(it),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                }
-            }
-            if (actions.canOpen(deleteTarget)) {
-                Surface(
-                    color = colors.dangerSurface,
-                    shape = ctaShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .border(GoatLayout.BorderWidth, colors.dangerBorder, ctaShape)
-                        .clickable(role = Role.Button) { actions.open(deleteTarget) },
-                ) {
-                    Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            "Retry completing deletion",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.danger,
-                        )
-                    }
-                }
-            }
         }
     }
 }

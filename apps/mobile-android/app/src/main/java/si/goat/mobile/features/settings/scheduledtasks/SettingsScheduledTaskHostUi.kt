@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
 import android.text.format.DateFormat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,9 +15,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -25,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -37,14 +42,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Calendar
+import java.util.Locale
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -64,15 +72,24 @@ internal fun ScheduledTaskFixedContext(
 ) {
     val colors = GoatTheme.colors
     val projects = state.availableProjects
-    val projectTitle = projects.firstOrNull { it.id == draft.projectId }?.title
+    val activeLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val isKo = activeLocale.language.equals("ko", ignoreCase = true)
+    val matchedProject = projects.firstOrNull { it.id == draft.projectId }?.title
+    val createProjectTitle = matchedProject
         ?: if (projects.isNotEmpty()) "Choose project" else "No projects available"
     TaskSectionCard("Context") {
         if (draft.task != null) {
-            TaskPickerRow(label = "Project", value = projectTitle, enabled = false, onClick = {})
+            val savedProjectLabel = matchedProject
+                ?: draft.projectId?.takeIf { it.isNotBlank() }
+                ?: if (isKo) "연결된 스레드 · 기본값" else "Bound thread / default"
+            ScheduledTaskLockedProjectRow(
+                value = savedProjectLabel,
+                lockedBadge = if (isKo) "고정됨" else "Locked",
+            )
         } else {
             TaskSelectRow(
                 label = "Project",
-                value = projectTitle,
+                value = createProjectTitle,
                 enabled = !locked,
                 choices = projects.map { TaskMenuChoice(it.id, it.title, it.id == draft.projectId) },
                 onSelect = viewModel::selectProject,
@@ -85,6 +102,61 @@ internal fun ScheduledTaskFixedContext(
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
+    }
+}
+
+/**
+ * Read-only project context row for saved GOAT 2 routines (`UpdateScheduledTask` cannot rebind
+ * a routine's project over Pen). Replaces a dead disabled picker chevron with an honest locked indicator.
+ */
+@Composable
+private fun ScheduledTaskLockedProjectRow(
+    value: String,
+    lockedBadge: String,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .semantics(mergeDescendants = true) { contentDescription = "Project, $value, $lockedBadge" }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Project", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+        Text(
+            text = value,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.foregroundMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        )
+        Surface(
+            color = colors.groupedCard,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, colors.border),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = lockedBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.foregroundMuted,
+                )
+            }
+        }
     }
 }
 
