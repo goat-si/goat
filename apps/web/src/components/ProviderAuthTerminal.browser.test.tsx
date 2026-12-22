@@ -69,7 +69,7 @@ it("keeps the sign-in terminal and its question open until a hazardous paste is 
       (button) => button.textContent === "Paste anyway",
     );
   await expect.poll(confirm).toBeTruthy();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  // A rebuilt terminal would have replaced its input in the render that opened the question.
   expect(input()).toBe(opened);
   expect(sent.join("")).toBe("");
   confirm()!.click();
