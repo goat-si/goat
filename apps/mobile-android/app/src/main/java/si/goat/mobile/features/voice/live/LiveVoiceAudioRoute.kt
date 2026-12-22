@@ -49,6 +49,9 @@ interface LiveVoiceAudioRouteListener {
      * to fall back to: [playsAloud] says the next reply would come out of the loudspeaker.
      */
     fun onHeadsetLost(playsAloud: Boolean)
+
+    /** Another app has the audio, a phone call for example, and does not give it back. The microphone was muted. */
+    fun onAudioTaken() = Unit
 }
 
 /** Puts the phone in call mode and picks the call's output. */
