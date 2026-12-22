@@ -414,7 +414,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
                 reportedBadgeCount: clear.payload.badgeCount
             )
             Task { @MainActor in
-                await SealedPushClears.removeDelivered(clear.payload, collapseToken: clear.collapseToken)
+                await clear.removeDelivered()
                 completionHandler(.newData)
             }
             return

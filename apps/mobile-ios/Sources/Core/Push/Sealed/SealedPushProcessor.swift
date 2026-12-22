@@ -36,13 +36,19 @@ enum SealedPushContent {
     /// userInfo member with the structural key a later clear is matched against.
     static let structuralKeyMember = "goatStructuralKey"
 
+    /// What stays of the envelope on the delivered alert: enough for a clear to find it and to tell which came first.
+    private static func mark(_ original: UNNotificationContent) -> [String: Any]? {
+        guard let seal = original.userInfo[SealedPushEnvelope.userInfoKey] as? [String: Any] else { return nil }
+        return seal.filter { ["kid", "seq", "c"].contains($0.key) }
+    }
+
     private static let sealedKey = "notifications_generic_sealed"
 
     /// The alert the extension hands to iOS, with \`words\` looking a string key up in its catalog. It cannot hide one, so a push that is not news keeps the neutral words and
     /// makes no sound.
     static func content(for outcome: SealedPushProcessor.Outcome, original: UNNotificationContent, privacy: SealedPushPrivacy, words: (String) -> String) -> UNNotificationContent {
         switch outcome {
-        case .show(let payload): alert(payload, privacy: privacy, words: words)
+        case .show(let payload): alert(payload, original: original, privacy: privacy, words: words)
         case .unopened: neutral(original, silent: false, words: words)
         case .clear, .notNews: neutral(original, silent: true, words: words)
         }
@@ -56,13 +62,11 @@ enum SealedPushContent {
         content.body = words(sealedKey)
         content.sound = silent ? nil : .default
         content.interruptionLevel = silent ? .passive : .active
-        if let seal = original.userInfo[SealedPushEnvelope.userInfoKey] as? [String: Any], let kid = seal["kid"], let token = seal["c"] {
-            content.userInfo = [SealedPushEnvelope.userInfoKey: ["kid": kid, "c": token]]
-        }
+        if let mark = mark(original) { content.userInfo = [SealedPushEnvelope.userInfoKey: mark] }
         return content
     }
 
-    private static func alert(_ payload: SealedPushPayload, privacy: SealedPushPrivacy, words: (String) -> String) -> UNNotificationContent {
+    private static func alert(_ payload: SealedPushPayload, original: UNNotificationContent, privacy: SealedPushPrivacy, words: (String) -> String) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = (privacy == .generic ? nil : payload.title.flatMap(nonEmpty)) ?? "GOAT"
         content.body = (privacy == .full ? payload.body.flatMap(nonEmpty) : nil) ?? words(genericKey(payload.kind))
@@ -77,6 +81,7 @@ enum SealedPushContent {
         ]
         info["botId"] = payload.botId
         info["requestId"] = payload.requestId
+        info[SealedPushEnvelope.userInfoKey] = mark(original)
         content.userInfo = info
         return content
     }
@@ -97,21 +102,30 @@ enum SealedPushContent {
     }
 }
 
-/// Removing delivered alerts after a clear.
-enum SealedPushClears {
-    /// Whether a delivered alert belongs to a cleared structural key: by its own key, or by the collapse token when the
-    /// extension could not open it.
-    static func covers(_ cleared: SealedPushPayload, collapseToken: String, userInfo: [AnyHashable: Any]) -> Bool {
-        if let alert = userInfo[SealedPushContent.structuralKeyMember] as? String {
-            return SealedPushKeys.clear(cleared.structuralKey, covers: alert)
+/// A clear that opened.
+struct SealedPushClear: Equatable, Sendable {
+    let payload: SealedPushPayload
+    let envelope: SealedPushEnvelope
+
+    /// Whether it removes a delivered alert: one of its structural key, or of its collapse token when the extension could
+    /// not open it. A clear can arrive after an alert that was sent later, and leaves that one alone.
+    func removes(_ userInfo: [AnyHashable: Any], deliveredAt: Date) -> Bool {
+        let mark = userInfo[SealedPushEnvelope.userInfoKey] as? [String: Any]
+        let covered = if let alert = userInfo[SealedPushContent.structuralKeyMember] as? String {
+            SealedPushKeys.clear(payload.structuralKey, covers: alert)
+        } else {
+            mark?["c"] as? String == envelope.collapseToken
         }
-        return (userInfo[SealedPushEnvelope.userInfoKey] as? [String: Any])?["c"] as? String == collapseToken
+        guard covered else { return false }
+        if mark?["kid"] as? String == envelope.kid, let sequence = (mark?["seq"] as? NSNumber).flatMap({ UInt64(exactly: $0) }) {
+            return sequence < envelope.sequence
+        }
+        return Int64(deliveredAt.timeIntervalSince1970 * 1000) <= payload.tsMs
     }
 
-    static func removeDelivered(_ cleared: SealedPushPayload, collapseToken: String) async {
+    func removeDelivered() async {
         let center = UNUserNotificationCenter.current()
-        let gone = await center.deliveredNotifications().map(\.request)
-            .filter { covers(cleared, collapseToken: collapseToken, userInfo: $0.content.userInfo) }.map(\.identifier)
+        let gone = await center.deliveredNotifications().filter { removes($0.request.content.userInfo, deliveredAt: $0.date) }.map(\.request.identifier)
         if !gone.isEmpty { center.removeDeliveredNotifications(withIdentifiers: gone) }
     }
 }

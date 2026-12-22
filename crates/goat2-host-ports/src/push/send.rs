@@ -288,7 +288,7 @@ impl Sender<'_> {
             let Some(batch) = self.batch(store, ev, &event_id, badge).await else {
                 return self.without_ids(ev, &event_id, None).await;
             };
-            let keyless = batch.keyless.clone();
+            let (keyless, history_lost) = (batch.keyless.clone(), batch.history_lost);
             // Never rung with ids, whatever the relay's answer says about them.
             let mut private = batch.withheld.clone();
             private.extend(batch.envelopes.iter().map(|e| e.device_id.clone()));
@@ -310,7 +310,9 @@ impl Sender<'_> {
                     if clear && counts.missed > 0 && attempt < ATTEMPTS {
                         self.backoff(attempt)
                     } else {
-                        return self.others(ev, &event_id, counts, &private, keyless).await;
+                        return self
+                            .others(ev, &event_id, counts, &private, keyless, history_lost)
+                            .await;
                     }
                 }
                 // A 2xx that is not this relay's result proves nothing about any device.
@@ -358,6 +360,7 @@ impl Sender<'_> {
         counts: Counts,
         private: &[String],
         keyless: Vec<String>,
+        history_lost: bool,
     ) -> Sent {
         let mut parts = Vec::new();
         if counts.reached + counts.missed > 0 {
@@ -370,7 +373,12 @@ impl Sender<'_> {
             let mut unsealed = counts.unsealed;
             unsealed.retain(|id| valid_push_device_id(id) && !private.contains(id));
             unsealed.truncate(goat2_contracts::sealed_push::MAX_SEALED_PUSH_ENVELOPES);
-            if !unsealed.is_empty() {
+            if history_lost {
+                // Any of them may have held a key.
+                if !unsealed.is_empty() && ev.kind != PushKind::Dismiss {
+                    parts.push(self.without_ids(ev, event_id, Some(unsealed)).await);
+                }
+            } else if !unsealed.is_empty() {
                 let to = Plain {
                     targets: Some(unsealed),
                     with_ids: true,
@@ -403,9 +411,9 @@ impl Sender<'_> {
     /// The relay refused the sealed notify. One that never took one is older, and gets what it always got; one that
     /// did gets no ids now.
     async fn refused(&self, store: &Arc<SealStore>, ev: &DoorbellEvent, event_id: &str) -> Sent {
-        if store.relay_seals(&self.cfg.base_url) {
+        if store.relay_seals(&self.cfg.base_url) || store.history_lost() {
             tracing::warn!(
-                "the push relay stopped taking sealed pushes; sending alerts without ids"
+                "the push relay does not take sealed pushes; sending alerts without ids"
             );
             return self.without_ids(ev, event_id, None).await;
         }

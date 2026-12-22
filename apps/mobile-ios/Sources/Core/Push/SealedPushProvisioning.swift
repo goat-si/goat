@@ -115,6 +115,8 @@ final class SealedPushProvisioner: @unchecked Sendable {
             }
             guard let storage else { return nil }
             if answer.confirmed {
+                // Other keys of the same or a later epoch are from before the computer started over.
+                drop(in: storage) { $0.pairedAs == pairedAs && $0.kid != answer.kid && $0.epoch >= answer.epoch }
                 // An alert sealed with the key before this one may still be on its way.
                 keep(2, of: pairedAs, upTo: answer.epoch, in: storage)
                 return nil
@@ -149,18 +151,23 @@ final class SealedPushProvisioner: @unchecked Sendable {
         }
     }
 
-    /// The payload of a clear the app was woken for, with its collapse token.
-    func openClear(_ userInfo: [AnyHashable: Any]) -> (payload: SealedPushPayload, collapseToken: String)? {
+    /// The clear the app was woken for.
+    func openClear(_ userInfo: [AnyHashable: Any]) -> SealedPushClear? {
         guard let storage, let envelope = SealedPushEnvelope(userInfo: userInfo), envelope.op == .clear,
               case .clear(let payload) = SealedPushProcessor(storage: storage).process(userInfo) else { return nil }
-        return (payload, envelope.collapseToken)
+        return SealedPushClear(payload: payload, envelope: envelope)
     }
 
     private func keep(_ count: Int, of pairedAs: String, upTo epoch: UInt32, in storage: SealedPushStorage) {
-        let old = (storage.keys.all() ?? []).filter { $0.pairedAs == pairedAs && $0.epoch <= epoch }
-            .sorted { $0.epoch > $1.epoch }.dropFirst(count).map(\.kid)
-        guard !old.isEmpty else { return }
-        old.forEach(storage.keys.remove)
-        storage.ledgers.remove(old)
+        let old = Set((storage.keys.all() ?? []).filter { $0.pairedAs == pairedAs && $0.epoch <= epoch }
+            .sorted { $0.epoch > $1.epoch }.dropFirst(count).map(\.kid))
+        drop(in: storage) { old.contains($0.kid) }
+    }
+
+    private func drop(in storage: SealedPushStorage, where stale: (SealedPushKey) -> Bool) {
+        let kids = (storage.keys.all() ?? []).filter(stale).map(\.kid)
+        guard !kids.isEmpty else { return }
+        kids.forEach(storage.keys.remove)
+        storage.ledgers.remove(kids)
     }
 }

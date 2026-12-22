@@ -329,8 +329,13 @@ fn sealed_push_damaged_file_is_set_aside_and_an_unreadable_one_blocks() {
     let fx = Fx::new();
     std::fs::write(fx.file(), b"{").unwrap();
     let store = fx.open();
-    assert!(!store.active(ACCOUNT));
+    assert!(store.active(ACCOUNT) && store.history_lost());
     confirm(&store, A, "dev-a");
+    let batch = store.seal(ACCOUNT, payload).unwrap();
+    assert!(
+        batch.envelopes.len() == 1 && batch.history_lost,
+        "dev-b may have had a key"
+    );
     assert!(fx.dir.path().join("push-seal.json.damaged").exists());
     // A folder in its place cannot be read as a file.
     let fx = Fx::new();
@@ -341,6 +346,21 @@ fn sealed_push_damaged_file_is_set_aside_and_an_unreadable_one_blocks() {
         store.seal(ACCOUNT, payload).map(|b| b.envelopes),
         Err(SealStoreError::Store)
     );
+}
+
+#[test]
+fn sealed_push_missing_file_is_a_loss_only_after_the_first_key() {
+    let fx = Fx::new();
+    assert!(!fx.open().active(ACCOUNT), "a host that never sealed");
+    confirm(&fx.open(), A, "dev-a");
+    assert!(!fx.open().history_lost());
+    std::fs::remove_file(fx.file()).unwrap();
+    assert!(fx.open().active(ACCOUNT));
+    // It stays known across restarts, whether or not the file could be written again, and ends.
+    assert!(fx.open().history_lost());
+    fx.now.fetch_add(LOST_FOR_MS, Ordering::SeqCst);
+    let store = fx.open();
+    assert!(!store.history_lost() && !store.active(ACCOUNT));
 }
 
 #[test]

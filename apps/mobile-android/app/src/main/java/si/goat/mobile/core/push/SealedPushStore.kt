@@ -113,6 +113,15 @@ internal class SealedPushStore(private val secrets: SecureSecretStore) {
         if (old.isNotEmpty() && save(all.filter { it.kid !in old })) old.forEach { secrets.remove(LEDGER + it) }
     }
 
+    /** The computer seals with [kid] now, so its other keys of the same or a later epoch are from before it started over. */
+    fun confirm(pairedAs: String, kid: String, epoch: Long) = synchronized(LOCK) {
+        val all = load()
+        val stale = all.filter { it.pairedAs == pairedAs && it.kid != kid && it.epoch >= epoch }.map { it.kid }.toSet()
+        if (stale.isNotEmpty() && save(all.filter { it.kid !in stale })) stale.forEach { secrets.remove(LEDGER + it) }
+        // An alert sealed with the key before this one may still be on its way.
+        prune(pairedAs, count = 2, epoch = epoch)
+    }
+
     private fun ledger(kid: String): SealedPushLedger? = secrets.getString(LEDGER + kid)?.let(SealedPushLedger::fromJson)
 
     private fun load(): List<SealedPushKey> = try {

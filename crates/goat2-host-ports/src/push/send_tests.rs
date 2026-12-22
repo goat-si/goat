@@ -401,3 +401,43 @@ async fn sealed_push_without_a_working_store_sends_the_kind_alone() {
     assert!(plain.get("threadId").is_none() && plain.get("sealedEnvelopes").is_none());
     task.abort();
 }
+
+#[tokio::test]
+async fn sealed_push_lost_key_file_never_rings_anyone_with_ids() {
+    let fx = sealed_host();
+    let phones = Arc::new(Phones::in_memory());
+    phones.add_phone_for_test("phone", "noise");
+    for damage in [true, false] {
+        let file = fx._dir.path().join("push-seal.json");
+        if damage {
+            std::fs::write(&file, b"{").unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let lost = Fx {
+            _dir: tempfile::tempdir().unwrap(),
+            store: Arc::new(SealStore::open(fx._dir.path(), phones.clone())),
+            key: provision(&sealed_host().store),
+        };
+        // The relay names the phone that held the key; then a relay that takes no sealed notify at all.
+        for answers in [
+            vec![
+                roster(0, r#","unsealedDeviceIds":["dev-1"]"#),
+                roster(1, ""),
+            ],
+            vec![response("400 Bad Request", ""), roster(1, "")],
+        ] {
+            let (url, mut rx, task) = relay(answers).await;
+            let bell = doorbell(url, &lost, true);
+            bell.ring(ask("req-1"));
+            check_sealed(&receive(&mut rx).await.1);
+            let (_, plain) = receive(&mut rx).await;
+            assert_eq!(plain["kind"], "needs_you");
+            for id in ["threadId", "botId", "environmentId", "badgeHint"] {
+                assert!(plain.get(id).is_none(), "{id} in {plain}");
+            }
+            wait_for(&bell, |s| s.sent == 1).await;
+            task.abort();
+        }
+    }
+}

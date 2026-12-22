@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.math.BigInteger
@@ -199,6 +200,27 @@ class SealedPushTest {
         assertEquals(1, manager.activeNotifications.size)
     }
 
+    @Test fun aLateClearLeavesTheAlertsSentAfterIt() {
+        val key = key(valid)
+        assertTrue(store.add(key))
+        val thread = "env:env_1/thr:thr_abc"
+        val sentAt = System.currentTimeMillis() - 60_000
+        // Robolectric's framework clock, which stamps notifications, starts near zero.
+        assertTrue(SystemClock.setCurrentTimeMillis(System.currentTimeMillis()))
+        GoatPushMessageHandler.onPushData(context, seal(key, 4, "alert", "$thread/req:old") { put("requestId", "old") })
+        GoatPushMessageHandler.onPushData(context, seal(key, 6, "alert", "$thread/req:new") { put("requestId", "new") })
+        // Over the socket after the clear was sent, and one that could not be opened.
+        val socket = """{"type":"phone_alert","eventId":"sock","threadId":"thr_abc","kind":"bot_reply","viaPush":false}"""
+        PhoneAlertPoster(context, foreground = { false }).onFrame("env_1", socket, NotificationPrivacyMode.SAFE_GENERIC)
+        GoatPushMessageHandler.onPushData(context, seal(key, 7, "alert", thread) + ("goat_seal_ct" to "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+        assertEquals(4, manager.activeNotifications.size)
+        GoatPushMessageHandler.onPushData(context, seal(key, 5, "clear", thread) { put("tsMs", sentAt) })
+        assertEquals("only the older ask went", setOf("new", null), manager.activeNotifications.map { it.notification.extras.getString("goat.request") }.toSet())
+        assertEquals(3, manager.activeNotifications.size)
+        GoatPushMessageHandler.onPushData(context, seal(key, 8, "clear", thread) { put("tsMs", System.currentTimeMillis() + 1) })
+        assertEquals(0, manager.activeNotifications.size)
+    }
+
     @Test fun whatCannotBeOpenedStillRingsWithoutSayingAnything() {
         val key = key(valid)
         val push = seal(key, 1, "alert", "env:env_1/thr:thr_abc")
@@ -280,7 +302,12 @@ class SealedPushTest {
         }
         assertEquals("the key before stays for alerts on their way", listOf(2L, 3L), store.keys().map { it.epoch }.sorted())
         assertFalse(store.hasLedger(made(1).kid))
-        listOf(2L, 3L).forEach { secrets.values.remove("push_seal.v1.ledger." + made(it).kid) }
+        // The computer lost its keys and starts over: its new first key replaces the later ones it does not know.
+        val over = SealedPushKey("acct", "dev", "env_1", "mac", 1, ByteArray(32) { 9 })
+        val again = provisioner.begin("s9", "mac", "acct", "dev")!!
+        provisioner.receive("s9", "mac", answer(provisioner.receive("s9", "mac", answer(again, over, false))!!, over, true))
+        assertEquals(over.kid, JSONObject(provisioner.begin("s10", "mac", "acct", "dev")!!).getString("knownKid"))
+        secrets.values.keys.removeAll { it.startsWith("push_seal.v1.ledger.") }
         assertFalse("a key without its ledger is not named", JSONObject(provisioner.begin("s4", "mac", "acct", "dev")!!).has("knownKid"))
         provisioner.forget("mac")
         assertTrue(store.keys().isEmpty())

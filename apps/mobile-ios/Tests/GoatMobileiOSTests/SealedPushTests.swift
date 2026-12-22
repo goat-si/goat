@@ -180,7 +180,18 @@ final class SealedPushTests: XCTestCase {
         let stale = try seal(payload("alert", request, ts: 1_797_925_200_000 - 3_600_000 - 600_001), with: k, sequence: 8)
         XCTAssertEqual(p.process(stale), .notNews)
 
-        let token = k.collapseToken(thread)
+        let token = k.collapseToken(thread), sent = Date(timeIntervalSince1970: 1_797_925_200)
+        let clear = SealedPushClear(payload: cleared, envelope: try XCTUnwrap(SealedPushEnvelope(userInfo: seal(payload("clear", thread), with: k, sequence: 6))))
+        func sealed(_ key: String, _ sequence: UInt64, kid: String? = nil) -> [String: Any] {
+            [SealedPushContent.structuralKeyMember: key, "goat_seal": ["kid": kid ?? k.kid, "seq": sequence, "c": "x"] as [String: Any]]
+        }
+        for (info, seconds, gone) in [
+            (sealed(request, 5), 60.0, true), (sealed(request, 7), -60, false),
+            (sealed(request, 9, kid: "older"), -1, true), (sealed(request, 1, kid: "newer"), 1, false),
+            (["goat_seal": ["kid": k.kid, "seq": 7, "c": token] as [String: Any]], -1, false),
+        ] as [([String: Any], Double, Bool)] {
+            XCTAssertEqual(clear.removes(info, deliveredAt: sent.addingTimeInterval(seconds)), gone, "a late clear and \(info)")
+        }
         for (info, gone) in [
             ([SealedPushContent.structuralKeyMember: request], true),
             ([SealedPushContent.structuralKeyMember: "env:env_1/bot:main/thr:thr_abc"], true),
@@ -190,7 +201,7 @@ final class SealedPushTests: XCTestCase {
             (["goat_seal": ["kid": k.kid, "c": k.collapseToken(request)]], false),
             (["threadId": "thr_abc"], false),
         ] as [([String: Any], Bool)] {
-            XCTAssertEqual(SealedPushClears.covers(cleared, collapseToken: token, userInfo: info), gone, "\(info)")
+            XCTAssertEqual(clear.removes(info, deliveredAt: sent), gone, "\(info)")
         }
     }
 
@@ -228,17 +239,19 @@ final class SealedPushTests: XCTestCase {
 
     func testAnOpenedAlertShowsWhatThePhoneAllows() throws {
         let k = key(try fixture().vectors[0])
-        let e = try XCTUnwrap(SealedPushEnvelope(userInfo: seal(payload("alert", "env:env_1/thr:thr_abc/req:req_42"), with: k, sequence: 1)))
+        let info = try seal(payload("alert", "env:env_1/thr:thr_abc/req:req_42"), with: k, sequence: 1)
+        let e = try XCTUnwrap(SealedPushEnvelope(userInfo: info))
         let opened = try k.open(e)
         for (privacy, language, title, body) in [
             (SealedPushPrivacy.generic, "en", "GOAT", "Needs your attention"), (.generic, "ko", "GOAT", "확인이 필요합니다"),
             (.title, "en", "Deploy", "Needs your attention"), (.full, "en", "Deploy", "Ship build 42?"),
         ] {
-            let c = SealedPushContent.content(for: .show(opened), original: original([:]), privacy: privacy, words: try words(language))
+            let c = SealedPushContent.content(for: .show(opened), original: original(info), privacy: privacy, words: try words(language))
             XCTAssertEqual([c.title, c.body], [title, body])
             XCTAssertEqual(c.badge, 4)
             XCTAssertEqual(c.interruptionLevel, .timeSensitive)
             XCTAssertEqual(c.threadIdentifier, "env_1:thr_abc")
+            XCTAssertEqual((c.userInfo["goat_seal"] as? [String: Any])?["seq"] as? NSNumber, 1, "a clear can tell which came first")
             XCTAssertEqual(c.userInfo["requestId"] as? String, "req_42")
             guard case .detail(.thread) = GoatDeepLink.fromNotificationUserInfo(c.userInfo) else { return XCTFail("the tap opens the thread") }
         }
@@ -283,8 +296,14 @@ final class SealedPushTests: XCTestCase {
         XCTAssertEqual(Set(keys.stored.values.map(\.epoch)), [2, 3])
         XCTAssertFalse(s.ledgers.contains(one.kid))
 
+        // The computer lost its keys and starts over: its new first key replaces the later ones it does not know.
+        let over = made(1, 9), again = try XCTUnwrap(provisioner.begin(socketID: "s9", pairedAs: "mac", accountID: "acct", deviceID: "dev"))
+        let named = try XCTUnwrap(provisioner.receive(try answer(again, epoch: 1, root: over.root, kid: over.kid, confirmed: false), socketID: "s9", pairedAs: "mac"))
+        XCTAssertNil(provisioner.receive(try answer(named, epoch: 1, root: nil, kid: over.kid, confirmed: true), socketID: "s9", pairedAs: "mac"))
+        XCTAssertEqual(try XCTUnwrap(provisioner.begin(socketID: "s10", pairedAs: "mac", accountID: "acct", deviceID: "dev")).knownKid, over.kid)
+
         // A lost ledger means the key is not named again; an unreadable keychain means nothing is asked.
-        s.ledgers.remove([made(3, 3).kid, made(2, 2).kid])
+        s.ledgers.remove([over.kid])
         XCTAssertNil(try XCTUnwrap(provisioner.begin(socketID: "s4", pairedAs: "mac", accountID: "acct", deviceID: "dev")).knownKid)
         keys.locked = true
         XCTAssertNil(provisioner.begin(socketID: "s5", pairedAs: "mac", accountID: "acct", deviceID: "dev"))

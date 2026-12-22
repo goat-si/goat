@@ -36,8 +36,7 @@ internal class SealedPushProvisioner(private val store: SealedPushStore) {
             if (frame.getString("reqId") != ask.reqId || frame.getString("accountId") != ask.accountId || frame.getString("deviceId") != ask.deviceId) return null
             val epoch = frame.getLong("keyEpoch")
             if (frame.getBoolean("confirmed")) {
-                // An alert sealed with the key before this one may still be on its way.
-                store.prune(pairedAs, count = 2, epoch = epoch)
+                store.confirm(pairedAs, frame.getString("kid"), epoch)
                 return null
             }
             val root = fromBase64Url(frame.getString("pushSealKey"))?.takeIf { it.size == 32 } ?: return null

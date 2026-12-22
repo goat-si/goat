@@ -29,6 +29,10 @@ use crate::sync::lock;
 
 const FILE_NAME: &str = "push-seal.json";
 const FILE_VERSION: u32 = 1;
+/// Empty file made with the first key. With it there, a missing [FILE_NAME] was lost.
+const MARKER_NAME: &str = "push-seal.used";
+/// How long after losing the file no device is rung with ids. A phone that held a key gets a new one when it connects.
+const LOST_FOR_MS: i64 = KEY_MAX_AGE_MS;
 /// Sequence numbers one disk write reserves.
 const SEQ_BLOCK: u64 = 64;
 /// A key older than this is replaced the next time its phone connects.
@@ -104,6 +108,9 @@ struct File {
     retired: Vec<Retired>,
     /// Relays that took a sealed notify before: a later refusal is not a reason to send routing ids.
     sealed_relays: Vec<String>,
+    /// When an earlier file was found damaged or missing: which phones held keys is not known since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost_at_ms: Option<i64>,
 }
 
 impl File {
@@ -176,10 +183,13 @@ pub struct SealedBatch {
     pub withheld: Vec<String>,
     /// The withheld ones whose phone may get alerts but has no usable key now.
     pub keyless: Vec<String>,
+    /// Which phones held keys was lost: a device the relay names may be one of them.
+    pub history_lost: bool,
 }
 
 pub struct SealStore {
     path: PathBuf,
+    marker: PathBuf,
     phones: Arc<Phones>,
     clock: Clock,
     /// The file is there but cannot be read: nothing is sealed or overwritten, and no routing ids go out.
@@ -200,24 +210,37 @@ impl SealStore {
 
     pub fn open_with_clock(data_dir: &Path, phones: Arc<Phones>, clock: Clock) -> Self {
         let path = data_dir.join(FILE_NAME);
+        let marker = data_dir.join(MARKER_NAME);
+        let mut lost = false;
         let (mut file, unreadable) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<File>(&bytes) {
                 Ok(file) if file.version == FILE_VERSION => (file, false),
                 _ => {
                     // Phones ask again when they connect and get new keys; the old file stays for a look.
+                    lost = true;
                     tracing::error!("push seal keys are damaged; starting without them");
                     let aside = path.with_extension("json.damaged");
                     let kept = std::fs::rename(&path, aside).is_ok();
                     (File::default(), !kept)
                 }
             },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (File::default(), false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // A marker that cannot be looked for counts as there.
+                lost = marker.try_exists().unwrap_or(true);
+                if lost {
+                    tracing::error!("push seal keys are gone; starting without them");
+                }
+                (File::default(), false)
+            }
             Err(_) => {
                 tracing::error!("push seal keys cannot be read; phones get generic alerts only");
                 (File::default(), true)
             }
         };
         file.version = FILE_VERSION;
+        if lost {
+            file.lost_at_ms = Some(clock());
+        }
         let floor = u64::try_from(clock()).unwrap_or(0).max(1);
         for record in &mut file.records {
             for key in [&mut record.current, &mut record.pending]
@@ -227,8 +250,9 @@ impl SealStore {
                 key.next_seq = key.reserved_seq.max(floor);
             }
         }
-        Self {
+        let store = Self {
             path,
+            marker,
             phones,
             clock,
             unreadable,
@@ -236,19 +260,38 @@ impl SealStore {
                 file,
                 unsupported: None,
             }),
+        };
+        if lost {
+            // If this fails the marker still tells the next start.
+            let _ = store.save(&lock(&store.state).file);
         }
+        store
+    }
+
+    fn lost(&self, file: &File) -> bool {
+        file.lost_at_ms
+            .is_some_and(|at| (self.clock)().saturating_sub(at) < LOST_FOR_MS)
+    }
+
+    /// Whether it is unknown which phones held keys.
+    pub fn history_lost(&self) -> bool {
+        self.lost(&lock(&self.state).file)
     }
 
     fn save(&self, file: &File) -> Result<(), SealStoreError> {
         if self.unreadable {
             return Err(SealStoreError::Store);
         }
-        let bytes =
-            zeroize::Zeroizing::new(serde_json::to_vec(file).map_err(|_| SealStoreError::Store)?);
-        durable_fs::write_file_atomic_with_mode(&self.path, &bytes, 0o600).map_err(|e| {
+        let failed = |e: io::Error| {
             tracing::warn!(kind = ?e.kind(), "push seal keys could not be stored");
             SealStoreError::Store
-        })
+        };
+        if !self.marker.exists() {
+            durable_fs::write_file_atomic_with_mode(&self.marker, b"", 0o600).map_err(failed)?;
+        }
+        let bytes =
+            zeroize::Zeroizing::new(serde_json::to_vec(file).map_err(|_| SealStoreError::Store)?);
+        durable_fs::write_file_atomic_with_mode(&self.path, &bytes, 0o600).map_err(failed)
     }
 
     fn mint(&self, epoch: u32) -> Result<Key, SealStoreError> {
@@ -396,6 +439,7 @@ impl SealStore {
     pub fn active(&self, account_id: &str) -> bool {
         let state = lock(&self.state);
         self.unreadable
+            || self.lost(&state.file)
             || state
                 .file
                 .records
@@ -419,7 +463,10 @@ impl SealStore {
             return Err(SealStoreError::Store);
         }
         let mut state = lock(&self.state);
-        let mut batch = SealedBatch::default();
+        let mut batch = SealedBatch {
+            history_lost: self.lost(&state.file),
+            ..SealedBatch::default()
+        };
         let mut chosen = Vec::new();
         for (i, r) in state.file.records.iter().enumerate() {
             if r.account_id != account_id || !r.sealed_once {
