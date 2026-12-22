@@ -63,6 +63,10 @@ pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] = &["ANTIGRAVITY_"];
 /// Static capability record for the `agy` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {
     MediaModelCapability {
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: Vec::new(),
+        output_sizes_approximate: false,
         provider: ANTIGRAVITY_CLI_PROVIDER.to_owned(),
         model_id: ANTIGRAVITY_CLI_MODEL_ID.to_owned(),
         display_name: ANTIGRAVITY_CLI_DISPLAY_NAME.to_owned(),

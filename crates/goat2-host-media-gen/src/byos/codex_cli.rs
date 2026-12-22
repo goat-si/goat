@@ -42,6 +42,10 @@ const CODEX_ASPECT_RATIOS: &[&str] = &["1:1", "4:3", "3:4", "16:9", "9:16", "3:2
 /// Static capability record for the `codex` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {
     MediaModelCapability {
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: Vec::new(),
+        output_sizes_approximate: false,
         provider: CODEX_CLI_PROVIDER.to_owned(),
         model_id: CODEX_CLI_MODEL_ID.to_owned(),
         display_name: CODEX_CLI_DISPLAY_NAME.to_owned(),
