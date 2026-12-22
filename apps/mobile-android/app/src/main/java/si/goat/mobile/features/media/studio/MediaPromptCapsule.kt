@@ -401,38 +401,47 @@ private fun MaskOptionPill(
 ) {
     val colors = GoatTheme.colors
     val label = MediaMaskStrings.maskPillLabel(hasMask, locale)
+    val contentTint = if (hasMask) colors.onPrimary else colors.foreground
     Surface(
         shape = CircleShape,
         color = if (hasMask) colors.primary else if (colors.isDark) colors.groupedCard else colors.card,
         border = BorderStroke(1.dp, if (hasMask) colors.primary else colors.border),
-        modifier = Modifier
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onOpenMaskEditor)
-            .semantics(mergeDescendants = true) { contentDescription = label },
+        modifier = Modifier.clip(CircleShape),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Brush,
-                contentDescription = null,
-                tint = if (hasMask) colors.onPrimary else colors.foreground,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (hasMask) colors.onPrimary else colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .clickable(role = Role.Button, onClick = onOpenMaskEditor)
+                    .semantics(mergeDescendants = true) { contentDescription = label }
+                    .padding(
+                        start = 10.dp,
+                        end = if (hasMask && onClearMask != null) 6.dp else 10.dp,
+                        top = 6.dp,
+                        bottom = 6.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Brush,
+                    contentDescription = null,
+                    tint = contentTint,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = contentTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (hasMask && onClearMask != null) {
                 val clearDesc = MediaMaskStrings.clearMaskA11y(locale)
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onClearMask)
                         .semantics { contentDescription = clearDesc },
@@ -441,8 +450,8 @@ private fun MaskOptionPill(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = null,
-                        tint = colors.onPrimary,
-                        modifier = Modifier.size(12.dp),
+                        tint = contentTint,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }

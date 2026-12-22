@@ -85,6 +85,17 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
     val directMode = when (hostSettings?.optNullableString("directMode")?.lowercase(Locale.ROOT)) {
         "off" -> EnvironmentDirectMode.OFF
         "tailnet" -> EnvironmentDirectMode.TAILNET
+        "lan" -> EnvironmentDirectMode.LAN_AND_TAILNET
+        null -> if (
+            hostSettings != null &&
+            hostSettings.has("lanConnections") &&
+            !hostSettings.isNull("lanConnections") &&
+            !hostSettings.optBoolean("lanConnections", true)
+        ) {
+            EnvironmentDirectMode.OFF
+        } else {
+            EnvironmentDirectMode.LAN_AND_TAILNET
+        }
         else -> EnvironmentDirectMode.LAN_AND_TAILNET
     }
     val listenerAddress = hostSettings?.optNullableString("listenerAddress")
@@ -273,9 +284,7 @@ internal fun LiveSettingsSuiteService.mergeRefreshedAccountStatusImpl(
         .ifEmpty { if (parsed.deletionPending) prev?.deletionSteps.orEmpty() else emptyList() }
     val warnings = LiveSettingsSuiteParsers.parseDeletionSteps(root.optJSONArray("partialWarnings"))
         .ifEmpty { if (parsed.deleted || parsed.deletionPending) prev?.partialWarnings.orEmpty() else emptyList() }
-    val inFlight = root.optBoolean("deletionInFlight", false) ||
-        root.optBoolean("inFlight", false) ||
-        (parsed.deletionPending && prev?.deletionInFlight == true && root.optString("status").equals("deleting", ignoreCase = true))
+    val inFlight = root.optBoolean("deletionInFlight", false) || root.optBoolean("inFlight", false)
     return parsed.copy(
         deletionInFlight = inFlight,
         deletionSteps = steps,

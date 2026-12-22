@@ -553,18 +553,19 @@ private fun MediaStudioContent(
             )
         }
 
-        if (maskEditorOpen) {
-            val sourcePreview = draft.references.firstOrNull()?.let { it.previewUrl ?: it.path }
-            if (sourcePreview != null) {
-                MediaMaskCanvasOverlay(
-                    sourcePreviewPath = sourcePreview,
-                    loadBitmap = { path -> loadBitmap(path, viewerWidthPx) },
-                    onCancel = { maskEditorOpen = false },
-                    onExportMask = controller::uploadMaskBytes,
-                )
-            } else {
+        val maskSourcePreview = draft.references.firstOrNull()?.let { it.previewUrl ?: it.path }
+        LaunchedEffect(maskEditorOpen, maskSourcePreview) {
+            if (maskEditorOpen && maskSourcePreview == null) {
                 maskEditorOpen = false
             }
+        }
+        if (maskEditorOpen && maskSourcePreview != null) {
+            MediaMaskCanvasOverlay(
+                sourcePreviewPath = maskSourcePreview,
+                loadBitmap = { path -> loadBitmap(path, viewerWidthPx) },
+                onCancel = { maskEditorOpen = false },
+                onExportMask = controller::uploadMaskBytes,
+            )
         }
 
         activeOption?.let { option ->

@@ -75,11 +75,12 @@ internal data class AccountPlanBillingSummary(
  */
 internal object AccountRecoveryLogic {
     private val CANONICAL_DELETION_STAGES = listOf(
-        "cloud_account",
-        "relay_revoke",
-        "push_tokens",
-        "mesh_unbind",
-        "local_logout",
+        "freeze_admissions",
+        "delete_remote_account",
+        "revoke_devices_and_push",
+        "unbind_mesh_account",
+        "clear_local_state",
+        "disconnect_account_uplinks",
     )
 
     fun isKo(locale: Locale = Locale.getDefault()): Boolean =
@@ -108,13 +109,24 @@ internal object AccountRecoveryLogic {
     }
 
     fun stepLabel(stepId: String, locale: Locale = Locale.getDefault()): String {
-        if (!isKo(locale)) return SettingsAccountDeletion.stepLabel(stepId)
+        val ko = isKo(locale)
         return when (stepId) {
-            "cloud_account", "delete_cloud_account", "remote_delete" -> "클라우드 계정 삭제"
-            "relay", "relay_revoke", "revoke_relay" -> "릴레이 접근 해제"
-            "push_tokens", "revoke_push_tokens" -> "푸시 토큰 만료"
-            "mesh_unbind", "unbind_mesh" -> "메시 바인딩 해제"
-            "local_logout", "sign_out" -> "로컬 세션 로그아웃"
+            "freeze_admissions" -> if (ko) "신규 연결 및 작업 동결" else "Freeze new admissions"
+            "delete_remote_account" -> if (ko) "클라우드 계정 삭제" else "Delete cloud account"
+            "revoke_devices_and_push" -> if (ko) "기기 및 푸시 토큰 해제" else "Revoke devices & push tokens"
+            "unbind_mesh_account" -> if (ko) "메시 계정 바인딩 해제" else "Unbind mesh account"
+            "clear_local_state" -> if (ko) "로컬 계정 상태 정리" else "Clear local account state"
+            "disconnect_account_uplinks" -> if (ko) "클라우드 릴레이 연결 해제" else "Disconnect cloud uplinks"
+            "cloud_account", "delete_cloud_account", "remote_delete" ->
+                if (ko) "클라우드 계정 삭제" else SettingsAccountDeletion.stepLabel(stepId)
+            "relay", "relay_revoke", "revoke_relay" ->
+                if (ko) "릴레이 접근 해제" else SettingsAccountDeletion.stepLabel(stepId)
+            "push_tokens", "revoke_push_tokens" ->
+                if (ko) "푸시 토큰 만료" else SettingsAccountDeletion.stepLabel(stepId)
+            "mesh_unbind", "unbind_mesh" ->
+                if (ko) "메시 바인딩 해제" else SettingsAccountDeletion.stepLabel(stepId)
+            "local_logout", "sign_out" ->
+                if (ko) "로컬 세션 로그아웃" else SettingsAccountDeletion.stepLabel(stepId)
             else -> stepId.replace(Regex("[_-]+"), " ")
         }
     }

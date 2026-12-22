@@ -228,6 +228,19 @@ class Beta20SettingsAccountMediaMaskTest {
         assertFalse("Paired Pen/Tailscale host must not report GOAT Connect unavailable", detail.connectUnavailable)
         assertEquals(EnvironmentDirectMode.TAILNET, detail.directConnection.directMode)
         assertEquals("100.64.0.10:4123", detail.directConnection.listenerAddress)
+
+        // Omitted directMode with lanConnections=false must fall back to OFF (settings.rs:244-246)
+        bridge.emitInboundFrame(
+            "env-b20-1",
+            socketId,
+            JSONObject()
+                .put("type", "settings")
+                .put("settings", JSONObject().put("lanConnections", false).put("timeZone", "Asia/Seoul"))
+                .toString(),
+        )
+        runCurrent()
+        val lanOffDetail = (client.settingsSuite.loadEnvironmentDetail("env-b20-1") as M4CResult.Success).value!!
+        assertEquals(EnvironmentDirectMode.OFF, lanOffDetail.directConnection.directMode)
         // Truly LocalUiOnly fields per phone_policy.rs stay honestly desktop-only
         assertFalse(detail.canUpdateSettings)
         assertFalse(detail.canManageProviders)
@@ -326,8 +339,23 @@ class Beta20SettingsAccountMediaMaskTest {
         assertTrue(AccountRecoveryLogic.shouldShowPendingDeletionRecovery(pendingNoSteps))
         assertFalse(AccountRecoveryLogic.shouldShowPlanBillingCard(pendingNoSteps))
         val fallbackSteps = AccountRecoveryLogic.resolveRecoverySteps(pendingNoSteps)
-        assertEquals(5, fallbackSteps.size)
+        assertEquals(6, fallbackSteps.size)
+        assertEquals("freeze_admissions", fallbackSteps.first().step)
         assertEquals(AccountDeletionStepTone.PENDING, AccountRecoveryLogic.stepTone(fallbackSteps.first().status))
+
+        // All 6 real GOAT 2 host deletion step IDs translate cleanly in EN and KO
+        val liveHostSteps = mapOf(
+            "freeze_admissions" to ("Freeze new admissions" to "신규 연결 및 작업 동결"),
+            "delete_remote_account" to ("Delete cloud account" to "클라우드 계정 삭제"),
+            "revoke_devices_and_push" to ("Revoke devices & push tokens" to "기기 및 푸시 토큰 해제"),
+            "unbind_mesh_account" to ("Unbind mesh account" to "메시 계정 바인딩 해제"),
+            "clear_local_state" to ("Clear local account state" to "로컬 계정 상태 정리"),
+            "disconnect_account_uplinks" to ("Disconnect cloud uplinks" to "클라우드 릴레이 연결 해제"),
+        )
+        for ((stepId, expected) in liveHostSteps) {
+            assertEquals(expected.first, AccountRecoveryLogic.stepLabel(stepId, Locale.US))
+            assertEquals(expected.second, AccountRecoveryLogic.stepLabel(stepId, Locale.KOREAN))
+        }
 
         // In-flight deletion also surfaces recovery card even before deletionPending toggles
         val inFlight = pendingNoSteps.copy(deletionPending = false, deletionInFlight = true)
@@ -364,21 +392,30 @@ class Beta20SettingsAccountMediaMaskTest {
             assertNotNull(ko.activeRunsNote)
         }
 
-        // 3. Live refreshAccountStatus preserves deletionSteps if /api/account/status omits them
+        // 3. Live refreshAccountStatus preserves deletionSteps if /api/account/status omits them,
+        // AND clears deletionInFlight after a 409/504 once /api/account/status confirms deletionPending=true.
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { true to "{}" }
+        var deleteCallCount = 0
         val (client, _) = attachConnectedClient(bridge, dispatcher) { method, path, _ ->
             when {
-                method == "POST" && path == "/api/account/delete" -> 200 to JSONObject()
-                    .put("deletionPending", true)
-                    .put(
-                        "steps",
-                        JSONArray()
-                            .put(JSONObject().put("step", "cloud_account").put("status", "ok"))
-                            .put(JSONObject().put("step", "relay_revoke").put("status", "failed").put("detail", "503")),
-                    )
-                    .toString()
+                method == "POST" && path == "/api/account/delete" -> {
+                    deleteCallCount += 1
+                    if (deleteCallCount == 1) {
+                        409 to JSONObject().put("error", "Deletion already in flight").toString()
+                    } else {
+                        200 to JSONObject()
+                            .put("deletionPending", true)
+                            .put(
+                                "steps",
+                                JSONArray()
+                                    .put(JSONObject().put("step", "delete_remote_account").put("status", "ok"))
+                                    .put(JSONObject().put("step", "unbind_mesh_account").put("status", "failed").put("detail", "503")),
+                            )
+                            .toString()
+                    }
+                }
                 method == "GET" && path == "/api/account/status" -> 200 to JSONObject()
                     .put("status", "deleting")
                     .put("deletionPending", true)
@@ -387,6 +424,22 @@ class Beta20SettingsAccountMediaMaskTest {
                 else -> 404 to "{}"
             }
         }
+        // First delete returns 409 -> deletionInFlight = true
+        val inFlightRes = client.settingsSuite.deleteAccount("jun@goat.si", "DELETE ACCOUNT")
+        assertTrue(inFlightRes is M4CResult.Success)
+        assertTrue((inFlightRes as M4CResult.Success).value.account.deletionInFlight)
+
+        // Refreshing status against host's persisted status:"deleting", deletionPending:true clears deletionInFlight
+        val after409Refresh = client.settingsSuite.loadSnapshot()
+        assertTrue(after409Refresh is M4CResult.Success)
+        val clearedInFlight = (after409Refresh as M4CResult.Success).value.account
+        assertTrue(clearedInFlight.deletionPending)
+        assertFalse(
+            "Refresh must clear deletionInFlight when host returns persisted status=deleting without inFlight=true",
+            clearedInFlight.deletionInFlight,
+        )
+
+        // Retry deletion returns step-by-step partial failure; subsequent refresh preserves those steps
         val delRes = client.settingsSuite.deleteAccount("jun@goat.si", "DELETE ACCOUNT")
         assertTrue(delRes is M4CResult.Success)
         assertEquals(2, (delRes as M4CResult.Success).value.account.deletionSteps.size)
@@ -395,8 +448,9 @@ class Beta20SettingsAccountMediaMaskTest {
         assertTrue(refreshed is M4CResult.Success)
         val refreshedAccount = (refreshed as M4CResult.Success).value.account
         assertTrue(refreshedAccount.deletionPending)
+        assertFalse(refreshedAccount.deletionInFlight)
         assertEquals(2, refreshedAccount.deletionSteps.size)
-        assertEquals("relay_revoke", refreshedAccount.deletionSteps[1].step)
+        assertEquals("unbind_mesh_account", refreshedAccount.deletionSteps[1].step)
 
         // 4. SettingsAccountScreen wires both new cards cleanly
         val screenSrc = File(androidMainJavaDir(), "features/settings/account/SettingsAccountScreen.kt").readText()
