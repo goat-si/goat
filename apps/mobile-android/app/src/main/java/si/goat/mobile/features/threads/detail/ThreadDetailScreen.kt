@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -59,8 +60,9 @@ import si.goat.mobile.features.threads.agents.CapsuleStopKind
 import si.goat.mobile.features.threads.agents.SubagentFloatingCapsule
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
-import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.attach.resolve
+import si.goat.mobile.features.threads.composer.ThreadDraftAttachmentStrip
+import si.goat.mobile.features.threads.composer.rememberComposerSendChoice
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.voice.live.ThreadLiveVoiceOverlayCard
@@ -70,6 +72,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.LocalGoatComposerSendChoice
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 private const val MAX_COMPUTER_USE_HISTORY_ENTRIES = 100
@@ -87,6 +90,7 @@ private data class ThreadComposerFeedSlice(
     val hasPendingApproval: Boolean,
     val canOperateThread: Boolean,
     val heldTurnId: String?,
+    val hasUsageLimitCard: Boolean,
 )
 
 private data class ThreadFeedActionSlice(
@@ -165,6 +169,10 @@ fun ThreadDetailScreen(
             onFeedback = viewModel::showFeedback,
         )
     }
+    val operations = remember(coreClient, threadKey, ref, vmScope, viewModel) {
+        ThreadOperationsController(coreClient, threadKey, ref, vmScope, viewModel::showFeedback)
+    }
+    LaunchedEffect(operations) { operations.run() }
     val shareNotices by ThreadShareComposerBridge.notices.collectAsStateWithLifecycle()
     val pendingShareNotice = shareNotices[threadKey]
     LaunchedEffect(threadKey, pendingShareNotice) {
@@ -311,19 +319,21 @@ fun ThreadDetailScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        ThreadHeaderSlot(
-            ref = ref,
-            threadKey = threadKey,
-            coreClient = coreClient,
-            viewModel = viewModel,
-            feedController = feedController,
-            controlCoordinator = controlCoordinator,
-            wave11f = wave11f,
-            onNavigateBack = onNavigateBack,
-            onOpenThread = resolvedOnOpenThread,
-            destinations = destinations,
-            onOpenComputerUseHistory = onOpenComputerUseHistory,
-        )
+        CompositionLocalProvider(LocalThreadOperations provides operations) {
+            ThreadHeaderSlot(
+                ref = ref,
+                threadKey = threadKey,
+                coreClient = coreClient,
+                viewModel = viewModel,
+                feedController = feedController,
+                controlCoordinator = controlCoordinator,
+                wave11f = wave11f,
+                onNavigateBack = onNavigateBack,
+                onOpenThread = resolvedOnOpenThread,
+                destinations = destinations,
+                onOpenComputerUseHistory = onOpenComputerUseHistory,
+            )
+        }
         Wave11FAutomationStripSlot(wave11f)
 
         ThreadFeedPane(
@@ -349,6 +359,8 @@ fun ThreadDetailScreen(
             draftStore = draftStore,
             wave11f = wave11f,
             onOpenThread = resolvedOnOpenThread,
+            operations = operations,
+            ref = ref,
         )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
@@ -585,6 +597,8 @@ private fun ThreadComposerSection(
     draftStore: ThreadDraftStore?,
     wave11f: Wave11FThreadSurfaces,
     onOpenThread: ((String) -> Unit)? = null,
+    operations: ThreadOperationsController,
+    ref: GoatThreadRef,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val feedSliceFlow = remember(feedController) {
@@ -596,6 +610,7 @@ private fun ThreadComposerSection(
                     hasPendingApproval = it.approval != null && !it.approvalClosed,
                     canOperateThread = it.canOperateThread,
                     heldTurnId = it.heldTurnId,
+                    hasUsageLimitCard = it.usageLimitRecovery != null,
                 )
             }
             .distinctUntilChanged()
@@ -608,6 +623,7 @@ private fun ThreadComposerSection(
             hasPendingApproval = current.approval != null && !current.approvalClosed,
             canOperateThread = current.canOperateThread,
             heldTurnId = current.heldTurnId,
+            hasUsageLimitCard = current.usageLimitRecovery != null,
         )
     }
     val feedSlice by feedSliceFlow.collectAsStateWithLifecycle(initialValue = initialFeedSlice)
@@ -656,6 +672,21 @@ private fun ThreadComposerSection(
         ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
     }
 
+    ThreadOperationalBannersSlot {
+        ThreadOperationalBanners(
+            operations = operations,
+            coreClient = coreClient,
+            ref = ref,
+            state = state,
+            canOperateThread = feedSlice.canOperateThread,
+            hasOpenRequest = feedSlice.hasOpenRequest,
+            showsUsageLimitCard = feedSlice.hasUsageLimitCard,
+            navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+            onChangeModel = viewModel::openModelPicker,
+            onStop = viewModel::stopRun,
+        )
+    }
+
     ThreadQueueStripSlot(
         coreClient = coreClient,
         isRunning = state.isStreaming,
@@ -667,34 +698,39 @@ private fun ThreadComposerSection(
         onCancelOutbox = viewModel::cancelOutbox,
     )
 
-    ThreadComposerBar(
-        state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
-        onPasteImageUris = pasteController::paste,
-        onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
-        attachButton = {
-            ComposerAttachmentMenuButton(
-                threadId = threadId,
-                environmentId = environmentId,
-                coreClient = coreClient,
-                existingAttachmentCount = state.attachments.size,
-                disabled = !state.hasSnapshot || state.isSending,
-                isDraft = false,
-                onAttachmentsAdded = viewModel::addAttachments,
-            )
-        },
-        attachmentsStrip = {
-            ComposerAttachmentStrip(
-                attachments = state.attachments,
-                onRemove = viewModel::removeAttachment,
-            )
-        },
-        dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
-        dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
-        sendAllowed = feedSlice.canOperateThread,
-        hasPendingApproval = feedSlice.hasPendingApproval,
-        onStartLiveVoice = liveVoice?.let { c -> { liveVoiceOpen = true; if (!c.snapshot.value.isActive) c.start() } },
-        liveVoiceActive = liveVoiceActive,
-    )
+    // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
+    CompositionLocalProvider(
+        LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
+    ) {
+        ThreadComposerBar(
+            state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
+            onPasteImageUris = pasteController::paste,
+            onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
+            attachButton = {
+                ComposerAttachmentMenuButton(
+                    threadId = threadId,
+                    environmentId = environmentId,
+                    coreClient = coreClient,
+                    existingAttachmentCount = state.attachments.size,
+                    disabled = !state.hasSnapshot || state.isSending,
+                    isDraft = false,
+                    onAttachmentsAdded = viewModel::addAttachments,
+                )
+            },
+            attachmentsStrip = {
+                ThreadDraftAttachmentStrip(
+                    attachments = state.attachments,
+                    onRemove = viewModel::removeAttachment,
+                )
+            },
+            dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
+            dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
+            sendAllowed = feedSlice.canOperateThread,
+            hasPendingApproval = feedSlice.hasPendingApproval,
+            onStartLiveVoice = liveVoice?.let { c -> { liveVoiceOpen = true; if (!c.snapshot.value.isActive) c.start() } },
+            liveVoiceActive = liveVoiceActive,
+        )
+    }
 }
 
 /**

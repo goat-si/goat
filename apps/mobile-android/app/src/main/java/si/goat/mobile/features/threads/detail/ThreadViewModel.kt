@@ -57,6 +57,7 @@ class ThreadViewModel(
     },
     private val includeLegacyPresentationRows: Boolean = true,
     private val stopUnresponsiveDelayMs: Long = DEFAULT_STOP_UNRESPONSIVE_DELAY_MS,
+    private val forceStopOffered: () -> Boolean = { threadForceStopOffered(coreClient, threadId) },
     clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
@@ -193,7 +194,9 @@ class ThreadViewModel(
         }
         wasStreaming = isStreaming
         lastStreamingRunId = if (isStreaming) activeRunId else null
-        val activeStopPhase = if (isStreaming && stopPhaseTurnEpoch == streamingTurnEpoch) chromeState.runStopPhase else ThreadRunStopPhase.NONE
+        // UNRESPONSIVE is what unlocks Force stop, so a host without it stays at STOPPING.
+        val activeStopPhase = if (!isStreaming || stopPhaseTurnEpoch != streamingTurnEpoch) ThreadRunStopPhase.NONE
+        else chromeState.runStopPhase.takeUnless { it == ThreadRunStopPhase.UNRESPONSIVE && !forceStopOffered() } ?: ThreadRunStopPhase.STOPPING
         val presentationRows = projectPresentationRows(items, runBoundaries, isStreaming, draft)
         val subagentPill = if (
             (cachedSubagentItems === items || cachedSubagentItems == items) &&
@@ -676,7 +679,7 @@ class ThreadViewModel(
             chrome.update {
                 it.copy(
                     runStopPhase = nextPhase,
-                    feedbackMessage = if (nextPhase == ThreadRunStopPhase.UNRESPONSIVE) STOP_UNRESPONSIVE_MSG else it.feedbackMessage,
+                    feedbackMessage = if (nextPhase == ThreadRunStopPhase.UNRESPONSIVE) unresponsiveMessage() else it.feedbackMessage,
                 )
             }
             stopEscalationJob?.cancel()
@@ -684,7 +687,7 @@ class ThreadViewModel(
                 stopEscalationJob = scope.launch {
                     if (stopUnresponsiveDelayMs > 0L) delay(stopUnresponsiveDelayMs)
                     if (uiState.value.isStreaming && streamingTurnEpoch == epoch && chrome.value.runStopPhase == ThreadRunStopPhase.STOPPING) {
-                        chrome.update { it.copy(runStopPhase = ThreadRunStopPhase.UNRESPONSIVE, feedbackMessage = STOP_UNRESPONSIVE_MSG) }
+                        chrome.update { it.copy(runStopPhase = ThreadRunStopPhase.UNRESPONSIVE, feedbackMessage = unresponsiveMessage()) }
                     }
                 }
             }
@@ -779,11 +782,11 @@ class ThreadViewModel(
         }
     }
     private fun handleActionResult(result: CoreActionResult) = chrome.update { it.copy(feedbackMessage = ComposerCopy.formatActionError(result)) }
+    private fun unresponsiveMessage() = ThreadOperationalCopy.stopUnresponsive(forceStopOffered())
 
     private companion object {
         const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"
         const val FORCE_STOP_ACTION_ID = "__thread_force_stop__"
-        const val STOP_UNRESPONSIVE_MSG = "Run is not responding to Stop. Tap Force stop to terminate."
         const val DEFAULT_STOP_UNRESPONSIVE_DELAY_MS = 5_000L
         const val MAX_COMPOSER_ATTACHMENTS = 100
     }
