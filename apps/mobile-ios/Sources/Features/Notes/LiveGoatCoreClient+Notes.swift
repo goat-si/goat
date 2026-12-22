@@ -19,7 +19,7 @@ extension LiveGoatCoreClient {
     }
 
     /// Capability a hub lists in \`phone_hello\` once it relays \`notes.*\` to its peers. No GOAT 2 host does yet: a hub refuses a
-    /// relayed request that names no thread (\`crates/goat2-host-ws/src/ws/remote_panel/mod.rs:107\`), and notes have none.
+    /// relayed request that names no thread (\`crates/goat2-host-peer/src/remote_panel.rs:109\`), and notes have none.
     static let remotePeerNotesCapability = "notes.remotePeer"
 
     private func relaysNotesToPeers(hubEnvironmentID: String) -> Bool {

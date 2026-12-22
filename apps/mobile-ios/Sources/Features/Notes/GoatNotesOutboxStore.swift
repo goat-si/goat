@@ -130,7 +130,8 @@ public protocol GoatNotesOutboxBackend: AnyObject, Sendable {
     func listRevokedEnvs() throws -> [GoatRevokedEnvTombstone]
 }
 
-/// For backends without the two clear calls. The app's Rust backend has them and never runs this.
+/// For backends without the two clear calls. The app's Rust backend has them and never runs this. It cannot tell which
+/// request set a mark, so `sentUpdatedAtMs` is not checked here.
 extension GoatNotesOutboxBackend {
     func clearNoteOutboxInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64?) throws -> GoatNoteOutboxEntry? {
         guard let live = try listNoteOutbox(environmentID: environmentID).first(where: { $0.path == path }) else { return nil }

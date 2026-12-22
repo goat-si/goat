@@ -162,6 +162,8 @@ final class Build23StuckLatchesTests: XCTestCase {
             client.lock.withLock {
                 client.socketIDByEnv[Self.env] = "sock-1"
                 client.connectionStatusByEnv[Self.env] = .online
+                // The reconnect drain counts as done, so only the call under test can send an entry.
+                client.lastDrainedSocketIDByEnv[Self.env] = "sock-1"
             }
             bridge.emitInboundFrame(
                 environmentID: Self.env, socketID: "sock-1",
