@@ -272,6 +272,7 @@ class GoatBotViewModelHolder : ViewModel() {
                 GoatBotFullViewModel(
                     service = coreClient.goatBotFull(botId, rosterEnvironmentId),
                     biometricAuthorizer = delegatingAuthorizer,
+                    queueCalls = goatBotQueueCalls(coreClient),
                 ) as T
         }
         return ViewModelProvider(store, factory)[GoatBotFullViewModel::class.java]

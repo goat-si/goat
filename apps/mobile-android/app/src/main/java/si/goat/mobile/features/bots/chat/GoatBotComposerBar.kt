@@ -388,6 +388,7 @@ private fun GoatBotComposerBarContent(
         val onPasteImages = ingestPastedUris.takeIf { canSend && slice.attachmentsSupported && !dictationActive }
         val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
+        slice.followUpMode?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
@@ -468,7 +469,7 @@ private fun GoatBotComposerBarContent(
                         value = slice.composerText,
                         onValueChange = triggers.onTextEdited,
                         placeholder = slice.placeholder,
-                        enabled = canSend,
+                        enabled = slice.canType,
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },

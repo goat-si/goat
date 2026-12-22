@@ -38,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -277,6 +279,7 @@ private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveCon
             review.error?.let { ErrorLine(it) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BotPill(text.of("Discard", "버리기"), controller::discardReview, enabled = !review.sending)
+                if (review.needsCheck) BotPill(stringResource(R.string.b22_bot_draft_check_again), controller::checkAgain)
                 BotPill(
                     if (review.sending) text.of("Sending...", "보내는 중...") else text.of("Send reply", "답장 보내기"),
                     controller::sendReview,
