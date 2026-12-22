@@ -64,6 +64,8 @@ const draft = (extra: Partial<MediaStudioDraft> = {}): MediaStudioDraft => ({ ..
 describe("media studio tiers", () => {
   it("shows only real tiers, smallest first, and starts on the cheaper one", () => {
     expect(mediaStudioTiers(gptOld)).toEqual([]);
+    // OpenAI pixel strings stay hidden as tiers also when the host sends outputSizes.
+    expect(mediaStudioTiers(gptNew)).toEqual([]);
     expect(mediaStudioTiers(gemini)).toEqual(["1K", "2K", "4K", "8K"]);
     expect(mediaStudioTiers(model({ resolutions: ["4k", "720p", "1080p", "360p"] }))).toEqual(["360p", "720p", "1080p", "4k"]);
     expect(defaultMediaStudioTier(["1K", "2K", "4K"])).toBe("1K");
@@ -242,6 +244,27 @@ describe("media studio reuse", () => {
   it("keeps today's behaviour for items without them", () => {
     const start = draft({ resolution: "1K", quality: "low", outputFormat: "png", transparentBackground: false });
     expect(mediaStudioDraftFromItem(start, base, "reuse")).toMatchObject({ resolution: "1K", quality: "low", outputFormat: "png", transparentBackground: false });
+  });
+
+  it("does not restore a recorded file format the item's model does not offer", () => {
+    // The host records the real file format: a Codex PNG is not a format the person picked.
+    const gem: MediaLibraryItem = { ...base, provider: "codex_cli", model: "codex-cli-image", outputFormat: "png" };
+    expect(mediaStudioDraftFromItem(draft(), gem, "reuse", codex).outputFormat).toBeNull();
+    expect(mediaStudioDraftFromItem(draft(), { ...base, provider: "xai", model: "grok-img", outputFormat: "jpeg" }, "reuse", grok).outputFormat).toBeNull();
+    // A format the model lists comes back; without the model (Mobile today) the recorded value comes back as before.
+    expect(mediaStudioDraftFromItem(draft(), { ...base, provider: "openai", model: "gpt-image", outputFormat: "webp" }, "reuse", gptNew).outputFormat).toBe("webp");
+    expect(mediaStudioDraftFromItem(draft(), gem, "reuse").outputFormat).toBe("png");
+  });
+
+  it("never shows or announces a kept format the model does not list", () => {
+    const pngWebp = model({ outputFormats: ["webp", "png"] });
+    const jpegOnly = model({ modelId: "jpeg-only", outputFormats: ["jpeg"] });
+    const kept = draft({ outputFormat: "gif" });
+    // Not a choice: the model's own default is what runs and is checked.
+    expect(mediaStudioEffectiveOptions(kept, pngWebp).outputFormat).toBe("png");
+    // Not a change: the person's value was never in effect.
+    expect(withMediaStudioModel(kept, pngWebp, jpegOnly).changes).toEqual([]);
+    expect(withMediaStudioModel(kept, null, pngWebp).changes).toEqual([]);
   });
 
   it("leaves a recorded pixel size to the restored shape", () => {
