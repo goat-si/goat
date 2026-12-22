@@ -5,7 +5,9 @@ pub mod drafts;
 pub mod engine;
 pub mod harvester;
 pub mod memory_sync;
+pub(crate) mod migrate;
 pub mod scheduler;
+pub(crate) mod silence;
 pub mod store;
 #[cfg(test)]
 mod tests;
