@@ -357,11 +357,11 @@ pub struct ProviderUsageSnapshot {
     /// Paid credits of the account, when the provider reports them (Codex). Older hosts omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub credits: Option<ProviderCreditsSnapshot>,
+    pub credits: Option<Box<ProviderCreditsSnapshot>>,
     /// Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub reset_credits: Option<ProviderResetCredits>,
+    pub reset_credits: Option<Box<ProviderResetCredits>>,
 }
 
 /// Provider usage safe for a providers frame. Account identifiers never cross the wire: the
@@ -438,11 +438,11 @@ pub struct ProviderWireUsage {
     /// Paid credits of the account, when the provider reports them (Codex). Older hosts omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub credits: Option<ProviderCreditsSnapshot>,
+    pub credits: Option<Box<ProviderCreditsSnapshot>>,
     /// Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub reset_credits: Option<ProviderResetCredits>,
+    pub reset_credits: Option<Box<ProviderResetCredits>>,
 }
 
 /// [ProviderWireUsage::route].

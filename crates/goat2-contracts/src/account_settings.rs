@@ -25,6 +25,9 @@ pub enum RunningSessionSwitchPolicy {
     Keep,
 }
 
+/// Instance ids per driver.
+pub type AccountLists = BTreeMap<String, Vec<String>>;
+
 /// One instance id per driver.
 pub fn clean_defaults(
     map: BTreeMap<String, String>,
@@ -63,18 +66,18 @@ pub fn clean_lists(
 /// For `update_settings`: absent stays absent, null and invalid ids are refused.
 pub(crate) fn defaults_present<'de, D: Deserializer<'de>>(
     d: D,
-) -> Result<Option<Box<BTreeMap<String, String>>>, D::Error> {
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
     clean_defaults(BTreeMap::deserialize(d)?)
-        .map(|map| Some(Box::new(map)))
+        .map(Some)
         .map_err(de::Error::custom)
 }
 
 /// For `update_settings`: see [defaults_present].
 pub(crate) fn lists_present<'de, D: Deserializer<'de>>(
     d: D,
-) -> Result<Option<Box<BTreeMap<String, Vec<String>>>>, D::Error> {
+) -> Result<Option<AccountLists>, D::Error> {
     clean_lists(BTreeMap::deserialize(d)?)
-        .map(|map| Some(Box::new(map)))
+        .map(Some)
         .map_err(de::Error::custom)
 }
 

@@ -400,11 +400,12 @@ pub fn snapshot_from_read(
         windows,
         status: None,
         status_detail: None,
-        credits: main.as_ref().and_then(credits),
+        credits: main.as_ref().and_then(credits).map(Box::new),
         reset_credits: read
             .rate_limit_reset_credits
             .as_ref()
-            .and_then(reset_credits),
+            .and_then(reset_credits)
+            .map(Box::new),
     }
 }
 
@@ -541,8 +542,8 @@ impl AccountUsage {
             windows: next.windows,
             status: None,
             status_detail: None,
-            credits: next.credits,
-            reset_credits: next.reset_credits,
+            credits: next.credits.map(Box::new),
+            reset_credits: next.reset_credits.map(Box::new),
         })
     }
 

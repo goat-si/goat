@@ -808,7 +808,7 @@ impl Actor {
                 }
                 // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
                 if let Some(read) = read {
-                    self.usage.on_read(generation, read);
+                    self.usage.on_read(generation, *read);
                     self.report_usage();
                 }
             }

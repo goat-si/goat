@@ -569,7 +569,7 @@ macro_rules! client_frame_host_settings {
                 )]
                 #[ts(optional)]
                 #[schemars(with = "std::collections::BTreeMap<String, String>")]
-                driver_default_accounts: Option<Box<std::collections::BTreeMap<String, String>>>,
+                driver_default_accounts: Option<std::collections::BTreeMap<String, String>>,
                 /// Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.
                 #[serde(
                     default,
@@ -578,7 +578,7 @@ macro_rules! client_frame_host_settings {
                 )]
                 #[ts(optional)]
                 #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
-                provider_account_order: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
+                provider_account_order: Option<std::collections::BTreeMap<String, Vec<String>>>,
                 /// Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.
                 #[serde(
                     default,
@@ -587,7 +587,7 @@ macro_rules! client_frame_host_settings {
                 )]
                 #[ts(optional)]
                 #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
-                paused_accounts: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
+                paused_accounts: Option<std::collections::BTreeMap<String, Vec<String>>>,
                 /// Sets [crate::HostSettings::automatic_account_switching].
                 #[serde(
                     default,

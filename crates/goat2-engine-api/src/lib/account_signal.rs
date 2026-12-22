@@ -286,13 +286,13 @@ impl JsonFacts {
             Value::Object(map) => {
                 for (key, value) in map {
                     match key.as_str() {
-                        "code" | "status" | "statusCode" | "status_code" | "httpStatusCode" => {
-                            if self.status.is_none() {
-                                self.status = value
-                                    .as_u64()
-                                    .and_then(|n| u16::try_from(n).ok())
-                                    .filter(|n| (400..600).contains(n));
-                            }
+                        "code" | "status" | "statusCode" | "status_code" | "httpStatusCode"
+                            if self.status.is_none() =>
+                        {
+                            self.status = value
+                                .as_u64()
+                                .and_then(|n| u16::try_from(n).ok())
+                                .filter(|n| (400..600).contains(n));
                         }
                         "retryDelay" | "retry_delay" if self.retry_delay_ms.is_none() => {
                             self.retry_delay_ms = json_wait_ms(value);

@@ -544,7 +544,7 @@ pub fn evaluate(book: &CooldownBook, facts: &AccountFacts<'_>) -> ProviderAccoun
     let credits = facts
         .usage
         .and_then(|usage| usage.credits.as_ref())
-        .is_some_and(goat2_contracts::ProviderCreditsSnapshot::spendable);
+        .is_some_and(|credits| credits.spendable());
     if let Some(spent) = &spent
         && credits
         && !facts.allow_extra_credits

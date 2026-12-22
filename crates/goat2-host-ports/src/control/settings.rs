@@ -1972,13 +1972,13 @@ pub fn build_human_update_frame(
                 hub_standby_machines = Some(parse_standby_machines(key, value)?);
             }
             "driverDefaultAccounts" => {
-                driver_default_accounts = Some(Box::new(parse_account_defaults(key, value)?));
+                driver_default_accounts = Some(parse_account_defaults(key, value)?);
             }
             "providerAccountOrder" => {
-                provider_account_order = Some(Box::new(parse_account_lists(key, value)?));
+                provider_account_order = Some(parse_account_lists(key, value)?);
             }
             "pausedAccounts" => {
-                paused_accounts = Some(Box::new(parse_account_lists(key, value)?));
+                paused_accounts = Some(parse_account_lists(key, value)?);
             }
             "runningSessionSwitchPolicy" => {
                 running_session_switch_policy = Some(parse_switch_policy(key, value)?);

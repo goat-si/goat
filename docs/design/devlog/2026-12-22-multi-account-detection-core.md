@@ -53,7 +53,6 @@ Baseline `0d6a765007c` (2026-12-22). Observed by reading code at that commit.
    there is none.
 10. **Zero cold-boot bytes.** All fields are optional and skipped at their defaults. `accountHealth` is
     absent for a plain open account.
-
 11. **Persisted cooldowns follow the account, not the slot.** The file keeps the opaque account key of each
     instance with a cooldown. A check that finds another account ends them, which covers a sign-in made
     elsewhere while GOAT was closed.
@@ -79,7 +78,10 @@ before a merge. The self-audit added the 24-hour rule above and an explicit wire
 - Host: `providers/account_health.rs` (pure), `providers/account_select.rs` (state wiring), `usage.rs`,
   `entries.rs`, `auth.rs`, actor `engine_events.rs`, `child_start.rs`.
 
-## Tests, written to fail first
+## Tests
+
+Most were written beside the code. Shown to fail first: a request pause must outlive a healthy usage reading.
+The sign-out test was checked by removing the code it guards.
 
 1. Classification table per driver, including terminal codes that are never retried, 402 as billing, OpenCode
    Go 403 as unsupported, Grok privacy mode apart from revoked sign-in, Antigravity usage-view text ignored.
@@ -92,11 +94,32 @@ before a merge. The self-audit added the 24-hour rule above and an explicit wire
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `feat/multi-account-1-detection-core` | this lane | PR 1 | in progress |
+| `feat/multi-account-1-detection-core` | this lane | PR 1 | see the pull request |
 
 ## Verification Proofs
 
-Filled in as the checks run.
+Observed on 2026-12-23 on macOS, on the commit that carries this entry.
+
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` -> exit 0. `cargo fmt --check` -> clean.
+- `cargo test -p goat2-contracts -p goat2-engine-api -p goat2-engine-codex -p goat2-engine-claude
+  -p goat2-engine-opencode -p goat2-host-engines -p goat2-host-ports` -> exit 0, with `rc3_forward_compat` 22
+  passed and `generated` 7 passed.
+- `cargo test -p goat2-host-ws --test wire_budget` -> 6 passed. The account settings test checks that the
+  eight settings add no bytes at their defaults.
+- `goat2-host`: `account_health` 2, `core_behaviour` 360, `acp_registry` 38, `provider_switch` 20,
+  `remote_settings` 14, `worktree_restore` 13, `remote_settings_mcp` 9, `fleet_work` 5, `mcp_provider` 3,
+  `provider_skills` 2, all passed.
+- Mutation check of the sign-out test: without the promotion it fails on the default account, without the
+  generation bump it fails on the old cooldown.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `check-layers.py --manifests`, `check-discipline.ts` -> pass.
+- Two existing tests with a fake child and a short deadline failed while other lanes built on the same Mac and
+  passed when it was quiet: `grok_sign_in::tests::timeout_kills_grandchild_process_group` (hangs when the
+  child is killed before it writes its pid) and
+  `pi::probe::tests::version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout`. This branch
+  changes neither file.
+
+NOT RUN: independent plan audit and code review (the lane may not start child tasks), live provider accounts,
+the packaged app, Linux and Windows, the full `ci:full` suite.
 
 ## Open Gaps
 

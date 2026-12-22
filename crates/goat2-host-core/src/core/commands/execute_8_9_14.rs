@@ -527,6 +527,9 @@ pub(super) async fn execute_9(
                         memory_dream_require_l1_approval,
                         memory_semantic_enabled,
                         automatic_git_fetch_interval,
+                        driver_default_accounts,
+                        provider_account_order,
+                        paused_accounts,
                         automatic_account_switching,
                         exclude_api_keys_from_auto_switch,
                         codex_allow_extra_credits,
@@ -547,15 +550,6 @@ pub(super) async fn execute_9(
                     }
                     if let Some(next_allowed) = allowed_model_providers {
                         s.allowed_model_providers = *next_allowed;
-                    }
-                    if let Some(accounts) = driver_default_accounts {
-                        s.driver_default_accounts = *accounts;
-                    }
-                    if let Some(order) = provider_account_order {
-                        s.provider_account_order = *order;
-                    }
-                    if let Some(paused) = paused_accounts {
-                        s.paused_accounts = *paused;
                     }
                     if let Some(policy) = running_session_switch_policy {
                         s.running_session_switch_policy = Some(policy);
