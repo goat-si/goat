@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setText
+import androidx.compose.ui.semantics.textSelectionRange
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -66,27 +67,30 @@ internal class NoteLivePresentation(
     private val sourceToDisplay: IntArray,
     private val displayToSource: IntArray,
     private val displayToSourceEnd: IntArray,
-    private val images: List<TextRange>,
 ) : OffsetMapping {
     override fun originalToTransformed(offset: Int): Int = sourceToDisplay[offset.coerceIn(0, source.length)]
     override fun transformedToOriginal(offset: Int): Int = displayToSource[offset.coerceIn(0, display.length)]
 
     /**
-     * The source after an accessibility service replaced the displayed text with [text]; other marks stay. Null when
-     * the edit changes an image's label: the label stands for the whole image, which must not turn into plain text.
+     * The source after an accessibility service replaced the displayed text with [text]. The edit may clear the note or
+     * replace text that shows exactly as it is written. Null otherwise: the service cannot see the hidden marks, link
+     * addresses and images the edit would remove.
      */
     fun withDisplayedText(text: String): TextFieldValue? {
+        if (text.isEmpty()) return TextFieldValue("")
         val prefix = display.commonPrefixWith(text).length
         val kept = display.substring(prefix).commonSuffixWith(text.substring(prefix)).length
         val from = displayToSource[prefix]
         val end = display.length - kept
         val inserted = text.substring(prefix, text.length - kept)
-        val losesImage = images.any { image ->
-            val touched = if (prefix == end) prefix > image.min && prefix < image.max else prefix < image.max && end > image.min
-            touched && (inserted.isNotEmpty() || prefix > image.min || end < image.max)
-        }
-        if (losesImage) return null
-        val updated = source.replaceRange(from, if (end > prefix) displayToSourceEnd[end - 1] else from, inserted)
+        val to = if (end > prefix) displayToSourceEnd[end - 1] else from
+        // Two displayed characters that end at the same source offset belong to one label.
+        val splitsLabel = prefix in 1 until display.length && displayToSourceEnd[prefix - 1] == displayToSourceEnd[prefix]
+        if (splitsLabel || to < from || source.substring(from, to).replace("\r", "") != display.substring(prefix, end)) return null
+        // Deleting everything between two hidden marks would leave the marks behind.
+        val emptiesMarks = inserted.isEmpty() && from > (displayToSourceEnd.getOrNull(prefix - 1) ?: 0) && displayToSource[end] > to
+        if (emptiesMarks) return null
+        val updated = source.replaceRange(from, to, inserted)
         return TextFieldValue(updated, TextRange(from + inserted.length))
     }
 }
@@ -137,7 +141,6 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
     private val replacements = HashMap<Int, Replacement>()
     private val styles = mutableListOf<NoteLiveSpan>()
     private val targets = mutableListOf<SourceTarget>()
-    private val images = mutableListOf<TextRange>()
 
     fun build(): NoteLivePresentation {
         for (index in 0 until source.length - 1) {
@@ -235,7 +238,6 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             if (!shown && label.isNotEmpty()) {
                 replacements[start] = Replacement(end, label)
                 targets += SourceTarget(start, end, image.ref.source, slot = null)
-                images += TextRange(start, end)
             }
             style(start, end, NoteLiveStyle.LINK)
             mask(image.range)
@@ -247,8 +249,10 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             hideAround(code.range, inner, from, shown)
             mask(code.range)
         }
+        val linkLabels = mutableListOf<IntRange>()
         for (link in LINK_REGEX.findAll(String(left))) {
             val label = link.groups[1]!!.range
+            linkLabels += label
             style(from + label.first, from + label.last + 1, NoteLiveStyle.LINK)
             hideAround(link.range, label, from, shown)
             if (!shown) {
@@ -262,7 +266,10 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             val href = url.value.trimEnd('.', ',', ';', ':', '!', '?', '"', '\'', '*', '_', '~')
             val start = from + url.range.first
             style(start, start + href.length, NoteLiveStyle.LINK)
-            if (!shown) targets += SourceTarget(start, start + href.length, href, slot = null)
+            // An address used as a link's label already opens that link.
+            if (!shown && linkLabels.none { url.range.first in it }) {
+                targets += SourceTarget(start, start + href.length, href, slot = null)
+            }
             mask(url.range.first until url.range.first + href.length)
         }
         for ((regex, emphasis) in EMPHASIS) {
@@ -340,7 +347,6 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             sourceToDisplay = toDisplay,
             displayToSource = toSource.toIntArray(),
             displayToSourceEnd = toSourceEnd.toIntArray(),
-            images = images.map { TextRange(toDisplay[it.min], toDisplay[it.max]) },
         )
     }
 }
@@ -529,8 +535,14 @@ internal fun NoteLiveEditor(
             .onFocusChanged { focused = it.isFocused }
             .semantics {
                 customActions = actions
-                // The field reads as formatted text, so text set through accessibility is formatted text too.
-                if (presentation != null && enabled) setText { presentation.withDisplayedText(it.text)?.let(::edit) != null }
+                // The field reads as formatted text, so its cursor and text set through accessibility are in that text too.
+                if (presentation != null) {
+                    textSelectionRange = TextRange(
+                        presentation.originalToTransformed(value.selection.start),
+                        presentation.originalToTransformed(value.selection.end),
+                    )
+                    if (enabled) setText { presentation.withDisplayedText(it.text)?.let(::edit) != null }
+                }
             },
         // Headings are taller than the body, so each line takes the height its own text needs.
         textStyle = typography.bodyLarge.copy(lineHeight = TextUnit.Unspecified),
@@ -549,6 +561,7 @@ internal fun NoteLiveEditor(
                     waitForUpOrCancellation(PointerEventPass.Initial)
                 } ?: return@awaitEachGesture
                 up.consume()
+                if ((up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
                 when (target) {
                     is NoteLiveTarget.Checkbox -> currentToggle(target.slot)
                     is NoteLiveTarget.Link -> currentOpenLink(target.href)

@@ -488,6 +488,8 @@ class Beta21NotesParityTest {
             screen.editor()!!.config[SemanticsActions.RequestFocus].action!!.invoke()
             screen.pump()
             assertEquals("Title\n\n**end**", screen.editorText())
+            val cursor = screen.editor()!!.config[SemanticsProperties.TextSelectionRange]
+            assertEquals("The cursor counts the reported text", TextRange(screen.editorText()!!.length), cursor)
         }
         withNoteScreen(host, "mixed.md") { screen ->
             screen.click("Edit markdown")
@@ -502,20 +504,17 @@ class Beta21NotesParityTest {
         host.notes["plan.md"] = body
         withNoteScreen(host, "plan.md") { screen ->
             screen.click("Edit markdown")
-            val live = screen.editor()
-            assertNotNull("Live mode must stay editable", live)
-            assertEquals("Title\n\nSome bold text", live!!.config.getOrNull(SemanticsProperties.EditableText)?.text)
+            assertEquals("Live mode must stay editable", "Title\n\nSome bold text", screen.editorText())
+            screen.click("Show markdown")
+            assertEquals(body, screen.editorText())
 
             screen.click("Show markdown")
-            assertEquals(body, screen.editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
-
-            screen.click("Show markdown")
-            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Title\n\nChanged"))
+            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Title\n\nSome bold words"))
             screen.pump()
             screen.click("Show markdown")
-            assertEquals("# Title\n\nChanged", screen.editorText())
+            assertEquals("# Title\n\nSome **bold** words", screen.editorText())
             screen.click("Undo")
-            assertEquals("Undo must restore the exact source", body, screen.editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
+            assertEquals("Undo must restore the exact source", body, screen.editorText())
         }
     }
 
@@ -540,12 +539,15 @@ class Beta21NotesParityTest {
     }
 
     @Test
-    fun p248_accessibilityTextNeverDropsAnImage() {
+    fun p248_accessibilityTextOnlyReplacesPlainText() {
         val source = "See ![diagram](/.attachments/0123456789abcdef.png) now"
         val live = buildNoteLivePresentation(source, revealed = null)
-        for (text in listOf("See Diagram now", "See diaXgram now", "See photo now", "See diag now", "Other")) {
+        for (text in listOf("See Diagram now", "See diaXgram now", "See photo now", "See diag now", "See  now", "Other")) {
             assertNull("Refused: $text", live.withDisplayedText(text))
         }
+        assertNull(buildNoteLivePresentation("- [ ] a\n- [ ] b", null).withDisplayedText("☐ A\n☐ B"))
+        assertNull(buildNoteLivePresentation("go [here](https://b.c) now", null).withDisplayedText("Go here Now"))
+        assertNull("No stray marks", buildNoteLivePresentation("a **b** c", null).withDisplayedText("a  c"))
         assertEquals(source.replace("See", "Look at"), live.withDisplayedText("Look at diagram now")?.text)
         assertEquals("$source!", live.withDisplayedText("See diagram now!")?.text)
         assertEquals("Clearing the field is deliberate", "", live.withDisplayedText("")?.text)
