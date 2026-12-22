@@ -155,7 +155,8 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
     let text: String
     let isStreaming: Bool
     let surfaceFill: Color
-    var onWillToggleDisclosure: (() -> Void)? = nil
+    /// Told before the reply opens (true) or folds.
+    var onWillToggleDisclosure: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @State private var expandedRowID: String?
 
@@ -188,7 +189,7 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
                 }
             if collapsible {
                 Button {
-                    onWillToggleDisclosure?()
+                    onWillToggleDisclosure?(!isExpanded)
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {

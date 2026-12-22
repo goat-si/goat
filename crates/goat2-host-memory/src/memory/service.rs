@@ -67,6 +67,10 @@ use sync::*;
 
 /// Periodic GC interval for sync journal cleanup and incremental SQLite vacuum.
 const PERIODIC_GC_INTERVAL: Duration = Duration::from_secs(60);
+/// When the session and receipt sidecars of idle threads are first swept after a start, and how
+/// often after that ([super::sidecar_gc]).
+const SIDECAR_SWEEP_DELAY: Duration = Duration::from_secs(10 * 60);
+const SIDECAR_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Relative path of the per-device tombstone purge ACK tracker.
 const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
 /// Idle reaper poll interval for the Bekko idle auto-unload.

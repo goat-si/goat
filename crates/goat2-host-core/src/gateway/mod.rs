@@ -14,8 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use goat2_contracts::{GuestShareCreateInput, LogEvent, TurnItemBody, WebhookIngressConfig};
-use serde::Deserialize;
+use goat2_contracts::{GuestShareCreateInput, LogEvent, TurnItemBody};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -33,15 +32,6 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .is_some_and(|v| crate::util::token_eq(v, token))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RegisterWebhook {
-    config: WebhookIngressConfig,
-    secret: String,
-    #[serde(default)]
-    scheme: webhooks::RegistrationScheme,
 }
 
 /// Construct the production gateway and its public ingress and authenticated administration.
@@ -99,18 +89,9 @@ async fn register(State(s): State<GatewayHttp>, headers: HeaderMap, body: Bytes)
     if !authorized(&headers, &s.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(input) = serde_json::from_slice::<RegisterWebhook>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    match webhooks::WebhookSecret::new(input.secret.into_bytes()).and_then(|secret| {
-        s.webhooks
-            .register_endpoint(webhooks::WebhookEndpoint::registered(
-                input.config,
-                secret,
-                input.scheme,
-            ))
-    }) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match s.webhooks.administer(&body) {
+        Ok(Some(answer)) => Json(answer).into_response(),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
 }
@@ -125,12 +106,6 @@ async fn ingress(
 ) -> Response {
     let id = params.get("webhook_id").cloned().unwrap_or_default();
     let secret = params.get("secret").cloned();
-    if secret.as_deref().is_some_and(|t| {
-        s.webhooks.get_scheme(&id).is_none()
-            && !crate::util::token_eq(t, webhooks::UNKNOWN_HOOK_TOKEN)
-    }) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let pairs = headers.iter().map(|(n, v)| (n.as_str(), v.to_str().ok()));
     let Some(mut request) =
         webhooks::inbound_request(id, secret, pairs, uri.query(), body.to_vec())

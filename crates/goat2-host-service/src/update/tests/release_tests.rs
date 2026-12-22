@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A loopback release mirror; 404 for any path it does not serve.
-struct Mirror {
-    addr: std::net::SocketAddr,
+pub(super) struct Mirror {
+    pub(super) addr: std::net::SocketAddr,
+    /// Every path asked for, in order.
+    pub(super) requests: Arc<std::sync::Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -21,7 +23,9 @@ impl Drop for Mirror {
 }
 
 /// A mirror serving the routes (path -> body) `routes` builds for its address.
-fn mirror(routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>) -> Mirror {
+pub(super) fn mirror(
+    routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>,
+) -> Mirror {
     use std::io::Read as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -29,6 +33,8 @@ fn mirror(routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>) -
     listener.set_nonblocking(true).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
     let thread = std::thread::spawn(move || {
         while !stop_flag.load(Ordering::Relaxed) {
             match listener.accept() {
@@ -43,6 +49,7 @@ fn mirror(routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>) -
                         .and_then(|l| l.split_whitespace().nth(1))
                         .unwrap_or("")
                         .to_owned();
+                    seen.lock().unwrap().push(path.clone());
                     match routes.get(&path) {
                         // A route whose body is "REDIRECT <url>" answers 302 to that URL.
                         Some(body) if body.starts_with(b"REDIRECT ") => {
@@ -84,6 +91,7 @@ fn mirror(routes: impl FnOnce(std::net::SocketAddr) -> Vec<(String, Vec<u8>)>) -
     });
     Mirror {
         addr,
+        requests,
         stop,
         thread: Some(thread),
     }
@@ -118,7 +126,7 @@ fn release_archive(out: &Path, tag: &str) {
 /// The files a GitHub nightly serves under `releases/download/<tag>/` and its host feed at
 /// `feeds/host-nightly.json` (scripts/release/publish-release.ts repositorySyncTargets), the sums
 /// signed with `keypair`.
-fn nightly_release(
+pub(super) fn nightly_release(
     dir: &Path,
     addr: std::net::SocketAddr,
     tag: &str,
@@ -173,7 +181,7 @@ fn nightly_release(
     ]
 }
 
-fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options {
+pub(super) fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options {
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).unwrap();
     Options {
@@ -192,6 +200,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         stage_only: true,
         restart_unmanaged: false,
         interrupt_running: false,
+        no_delta: false,
         not_after_ms: None,
         go_file: None,
         fence_file: None,

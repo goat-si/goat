@@ -107,6 +107,7 @@ public enum NewTaskComposerTriggerLogic {
             guard !bundle.isEmpty else { return nil }
             let label = app.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? bundle
             let safeLabel = label.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+                .replacingOccurrences(of: "`", with: "'")
             let encoded = bundle.addingPercentEncoding(withAllowedCharacters: allowed) ?? bundle
             var aliases = [bundle]
             for alias in app.aliases {
@@ -368,7 +369,7 @@ struct NewTaskComposerFloatingMenus: View {
 
     private var trigger: ComposerTrigger? {
         guard !viewModel.isInteractionLocked else { return nil }
-        return detectComposerTrigger(text: viewModel.text, cursorUTF16: cursorUTF16)
+        return detectComposerTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     private var triggerKey: String? {
@@ -448,7 +449,7 @@ struct NewTaskComposerFloatingMenus: View {
     }
 
     private func handleSelect(_ row: ComposerTriggerRow, trigger: ComposerTrigger) {
-        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.text)
+        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
         onApplyText(applied.text, applied.cursorUTF16)
         if case .clearToken(let command) = row.action {
             switch command {

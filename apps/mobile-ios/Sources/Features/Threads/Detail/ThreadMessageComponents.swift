@@ -80,7 +80,7 @@ public struct StreamingMessageTailView: View {
         // The first snapshot can already contain valid JSON inside an unfinished fence.
         if usesLiveTail || !fallbackText.isEmpty {
             let rawText = usesLiveTail ? streamingTail.text : fallbackText
-            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText)
+            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText, streaming: isStreaming)
             let blocks: [MarkdownBlock] = (usesLiveTail && sanitized == rawText)
                 ? streamingTail.renderedBlocks
                 : MarkdownBlockParser.parseCached(sanitized)
@@ -298,14 +298,14 @@ public struct ThreadMessageCardView: View, Equatable {
         case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody(displayBody: sanitizedBody)
+                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.plain(message.body))
             case .l1FlatCanvas:
                 flatCanvasBody(sanitizedBody: sanitizedBody)
             }
         }
     }
 
-    private func userBubbleBody(displayBody: String) -> some View {
+    private func userBubbleBody(displayBody: String, messageText: String) -> some View {
         VStack(alignment: .trailing, spacing: 2) {
             UserBubbleShrinkWrapLayout(
                 maxWidthFraction: ThreadRNFeedStyle.userBubbleMaxWidthFraction,
@@ -327,14 +327,14 @@ public struct ThreadMessageCardView: View, Equatable {
                         )
                     )
                     .contextMenu {
-                        messageContextMenuItems(role: .user, actionText: message.body)
+                        messageContextMenuItems(role: .user, actionText: messageText)
                     }
                     .accessibilityAction(named: "Copy") {
-                        copyMessageText(message.body)
+                        copyMessageText(messageText)
                     }
                     .accessibilityAction(named: "Select text") {
-                        let trimmed = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { selectedTextForSheet = message.body }
+                        let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { selectedTextForSheet = messageText }
                     }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
@@ -344,8 +344,9 @@ public struct ThreadMessageCardView: View, Equatable {
             HStack(spacing: 0) {
                 ThreadMessageFooterView(
                     alignment: .trailing,
-                    copyText: message.body,
-                    timestampLabel: ThreadMessageTimestamp.label(for: message)
+                    copyText: messageText,
+                    timestampLabel: ThreadMessageTimestamp.label(for: message),
+                    steer: message.steer
                 )
                 ThreadMessageEditButton(messageID: message.id, text: message.body)
             }
@@ -388,6 +389,7 @@ public struct ThreadMessageCardView: View, Equatable {
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
+            if message.steer == .cutOff { ThreadSteerBadgeView(steer: .cutOff) }
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
@@ -433,7 +435,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 if let editRunID {
                     Button(ThreadBranchL10n.edit(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "pencil") {
                         haptics?.selectionTick()
-                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: actionText)
+                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: message.body)
                     }
                 }
             case .fork:

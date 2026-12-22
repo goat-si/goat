@@ -228,7 +228,9 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
         }.filter { parsed.prefix == nil || $0.kind.rawValue == parsed.prefix?.rawValue }
         let scored = pool.compactMap { candidate -> (ComposerTriggerCandidate, Double)? in
             let secondary = candidate.subtitle.map { [($0, secondaryWeight(candidate.kind))] } ?? []
-            guard let match = scoreText(parsed.query, primary: candidate.title, aliases: candidate.aliases, secondary: secondary) else { return nil }
+            // A model mention splits words on `:`, `/` and `-` (RN `composerModelMentions.ts`).
+            let query = candidate.kind == .model ? regexReplace(#"[:/\-]+"#, parsed.query, " ") : parsed.query
+            guard let match = scoreText(query, primary: candidate.title, aliases: candidate.aliases, secondary: secondary) else { return nil }
             return (candidate, 100 * match + Double(kindPrior[candidate.kind] ?? 0))
         }.sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }
         if parsed.prefix != nil {

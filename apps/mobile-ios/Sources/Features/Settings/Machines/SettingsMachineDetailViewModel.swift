@@ -21,6 +21,8 @@ public final class SettingsMachineDetailViewModel {
     public private(set) var isCheckingForUpdates = false
     /// The last update check's result or failure.
     public private(set) var updateCheckText: String?
+    public private(set) var isRefreshingProviders = false
+    public private(set) var providersRefreshError: String?
 
     @ObservationIgnored private let client: any SettingsMachinesClienting
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
@@ -135,6 +137,23 @@ public final class SettingsMachineDetailViewModel {
     public var showsGoatVersion: Bool { false }
     public var showsProviders: Bool { !providerSignInActions.isEmpty }
     public var showsProviderSection: Bool { showsProviders || !providerStatusRows.isEmpty }
+    /// The host refuses this through a relay, and only a paired machine has direct-connection details.
+    public var canRefreshProviders: Bool { isMachineOnline && showsDirectConnection && providerConnected }
+
+    /// The new state arrives on the provider subscription (observeProviders).
+    public func refreshProviders() async {
+        guard canRefreshProviders, !isRefreshingProviders, let providerClient else { return }
+        isRefreshingProviders = true
+        providersRefreshError = nil
+        defer { isRefreshingProviders = false }
+        do {
+            let target: any SettingsProvidersRefreshing
+            if let direct = providerClient as? any SettingsProvidersRefreshing { target = direct } else { target = try await mobileLiveClient(providerClient) }
+            try await target.refreshAllProviders(environmentID: environmentID)
+        } catch {
+            providersRefreshError = SettingsHostErrorText.message(error)
+        }
+    }
 
     /// The machine's providers and how each one is signed in.
     public var providerStatusRows: [SettingsMachineProviderStatusRow] {

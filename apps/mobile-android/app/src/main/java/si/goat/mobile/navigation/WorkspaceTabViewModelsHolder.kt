@@ -1,6 +1,7 @@
 package si.goat.mobile.navigation
 
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -74,12 +75,14 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
 
     /**
      * Unsent thread drafts of this core client, kept above activity recreation (rotation, a theme change) like RN's
-     * draft store, which lives for the app session (App.tsx:323; pass-13 N14-308). A new client starts empty.
+     * draft store, which lives for the app session (App.tsx:323; pass-13 N14-308). The real client's drafts are also saved
+     * for the next start; the demo client's are not.
      */
     fun draftStore(coreClient: GoatCoreClient): ThreadDraftStore {
         drafts?.takeIf { draftClient === coreClient }?.let { return it }
         draftClient = coreClient
-        return ThreadDraftStore().also { drafts = it }
+        val store = if (coreClient is PreviewGoatCoreClient) ThreadDraftStore(persistence = null) else ThreadDraftStore.forProcess()
+        return store.also { drafts = it }
     }
 
     private var activeNavigator: GoatNavigator? = null

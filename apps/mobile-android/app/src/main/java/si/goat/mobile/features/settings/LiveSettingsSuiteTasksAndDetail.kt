@@ -7,6 +7,8 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientHostConnector
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.git.LiveGitHostCalls
+import si.goat.mobile.features.settings.machines.DirectDiagnosisInput
+import si.goat.mobile.features.settings.machines.DirectPath
 import si.goat.mobile.features.settings.machines.EnvironmentCapabilities
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.EnvironmentDetailSummary
@@ -14,7 +16,15 @@ import si.goat.mobile.features.settings.machines.EnvironmentDirectAddress
 import si.goat.mobile.features.settings.machines.EnvironmentDirectConnectionState
 import si.goat.mobile.features.settings.machines.EnvironmentDirectMode
 import si.goat.mobile.features.settings.machines.EnvironmentProviderInfo
+import si.goat.mobile.features.settings.machines.EnvironmentUpdateReport
+import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
+import si.goat.mobile.features.settings.machines.PhoneNetworkProbe
 import si.goat.mobile.features.settings.machines.WorktreeCleanupSettings
+import si.goat.mobile.features.settings.machines.diagnoseDirect
+import si.goat.mobile.features.settings.machines.directFailureOf
+import si.goat.mobile.features.settings.machines.directModeFromWire
+import si.goat.mobile.features.settings.machines.failureText
+import si.goat.mobile.features.settings.machines.zeroDirectCause
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBranchOption
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskEditorCatalog
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskEnvironmentCatalog
@@ -38,9 +48,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
     val hostSettings = runtime.frames.hostSettingsFor(environmentId)
     val hostStatus = runtime.frames.fleetState.hostStatus(environmentId)
     val meta = cachedServerMetaByEnv[environmentId]
-    val providers = runtime.frames.usageAndCatalog.availableModels(environmentId)
-        .groupBy { it.providerInstanceId ?: it.provider }
-        .map { (inst, list) -> EnvironmentProviderInfo(inst, list.first().provider.lowercase(Locale.US), list.first().provider, true, true, "available", "ready") }
+    val providers = environmentProviders(environmentId)
     val currentHub = ws.hosts.firstOrNull { it.isActive }?.let { hub ->
         val hubEnabled = pairedHostLookup(hub.id)?.isEnabled ?: machineEnabledOverrides[hub.id] ?: true
         EnvironmentDetailSummary(hub.id, hub.name, hub.isOnline || runtime.isConnected(hub.id), hubEnabled)
@@ -75,31 +83,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
     val displayUrl = persisted?.direct?.firstOrNull()?.takeIf { it.isNotBlank() }
         ?: persisted?.relays?.firstOrNull()?.takeIf { it.isNotBlank() }
         ?: host.endpointSummary.ifBlank { null }
-    val directActive = connected && runtime.isObservedDirectPath(environmentId)
-    val causeCode = when {
-        directActive -> null
-        !connected -> "offline"
-        savedAddresses.isEmpty() -> "no_direct_addresses"
-        else -> "relay_active"
-    }
-    val directMode = when (hostSettings?.optNullableString("directMode")?.lowercase(Locale.ROOT)) {
-        "off" -> EnvironmentDirectMode.OFF
-        "tailnet" -> EnvironmentDirectMode.TAILNET
-        "lan" -> EnvironmentDirectMode.LAN_AND_TAILNET
-        null -> if (
-            hostSettings != null &&
-            hostSettings.has("lanConnections") &&
-            !hostSettings.isNull("lanConnections") &&
-            !hostSettings.optBoolean("lanConnections", true)
-        ) {
-            EnvironmentDirectMode.OFF
-        } else {
-            EnvironmentDirectMode.LAN_AND_TAILNET
-        }
-        else -> EnvironmentDirectMode.LAN_AND_TAILNET
-    }
-    val listenerAddress = hostSettings?.optNullableString("listenerAddress")
-    val listenerError = hostSettings?.optNullableString("listenerError")
+    val direct = directConnectionState(environmentId, connected, host.authExpired, savedAddresses, hostSettings)
     val serverVersion = meta?.serverVersion ?: hostSettings?.optNullableString("hostVersion")
         ?: hostStatus?.takeIf { it.contractsVersion > 0 }?.let { "contracts v${it.contractsVersion}" } ?: ""
     return M4CResult.Success(
@@ -114,16 +98,80 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             memoryReachable = memoryReachable, serverVersion = serverVersion,
             capabilities = EnvironmentCapabilities(false, "desktop-managed", false, false),
             worktreeCleanup = worktreeCleanup, providers = providers,
-            directConnection = EnvironmentDirectConnectionState(
-                activePath = if (directActive) "Direct" else "Relay",
-                causeCode = causeCode,
-                relays = persisted?.relays.orEmpty(),
-                directMode = directMode,
-                listenerError = listenerError,
-                listenerAddress = listenerAddress,
-                savedAddresses = savedAddresses,
-            ),
+            directConnection = direct.copy(relays = persisted?.relays.orEmpty()),
+            updateReport = lastUpdateReportByEnv[environmentId],
         ),
+    )
+}
+
+/** Real install and sign-in state from the computer's provider list. */
+private fun LiveSettingsSuiteService.environmentProviders(environmentId: String): List<EnvironmentProviderInfo> {
+    val catalog = runtime.frames.usageAndCatalog
+    catalog.providerAccountsStore.entries(environmentId)?.let { reported ->
+        return reported.map { entry ->
+            EnvironmentProviderInfo(
+                instanceId = entry.instanceId,
+                driver = entry.driver,
+                displayName = entry.displayName,
+                enabled = entry.enabled,
+                installed = entry.installed,
+                version = entry.version,
+                status = entry.status,
+                authStatus = entry.authStatus.takeIf { entry.probed },
+                authSourceInstanceId = entry.authSourceInstanceId?.takeIf { it != entry.instanceId },
+                message = entry.message,
+            )
+        }
+    }
+    // A machine behind another computer sends its models without a sign-in state.
+    return catalog.availableModels(environmentId).groupBy { it.providerInstanceId ?: it.provider }.map { (instanceId, models) ->
+        val provider = models.first().provider
+        EnvironmentProviderInfo(instanceId, provider.lowercase(Locale.US), provider, status = "unknown")
+    }
+}
+
+private fun LiveSettingsSuiteService.directConnectionState(
+    environmentId: String,
+    connected: Boolean,
+    refused: Boolean,
+    savedAddresses: List<EnvironmentDirectAddress>,
+    hostSettings: JSONObject?,
+): EnvironmentDirectConnectionState {
+    val lan = HostLanConnectionsStore.current(environmentId)?.takeIf { connected }
+    val lanSetting = hostSettings?.opt("lanConnections") as? Boolean
+    val mode = lan?.effectiveMode ?: directModeFromWire(hostSettings?.optNullableString("directMode"))
+        ?: lanSetting?.let { if (it) EnvironmentDirectMode.LAN_AND_TAILNET else EnvironmentDirectMode.OFF }
+    val path = when {
+        !connected -> null
+        runtime.isObservedDirectPath(environmentId) -> DirectPath.DIRECT
+        runtime.activeTransportPathByEnv[environmentId] == null -> null
+        else -> DirectPath.RELAY
+    }
+    val attempt = runtime.connectionStateFor(environmentId)
+    if (connected) lastDirectFailureByEnv.remove(environmentId) else attempt.failureText()?.let { lastDirectFailureByEnv[environmentId] = it }
+    val diagnosis = diagnoseDirect(
+        DirectDiagnosisInput(
+            deviceOnline = PhoneNetworkProbe.isOnline(contextProvider()),
+            connected = connected,
+            path = path,
+            candidates = savedAddresses.map { it.address },
+            phoneTailnet = PhoneNetworkProbe.hasTailnetAddress(),
+            hostMode = mode,
+            failure = if (connected) null else directFailureOf(attempt, refused, lastDirectFailureByEnv[environmentId]),
+        ),
+    )
+    val cause = zeroDirectCause(path, mode, lan = null)
+    return EnvironmentDirectConnectionState(
+        activePath = if (path == DirectPath.DIRECT) "Direct" else "Relay",
+        causeCode = cause?.code,
+        directMode = mode ?: EnvironmentDirectMode.LAN_AND_TAILNET,
+        listenerError = hostSettings?.optNullableString("listenerError"),
+        listenerAddress = lan?.listenerAddress ?: hostSettings?.optNullableString("listenerAddress"),
+        savedAddresses = savedAddresses,
+        diagnosis = diagnosis,
+        zeroDirectCause = cause,
+        modeNotes = lan?.notes().orEmpty(),
+        modeReported = mode != null,
     )
 }
 
@@ -154,42 +202,31 @@ internal suspend fun LiveSettingsSuiteService.checkEnvironmentUpdateImpl(environ
     val frame = runCatching {
         settingsStore.buildFleetUpdateCheck(freshCid(), freshCid(), includeRuntimes = null, force = true, hosts = listOf("local"))
     }.getOrElse { return M4CResult.Failure(M4CServiceError.ValidationFailed(it.message ?: "Invalid fleet update check request.")) }
+    lastUpdateReportByEnv.remove(environmentId)
     return rpcOrFail(environmentId, frame.frameType, JSONObject().put("hosts", JSONArray().put("local")).put("force", true)) { raw ->
         runCatching { settingsStore.hydrateSectionJson(environmentId, RustSettingsSection.FLEET_UPDATE, raw) }
-        val ver = runCatching {
-            val root = JSONObject(raw)
-            val payload = root.optJSONObject("fleetUpdateCheck") ?: root
-            var candidate: String? = null
-            var firstAvailable: String? = null
-            payload.optJSONArray("appAndServers").mapObjects { entry ->
-                val isMatch = entry.optBoolean("isLocal", false) || entry.optNullableString("id") == environmentId || entry.optNullableString("nodeId") == environmentId
-                if (isMatch) {
-                    cachedServerMetaByEnv[environmentId] = LiveSettingsSuiteService.CachedServerMeta(
-                        serverVersion = entry.optNullableString("currentVersion") ?: cachedServerMetaByEnv[environmentId]?.serverVersion,
-                        platform = entry.optNullableString("platform") ?: cachedServerMetaByEnv[environmentId]?.platform,
-                        availableVersion = entry.optNullableString("availableVersion"),
-                    )
-                }
-                if (entry.optBoolean("updateAvailable", false)) {
-                    entry.optNullableString("availableVersion")?.let { avail ->
-                        if (isMatch && candidate == null) candidate = avail
-                        if (firstAvailable == null) firstAvailable = avail
-                    }
-                }
-                Unit
-            }
-            candidate ?: firstAvailable ?: payload.optNullableString("targetVersion")
-        }.getOrNull()
-        M4CResult.Success(ver)
+        val report = EnvironmentUpdateReport.parse(raw, environmentId)
+        lastUpdateReportByEnv[environmentId] = report
+        val known = cachedServerMetaByEnv[environmentId]
+        cachedServerMetaByEnv[environmentId] = LiveSettingsSuiteService.CachedServerMeta(
+            serverVersion = report.currentVersion ?: known?.serverVersion,
+            platform = report.platform ?: known?.platform,
+            availableVersion = report.availableVersion,
+        )
+        M4CResult.Success(report.availableVersion)
     }
 }
+
+internal const val TASKS_NOT_LOADED = "Could not load scheduled tasks."
 
 internal suspend fun LiveSettingsSuiteService.loadScheduledTaskEditorDataImpl(): M4CResult<ScheduledTaskEditorCatalog> {
     val envs = runtime.workspaceFlow.value.hosts.filter { it.isOnline || runtime.isConnected(it.id) }.map { host ->
         val hostSettings = runtime.frames.hostSettingsFor(host.id)
         val timeZone = hostSettings?.optNullableString("timeZone") ?: TimeZone.getDefault().id
+        val access = SettingsHostPermissionStore.current(host.id)
         ScheduledTaskEnvironmentCatalog(
-            environmentId = host.id, label = host.name, timeZone = timeZone, goat2Host = true, mobileRoutineCrud = true, settingsWrite = true,
+            environmentId = host.id, label = host.name, timeZone = timeZone, goat2Host = true,
+            canOperate = access.canOperate, mobileRoutineCrud = access.canEditRoutines, settingsWrite = access.canWriteSettings,
             projects = runtime.frames.projectsForEnvironment(host.id).map { ScheduledTaskProjectOption(it.id, host.id, it.title, it.workspaceRoot) },
             models = runtime.frames.usageAndCatalog.availableModels(host.id).mapIndexed { idx, m ->
                 ScheduledTaskModelOption(m.provider, ScheduledTaskModelSelection(m.providerInstanceId ?: m.provider.lowercase(Locale.US), m.id), m.label, idx == 0)
@@ -197,16 +234,20 @@ internal suspend fun LiveSettingsSuiteService.loadScheduledTaskEditorDataImpl():
         )
     }
     val tasks = mutableListOf<ScheduledTaskRecord>()
+    val errors = LinkedHashMap<String, String>()
     for (env in envs) {
-        val res = performScopedRpc(env.environmentId, "list_scheduled_tasks", JSONObject())
-        if (res is CoreValueResult.Success) {
-            val root = runCatching { JSONObject(res.value) }.getOrNull()
-            (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { obj ->
-                if (!LiveSettingsSuiteParsers.isAppEventSchedule(obj)) tasks.add(LiveSettingsSuiteParsers.parseScheduledTaskRecord(env.environmentId, obj))
+        when (val res = performScopedRpc(env.environmentId, "list_scheduled_tasks", JSONObject())) {
+            is CoreValueResult.Failure -> errors[env.environmentId] = res.message.ifBlank { TASKS_NOT_LOADED }
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                if (root == null) errors[env.environmentId] = TASKS_NOT_LOADED
+                (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { obj ->
+                    if (!LiveSettingsSuiteParsers.isAppEventSchedule(obj)) tasks.add(LiveSettingsSuiteParsers.parseScheduledTaskRecord(env.environmentId, obj))
+                }
             }
         }
     }
-    return M4CResult.Success(ScheduledTaskEditorCatalog(environments = envs, tasks = tasks))
+    return M4CResult.Success(ScheduledTaskEditorCatalog(environments = envs, tasks = tasks, taskErrors = errors))
 }
 
 internal suspend fun LiveSettingsSuiteService.loadScheduledTaskBranchesImpl(environmentId: String, projectId: String, query: String): M4CResult<List<ScheduledTaskBranchOption>> {

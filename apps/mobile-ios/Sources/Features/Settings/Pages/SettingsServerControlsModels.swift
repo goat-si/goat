@@ -257,6 +257,9 @@ public struct ServerControlsCapabilities: Equatable, Sendable {
     public var blockedBrowserHosts: Bool
     public var telemetryConsent: Bool
     public var builtInSkills: [ServerBuiltInSkillName]
+    /// False when the host takes these fields only from a UI on the computer itself, whatever the phone's scopes
+    /// (`phone_policy.rs` UpdateSettings `only_phone_fields`).
+    public var phoneMayWrite: Bool
 
     public init(
         projectSettingsOverrides: Bool = true,
@@ -268,7 +271,8 @@ public struct ServerControlsCapabilities: Equatable, Sendable {
         automaticServerUpdates: Bool = true,
         blockedBrowserHosts: Bool = true,
         telemetryConsent: Bool = true,
-        builtInSkills: [ServerBuiltInSkillName] = [.goatDiscipline, .goatDocs]
+        builtInSkills: [ServerBuiltInSkillName] = [.goatDiscipline, .goatDocs],
+        phoneMayWrite: Bool = true
     ) {
         self.projectSettingsOverrides = projectSettingsOverrides
         self.threadRestartContinuation = threadRestartContinuation
@@ -280,6 +284,7 @@ public struct ServerControlsCapabilities: Equatable, Sendable {
         self.blockedBrowserHosts = blockedBrowserHosts
         self.telemetryConsent = telemetryConsent
         self.builtInSkills = builtInSkills
+        self.phoneMayWrite = phoneMayWrite
     }
 
     public static let allEnabled = ServerControlsCapabilities()
@@ -295,7 +300,8 @@ public struct ServerControlsCapabilities: Equatable, Sendable {
         automaticServerUpdates: true,
         blockedBrowserHosts: true,
         telemetryConsent: false,
-        builtInSkills: [.goatDiscipline, .goatDocs]
+        builtInSkills: [.goatDiscipline, .goatDocs],
+        phoneMayWrite: false
     )
 }
 

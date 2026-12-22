@@ -23,16 +23,18 @@ data class WorktreeInventoryUiState(
     val removalPrompt: WorktreeRemovalPrompt? = null,
     val removingPath: String? = null,
     val removalErrors: Map<String, String> = emptyMap(),
+    val query: String = "",
 ) {
     val visibleWorktrees: List<WorktreeInventoryRow>
         get() {
             val rows = inventory?.worktrees.orEmpty()
-            return when (filter) {
+            val inFilter = when (filter) {
                 WorktreeInventoryFilter.ALL -> rows
                 WorktreeInventoryFilter.MANAGED -> rows.filter { it.managed }
                 WorktreeInventoryFilter.DIRTY -> rows.filter { (it.dirtyCount ?: 0) > 0 }
                 WorktreeInventoryFilter.CLEANUP_PLANNED -> rows.filter { it.cleanup?.planned == true }
             }
+            return inFilter.filter { it.matches(query) }
         }
 }
 
@@ -42,11 +44,14 @@ class WorktreeInventoryViewModel(
     private val environmentId: String? = null,
     private val repoPath: String? = null,
     private val scope: CoroutineScope? = null,
+    private val thread: WorktreeThreadScope? = null,
 ) : ViewModel() {
 
     private val activeScope: CoroutineScope get() = scope ?: viewModelScope
     private val _uiState = MutableStateFlow(WorktreeInventoryUiState())
     val uiState: StateFlow<WorktreeInventoryUiState> = _uiState.asStateFlow()
+
+    val isRelayed: Boolean get() = thread?.relayed == true
 
     private var loadGeneration = 0L
     private var workspaceStatusGeneration = 0L
@@ -55,11 +60,29 @@ class WorktreeInventoryViewModel(
         _uiState.update { it.copy(filter = filter) }
     }
 
+    fun setQuery(query: String) {
+        _uiState.update { it.copy(query = query) }
+    }
+
+    fun inspectOwnThread() {
+        thread?.let { inspectThreadWorkspace(it.environmentId, it.threadId) }
+    }
+
+    /** Asks before removing the worktree of the thread this list was opened from. */
+    fun requestOwnRemoval() {
+        val status = _uiState.value.threadWorkspaceStatus ?: return
+        val path = status.worktreePath ?: return
+        if (thread == null || status.state != ThreadWorkspaceState.PRESENT) return
+        requestRemoval(WorktreeInventoryRow(path = path, repository = "", branch = status.branch, managed = true))
+    }
+
     fun dismissError() {
         _uiState.update { it.copy(errorMessage = null) }
     }
 
     fun load() {
+        inspectOwnThread()
+        if (isRelayed) return
         val gen = ++loadGeneration
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         activeScope.launch {
@@ -93,7 +116,8 @@ class WorktreeInventoryViewModel(
         _uiState.update { it.copy(removalPrompt = null, removingPath = path, removalErrors = it.removalErrors - path) }
         activeScope.launch {
             val res = try {
-                hostCalls.removeWorktree(environmentId, path, prompt.force)
+                if (thread?.relayed == true) hostCalls.removeThreadWorktree(thread.environmentId, thread.threadId, prompt.force)
+                else hostCalls.removeWorktree(environmentId, path, prompt.force)
             } finally {
                 _uiState.update { it.copy(removingPath = null) }
             }

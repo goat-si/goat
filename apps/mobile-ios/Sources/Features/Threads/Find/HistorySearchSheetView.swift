@@ -155,6 +155,7 @@ public struct HistorySearchSheetView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
         }
+        if viewModel.status == .done { HistorySearchUnavailableHostsView(hosts: viewModel.unavailableHosts) }
         switch viewModel.status {
         case .idle:
             EmptyView()

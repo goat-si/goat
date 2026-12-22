@@ -39,10 +39,14 @@ struct GoatBotComposerBar: View {
     @State private var showsFiles = false
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
-    @State private var voiceDraftRevision = 0
     @State private var measuredFieldHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
-    @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    /// Records the next dictation of this composer. `voice` is the one to show.
+    @State private var nextVoice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    @Environment(\.liveVoiceRootHostID) private var voiceRootHostID
+    /// Used only without a root voice overlay, where nothing else would show an open microphone.
+    @State private var ownDictationStore = GlobalVoiceInputStore()
+    @State private var voiceComposerID = UUID()
     #if os(iOS)
     @State private var focusRequest: ComposerFocusRequest?
     @State private var focusRequestID: UInt64 = 0
@@ -57,6 +61,10 @@ struct GoatBotComposerBar: View {
     }
 
     private var title: String { viewModel.bot?.name ?? "" }
+
+    private var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
+    private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.dictationOwnerKey) ?? nextVoice }
+    private var isInCall: Bool { voiceRootHostID != nil && ThreadLiveVoiceSessionStore.shared.isSessionActive }
 
     private var layoutMode: GoatBotComposerLayoutMode {
         GoatBotComposerLayoutMode.resolve(
@@ -94,13 +102,20 @@ struct GoatBotComposerBar: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onChange(of: viewModel.composerText) { _, nextText in
-            voiceDraftRevision &+= 1
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredFieldHeight)
         }
         .onChange(of: viewModel.composerFocusRequestRevision) { _, _ in
-            guard !staticLayout, viewModel.chatCanSend else { return }
+            guard !staticLayout, viewModel.chatCanCompose else { return }
             setComposerFocused(true)
         }
+        .onAppear { if !staticLayout { viewModel.takeDictatedDraft() } }
+        .modifier(ComposerDictationPresence(
+            store: dictationStore,
+            composerID: voiceComposerID,
+            ownerKey: viewModel.dictationOwnerKey,
+            draft: viewModel.dictationEndpoint { [dictationStore] in dictationStore.isShown($0) },
+            isShown: !staticLayout
+        ))
     }
 
     private func setComposerFocused(_ focused: Bool) {
@@ -116,8 +131,10 @@ struct GoatBotComposerBar: View {
         #endif
     }
 
-    private func submit() {
-        if let chatApproval { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers() }
+    private func submit() { submit(followUp: nil) }
+
+    private func submit(followUp: ComposerFollowUpBehavior?) {
+        if let chatApproval, followUp == nil { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers(followUp: followUp) }
     }
 
     /// Dictation owns the draft while it listens or writes it.
@@ -266,7 +283,7 @@ struct GoatBotComposerBar: View {
                 .lineLimit(1...6)
                 .foregroundStyle(palette.foreground.color)
                 .focused($isComposerFocused)
-                .disabled(!viewModel.chatCanSend)
+                .disabled(!viewModel.chatCanCompose)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
@@ -463,43 +480,28 @@ struct GoatBotComposerBar: View {
                 .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 .opacity(viewModel.chatCanSend ? 1 : 0.45)
         } else {
-            let dictationDisabled = !viewModel.chatCanSend || viewModel.isLiveVoicePresented
+            let dictationDisabled = !viewModel.chatCanSend || isInCall
+                || dictationStore.isBusy(outside: viewModel.dictationOwnerKey)
             ComposerDictationControl(
                 voice: voice,
                 onStart: startDictation,
                 onConfirm: finishDictation,
-                onCancel: { Task { await voice.cancel() } }
+                onCancel: { Task { await dictationStore.cancel() } }
             )
             .disabled(dictationDisabled)
             .opacity(dictationDisabled ? 0.45 : 1)
         }
     }
 
-    private var botVoiceSnapshot: VoiceDraftSnapshot {
-        let count = viewModel.composerText.count
-        return VoiceDraftSnapshot(
-            ownerKey: viewModel.chatID ?? viewModel.bot?.id ?? "goat-bot",
-            text: viewModel.composerText,
-            selectionStart: count,
-            selectionEnd: count,
-            revision: voiceDraftRevision
-        )
-    }
-
-    private func commitTranscript(_ text: String, _ cursor: Int) {
-        viewModel.composerText = text
-    }
-
     private func startDictation() {
-        Task {
-            await voice.start(draftSnapshot: botVoiceSnapshot, readDraft: { botVoiceSnapshot }, onCommit: commitTranscript)
-        }
+        let recording = voice
+        // The recording belongs to this chat from now on. Another chat shown here starts with a fresh one.
+        if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
+        Task { await dictationStore.start(recording, ownerKey: viewModel.dictationOwnerKey, label: title, hostID: voiceRootHostID) }
     }
 
     private func finishDictation() {
-        Task {
-            _ = await voice.stopAndTranscribe(readCurrentDraft: { botVoiceSnapshot }, onCommit: commitTranscript)
-        }
+        Task { await dictationStore.finish() }
     }
 
     @ViewBuilder
@@ -513,7 +515,7 @@ struct GoatBotComposerBar: View {
             chatCanSend: viewModel.chatCanSend,
             canSubmit: viewModel.canSubmit,
             liveVoiceTarget: viewModel.liveVoiceTarget,
-            dictationPhase: voice.state.phase
+            dictationPhase: dictationStore.isBusy ? .recording : voice.state.phase
         )
         switch resolvedAction {
         case .stop:
@@ -526,18 +528,18 @@ struct GoatBotComposerBar: View {
                     .foregroundStyle(stopStyle.stopForeground.color)
                     .frame(width: 34, height: 34)
                     .background(
-                        (viewModel.stopPending ? stopStyle.stopPendingBackground : stopStyle.stopBackground).color,
+                        (viewModel.stopState == .stopping ? stopStyle.stopPendingBackground : stopStyle.stopBackground).color,
                         in: Circle()
                     )
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
             .buttonStyle(OpaqueComposerActionButtonStyle())
-            .disabled(viewModel.stopPending)
-            .accessibilityLabel(viewModel.stopPending ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
+            .disabled(viewModel.stopState == .stopping)
+            .accessibilityLabel(viewModel.stopState == .stopping ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
         case .stopAndSendDictation:
             Button {
                 Task {
-                    let transcript = await voice.stopAndTranscribe(readCurrentDraft: { botVoiceSnapshot }, onCommit: commitTranscript)
+                    let transcript = await dictationStore.finish()
                     guard ComposerDictationButtons.shouldSendAfterStop(
                         transcript: transcript,
                         phaseAfter: voice.state.phase,
@@ -574,23 +576,11 @@ struct GoatBotComposerBar: View {
             .buttonStyle(.plain)
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.35)
-            .accessibilityLabel(viewModel.isLiveVoicePresented ? "Open live voice" : "Start live voice")
+            .accessibilityLabel(isInCall ? "Open live voice" : "Start live voice")
         case .send(let enabled):
-            Button {
-                submit()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.primaryForeground.color)
-                    .frame(width: 34, height: 34)
-                    .background(palette.primary.color, in: Circle())
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.35)
-            .accessibilityLabel("Send message")
+            GoatBotSendButton(
+                enabled: enabled, followUp: viewModel.followUp, action: submit, choose: { submit(followUp: $0) }
+            )
         }
     }
 }
-

@@ -178,6 +178,8 @@ pub(crate) async fn reattach_session_once(
             tab.surface_generation = tab.surface_generation.saturating_add(1);
             tab.needs_fresh_observe = true;
             tab.paint_state.mark_unpainted();
+            // The old session took the ends of its open requests along.
+            tab.network.document_changed(None, Instant::now());
             tab.changed.notify_waiters();
             state.sessions.remove(stale_session_id);
             state

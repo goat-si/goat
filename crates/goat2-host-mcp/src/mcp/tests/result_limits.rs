@@ -294,6 +294,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "bot.cancel_wait",
                 "bot.notes_read",
                 "bot.notes_change",
+                "bot.proactive_update",
                 "bot.list",
                 "bot.read",
                 "bot.create",

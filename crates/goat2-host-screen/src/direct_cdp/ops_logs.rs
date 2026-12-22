@@ -71,6 +71,14 @@ pub(crate) struct LogBuffer {
 }
 
 impl LogBuffer {
+    /// Console errors and uncaught exceptions among the entries kept.
+    pub(crate) fn error_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.kind, "console.error" | "exception"))
+            .count()
+    }
+
     fn push(&mut self, kind: &'static str, text: String, network: Option<NetworkInfo>) {
         self.last_seq += 1;
         let text = capped(text, MAX_STORED_TEXT_BYTES);

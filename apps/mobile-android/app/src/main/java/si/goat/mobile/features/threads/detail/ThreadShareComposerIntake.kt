@@ -66,7 +66,7 @@ object ThreadShareComposerBridge {
 }
 
 /**
- * Private copies of files another app shared or offered. Android withdraws the read permission on their content://
+ * Private copies of files the person picked, or another app shared or offered. Android withdraws the read permission on their content://
  * address, so a draft that waits needs its own file. They live in noBackupFilesDir: the cache may be emptied while a
  * draft waits, and other apps' files do not belong in the cloud backup. New Task copies go with their draft; thread
  * copies are removed after [MAX_AGE_MS] unless the thread's draft still uses them.
@@ -106,12 +106,19 @@ internal object DurableAttachmentCopies {
         }
     }
 
-    fun copyInto(context: Context, threadKey: String, files: List<ValidatedShareAttachment>, drafts: ThreadDraftStore) {
+    fun copyInto(context: Context, threadKey: String, files: List<ValidatedShareAttachment>, drafts: ThreadDraftStore) =
+        copyAddresses(context, threadKey, files.map { it.uri.toString() to it.name }, drafts)
+
+    /** Files from the composer's own pickers: their addresses stop working when the app is killed, like shared ones. */
+    fun keepPicked(context: Context, threadKey: String, picked: List<ComposerAttachment>, drafts: ThreadDraftStore) =
+        copyAddresses(context, threadKey, picked.filter { it.hasTemporaryAddress }.map { it.uriString.orEmpty() to it.name }, drafts)
+
+    private fun copyAddresses(context: Context, threadKey: String, files: List<Pair<String, String>>, drafts: ThreadDraftStore) {
+        if (files.isEmpty()) return
         val threads = File(context.noBackupFilesDir, THREADS)
         scope.launch { sweepThreadCopies(threads, drafts) }
-        for (file in files) {
-            val uri = file.uri.toString()
-            val copy = copyAsync(context, THREADS + "/" + Uri.encode(threadKey), uri, file.name)
+        for ((uri, name) in files) {
+            val copy = copyAsync(context, THREADS + "/" + Uri.encode(threadKey), uri, name)
             scope.launch {
                 val local = copy.await() ?: return@launch
                 val draft = drafts.mutate(threadKey) { draft -> draft.copy(attachments = draft.attachments.map { it.withLocalCopy(uri, local) }) }

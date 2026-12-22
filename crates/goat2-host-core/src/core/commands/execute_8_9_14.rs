@@ -85,6 +85,8 @@ pub(super) async fn execute_8(
             machine,
             ..
         } => {
+            // Another machine's rewind is forwarded before this (routing.rs). One that still names a
+            // machine here must never reach a local thread with the same id.
             if machine.is_some() {
                 return Err(command_error(
                     Reason::NotAvailable,
@@ -92,6 +94,11 @@ pub(super) async fn execute_8(
                 )
                 .into());
             }
+            goat2_host_ports::core::branch::check_rewind_restore_fields(
+                restore_checkpoint_turn,
+                expected_plan_hash.as_deref(),
+            )
+            .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
             let text_str = new_text.as_deref().unwrap_or("");
             let has_att = !attachments.is_empty();
             let has_send = !text_str.trim().is_empty() || has_att || !context_records.is_empty();
@@ -125,6 +132,7 @@ pub(super) async fn execute_8(
                     context_records,
                     restore_checkpoint_turn,
                     expected_plan_hash,
+                    authority: goat2_host_mesh::caller_authority::current(),
                 },
                 reply,
             })
@@ -170,6 +178,7 @@ pub(super) async fn execute_8(
             }
             let switched = ask(host, &thread_id, |reply| Msg::SwitchBranch {
                 target_run_id,
+                authority: goat2_host_mesh::caller_authority::current(),
                 reply,
             })
             .await?;
@@ -305,6 +314,7 @@ pub(super) async fn execute_9(
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
+            public_webhook_base_url,
             direct_mode,
             pen_impl,
             automatic_runtime_updates,
@@ -399,6 +409,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(url) = public_webhook_base_url {
+                        s.public_webhook_base_url = Some(url).filter(|url| !url.is_empty());
                     }
                     if let Some(policy) = pull_request_watch_policy {
                         s.pull_request_watch_policy = policy;

@@ -7,6 +7,7 @@ public struct LiveCallPillView: View {
     static let maxWidth: CGFloat = 340
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let store: ThreadLiveVoiceSessionStore
 
@@ -15,8 +16,8 @@ public struct LiveCallPillView: View {
     }
 
     public var body: some View {
-        if store.showsMinimizedPill, let controller = store.controller {
-            capsule(controller)
+        if store.showsMinimizedPill, store.awaitsStart || store.controller != nil {
+            capsule(store.controller)
         }
     }
 
@@ -28,9 +29,18 @@ public struct LiveCallPillView: View {
         return controller.phase.displayLabel
     }
 
-    private func capsule(_ controller: LiveVoiceV2SessionController) -> some View {
-        let isActive = controller.phase.isActiveSession
-        let status = Self.statusText(controller)
+    /// Between two threads the old session is closed and the next one is not up yet.
+    private func movingStatus(_ controller: LiveVoiceV2SessionController) -> String {
+        controller.phase == .idle ? LiveVoiceV2SessionPhase.connecting.displayLabel : Self.statusText(controller)
+    }
+
+    /// Without a controller the call waits for its start on another computer.
+    private func capsule(_ controller: LiveVoiceV2SessionController?) -> some View {
+        let isActive = controller?.phase.isActiveSession ?? false
+        let isDropped = controller?.phase == .error
+        let t = LiveVoiceL10n(locale)
+        let status = t(controller.map(movingStatus) ?? "Tap to start here")
+        let title = store.threadTitle ?? t("Live Voice")
         return HStack(spacing: 0) {
             Button {
                 store.expand()
@@ -38,13 +48,13 @@ public struct LiveCallPillView: View {
                 HStack(spacing: 8) {
                     audioDot(controller)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(store.threadTitle ?? "Live Voice")
+                        Text(title)
                             .font(GoatTokens.Typography.pill)
                             .foregroundStyle(palette.foreground.color)
                         HStack(spacing: 4) {
                             Text(status)
-                                .foregroundStyle(isActive ? palette.foregroundMuted.color : palette.danger.color)
-                            if isActive {
+                                .foregroundStyle(isDropped ? palette.danger.color : palette.foregroundMuted.color)
+                            if isActive, let controller {
                                 Text("· " + VoiceComposerPresentation.formatElapsed(controller.elapsedSeconds))
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .goatTabularDigits()
@@ -60,10 +70,10 @@ public struct LiveCallPillView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Return to call")
-            .accessibilityValue("\(store.threadTitle ?? "Live Voice"), \(status)")
+            .accessibilityLabel(t("Return to call"))
+            .accessibilityValue("\(title), \(status)")
 
-            if isActive {
+            if isActive, let controller {
                 Button {
                     Task { await controller.toggleMute() }
                 } label: {
@@ -73,7 +83,7 @@ public struct LiveCallPillView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(controller.isMuted ? "Unmute" : "Mute")
+                .accessibilityLabel(t(controller.isMuted ? "Unmute" : "Mute"))
             }
 
             Button {
@@ -87,7 +97,7 @@ public struct LiveCallPillView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("End call")
+            .accessibilityLabel(t("End call"))
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -100,16 +110,17 @@ public struct LiveCallPillView: View {
 
     /// Follows the voice level; hollow while muted, a warning sign after the call dropped.
     @ViewBuilder
-    private func audioDot(_ controller: LiveVoiceV2SessionController) -> some View {
-        if controller.phase == .error {
+    private func audioDot(_ controller: LiveVoiceV2SessionController?) -> some View {
+        if controller?.phase == .error {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.danger.color)
                 .frame(width: 18, height: 18)
         } else {
-            let level = reduceMotion || controller.isMuted ? 0 : controller.audioLevel
+            let isMuted = controller?.isMuted ?? true
+            let level = reduceMotion || isMuted ? 0 : controller?.audioLevel ?? 0
             ZStack {
-                if controller.isMuted {
+                if isMuted {
                     Circle().strokeBorder(palette.foregroundMuted.color, lineWidth: 1.5)
                 } else {
                     Circle().fill(palette.primary.color)

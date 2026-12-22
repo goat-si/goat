@@ -155,6 +155,10 @@ data class ProviderAccountRecord(
     val freshness: String? = null,
     val authSourceInstanceId: String? = null,
     val authFlow: ProviderAuthState? = null,
+    /** False when the computer listed this provider without a probe, so its sign-in state is unknown. */
+    val probed: Boolean = true,
+    val version: String? = null,
+    val message: String? = null,
 ) {
     val effectiveAuthState: ProviderAuthState
         get() = authFlow ?: ProviderAuthState.idle(instanceId)
@@ -242,6 +246,9 @@ object ProviderAuthWireCodec {
                     freshness = freshness,
                     authSourceInstanceId = authSourceInstanceId,
                     authFlow = authFlow,
+                    probed = probe != null,
+                    version = probe?.optCleanString("installedVersion") ?: probe?.optCleanString("version"),
+                    message = probe?.optCleanString("message"),
                 ),
             )
         }

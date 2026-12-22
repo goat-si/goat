@@ -288,11 +288,7 @@ internal fun EnvironmentGoatSection(
                 Text(detail.updateState.message, style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
             if (checked != null) {
-                Text(
-                    if (targetVersion != null) "Version $targetVersion is available." else "You are up to date.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
+                EnvironmentUpdateResult(targetVersion, checked.report, detail.label)
             }
             if (targetVersion != null && !canSelfUpdate) {
                 Text(
@@ -327,6 +323,26 @@ internal fun EnvironmentGoatSection(
     }
 }
 
+/** What the check found. "Up to date" is shown only when the computer checked GOAT and its runtimes and found nothing. */
+@Composable
+private fun EnvironmentUpdateResult(targetVersion: String?, report: EnvironmentUpdateReport?, machine: String) {
+    val colors = GoatTheme.colors
+    val lines = buildList {
+        targetVersion?.let { add(stringResource(R.string.b22_update_available, it) to false) }
+        report?.runtimeUpdates?.takeIf { it.isNotEmpty() }?.let {
+            add(stringResource(R.string.b22_update_runtimes, it.joinToString(", ")) to false)
+        }
+        report?.problem?.let { add(environmentUpdateProblemText(it, machine) to true) }
+        report?.uncheckedRuntimes?.takeIf { it.isNotEmpty() }?.let {
+            add(stringResource(R.string.b22_update_runtime_failed, it.joinToString(", ")) to true)
+        }
+        if (isEmpty()) add(stringResource(R.string.b22_update_up_to_date) to false)
+    }
+    lines.forEach { (text, isProblem) ->
+        Text(text, style = MaterialTheme.typography.bodySmall, color = if (isProblem) colors.danger else colors.foregroundMuted)
+    }
+}
+
 /** Providers section with refresh and per-provider maintenance (RN SettingsEnvironmentDetailRouteScreen.tsx:471-589). */
 @Composable
 internal fun EnvironmentProvidersSection(
@@ -345,15 +361,28 @@ internal fun EnvironmentProvidersSection(
             leadingIcon = Icons.Outlined.Refresh,
             onClick = viewModel::refreshProviders,
         )
+        if (detail.connected && detail.providers.none { it.enabled }) {
+            val allOff = detail.providers.isNotEmpty()
+            HorizontalDivider(color = colors.divider)
+            Text(
+                stringResource(if (allOff) R.string.b22_providers_all_off else R.string.b22_providers_not_reported),
+                Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+            )
+        }
         detail.providers.filter { it.enabled }.forEach { provider ->
             val authSource = provider.authSourceInstanceId?.let { id ->
                 detail.providers.firstOrNull { it.instanceId == id }
             }
             val siblingName = authSource?.displayName ?: authSource?.driver ?: provider.authSourceInstanceId.orEmpty()
-            val needsSiblingSignIn = provider.authSourceInstanceId != null && provider.status != "ready"
             val name = provider.displayName ?: provider.driver
+            val sharesSignIn = provider.authSourceInstanceId != null
+            val signInName = if (sharesSignIn) siblingName else name
+            val versionUnknown = stringResource(R.string.b22_provider_version_unknown)
+            val notInstalled = stringResource(R.string.b22_provider_not_installed)
             val versionLine = buildString {
-                append(if (provider.installed) provider.version ?: "Version unknown" else "Not installed")
+                append(if (provider.installed) provider.version ?: versionUnknown else notInstalled)
                 provider.versionAdvisory?.latestVersion?.let { append(" \u00b7 Latest $it") }
             }
             HorizontalDivider(color = colors.divider)
@@ -380,8 +409,15 @@ internal fun EnvironmentProvidersSection(
                         Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
-                if (needsSiblingSignIn) {
-                    Text("Signs in with $siblingName.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                if (provider.needsSignIn) {
+                    Text(
+                        stringResource(R.string.b22_provider_sign_in_needed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+                if (provider.needsSignIn && sharesSignIn) {
+                    Text(stringResource(R.string.b22_provider_signs_in_with, siblingName), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 if (provider.versionAdvisory?.status == "behind_latest" && !provider.versionAdvisory.canUpdate) {
                     Text(
@@ -391,10 +427,10 @@ internal fun EnvironmentProvidersSection(
                     )
                 }
             }
-            if (needsSiblingSignIn && actions.canOpen(providerAccountsTarget)) {
+            if (provider.needsSignIn && actions.canOpen(providerAccountsTarget)) {
                 HorizontalDivider(color = colors.divider)
                 DetailActionRow(
-                    label = "Open $siblingName account sign-in",
+                    label = stringResource(R.string.b22_provider_open_sign_in, signInName),
                     leadingIcon = Icons.Outlined.AccountCircle,
                     onClick = { actions.open(providerAccountsTarget) },
                 )

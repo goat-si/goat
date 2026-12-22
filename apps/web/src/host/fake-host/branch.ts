@@ -1,6 +1,6 @@
 // FakeHost helper for in-thread conversation rewind & branch switching (< 1 / 2 >).
-import type { BranchExecutionMode } from "@goat2/contracts-rs";
-import type { LogLine } from "../wire.ts";
+import type { BranchExecutionMode, CheckpointRestoreAnswer } from "@goat2/contracts-rs";
+import type { ClientFrame, LogLine } from "../wire.ts";
 
 export function fakeParentOfRun(lines: ReadonlyArray<LogLine>, targetRunId: string): { readonly found: boolean; readonly parentRunId: string | null; readonly activeHeadRunId: string | null } {
   let activeHead: string | null = null;
@@ -59,6 +59,20 @@ export function fakeRewindExecutionMode(parentRunId: string | null): BranchExecu
   return parentRunId === null ? "fresh_root" : "context_carryover";
 }
 
+const DEMO_PLAN_HASH = "a".repeat(64);
+
+/** The remote-checkpoints scene's restore: one file goes back to the picked turn, and Undo brings it back. */
+export function fakeCheckpointAnswer(frame: Extract<ClientFrame, { type: "checkpoint_restore" | "checkpoint_redo" }>): CheckpointRestoreAnswer {
+  if (frame.type === "checkpoint_restore" && frame.dryRun) {
+    const path = "src/fleet-load.ts";
+    return { status: "planned", plan: {
+      checkpointId: frame.checkpointId, targetCommit: "1".repeat(40), created: [], modified: [{ path }], deleted: [], planHash: DEMO_PLAN_HASH,
+      unifiedDiff: ["diff --git a/" + path + " b/" + path, "--- a/" + path, "+++ b/" + path, "@@ -1,2 +1,2 @@", "-const limit = 12;", "+const limit = 4;", " export { limit };", ""].join("\n"),
+    } };
+  }
+  return { status: "restored", redoId: (frame.type === "checkpoint_redo" ? "c" : "b").repeat(40), created: 0, modified: 1, deleted: 0 };
+}
+
 export interface FakeBranchHostBridge {
   readonly activeRun: (t: FakeThread) => string | null;
   readonly append: (t: FakeThread, event: Record<string, unknown>) => void;
@@ -91,7 +105,8 @@ export function runFakeBranchCommand(
       host.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "steer", text: frame.newText, clientRequestId: frame.clientRequestId, startsRun: true as const });
       host.admitStart(t, inputId);
     } else host.touch(t, { engineRef: null });
-    return host.ok({ threadId: t.card.id, branchSwitched: { threadId: t.card.id, seq, activeHeadRunId: info.parentRunId, executionMode, switched: true, ...(inputId ? { inputId } : {}) } });
+    return host.ok({ threadId: t.card.id, branchSwitched: { threadId: t.card.id, seq, activeHeadRunId: info.parentRunId, executionMode, switched: true, ...(inputId ? { inputId } : {}) },
+      ...(frame.restoreCheckpointTurn !== undefined ? { checkpointRestore: { status: "restored", redoId: "b".repeat(40), created: 0, modified: 1, deleted: 0 } } : {}) });
   }
   if (host.activeRun(t)) return host.fail("thread_running", "Stop the current turn before switching branches.");
   const info = fakeResolveBranchLeaf(t.lines, frame.targetRunId);

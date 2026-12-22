@@ -1,0 +1,41 @@
+.proactive-controls {
+  color: var(--fg-muted);
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  gap: 2px;
+  line-height: 16px;
+}
+.proactive-controls-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.proactive-control {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 3px 6px;
+}
+.proactive-control:hover:not(:disabled) {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+}
+.proactive-control:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: -2px;
+}
+.proactive-control:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.proactive-controls-error {
+  color: var(--signal-danger-text);
+  padding: 0 6px;
+}

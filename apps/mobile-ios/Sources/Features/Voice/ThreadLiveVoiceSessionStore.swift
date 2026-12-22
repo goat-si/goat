@@ -47,18 +47,33 @@ public final class ThreadLiveVoiceSessionStore {
     public private(set) var controller: LiveVoiceV2SessionController?
     public private(set) var byokViewModel: LiveVoiceByokViewModel?
     public var isExpanded: Bool = false
+    /// The notice about the voice provider is showing, or a call moved to a computer where it needs its own start. No microphone is open.
+    public private(set) var awaitsStart = false
+    /// The call that just ended, readable until it is closed.
+    public private(set) var endedCall: EndedLiveCall?
     /// What presents the call and draws its pill: a window's root overlay, or the composer that owns a private store.
     public private(set) var presenterID: UUID?
 
     private let audioManagerFactory: () -> any LiveVoiceAudioSessionManaging
     private let permissionAuthorizer: any VoicePermissionAuthorizing
     private let deinitCleanup = ThreadLiveVoiceDeinitCleanup()
+    private let consent: LiveVoiceConsentStore?
+    @ObservationIgnored private var client: (any GoatCoreLiveVoiceProviding)?
     private var startTask: Task<Void, Never>?
+    /// The call is on its way to another thread. Its old session is closed and the new one is not up yet.
+    private var isMoving = false
 
+    public convenience init() {
+        self.init(audioManagerFactory: { AVFoundationLiveVoiceAudioManager() }, consent: .shared)
+    }
+
+    /// Without `consent` a call starts at once.
     public init(
-        audioManagerFactory: @escaping () -> any LiveVoiceAudioSessionManaging = { AVFoundationLiveVoiceAudioManager() },
-        permissionAuthorizer: any VoicePermissionAuthorizing = SystemVoicePermissionAuthorizer()
+        audioManagerFactory: @escaping () -> any LiveVoiceAudioSessionManaging,
+        permissionAuthorizer: any VoicePermissionAuthorizing = SystemVoicePermissionAuthorizer(),
+        consent: LiveVoiceConsentStore? = nil
     ) {
+        self.consent = consent
         self.audioManagerFactory = audioManagerFactory
         self.permissionAuthorizer = permissionAuthorizer
     }
@@ -86,23 +101,29 @@ public final class ThreadLiveVoiceSessionStore {
 
     /// True while a live voice session is connecting or active.
     public var isSessionActive: Bool {
-        controller?.phase.isActiveSession ?? false
+        isMoving || controller?.phase.isActiveSession ?? false
     }
 
     /// True when a call is minimized to its pill. A dropped call keeps the pill so it can be reopened.
     public var showsMinimizedPill: Bool {
-        guard !isExpanded, activeTarget != nil, let phase = controller?.phase else { return false }
+        guard !isExpanded, activeTarget != nil else { return false }
+        if awaitsStart || isMoving { return true }
+        guard let phase = controller?.phase else { return false }
         return phase != .idle
     }
 
+    /// True while there is a call, its notice or its summary to draw.
+    public var hasContent: Bool { activeTarget != nil && (controller != nil || awaitsStart || endedCall != nil) }
+
     public func isPresentingCall(from presenterID: UUID) -> Bool {
-        isExpanded && controller != nil && activeTarget != nil && self.presenterID == presenterID
+        isExpanded && hasContent && self.presenterID == presenterID
     }
 
     // MARK: - Actions
 
     /// Starts a call for `target`. While a call runs this only expands it, whichever thread asked
     /// (RN `openLiveCall`, `state/liveCall.ts`): starting on another thread takes an explicit End first.
+    /// The first call to a computer shows the notice, and `startAfterNotice` starts it.
     public func openOrResume(
         target: LiveVoiceV2Target,
         computerName: String?,
@@ -114,7 +135,46 @@ public final class ThreadLiveVoiceSessionStore {
             isExpanded = true
             return
         }
+        activeTarget = target
+        self.computerName = computerName
+        self.client = client
+        endedCall = nil
+        isExpanded = true
+        if consent?.isAccepted(environmentID: target.environmentID) == false {
+            waitForStart()
+        } else {
+            start(target)
+        }
+    }
 
+    /// Start call on the notice: this computer does not show it again.
+    public func startAfterNotice() {
+        guard awaitsStart, let target = activeTarget else { return }
+        consent?.accept(environmentID: target.environmentID)
+        start(target)
+    }
+
+    public func callAgain() {
+        guard endedCall != nil, let target = activeTarget else { return }
+        openOrResume(target: target, computerName: computerName, client: client, presenterID: presenterID)
+    }
+
+    private func waitForStart() {
+        startTask?.cancel()
+        startTask = nil
+        isMoving = false
+        let previousController = controller
+        byokViewModel?.clearAllDraftSecrets()
+        controller = nil
+        byokViewModel = nil
+        deinitCleanup.update(controller: nil, byokViewModel: nil)
+        awaitsStart = true
+        if let previousController { Task { await previousController.endSession(reason: "replaced_by_new_session") } }
+    }
+
+    private func start(_ target: LiveVoiceV2Target) {
+        awaitsStart = false
+        isMoving = false
         let previousController = controller
         let previousByok = byokViewModel
         startTask?.cancel()
@@ -130,12 +190,9 @@ public final class ThreadLiveVoiceSessionStore {
             environmentID: target.environmentID
         )
 
-        activeTarget = target
-        self.computerName = computerName
         controller = nextController
         byokViewModel = nextByok
         deinitCleanup.update(controller: nextController, byokViewModel: nextByok)
-        isExpanded = true
 
         startTask = Task { @MainActor [weak self] in
             if let previousController {
@@ -158,7 +215,7 @@ public final class ThreadLiveVoiceSessionStore {
     }
 
     public func expand() {
-        guard controller != nil, activeTarget != nil else { return }
+        guard hasContent else { return }
         isExpanded = true
     }
 
@@ -168,6 +225,73 @@ public final class ThreadLiveVoiceSessionStore {
         guard let machineID else { return }
         minimize()
         navigate(GoatThreadRef(environmentId: machineID, threadId: threadID))
+    }
+
+    /// Voice follows the thread the person opens (RN `viewLiveThread`). A bot's call stays with its bot. Another
+    /// computer never gets the microphone unasked: the old session closes and the pill offers to start there.
+    public func followOpenedThread(_ thread: GoatThreadRef) {
+        guard let current = activeTarget, current.botID == nil, endedCall == nil, awaitsStart || isSessionActive,
+              let target = ThreadLiveVoiceEntryPolicy.resolveTarget(
+                  threadID: thread.threadId, machineID: thread.environmentId, loadedMachineID: nil, threadTitle: nil
+              ),
+              target.threadID != current.threadID || target.environmentID != current.environmentID
+        else { return }
+        activeTarget = target
+        if target.environmentID != current.environmentID {
+            computerName = nil
+            waitForStart()
+        } else if !awaitsStart, let controller {
+            let previous = startTask
+            previous?.cancel()
+            isMoving = true
+            startTask = Task { @MainActor [weak self] in
+                // One at a time: a move that is still closing its old session must not reopen over this one.
+                await previous?.value
+                guard !Task.isCancelled else { return }
+                await controller.startBestPcmSession(target: target, continuesCall: true)
+                if !Task.isCancelled { self?.isMoving = false }
+            }
+        }
+        Task { await nameTarget(target) }
+    }
+
+    /// The route carries no title, so the call takes it from the thread.
+    private func nameTarget(_ target: LiveVoiceV2Target) async {
+        guard let core = client as? any GoatCoreClientProtocol,
+              let thread = try? await core.loadThreadDetail(
+                  threadID: "\(target.environmentID)::\(target.threadID)",
+                  machineID: target.environmentID
+              ).summary,
+              activeTarget == target else { return }
+        computerName = thread.machineName
+        guard !thread.title.isEmpty else { return }
+        activeTarget = LiveVoiceV2Target(environmentID: target.environmentID, threadID: target.threadID, title: thread.title)
+    }
+
+    /// End from the call screen: what was said stays readable until it is closed (RN `endLiveCall(true)`).
+    public func endCall() async {
+        guard let current = controller, let ended = EndedLiveCall(current) else { return await endAndDismiss() }
+        showSummary(ended)
+        await current.endSession(reason: "user_end")
+    }
+
+    /// The computer ended the call by itself. Behind the pill it just goes away; on screen its words stay.
+    func callDidGoIdle() {
+        guard !isMoving, let current = controller, current.phase == .idle else { return }
+        guard isExpanded, let ended = EndedLiveCall(current) else { return clearCall() }
+        showSummary(ended)
+    }
+
+    private func showSummary(_ ended: EndedLiveCall) {
+        startTask?.cancel()
+        startTask = nil
+        isMoving = false
+        byokViewModel?.clearAllDraftSecrets()
+        controller = nil
+        byokViewModel = nil
+        deinitCleanup.update(controller: nil, byokViewModel: nil)
+        endedCall = ended
+        isExpanded = true
     }
 
     public func endAndDismiss(reason: String = "user_end") async {
@@ -192,6 +316,10 @@ public final class ThreadLiveVoiceSessionStore {
 
     private func clearCall() {
         isExpanded = false
+        awaitsStart = false
+        isMoving = false
+        endedCall = nil
+        client = nil
         activeTarget = nil
         computerName = nil
         controller = nil

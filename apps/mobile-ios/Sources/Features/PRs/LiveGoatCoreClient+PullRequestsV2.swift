@@ -125,6 +125,7 @@ extension LiveGoatCoreClient {
         case .merge: return "merge"
         case .squash: return "squash"
         case .rebase: return "rebase"
+        case .fastForward: return "fast-forward"
         }
     }
 

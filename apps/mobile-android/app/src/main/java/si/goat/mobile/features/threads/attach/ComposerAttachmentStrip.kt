@@ -87,6 +87,8 @@ fun ComposerAttachmentStrip(
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
     decodeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Shows the file; null leaves the tiles as they are, for a composer without a file screen. */
+    onOpen: ((ComposerAttachment) -> Unit)? = null,
 ) {
     if (attachments.isEmpty()) return
 
@@ -103,16 +105,19 @@ fun ComposerAttachmentStrip(
                 isComposerImageAttachment(attachment) -> ComposerPhotoAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
+                    onOpen = onOpen?.let { open -> { open(attachment) } },
                     decodeDispatcher = decodeDispatcher,
                 )
                 isComposerVideoAttachment(attachment) -> ComposerVideoAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
+                    onOpen = onOpen?.let { open -> { open(attachment) } },
                     decodeDispatcher = decodeDispatcher,
                 )
                 else -> ComposerFileAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
+                    onOpen = onOpen?.let { open -> { open(attachment) } },
                 )
             }
         }
@@ -124,6 +129,7 @@ private fun ComposerVideoAttachmentTile(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
     decodeDispatcher: CoroutineDispatcher,
+    onOpen: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
@@ -182,6 +188,7 @@ private fun ComposerVideoAttachmentTile(
         modifier = Modifier
             .size(72.dp)
             .clip(tileShape)
+            .openable(attachment.name, onOpen)
             .background(Color.Black),
     ) {
         Surface(
@@ -250,6 +257,7 @@ private fun ComposerPhotoAttachmentTile(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
     decodeDispatcher: CoroutineDispatcher,
+    onOpen: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
@@ -272,6 +280,7 @@ private fun ComposerPhotoAttachmentTile(
         modifier = Modifier
             .size(72.dp)
             .clip(tileShape)
+            .openable(attachment.name, onOpen)
             .background(colors.groupedCard),
     ) {
         Surface(
@@ -323,6 +332,7 @@ private fun ComposerPhotoAttachmentTile(
 private fun ComposerFileAttachmentTile(
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
+    onOpen: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     val icon = when {
@@ -334,7 +344,9 @@ private fun ComposerFileAttachmentTile(
     Box(
         modifier = Modifier
             .height(72.dp)
-            .widthIn(min = 132.dp, max = 196.dp),
+            .widthIn(min = 132.dp, max = 196.dp)
+            .clip(tileShape)
+            .openable(attachment.name, onOpen),
     ) {
         Surface(
             shape = tileShape,
@@ -390,6 +402,14 @@ private fun ComposerFileAttachmentTile(
             modifier = Modifier.align(Alignment.TopEnd),
         )
     }
+}
+
+/** The whole tile opens the file. The remove badge is drawn above it and keeps its own taps. */
+@Composable
+private fun Modifier.openable(name: String, onOpen: (() -> Unit)?): Modifier {
+    if (onOpen == null) return this
+    val label = stringResource(R.string.b22_attachment_open_a11y, name)
+    return clickable(onClickLabel = label, role = Role.Button, onClick = onOpen).semantics { contentDescription = label }
 }
 
 @Composable

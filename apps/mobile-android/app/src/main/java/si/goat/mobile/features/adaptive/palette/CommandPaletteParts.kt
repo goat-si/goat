@@ -54,6 +54,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.find.unavailableSearchHosts
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -111,12 +112,11 @@ internal fun rememberPaletteMessageSearch(
         }
         state = state.copy(pending = true, failed = false)
         state = when (val result = coreClient.searchThreadMessages(environmentIds, effective)) {
-            is CoreValueResult.Success -> PaletteMessageSearch(
-                query = effective,
-                matches = result.value.filter { it.source == "user" || it.source == "assistant" },
-                pending = false,
-                failed = false,
-            )
+            is CoreValueResult.Success -> {
+                val matches = result.value.filter { it.source == "user" || it.source == "assistant" }
+                // "No results" would be wrong while a machine did not answer.
+                PaletteMessageSearch(effective, matches, pending = false, failed = matches.isEmpty() && result.value.unavailableSearchHosts.isNotEmpty())
+            }
             is CoreValueResult.Failure -> PaletteMessageSearch(effective, emptyList(), pending = false, failed = true)
         }
     }

@@ -281,6 +281,10 @@ pub(super) fn trim_to_latest_budget(
 /// Serves a bounded `history_backfill` slice strictly within `[from_seq, before_seq)`, newest-first
 /// under `limit` and `max_bytes`, returned oldest-first (ascending `seq`). Always admits at least
 /// one line if any exists in range so backfill makes forward progress even for oversized lines.
+///
+/// Lines leave sanitized as in [local_page]. The byte budget counts each line at its stored size, or
+/// at its delivered size when the sanitizer made it longer, so a slice stays within `max_bytes` both
+/// as read and as sent.
 pub(super) fn local_history_backfill(
     store: &dyn ThreadStore,
     id: &ThreadId,
@@ -311,7 +315,7 @@ pub(super) fn local_history_backfill(
         let (lines, more, first) = store
             .read_page_sized(id, cursor, page_size)
             .map_err(|e| e.to_string())?;
-        for (line, line_bytes) in lines.into_iter().rev() {
+        for (mut line, stored_bytes) in lines.into_iter().rev() {
             if line.seq >= before_seq {
                 continue;
             }
@@ -319,9 +323,17 @@ pub(super) fn local_history_backfill(
                 reached_floor = true;
                 break;
             }
-            if !rev_lines.is_empty()
-                && (rev_lines.len() >= limit
-                    || total_bytes.saturating_add(line_bytes) > effective_max_bytes)
+            if rev_lines.len() >= limit {
+                more_in_range = true;
+                break;
+            }
+            let line_bytes = if goat2_host_kit::genui_sanitize::sanitize_log_line(&mut line) {
+                let sent = serde_json::to_vec(&line).map_err(|e| e.to_string())?;
+                stored_bytes.max(sent.len() + 1)
+            } else {
+                stored_bytes
+            };
+            if !rev_lines.is_empty() && total_bytes.saturating_add(line_bytes) > effective_max_bytes
             {
                 more_in_range = true;
                 break;

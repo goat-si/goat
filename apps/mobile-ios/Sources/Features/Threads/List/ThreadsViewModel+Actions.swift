@@ -129,7 +129,8 @@ extension ThreadsViewModel {
             guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
             defer { inFlightActionThreadIDs.remove(thread.id) }
             await run("Could not un-settle thread", refresh) { try await list.unsettleThread(threadID: thread.id) }
-        case .snooze(let until):
+        case .snooze, .snoozeFor:
+            guard let until = action.snoozeUntil(now: now()) else { return }
             await snooze(thread, until: until, client: client, refresh: refresh, claim: (generation, sequence))
         case .unsnooze:
             guard let list else { return }

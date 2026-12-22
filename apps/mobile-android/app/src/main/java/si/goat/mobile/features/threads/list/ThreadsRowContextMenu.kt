@@ -18,11 +18,14 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.VerticalAlignTop
 import androidx.compose.material3.DropdownMenu
@@ -39,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,7 +71,13 @@ internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.FORK -> Icons.AutoMirrored.Outlined.CallSplit
     ThreadRowActionIcon.MOVE_UNDER -> Icons.Outlined.AccountTree
     ThreadRowActionIcon.MOVE_TO_TOP -> Icons.Outlined.VerticalAlignTop
+    ThreadRowActionIcon.GROUP -> Icons.Outlined.Folder
+    ThreadRowActionIcon.REMOVE_FROM_GROUP -> Icons.Outlined.FolderOff
+    ThreadRowActionIcon.ARRANGE -> Icons.Outlined.SwapVert
 }
+
+@Composable
+private fun ThreadRowMenuEntry.label(): String = titleRes?.let { stringResource(it, title) } ?: title
 
 /**
  * Material 3 long-press context menu with drill-in submenus matching RN `ThreadRowMenu`
@@ -104,7 +114,7 @@ internal fun ThreadRowContextMenu(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = submenu.title,
+                        text = submenu.label(),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         maxLines = 1,
@@ -215,7 +225,7 @@ private fun ThreadRowMenuEntryItem(
         text = {
             Column {
                 Text(
-                    text = entry.title,
+                    text = entry.label(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = titleColor,
                     maxLines = 1,

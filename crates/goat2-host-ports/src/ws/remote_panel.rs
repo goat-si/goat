@@ -31,6 +31,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
         | ClientFrame::VcsDiffFileContents { machine, .. }
+        | ClientFrame::CheckpointRestore { machine, .. }
+        | ClientFrame::CheckpointRedo { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
         | ClientFrame::GitPull { machine, .. }
@@ -151,6 +153,16 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
                 | ClientFrame::UnlinkThreadPullRequest { .. }
                 | ClientFrame::WatchThreadPullRequest { .. }
         )
+        || is_checkpoint_write_panel_frame(frame)
+}
+
+/// A checkpoint restore or redo that writes files; a dry run only reads. These frames carry no
+/// request key, so a lost answer is never retried blindly.
+pub fn is_checkpoint_write_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::CheckpointRestore { dry_run: false, .. } | ClientFrame::CheckpointRedo { .. }
+    )
 }
 
 /// Forge mutations must never be automatically retried after an ambiguous peer reply.

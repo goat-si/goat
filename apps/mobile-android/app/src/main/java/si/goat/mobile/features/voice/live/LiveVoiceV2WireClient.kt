@@ -155,6 +155,9 @@ object LiveVoiceV2Codec {
         val links = o.optJSONArray("links")
         val actions = o.optJSONArray("actions")
         if ((links?.length() ?: 0) > LIVE_V2_MAX_CARDS || (actions?.length() ?: 0) > LIVE_V2_MAX_CARDS) return null
+        val threads = (0 until (links?.length() ?: 0)).mapNotNull { i ->
+            links?.optJSONObject(i)?.takeIf { it.optStringOrNull("kind") == "thread" }
+        }
         return LiveV2WorkNotice(
             jobId = validId(o.optStringOrNull("jobId")) ?: return null,
             revision = optU32(o, "revision") ?: return null,
@@ -163,10 +166,8 @@ object LiveVoiceV2Codec {
             title = validText(o.optStringOrNull("title"))?.takeIf { it.isNotBlank() } ?: return null,
             activity = LiveV2Activity.fromWire(o.optStringOrNull("activity")),
             summary = summary,
-            threadLabel = (0 until (links?.length() ?: 0)).firstNotNullOfOrNull { i ->
-                links?.optJSONObject(i)?.takeIf { it.optStringOrNull("kind") == "thread" }
-                    ?.let { validText(it.optStringOrNull("label")) }?.takeIf { it.isNotBlank() }
-            },
+            threadLabel = threads.firstNotNullOfOrNull { validText(it.optStringOrNull("label"))?.takeIf(String::isNotBlank) },
+            threadId = threads.firstNotNullOfOrNull { validId(it.optStringOrNull("targetRef"))?.let(::liveVoiceThreadId) },
             requestId = optValidId(o, "requestId") { return null },
             canApprove = (0 until (actions?.length() ?: 0)).any { actions?.optStringOrNull(it) == "approve" },
         )

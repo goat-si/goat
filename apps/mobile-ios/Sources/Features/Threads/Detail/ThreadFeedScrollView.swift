@@ -80,7 +80,7 @@ public struct ThreadFeedScrollView: View {
         let openArtifact = openArtifact
         // Rows take a plain closure; nil keeps child rows from drawing a tap that opens nothing.
         let rowOpenThread: ((String) -> Void)? = openThread == nil ? nil : { threadID in openThread?(threadID) }
-        let resolved = feedState.resolved(for: detail)
+        let resolved = feedState.resolved(for: detail, steerOrder: viewModel.turnControl.steerOrder)
         let rows = feedState.rows(for: resolved)
         let lastRowID = rows.last?.id
         ScrollViewReader { proxy in
@@ -139,6 +139,7 @@ public struct ThreadFeedScrollView: View {
                     topScrolledOffset: ThreadFeedCoarseScrollState.fadeOffset(forBucket: topFadeBucket)
                 )
             }
+            .refreshable { await viewModel.refreshFromPull() }
             .onScrollGeometryChange(for: ThreadFeedCoarseScrollState.self) { geometry in
                 ThreadFeedCoarseScrollState.from(
                     ThreadFeedScrollMetrics.measure(
@@ -438,7 +439,7 @@ public struct ThreadFeedScrollView: View {
     }
 
     private var currentRows: [ThreadFeedRow] {
-        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0)) } ?? []
+        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0, steerOrder: viewModel.turnControl.steerOrder)) } ?? []
     }
 
     private func scrollToEnd(proxy: ScrollViewProxy, viaRowFromEnd fromEnd: Int? = nil) {
@@ -753,10 +754,10 @@ enum ThreadFeedNavigation {
     ) -> ((ThreadFeedCheckpoint) -> Void)? {
         if let caller { return caller }
         guard let navigator, navigator.canOpen(.threadReview) else { return nil }
-        // RN selects the checkpoint's review section, then opens the review (ThreadFeed.tsx:159-170). A checkpoint without
-        // its turn count names no section, so an earlier selection is cleared rather than reused.
+        // RN selects the checkpoint's review section, then opens the review (ThreadFeed.tsx:159-170). Without a turn count
+        // the run names the section, and with neither an earlier selection is cleared.
         return { checkpoint in
-            ThreadReviewSelection.shared.select(sectionID: checkpoint.turnCount.map { "turn:\($0)" }, for: thread)
+            ThreadReviewSelection.shared.select(sectionID: checkpoint.turnCount.map { "turn:\($0)" } ?? (checkpoint.runID.isEmpty ? nil : "run:\(checkpoint.runID)"), for: thread)
             _ = navigator.navigate(.threadReview(thread))
         }
     }

@@ -224,6 +224,31 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
   });
 });
 
+describe("BotChat proactive messages", () => {
+  it("are ordinary bot bubbles: links, the usual Reply and Copy, and nothing under them", async () => {
+    const { transport, host, answer } = await openBotChat();
+    await answer(1, "msg-1", "An ordinary answer.");
+    const text = "Check [PR #4812](https://github.com/goat-si/goat/pull/4812) first.";
+    act(() => {
+      // Two messages without a run and with the same words: both stay.
+      for (const seq of [2, 3]) {
+        transport.emit({ type: "thread_event", subId: threadSubId(transport), threadId: THREAD, line: { v: 1, seq, at: `2026-11-30T00:00:0${seq}Z`, type: "user.notified", runId: null, kind: "result", source: "proactive", text } });
+      }
+      transport.emit({ type: "thread_caught_up", subId: threadSubId(transport), threadId: THREAD, cursor: { epoch: "e1", seq: 3 } });
+    });
+    await flush();
+    // The buttons a person can reach: v1's own meta buttons are hidden by the bot chat (data-bot-v1-meta).
+    const buttons = (id: string) =>
+      [...row(host, id).querySelectorAll("button")].filter((button) => !button.closest("[data-bot-v1-meta]")).map((button) => button.getAttribute("aria-label") ?? button.textContent);
+    const usual = buttons("msg-1");
+    expect(usual).toEqual(["Copy this message", "Reply to this message"]);
+    for (const id of ["notify:2", "notify:3"]) {
+      expect(buttons(id)).toEqual(usual);
+      expect(row(host, id).querySelector('a[href="https://github.com/goat-si/goat/pull/4812"]')?.textContent).toContain("PR #4812");
+    }
+  });
+});
+
 describe("BotChat unread jump pill (RM-11)", () => {
   it("counts answers that arrive while scrolled up, marks the first, and jumps there smoothly", async () => {
     const { host, answer } = await openBotChat();

@@ -1275,6 +1275,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_thread_workspace: false,
         remote_remove_worktree: false,
         remote_worktree_scripts: false,
+        remote_conversation_branching: false,
         storage_cleanup_background: false,
         remote_merge_and_receipts: false,
         soft_delete_receipts: None,

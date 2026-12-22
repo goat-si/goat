@@ -292,6 +292,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             pr_paths,
             [
                 "apps/mobile-android/**",
+                "native/android/libs/**",
                 "scripts/check-native-mobile-ratchets.ts",
                 "scripts/lib/ratchet-native-mobile.ts",
                 ".github/workflows/native-android.yml",

@@ -3,19 +3,19 @@ import Foundation
 /// Composer `/` suggestions from `ComposerSlashCommandCatalog` (TICKET-09). `@` and `$` sources belong to lane 12B,
 /// so a mention token lists nothing here (no fixture rows ship).
 extension ThreadDetailViewModel {
-    /// Active `/` trigger at `cursorUTF16` (or the end of `draftText` when omitted), using the shared UTF-16
-    /// trigger engine instead of scanning from `draftText.last`.
+    /// Active `/` trigger at `cursorUTF16` (or the end of `composerText` when omitted), using the shared UTF-16
+    /// trigger engine instead of scanning from `composerText.last`.
     public func slashTrigger(cursorUTF16: Int? = nil) -> ComposerTrigger? {
-        let cursor = cursorUTF16 ?? (draftText as NSString).length
-        guard let trigger = detectComposerTrigger(text: draftText, cursorUTF16: cursor),
+        let cursor = cursorUTF16 ?? (composerText as NSString).length
+        guard let trigger = detectComposerTrigger(text: composerTriggerText, cursorUTF16: cursor),
               trigger.kind == .slashCommand else { return nil }
         return trigger
     }
 
     /// Active `@mention` or `/slash` token at the end of the composer draft.
     public var activeAutocompleteToken: (trigger: ComposerAutocompleteTrigger, query: String)? {
-        let cursor = (draftText as NSString).length
-        guard let trigger = detectComposerTrigger(text: draftText, cursorUTF16: cursor) else { return nil }
+        let cursor = (composerText as NSString).length
+        guard let trigger = detectComposerTrigger(text: composerTriggerText, cursorUTF16: cursor) else { return nil }
         switch trigger.kind {
         case .path:
             return (.mention, trigger.query)
@@ -123,20 +123,20 @@ extension ThreadDetailViewModel {
     public func replaceActiveSlashToken(with replacement: String, cursorUTF16: Int? = nil) {
         guard let trigger = slashTrigger(cursorUTF16: cursorUTF16) else { return }
         let replaced = replaceTriggerRange(
-            text: draftText,
+            text: composerText,
             start: trigger.rangeStart,
             end: trigger.rangeEnd,
             insertion: replacement,
             appendSpace: false,
             swallowTrailingSpace: replacement.isEmpty
         )
-        draftText = replaced.text
+        composerText = replaced.text
     }
 
     /// Runs the built-in parts of a picked command; returns the action for destinations the bar owns.
     @discardableResult
     public func applySlashCommand(_ command: ComposerSlashCommand) -> ComposerSlashCommand.Action? {
-        applySlashCommand(command, cursorUTF16: (draftText as NSString).length).action
+        applySlashCommand(command, cursorUTF16: (composerText as NSString).length).action
     }
 
     /// Caret-aware slash command application; returns the updated UTF-16 caret and any bar-owned action.
@@ -147,11 +147,10 @@ extension ThreadDetailViewModel {
         let nextCursor: Int
         if let trigger = slashTrigger(cursorUTF16: cursorUTF16) {
             let row = ComposerSlashCommandCatalog.triggerRow(for: command)
-            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: draftText)
-            draftText = applied.text
-            nextCursor = applied.cursorUTF16
+            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: composerText)
+            nextCursor = applyComposerText(applied.text, cursorUTF16: applied.cursorUTF16)
         } else {
-            nextCursor = min(max(cursorUTF16, 0), (draftText as NSString).length)
+            nextCursor = min(max(cursorUTF16, 0), (composerText as NSString).length)
         }
         switch command.action {
         case .insert:

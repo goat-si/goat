@@ -143,6 +143,9 @@ internal fun ThreadsFilteredEmptyBody(
             .background(colors.screen),
         contentAlignment = Alignment.Center,
     ) {
+        if (filtered.query != null) {
+            ThreadsSearchUnavailableNotice(state.searchUnavailableHosts, Modifier.align(Alignment.TopCenter))
+        }
         GoatEmptyState(
             title = localizedFilteredEmptyTitle(filtered),
             detail = localizedFilteredEmptyDetail(filtered),
@@ -157,6 +160,17 @@ internal fun ThreadsFilteredEmptyBody(
         )
     }
 }
+
+/** Says which machines did not answer a search, so a short result is not read as complete. */
+@Composable
+internal fun ThreadsSearchUnavailableNotice(hosts: List<String>, modifier: Modifier = Modifier) {
+    if (hosts.isEmpty()) return
+    val named = hosts.take(MAX_NAMED_HOSTS).joinToString(", ")
+    val names = if (hosts.size > MAX_NAMED_HOSTS) stringResource(R.string.b22_list_search_more_hosts, named, hosts.size - MAX_NAMED_HOSTS) else named
+    GoatFeedbackBanner(message = stringResource(R.string.b22_list_search_unavailable, names), isWarning = true, modifier = modifier)
+}
+
+private const val MAX_NAMED_HOSTS = 3
 
 private data class EmptyActionSlot(
     val label: String,

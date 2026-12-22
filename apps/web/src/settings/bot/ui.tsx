@@ -14,11 +14,11 @@ export const SURFACE = "var(--surface-well, var(--goat2-canvas, #FFFFFF))";
 export const SUBTLE = "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))";
 export const DANGER = "var(--goat2-danger-text, var(--goat2-danger, #B42318))";
 
-export function BotCard({ title, description, busy = false, children, footer, data }: {
-  title: string; description?: ReactNode; busy?: boolean; children?: ReactNode; footer?: ReactNode; data?: string;
+export function BotCard({ title, description, busy = false, children, footer, data, id }: {
+  title: string; description?: ReactNode; busy?: boolean; children?: ReactNode; footer?: ReactNode; data?: string; id?: string;
 }) {
   return (
-    <section aria-label={title} aria-busy={busy ? "true" : undefined} data-bot-card={data ?? ""}
+    <section id={id} aria-label={title} aria-busy={busy ? "true" : undefined} data-bot-card={data ?? ""}
       style={{ backgroundColor: SURFACE, border: "1px solid " + BORDER, borderRadius: 12, boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 14, padding: "16px 20px" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         <h2 style={{ margin: 0, ...text(14, INK, 600) }}>{title}</h2>

@@ -91,7 +91,7 @@ public struct ReviewSectionMenu: Sendable, Equatable {
     }
 
     public static func build(from sections: [ThreadReviewSectionPayload]) -> ReviewSectionMenu {
-        let turns = sections.filter { $0.kind == .turn }
+        let turns = sections.filter { $0.kind == .turn && $0.unavailableReason == nil }
         return ReviewSectionMenu(
             workingTree: sections.first { $0.kind == .workingTree },
             branchChanges: sections.first { $0.kind == .branchRange },
@@ -244,7 +244,7 @@ public enum ReviewCommentFormatter {
         ].joined(separator: "\n")
     }
 
-    private static func formatSelectedDiff(_ target: ReviewCommentTarget) -> String {
+    static func formatSelectedDiff(_ target: ReviewCommentTarget) -> String {
         let selectedLines = target.selectedLines
         let oldRange = diffHunkRange(selectedLines, keyPath: \.oldLineNumber)
         let newRange = diffHunkRange(selectedLines, keyPath: \.newLineNumber)

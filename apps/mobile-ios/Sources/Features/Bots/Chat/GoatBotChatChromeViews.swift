@@ -27,6 +27,7 @@ struct GoatBotToolbarTitleCluster: View {
                         eyeColor: pillFill,
                         loadAvatar: viewModel.loadAvatar
                     )
+                    .moving(viewModel.faceMotion)
                     Text(viewModel.bot?.name ?? "")
                         .font(.headline)
                         .foregroundStyle(palette.foreground.color)
@@ -47,18 +48,7 @@ struct GoatBotToolbarTitleCluster: View {
             .accessibilityHint("Opens \(viewModel.bot?.name ?? "GOAT Bot")'s home and routines")
 
             if viewModel.canOpenNewChat {
-                Button {
-                    Task { await viewModel.newChat() }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: 32, height: 32)
-                        .background(pillFill, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New chat")
+                GoatBotNewChatButton(viewModel: viewModel, fill: pillFill)
             }
         }
     }
@@ -93,6 +83,7 @@ struct GoatBotChatHeader: View {
                             eyeColor: pillFill,
                             loadAvatar: viewModel.loadAvatar
                         )
+                        .moving(viewModel.faceMotion)
                         Text(viewModel.bot?.name ?? "")
                             .font(.headline)
                             .foregroundStyle(palette.foreground.color)

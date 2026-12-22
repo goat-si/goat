@@ -154,6 +154,8 @@ impl Room {
                 .authed
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             m.challenge = None;
+            // The answer was verified above: its first 32 bytes are the key this node id is derived from.
+            m.node_key = answer.first_chunk::<32>().copied();
             if let Some(t) = m.deadline.take() {
                 t.abort();
             }
@@ -169,6 +171,7 @@ impl Room {
         {
             m.out.text(renewal::CAP);
         }
+        self.offer_webhooks(st, k);
     }
 
     /// A text message: `ping` gets `pong` and resets the idle timer, `auth:<seq>:<tok>` renews an uplink's
@@ -204,6 +207,7 @@ impl Room {
             (_, None) => return,
             (Some(n), Some(m)) if n >= m.acked && n <= m.sent => {
                 m.acked = n;
+                m.webhook_acked();
                 if m.sock.role == Role::Node {
                     self.hooks().on_ack(&self.node_id, n);
                 }
@@ -221,6 +225,12 @@ impl Room {
     fn on_uplink_frame(self: &Arc<Self>, st: &mut RoomState, k: SockId, b: &[u8]) {
         if b.len() < wire::HEADER_LEN {
             self.drop_uplink(st, k, RELAY_PROTOCOL);
+            return;
+        }
+        if let Some(relay) = &self.env.webhooks
+            && goat2_pen_proto::webhook::is_webhook_frame(b)
+        {
+            self.on_webhook_frame(st, k, relay, b);
             return;
         }
         let sid = u32::from_le_bytes([b[1], b[2], b[3], b[4]]);
@@ -329,10 +339,10 @@ impl Room {
             return;
         };
         let others = st.clients.len().saturating_sub(1).max(1);
-        let Some((up_sent, up_acked, out)) = st
+        let Some((up_unacked, up_acked, out)) = st
             .members
             .get(&up)
-            .map(|u| (u.sent, u.acked, Arc::clone(&u.out)))
+            .map(|u| (u.session_unacked(), u.acked, Arc::clone(&u.out)))
         else {
             return;
         };
@@ -382,7 +392,7 @@ impl Room {
         }
         let frame_len = (wire::HEADER_LEN + payload.len()) as u64;
         let mut reached = false;
-        let fits = up_sent.saturating_sub(up_acked) + frame_len <= limit
+        let fits = up_unacked + frame_len <= limit
             && q_total + cost <= q_limit
             && out.offer_frame_with(sid, payload, || {
                 if !pending {

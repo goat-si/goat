@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "Bots épinglés",
   "botSidebar.pinnedShowLess": "Afficher moins",
   "botSidebar.pinnedShowMore": "Afficher {count} de plus",
+  "botSidebar.proactiveUnread": "Nouvelle alerte proactive",
   "botSidebar.returnDismiss": "Masquer",
   "botSidebar.returnTo": "Retour à {name}",
   "botSidebar.returnToLabel": "Retour à la discussion avec {name}",

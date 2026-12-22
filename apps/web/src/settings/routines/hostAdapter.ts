@@ -141,10 +141,8 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
     const rawPreset =
       asString(raw.preset) ?? asString(taskRaw.webhookPreset) ?? authPreset;
     const rawWebhookPath = asString(taskRaw.webhookPath) ?? asString(raw.webhookPath);
-    const webhookUrl = resolveWebhookUrl(
-      asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl),
-      rawWebhookPath,
-    );
+    const reportedWebhookUrl = asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl);
+    const webhookUrl = resolveWebhookUrl(reportedWebhookUrl, rawWebhookPath);
     const webhookUrlUnavailableReason =
       asString(taskRaw.webhookUrlUnavailableReason) ?? asString(raw.webhookUrlUnavailableReason);
     const secretPreview =
@@ -220,6 +218,7 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
       ...(signatureEncoding ? { signatureEncoding } : {}),
       ...(timestampHeader ? { timestampHeader } : {}),
       ...(webhookUrl ? { webhookUrl } : {}),
+      ...(rawWebhookPath && !reportedWebhookUrl ? { webhookPath: rawWebhookPath } : {}),
       ...(webhookUrlUnavailableReason ? { webhookUrlUnavailableReason } : {}),
       ...(secretPreview ? { secretPreview } : {}),
       ...(secret ? { secret } : {}),

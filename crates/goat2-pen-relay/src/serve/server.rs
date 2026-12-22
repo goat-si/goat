@@ -33,6 +33,7 @@ use super::{LogSink, TrafficWriter};
 use crate::extensions::push::service::PushService;
 use crate::hooks::Hooks;
 use crate::service::{MemoryPressure, RelayService};
+use crate::webhook_ingress::MAX_STORE_DEADLINE;
 use crate::{Config, Error};
 
 /// How long shutdown waits for requests in flight on both listeners (Go's `Shutdown` context, 5 s).
@@ -108,6 +109,8 @@ pub struct ServeOptions {
     pub admin_listen: String,
     /// Called with the admin listener's address once it is bound.
     pub admin_ready: Option<Box<dyn FnOnce(SocketAddr) + Send>>,
+    /// Called with the webhook listener's address once it is bound.
+    pub webhook_ready: Option<Box<dyn FnOnce(SocketAddr) + Send>>,
     /// The `PEN_APNS_*`, `PEN_FCM_*` and `PEN_PUSH_STORE_PATH` settings; the process environment when `None`.
     pub getenv: Option<EnvReader>,
     /// The memory check the core asks before each upgrade; the process's cgroup when `None`.
@@ -132,6 +135,7 @@ impl ServeOptions {
             key_reload_every: Duration::ZERO,
             admin_listen: String::new(),
             admin_ready: None,
+            webhook_ready: None,
             getenv: None,
             memory: None,
             shutdown_grace: Duration::ZERO,
@@ -179,6 +183,14 @@ pub struct BuiltRelay {
     pub admission: Arc<dyn Admission>,
     /// The meter's state, for `--meter-state` (`RestoreMeter`, `TakeMeterChange`, ...).
     pub meter: Option<Arc<dyn MeterState>>,
+    /// Set exactly when the config has a webhook listener.
+    pub webhooks: Option<BuiltWebhookListener>,
+}
+
+/// The webhook listener's own service and caps: nothing of the relay's other routes.
+pub struct BuiltWebhookListener {
+    pub service: Arc<dyn RelayService>,
+    pub admission: Arc<dyn Admission>,
 }
 
 /// Builds the relay core (`relayserver.New` and the fields `serveOn` sets). P3-A implements it.
@@ -390,6 +402,20 @@ where
         })?)
     };
 
+    let webhook = match (&opts.config.webhook_ingress, built.webhooks) {
+        (Some(config), Some(listener)) => {
+            let ln = listen(&config.listen)
+                .await
+                .map_err(|e| Error::Config(format!("--webhook-listen {}: {e}", config.listen)))?;
+            let tls = match &config.tls {
+                None => None,
+                Some((cert, key)) => Some(TlsAcceptor::from(static_server_config(cert, key)?)),
+            };
+            Some((ln, tls, listener))
+        }
+        _ => None,
+    };
+
     let mut acme = None;
     let tls = match &opts.tls {
         TlsMode::Plain => None,
@@ -441,6 +467,29 @@ where
         // Go ignores the admin server's own Serve error (`_ = adminSrv.Serve(adminLn)`).
         tasks.spawn(async move {
             let _ = accept_loop(admin_ln, settings, relay, None, rx).await;
+        });
+    }
+    if let Some((ln, tls, listener)) = webhook {
+        if let (Some(ready), Ok(addr)) = (opts.webhook_ready.take(), ln.local_addr()) {
+            ready(addr);
+        }
+        let settings = ConnSettings {
+            listener: Listener::Public,
+            tls,
+            read_timeout,
+            // Reading a body and waiting for the Hub are bounded by the ingress itself.
+            write_timeout: Some(WRITE_TIMEOUT + MAX_STORE_DEADLINE),
+        };
+        let rx = stop_rx.clone();
+        let log = log.clone();
+        tasks.spawn(async move {
+            let served =
+                accept_loop(ln, settings, listener.service, Some(listener.admission), rx).await;
+            if let (Err(e), Some(log)) = (served, &log) {
+                log(&format!(
+                    "goat2-pen relay: the webhook listener stopped: {e}"
+                ));
+            }
         });
     }
     if keeper.keeps_state() {

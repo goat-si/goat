@@ -1,4 +1,4 @@
-//! B-02 Stage 1 relay edge tests: isolation, tenancy, hygiene, caps, 200/409/503/504 separation, fencing.
+//! B-02 relay edge tests: isolation, tenancy, hygiene, caps, 200/409/503/504 separation, fencing.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -18,6 +18,7 @@ use crate::clock::Clock;
 use crate::service::{Body, Peer};
 
 const HOST: &str = "hooks.example.com";
+const ID: &str = "scheduled-task:hook";
 const FIXTURE: &str = include_str!("../../../goat2-contracts/src/public_webhook_v1.json");
 
 fn token(c: char) -> String {
@@ -31,11 +32,44 @@ impl Clock for FixedClock {
     }
 }
 
-struct AllowAll;
-impl WebhookEntitlements for AllowAll {
-    fn hosted_webhooks_allowed(&self, account_id: &str) -> bool {
-        account_id != "acct-unpaid"
+fn key(b: u8) -> SigningKey {
+    SigningKey::from_bytes(&[b; 32])
+}
+
+fn caller(node: &str, account: &str, b: u8) -> Caller {
+    Caller {
+        node_id: node.into(),
+        account_id: account.into(),
+        sign_pub: key(b).verifying_key().to_bytes(),
     }
+}
+
+/// node-a of acct-1, the Hub of every registration below.
+fn hub() -> Caller {
+    caller("node-a", "acct-1", 1)
+}
+
+fn proof(b: u8, node: &str, epoch: u64) -> LeaseRevoked {
+    let mut p = LeaseRevoked {
+        hub_epoch: epoch,
+        node_id: node.into(),
+        revoked_at_ms: 5,
+        sig: String::new(),
+    };
+    p.sig = sign(&key(b), &p.signing_bytes());
+    p
+}
+
+fn update(b: u8, node: &str, epoch: u64) -> BindUpdate {
+    let mut u = BindUpdate {
+        webhook_id: ID.into(),
+        hub_epoch: epoch,
+        hub_node_id: node.into(),
+        issued_at_ms: 10,
+        sig: String::new(),
+    };
+    u.sig = sign(&key(b), &u.signing_bytes());
+    u
 }
 
 #[derive(Clone, Copy)]
@@ -62,7 +96,7 @@ impl FakeUplink {
 }
 
 impl HubUplink for FakeUplink {
-    fn state(&self, _: &str) -> UplinkState {
+    fn state(&self, _: &Route) -> UplinkState {
         if self.online {
             UplinkState::Online
         } else {
@@ -71,17 +105,17 @@ impl HubUplink for FakeUplink {
     }
     fn store(
         &self,
-        _: &str,
+        _: Arc<Route>,
         delivery: Delivery,
-    ) -> BoxFuture<'static, Result<EdgeAck, UplinkClosed>> {
+    ) -> BoxFuture<'static, Result<HubReply, UplinkClosed>> {
         self.seen.lock().unwrap().push(delivery);
         let behaviour = self.behaviour;
         Box::pin(async move {
             match behaviour {
-                Behaviour::Ack(ack) => Ok(ack),
+                Behaviour::Ack(ack) => Ok(ack.into()),
                 Behaviour::Slow(d) => {
                     tokio::time::sleep(d).await;
-                    Ok(EdgeAck::Stored)
+                    Ok(EdgeAck::Stored.into())
                 }
                 Behaviour::Closed => Err(UplinkClosed),
             }
@@ -105,8 +139,8 @@ fn registration(tok: &str) -> Registration {
 }
 
 fn edge(uplink: Arc<FakeUplink>, reg: Registration) -> WebhookIngress {
-    let table = RegistrationTable::new();
-    table.register(reg, &AllowAll).unwrap();
+    let table = RouteTable::in_memory();
+    table.register(&hub(), &reg, HOST).unwrap();
     WebhookIngress::new(
         table,
         uplink,
@@ -383,12 +417,14 @@ async fn offline_pinned_offline_and_migrating_are_503_with_retry_after() {
     );
     assert!(body.contains("\"hub_offline\""));
 
+    let mut moving = registration(&tok);
+    moving.portable = true;
     let e = edge(
         FakeUplink::new(true, Behaviour::Ack(EdgeAck::Stored)),
-        registration(&tok),
+        moving,
     );
     e.table()
-        .fence_expired_epoch("scheduled-task:hook", 7)
+        .hold(&hub(), ID, "node-b", &proof(1, "node-a", 7))
         .unwrap();
     let (s, retry, body) = send(&e, post(&p, HOST, b"").body(full(b"{}")).unwrap()).await;
     assert_eq!(
@@ -452,6 +488,8 @@ async fn hub_acks_pass_through() {
         (EdgeAck::Rejected(404), 404),
         (EdgeAck::Rejected(429), 429),
         (EdgeAck::Rejected(503), 503),
+        // A status a Hub has no reason to send never reaches the sender.
+        (EdgeAck::Rejected(302), 503),
     ] {
         let e = edge(
             FakeUplink::new(true, Behaviour::Ack(ack)),
@@ -498,86 +536,8 @@ async fn hub_acks_pass_through() {
     );
 }
 
-struct Keys(Vec<(String, SigningKey)>);
-impl NodeKeys for Keys {
-    fn ed25519_public(&self, node_id: &str) -> Option<[u8; 32]> {
-        self.0
-            .iter()
-            .find(|(n, _)| n == node_id)
-            .map(|(_, k)| k.verifying_key().to_bytes())
-    }
-}
-
 fn sign(key: &SigningKey, msg: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.sign(msg).to_bytes())
-}
-
-#[test]
-fn registration_is_fenced_by_epoch_entitlement_and_token() {
-    let t = RegistrationTable::new();
-    let tok = token('A');
-    t.register(registration(&tok), &AllowAll).unwrap();
-    assert_eq!(
-        t.register(registration(&tok), &AllowAll),
-        Err(RegisterError::StaleEpoch)
-    );
-    let mut lower = registration(&token('B'));
-    lower.hub_epoch = 6;
-    assert_eq!(t.register(lower, &AllowAll), Err(RegisterError::StaleEpoch));
-    let mut unpaid = registration(&token('C'));
-    unpaid.account_id = "acct-unpaid".into();
-    unpaid.webhook_id = "other".into();
-    assert_eq!(
-        t.register(unpaid, &AllowAll),
-        Err(RegisterError::NotEntitled)
-    );
-    let mut stolen = registration(&tok);
-    stolen.webhook_id = "other".into();
-    assert_eq!(
-        t.register(stolen, &AllowAll),
-        Err(RegisterError::TokenInUse)
-    );
-    let mut bad_host = registration(&token('D'));
-    bad_host.webhook_id = "third".into();
-    bad_host.verified_custom_domain_host = Some("evil.example.com".into());
-    assert!(matches!(
-        t.register(bad_host, &AllowAll),
-        Err(RegisterError::Invalid(_))
-    ));
-    // Rotation at a higher epoch: the old token stops resolving.
-    let mut rotated = registration(&token('E'));
-    rotated.hub_epoch = 8;
-    t.register(rotated, &AllowAll).unwrap();
-    assert!(t.lookup(&tok).is_none());
-    assert!(t.lookup(&token('E')).is_some());
-    assert_eq!(t.binding("scheduled-task:hook").unwrap().hub_epoch, 8);
-    // A re-registration never changes the account or the node, and never lifts an ingress hold.
-    let mut other_account = registration(&token('F'));
-    other_account.hub_epoch = 9;
-    other_account.account_id = "acct-2".into();
-    assert_eq!(
-        t.register(other_account, &AllowAll),
-        Err(RegisterError::WrongAccount)
-    );
-    let mut other_node = registration(&token('F'));
-    other_node.hub_epoch = 9;
-    other_node.hub_node_id = "node-z".into();
-    assert_eq!(
-        t.register(other_node, &AllowAll),
-        Err(RegisterError::WrongNode)
-    );
-    t.fence_expired_epoch("scheduled-task:hook", 8).unwrap();
-    let mut during_hold = registration(&token('F'));
-    during_hold.hub_epoch = 9;
-    assert_eq!(
-        t.register(during_hold, &AllowAll),
-        Err(RegisterError::Migrating)
-    );
-    assert_eq!(
-        t.binding("scheduled-task:hook").unwrap().state,
-        BindingState::Migrating
-    );
-    assert_eq!(t.binding("scheduled-task:hook").unwrap().hub_epoch, 8);
 }
 
 /// A hold that lands while the body is still streaming in stops the delivery: 503, nothing framed to the Hub.
@@ -585,10 +545,14 @@ fn registration_is_fenced_by_epoch_entitlement_and_token() {
 async fn hold_during_body_read_is_503_and_never_stored() {
     let tok = token('A');
     let up = FakeUplink::new(true, Behaviour::Ack(EdgeAck::Stored));
-    let e = edge(up.clone(), registration(&tok));
+    let mut moving = registration(&tok);
+    moving.portable = true;
+    let e = edge(up.clone(), moving);
     let table = e.table().clone();
     let chunk = futures_util::stream::once(async move {
-        table.fence_expired_epoch("scheduled-task:hook", 7).unwrap();
+        table
+            .hold(&hub(), ID, "node-b", &proof(1, "node-a", 7))
+            .unwrap();
         Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"{}")))
     });
     let req = Request::post(format!("/v1/hooks/{tok}"))
@@ -602,94 +566,6 @@ async fn hold_during_body_read_is_503_and_never_stored() {
     );
     assert!(body.contains("\"migrating\""));
     assert!(up.seen.lock().unwrap().is_empty());
-}
-
-#[test]
-fn signed_move_revoke_then_bind_at_epoch_plus_one() {
-    let old = SigningKey::from_bytes(&[1; 32]);
-    let new = SigningKey::from_bytes(&[2; 32]);
-    let keys = Keys(vec![
-        ("node-a".into(), old.clone()),
-        ("node-b".into(), new.clone()),
-    ]);
-    let t = RegistrationTable::new();
-    let mut reg = registration(&token('A'));
-    reg.portable = true;
-    t.register(reg, &AllowAll).unwrap();
-    let id = "scheduled-task:hook";
-
-    let mut update = BindUpdate {
-        webhook_id: id.into(),
-        hub_epoch: 8,
-        hub_node_id: "node-b".into(),
-        issued_at_ms: 10,
-        sig: String::new(),
-    };
-    update.sig = sign(&new, &update.signing_bytes());
-    assert_eq!(
-        t.apply_bind_update(&update, &keys),
-        Err(RegisterError::NotMigrating)
-    );
-
-    let mut proof = LeaseRevoked {
-        hub_epoch: 7,
-        node_id: "node-a".into(),
-        revoked_at_ms: 5,
-        sig: String::new(),
-    };
-    proof.sig = sign(&new, &proof.signing_bytes());
-    assert_eq!(
-        t.revoke_lease(id, &proof, &keys),
-        Err(RegisterError::BadSignature)
-    );
-    proof.sig = sign(&old, &proof.signing_bytes());
-    t.revoke_lease(id, &proof, &keys).unwrap();
-    assert_eq!(t.binding(id).unwrap().state, BindingState::Migrating);
-
-    let mut skip = update.clone();
-    skip.hub_epoch = 9;
-    skip.sig = sign(&new, &skip.signing_bytes());
-    assert_eq!(
-        t.apply_bind_update(&skip, &keys),
-        Err(RegisterError::StaleEpoch)
-    );
-    let mut forged = update.clone();
-    forged.sig = sign(&old, &forged.signing_bytes());
-    assert_eq!(
-        t.apply_bind_update(&forged, &keys),
-        Err(RegisterError::BadSignature)
-    );
-    t.apply_bind_update(&update, &keys).unwrap();
-    assert_eq!(
-        t.binding(id).unwrap(),
-        BindingView {
-            hub_epoch: 8,
-            hub_node_id: "node-b".into(),
-            state: BindingState::Active
-        }
-    );
-}
-
-#[test]
-fn pinned_webhook_never_rebinds_to_another_node() {
-    let old = SigningKey::from_bytes(&[1; 32]);
-    let new = SigningKey::from_bytes(&[2; 32]);
-    let keys = Keys(vec![("node-a".into(), old), ("node-b".into(), new.clone())]);
-    let t = RegistrationTable::new();
-    t.register(registration(&token('A')), &AllowAll).unwrap();
-    t.fence_expired_epoch("scheduled-task:hook", 7).unwrap();
-    let mut update = BindUpdate {
-        webhook_id: "scheduled-task:hook".into(),
-        hub_epoch: 8,
-        hub_node_id: "node-b".into(),
-        issued_at_ms: 1,
-        sig: String::new(),
-    };
-    update.sig = sign(&new, &update.signing_bytes());
-    assert_eq!(
-        t.apply_bind_update(&update, &keys),
-        Err(RegisterError::WrongNode)
-    );
 }
 
 #[test]
@@ -714,4 +590,298 @@ fn wire_mirror_matches_the_contracts_fixture() {
     assert_eq!(serde_json::to_value(&acks).unwrap(), v["acks"]);
     assert!(is_valid_token(&reg.opaque_token));
     assert_eq!(reg.opaque_token.len(), TOKEN_LEN);
+}
+
+#[tokio::test]
+async fn load_past_a_limit_is_a_retryable_503() {
+    let tok = token('A');
+    let p = format!("/v1/hooks/{tok}");
+    let limits = |in_flight, in_flight_per_source, body_memory| IngressLimits {
+        in_flight,
+        in_flight_per_source,
+        body_memory,
+    };
+    // One request waits for its Hub; the next one of the same source, and then of any source, is refused.
+    for (limits, second_peer) in [
+        (limits(8, 1, 1 << 20), "198.51.100.7:1"),
+        (limits(1, 8, 1 << 20), "203.0.113.9:1"),
+    ] {
+        let up = FakeUplink::new(true, Behaviour::Slow(Duration::from_secs(60)));
+        let e = Arc::new(edge(up.clone(), registration(&tok)).with_limits(limits));
+        let (first, path) = (Arc::clone(&e), p.clone());
+        let first = tokio::spawn(async move {
+            let req = post(&path, HOST, b"").body(full(b"{}")).unwrap();
+            first.handle(req, peer()).await.status()
+        });
+        while up.seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let from = Peer {
+            remote: second_peer.parse().unwrap(),
+            tls: true,
+        };
+        let req = || post(&p, HOST, b"").body(full(b"{}")).unwrap();
+        let (s, retry, body) = read(e.handle(req(), from).await).await;
+        assert_eq!((s.as_u16(), retry.as_deref()), (503, Some("5")));
+        assert!(body.contains("relay_busy"));
+        // Its place is free again once the first ends.
+        first.abort();
+        let _ = first.await;
+        let after = tokio::time::timeout(Duration::from_millis(50), e.handle(req(), from)).await;
+        assert!(after.is_err(), "admitted, and waiting for the Hub");
+    }
+    let up = FakeUplink::new(true, Behaviour::Ack(EdgeAck::Stored));
+    let e = edge(up.clone(), registration(&tok)).with_limits(limits(8, 8, 0));
+    let (s, _, _) = send(&e, post(&p, HOST, b"").body(full(b"{}")).unwrap()).await;
+    assert_eq!(s.as_u16(), 503);
+    assert!(up.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_trusted_proxy_may_name_the_sender() {
+    let tok = token('A');
+    let up = FakeUplink::new(true, Behaviour::Ack(EdgeAck::Stored));
+    let e = edge(up.clone(), registration(&tok)).with_proxies(crate::policy::PolicyConfig {
+        trust_proxy_cidrs: vec!["127.0.0.0/8".parse().unwrap()],
+        ..Default::default()
+    });
+    for (remote, seen) in [
+        ("127.0.0.1:9", "203.0.113.5"),
+        ("198.51.100.7:9", "198.51.100.7"),
+    ] {
+        let req = post(&format!("/v1/hooks/{tok}"), HOST, b"")
+            .header("x-forwarded-for", "10.0.0.1, 203.0.113.5")
+            .body(full(b"{}"))
+            .unwrap();
+        let from = Peer {
+            remote: remote.parse().unwrap(),
+            tls: false,
+        };
+        assert_eq!(e.handle(req, from).await.status(), StatusCode::OK);
+        assert_eq!(up.seen.lock().unwrap().last().unwrap().peer_ip, seen);
+    }
+}
+
+mod routes {
+    use super::*;
+
+    fn portable(epoch: u64) -> Registration {
+        Registration {
+            portable: true,
+            hub_epoch: epoch,
+            ..registration(&token('A'))
+        }
+    }
+
+    fn view(epoch: u64, node: &str, migrating: bool) -> Option<BindingView> {
+        Some(BindingView {
+            hub_epoch: epoch,
+            hub_node_id: node.into(),
+            migrating,
+        })
+    }
+
+    #[test]
+    fn registration_is_fenced_by_caller_epoch_and_token() {
+        let t = RouteTable::in_memory();
+        let reg = registration(&token('A'));
+        t.register(&hub(), &reg, HOST).unwrap();
+        // The same record again: a Hub that reconnected.
+        t.register(&hub(), &reg, HOST).unwrap();
+        let try_with = |change: &dyn Fn(&mut Registration)| {
+            let mut next = reg.clone();
+            change(&mut next);
+            t.register(&hub(), &next, HOST)
+        };
+        assert_eq!(
+            try_with(&|r| r.max_body_bytes = 65),
+            Err(Refusal::StaleEpoch)
+        );
+        assert_eq!(try_with(&|r| r.hub_epoch = 6), Err(Refusal::StaleEpoch));
+        assert_eq!(
+            try_with(&|r| r.webhook_id = "other".into()),
+            Err(Refusal::TokenInUse)
+        );
+        assert_eq!(
+            try_with(&|r| r.account_id = "acct-2".into()),
+            Err(Refusal::WrongAccount)
+        );
+        assert_eq!(
+            try_with(&|r| r.hub_node_id = "node-b".into()),
+            Err(Refusal::WrongNode)
+        );
+        assert_eq!(
+            try_with(&|r| r.max_body_bytes = 640 * 1024 + 1),
+            Err(Refusal::BodyCap)
+        );
+        assert_eq!(
+            try_with(&|r| {
+                r.verified_custom_domain_host = None;
+                r.normalized_host = "evil.example.org".into();
+            }),
+            Err(Refusal::Invalid)
+        );
+        // Another node of the account can not take the route by registering it.
+        let mut taken = reg.clone();
+        taken.hub_node_id = "node-b".into();
+        taken.hub_epoch = 9;
+        assert_eq!(
+            t.register(&caller("node-b", "acct-1", 2), &taken, HOST),
+            Err(Refusal::WrongNode)
+        );
+        // A rotated token at a higher epoch: the old one stops at once.
+        let mut rotated = registration(&token('E'));
+        rotated.hub_epoch = 8;
+        t.register(&hub(), &rotated, HOST).unwrap();
+        assert!(t.lookup(&token('A')).is_none());
+        assert_eq!(t.lookup(&token('E')).unwrap().hub_epoch, 8);
+    }
+
+    #[test]
+    fn an_account_can_not_touch_or_squat_another_accounts_route() {
+        let t = RouteTable::in_memory();
+        t.register(&hub(), &portable(7), HOST).unwrap();
+        // Same node name and key, other account.
+        let foreign = caller("node-a", "acct-2", 1);
+        assert_eq!(t.binding(&foreign, ID), None);
+        let refused = Err(Refusal::WrongNode);
+        assert_eq!(
+            t.hold(&foreign, ID, "node-b", &proof(1, "node-a", 7)),
+            refused
+        );
+        assert_eq!(t.release(&foreign, ID, 7), refused);
+        assert_eq!(t.revoke(&foreign, ID, 7), refused);
+        // The same webhook id is free in the other account.
+        let mut own = registration(&token('B'));
+        own.account_id = "acct-2".into();
+        t.register(&foreign, &own, HOST).unwrap();
+        assert_eq!(t.binding(&hub(), ID), view(7, "node-a", false));
+        // A target of another account can not bind a held route.
+        t.hold(&hub(), ID, "node-b", &proof(1, "node-a", 7))
+            .unwrap();
+        let thief = caller("node-b", "acct-3", 2);
+        assert_eq!(
+            t.publish_bind_update(&thief, &update(2, "node-b", 8)),
+            refused
+        );
+    }
+
+    #[test]
+    fn a_move_binds_only_its_target_at_the_next_epoch() {
+        let t = RouteTable::in_memory();
+        t.register(&hub(), &portable(7), HOST).unwrap();
+        let target = caller("node-b", "acct-1", 2);
+        let bind = |c: &Caller, u: &BindUpdate| t.publish_bind_update(c, u);
+        assert_eq!(
+            bind(&target, &update(2, "node-b", 8)),
+            Err(Refusal::NotMigrating)
+        );
+        // A proof signed by another key, or for another epoch.
+        let hold = |p: &LeaseRevoked| t.hold(&hub(), ID, "node-b", p);
+        assert_eq!(hold(&proof(2, "node-a", 7)), Err(Refusal::BadSignature));
+        assert_eq!(hold(&proof(1, "node-a", 6)), Err(Refusal::StaleEpoch));
+        hold(&proof(1, "node-a", 7)).unwrap();
+        hold(&proof(1, "node-a", 7)).unwrap();
+        assert_eq!(t.binding(&hub(), ID), view(7, "node-a", true));
+        assert_eq!(
+            t.hold(&hub(), ID, "node-c", &proof(1, "node-a", 7)),
+            Err(Refusal::Migrating)
+        );
+        // Held: neither a new registration nor a revocation gets through.
+        assert_eq!(
+            t.register(&hub(), &portable(8), HOST),
+            Err(Refusal::Migrating)
+        );
+        assert_eq!(t.revoke(&hub(), ID, 7), Err(Refusal::Migrating));
+        let other = caller("node-c", "acct-1", 3);
+        assert_eq!(
+            bind(&other, &update(3, "node-c", 8)),
+            Err(Refusal::WrongNode)
+        );
+        assert_eq!(
+            bind(&target, &update(2, "node-b", 9)),
+            Err(Refusal::StaleEpoch)
+        );
+        assert_eq!(
+            bind(&target, &update(1, "node-b", 8)),
+            Err(Refusal::BadSignature)
+        );
+        bind(&target, &update(2, "node-b", 8)).unwrap();
+        // The answer was lost and the target asks again.
+        bind(&target, &update(2, "node-b", 8)).unwrap();
+        assert_eq!(t.binding(&hub(), ID), view(8, "node-b", false));
+        assert_eq!(t.release(&hub(), ID, 7), Err(Refusal::WrongNode));
+    }
+
+    #[test]
+    fn a_released_hold_refuses_the_late_bind_and_a_pinned_route_never_moves() {
+        let t = RouteTable::in_memory();
+        t.register(&hub(), &portable(7), HOST).unwrap();
+        t.hold(&hub(), ID, "node-b", &proof(1, "node-a", 7))
+            .unwrap();
+        t.release(&hub(), ID, 7).unwrap();
+        t.release(&hub(), ID, 7).unwrap();
+        assert_eq!(t.binding(&hub(), ID), view(7, "node-a", false));
+        assert_eq!(
+            t.publish_bind_update(&caller("node-b", "acct-1", 2), &update(2, "node-b", 8)),
+            Err(Refusal::NotMigrating)
+        );
+        t.revoke(&hub(), ID, 7).unwrap();
+        assert!(t.lookup(&token('A')).is_none());
+
+        t.register(&hub(), &registration(&token('A')), HOST)
+            .unwrap();
+        assert_eq!(
+            t.hold(&hub(), ID, "node-b", &proof(1, "node-a", 7)),
+            Err(Refusal::WrongNode)
+        );
+    }
+
+    #[test]
+    fn routes_survive_a_restart_and_the_file_holds_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("webhooks.json");
+        let t = RouteTable::open(&file).unwrap();
+        t.register(&hub(), &portable(7), HOST).unwrap();
+        t.hold(&hub(), ID, "node-b", &proof(1, "node-a", 7))
+            .unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(TOKEN_PREFIX), "{saved}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(t);
+        let t = RouteTable::open(&file).unwrap();
+        assert_eq!(t.binding(&hub(), ID), view(7, "node-a", true));
+        assert!(t.lookup(&token('A')).is_some());
+        assert_eq!(
+            t.register(&hub(), &portable(8), HOST),
+            Err(Refusal::Migrating)
+        );
+
+        // A change that can not be saved does not take effect.
+        std::fs::create_dir(dir.path().join("webhooks.json.new")).unwrap();
+        assert_eq!(t.release(&hub(), ID, 7), Err(Refusal::Storage));
+        assert_eq!(t.binding(&hub(), ID), view(7, "node-a", true));
+
+        std::fs::write(&file, b"{}").unwrap();
+        assert!(RouteTable::open(&file).is_err());
+    }
+
+    #[test]
+    fn an_account_has_a_route_limit() {
+        let t = RouteTable::in_memory();
+        for n in 0..registry::MAX_ROUTES_PER_ACCOUNT {
+            let mut reg = registration(&format!("whpub_{n:0>43}"));
+            reg.webhook_id = format!("hook-{n}");
+            t.register(&hub(), &reg, HOST).unwrap();
+        }
+        assert_eq!(
+            t.register(&hub(), &registration(&token('A')), HOST),
+            Err(Refusal::TooManyRoutes)
+        );
+    }
 }

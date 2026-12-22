@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "Não foi possível verificar atualizações: {reason}",
   "desktop.updateChecking": "Buscando atualizações",
   "desktop.updateConfirmFailed": "Não foi possível confirmar a atualização baixada. Tente fazer o download novamente.",
+  "desktop.updateDeltaRefused": "A atualização foi interrompida porque as informações do patch não passaram em uma verificação de segurança ({v1}).",
   "desktop.updateDiagnostic01": "A URL de atualização não deve conter credenciais incorporadas.",
   "desktop.updateDiagnostic02": "A URL de atualização deve usar HTTPS (recebido: {v1}).",
   "desktop.updateDiagnostic03": "O nome do arquivo de atualização não é seguro.",

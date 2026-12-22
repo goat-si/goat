@@ -4,6 +4,7 @@ import SwiftUI
 /// heading, warning badge, title, request text, reason, full-access explanation, actions and the closed notice.
 public struct GoatBotApprovalCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @State private var explanationOpen = false
 
     let approval: GoatBotApproval
@@ -148,6 +149,11 @@ public struct GoatBotApprovalCard: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if approval.isCut {
+            Text(GoatBotParityCopy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).cutRequest)
+                .font(.subheadline)
+                .foregroundStyle(palette.warning.color)
+                .fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 GoatBotWrapLayout(spacing: 8) {

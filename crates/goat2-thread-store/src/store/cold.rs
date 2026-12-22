@@ -9,7 +9,7 @@
 //! path. Both steps run only when no run is active and the thread has been idle for the policy's
 //! time, and the pack is written, read back, synced and renamed before a loose file is unlinked.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -67,10 +67,92 @@ pub struct ColdReport {
 /// left loose (reported) rather than risk a large allocation in the background.
 const MAX_PACK_REWRITE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Which threads are finished, by the head they were finished at. Kept beside the threads, so a new
+/// start does not check them all again; losing the file only costs that check.
+#[derive(Debug, Default)]
+pub(super) struct ColdLog(Mutex<Option<HashMap<String, u64>>>);
+
+/// The name carries the version: a build that packs or seals more starts a new file.
+const COLD_LOG_FILE: &str = "cold-threads-v1.jsonl";
+
+#[derive(Serialize, serde::Deserialize)]
+struct ColdLine {
+    thread: String,
+    seq: u64,
+}
+
+impl ColdLog {
+    fn read(path: &Path) -> HashMap<String, u64> {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let lines = text.lines().count();
+        // The last line of a thread counts; a line cut short by a crash is no line.
+        let done: HashMap<String, u64> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<ColdLine>(line).ok())
+            .map(|line| (line.thread, line.seq))
+            .collect();
+        if lines > 2 * done.len() + 1_000 {
+            let mut text = String::new();
+            for (thread, seq) in &done {
+                let line = ColdLine {
+                    thread: thread.clone(),
+                    seq: *seq,
+                };
+                text.push_str(&serde_json::to_string(&line).unwrap_or_default());
+                text.push('\n');
+            }
+            let next = path.with_extension("jsonl.tmp");
+            // When this fails the longer file stays and is as good.
+            let _ = fs::write(&next, text).and_then(|()| fs::rename(&next, path));
+        }
+        done
+    }
+
+    fn with<T>(&self, root: &Path, read: impl FnOnce(&mut HashMap<String, u64>) -> T) -> T {
+        let mut done = lock(&self.0);
+        read(done.get_or_insert_with(|| Self::read(&root.join(COLD_LOG_FILE))))
+    }
+
+    /// A thread that comes back under this id at the same head is another one.
+    pub(super) fn deleted(&self, root: &Path, id: &ThreadId) {
+        if self.with(root, |done| done.contains_key(id.as_str())) {
+            self.finished(root, id, u64::MAX);
+        }
+    }
+
+    fn finished(&self, root: &Path, id: &ThreadId, seq: u64) {
+        use std::io::Write;
+        self.with(root, |done| {
+            if done.insert(id.to_string(), seq) == Some(seq) {
+                return;
+            }
+            let line = ColdLine {
+                thread: id.to_string(),
+                seq,
+            };
+            // Not recorded: the next start checks this thread once more.
+            let _ = serde_json::to_string(&line)
+                .map_err(std::io::Error::other)
+                .and_then(|line| {
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(root.join(COLD_LOG_FILE))?
+                        .write_all(format!("{line}\n").as_bytes())
+                });
+        });
+    }
+}
+
 impl Store {
     /// Threads that look cold now under `policy` and were not already made cold at their current
-    /// head in this process, oldest change first.
+    /// head ([ColdLog]): those with tool output and no pack yet first, then the rest, each oldest
+    /// change first.
     pub fn cold_candidates(&self, policy: &ColdPolicy) -> Vec<ThreadId> {
+        // A read-only store compacts nothing.
+        if self.read_only.is_some() {
+            return Vec::new();
+        }
         let now = time::OffsetDateTime::now_utc();
         let mut ids: Vec<(String, ThreadId)> = lock(&self.shared)
             .cards
@@ -79,15 +161,35 @@ impl Store {
             .map(|card| (card.updated_at.clone(), card.id.clone()))
             .collect();
         ids.sort();
-        ids.into_iter()
+        let ids: Vec<ThreadId> = ids
+            .into_iter()
             .filter(|(_, id)| {
                 self.slot(id).is_some_and(|entry| {
                     let slot = lock(&entry);
                     !slot.is_deleted() && slot.cold_seq != Some(slot.card.applied_seq)
                 })
             })
+            .filter(|(_, id)| {
+                let seq = self.slot(id).map(|entry| lock(&entry).card.applied_seq);
+                let done = |done: &mut HashMap<String, u64>| done.get(id.as_str()).copied();
+                seq.is_none() || self.cold_log.with(&self.root, done) != seq
+            })
             .map(|(_, id)| id)
-            .collect()
+            .collect();
+        let (mut first, rest): (Vec<_>, Vec<_>) =
+            ids.into_iter().partition(|id| self.never_packed(id));
+        first.extend(rest);
+        first
+    }
+
+    /// Whether the thread keeps tool output and has no pack yet (two file checks, no lock held
+    /// across them).
+    fn never_packed(&self, id: &ThreadId) -> bool {
+        let Some(entry) = self.slot(id) else {
+            return false;
+        };
+        let blobs = lock(&entry).dir.join(blob::BLOB_DIR);
+        blobs.is_dir() && !blobs.join(pack::PACK_FILE).exists()
     }
 
     /// Seal the history and pack the blobs of thread `id` when it is cold under `policy`. A
@@ -150,6 +252,8 @@ impl Store {
         report.log_bytes_after = log_bytes(&slot.dir)?;
         if report.skipped.is_none() {
             slot.cold_seq = Some(slot.card.applied_seq);
+            self.cold_log
+                .finished(&self.root, id, slot.card.applied_seq);
         }
         Ok(report)
     }

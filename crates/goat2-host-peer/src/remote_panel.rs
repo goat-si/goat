@@ -24,6 +24,9 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "vcs_diff",
     "vcs_patch",
     "vcs_diff_file_contents",
+    // ui_thread_control.branch/1: the restore plan of a thread, its apply and its undo.
+    "checkpoint_restore",
+    "checkpoint_redo",
     "vcs_refresh_upstream",
     "list_refs",
     "git_status",
@@ -192,6 +195,8 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::VcsDiff { thread_id, .. }
         | ClientFrame::VcsPatch { thread_id, .. }
         | ClientFrame::VcsDiffFileContents { thread_id, .. }
+        | ClientFrame::CheckpointRestore { thread_id, .. }
+        | ClientFrame::CheckpointRedo { thread_id, .. }
         | ClientFrame::ThreadPullRequest { thread_id, .. }
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
         | ClientFrame::UnlinkThreadPullRequest { thread_id, .. }
@@ -230,6 +235,8 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
         | ClientFrame::VcsDiffFileContents { machine, .. }
+        | ClientFrame::CheckpointRestore { machine, .. }
+        | ClientFrame::CheckpointRedo { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
         | ClientFrame::GitPull { machine, .. }

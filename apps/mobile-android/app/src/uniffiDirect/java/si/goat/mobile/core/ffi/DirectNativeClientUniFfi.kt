@@ -81,6 +81,9 @@ internal object DirectNativeClientUniFfi {
         runCatching {
             handle.composerOutbox().setMigrationCleanupComplete(true)
         }
+        // Before the first dispatch, on every start: a message nobody confirmed waits for Check, Resend or Discard.
+        runCatching { handle.composerOutbox().setHoldUncertainOutboxMessages(true) }
+            .onFailure { GoatCoreLog.w("Unconfirmed messages are sent again by themselves: ${it.javaClass.simpleName}") }
         return DirectNativeClientFfiSession(handle = handle, pairingService = pairingService)
     }
 
@@ -226,6 +229,12 @@ internal object DirectNativeClientUniFfi {
                 penTransport.closeSocket(socketId, code.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(), reason)
             }
         }
+
+        override fun clearHostRevocation(environmentId: String): Boolean =
+            runCatching { rpc.clearRevocation(environmentId) }.getOrDefault(false)
+
+        override fun nextOutboxRetryDeadlineMs(environmentId: String): Long? =
+            runCatching { composerOutbox.nextRetryDeadlineMs(environmentId)?.toLong() }.getOrNull()
 
         override fun sendRpcRequest(
             environmentId: String,
@@ -522,6 +531,10 @@ internal object DirectNativeClientUniFfi {
         override fun retryOutboxEntry(entryId: String, nowMs: Long): Boolean =
             runCatching {
                 composerOutbox.retryFailedOutboxEntry(entryId, nowMs.coerceAtLeast(0L).toULong())
+                true
+            }.recoverCatching {
+                // A held message has not failed, so only its own Resend lets it go. The host drops a repeat by its request id.
+                composerOutbox.resendUncertainOutboxEntry(entryId, nowMs.coerceAtLeast(0L).toULong())
                 true
             }.getOrDefault(false)
 

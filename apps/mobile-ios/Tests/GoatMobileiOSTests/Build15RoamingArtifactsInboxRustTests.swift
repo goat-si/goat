@@ -598,7 +598,10 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         // P1-2 regression: `.notFound` evicts the single item and clears viewer state; `.denied` purges env cache.
         offlineClient.getError = .notFound(message: "artifact_not_found")
         await viewer.start(connected: true, connecting: false)
-        await Task.yield()
+        // The viewer clears itself at once and evicts the stored copy in a task of its own.
+        await waitUntilPolled("evicting the removed artifact") {
+            store2.cachedDetail(environmentID: envID, artifactID: "art_persisted_1", nowMs: nowMs + 60_000) == nil
+        }
         XCTAssertNil(viewer.artifact, "stop(after: .notFound) must clear stale viewer artifact")
         XCTAssertNil(viewer.detail, "stop(after: .notFound) must clear stale viewer detail")
         XCTAssertEqual(viewer.text, .unavailable(message: nil))

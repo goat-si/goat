@@ -517,7 +517,7 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   assert.match(dragExpr, /drop/);
   assert.match(dragExpr, /dragend/);
   assert.match(dragExpr, /text\/uri-list/);
-  assert.match(dragExpr, /n\.matches/);
+  assert.match(dragExpr, /goatHoldsSensitiveField\(src\)/);
   assert.ok(!dragExpr.includes("innerHTML"), "synthetic drag script must never read innerHTML");
 
   ports.destroy();

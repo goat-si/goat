@@ -127,6 +127,10 @@ pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1
 /// only the thread, the refusal's run and the shown digest travel, and this machine records the
 /// approval only while its setup script or Git hook still hashes to that digest.
 pub const MESH_CAP_UI_WORKTREE_SCRIPTS: &str = "ui_thread_control.worktree_scripts/1";
+/// Peer accepts a person's `rewind_branch` and `switch_branch` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL], and `checkpoint_restore` / `checkpoint_redo` through
+/// [MESH_CAP_UI_REMOTE_PANELS]: files are restored only by the plan hash the owner previewed.
+pub const MESH_CAP_UI_BRANCH: &str = "ui_thread_control.branch/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -456,6 +460,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
+    MESH_CAP_UI_BRANCH,
     // The owner removes only a checkout whose managed-record folder identity it can verify:
     // device and inode on Unix, volume serial and file index on Windows (managed_record.rs).
     #[cfg(any(unix, windows))]
@@ -529,6 +534,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_BOARD,
     MESH_CAP_BOARD_V2,
     MESH_CAP_BOARD_RESOLVE,
+    MESH_CAP_HUB_PROACTIVE,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -542,6 +548,28 @@ pub const MESH_CAP_BOARD_V2: &str = "board/2";
 /// Peer's board store reads the person's resolutions (`person_resolved` journal records). A board is
 /// replicated to a Hub only when it advertises this: an older store would open the copy read-only.
 pub const MESH_CAP_BOARD_RESOLVE: &str = "board/resolve";
+
+/// Peer keeps the proactive settings and history sent beside a Hub copy. An older peer refuses the
+/// request, so it is not sent one and its own settings apply.
+pub const MESH_CAP_HUB_PROACTIVE: &str = "hub/proactive";
+
+/// What a Hub peer's hello says it can receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HubFeatures {
+    /// It reads an archive with thread boards. A board store that predates a journal record kind
+    /// would open the copy read-only, so all three board capabilities are needed.
+    pub boards: bool,
+    pub proactive: bool,
+}
+
+pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
+    HubFeatures {
+        boards: [MESH_CAP_BOARD, MESH_CAP_BOARD_V2, MESH_CAP_BOARD_RESOLVE]
+            .into_iter()
+            .all(&supports),
+        proactive: supports(MESH_CAP_HUB_PROACTIVE),
+    }
+}
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;

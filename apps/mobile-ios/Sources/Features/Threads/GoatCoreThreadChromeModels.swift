@@ -472,11 +472,22 @@ public struct ThreadQueuedInputSummary: Identifiable, Sendable, Equatable, Hasha
     public let inputID: String
     public let text: String
     public let mode: String
+    /// False for a child's report, a board wake and any other input a person did not write.
+    public let isFromPerson: Bool
+    /// The reply runs on another model, alone in its run, so it cannot join the running turn.
+    public let hasModelOverride: Bool
+    public let attachments: [ThreadMessageAttachment]
 
-    public init(inputID: String, text: String, mode: String = "followup") {
+    public init(
+        inputID: String, text: String, mode: String = "followup", isFromPerson: Bool = true, hasModelOverride: Bool = false,
+        attachments: [ThreadMessageAttachment] = []
+    ) {
         self.inputID = inputID
         self.text = text
         self.mode = mode
+        self.isFromPerson = isFromPerson
+        self.hasModelOverride = hasModelOverride
+        self.attachments = attachments
     }
 }
 

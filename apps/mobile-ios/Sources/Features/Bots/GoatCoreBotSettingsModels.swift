@@ -51,7 +51,18 @@ public struct SettingsBotChannelLinkedUser: Identifiable, Equatable, Sendable {
 public struct SettingsBotChannelBinding: Equatable, Sendable {
     public let scopeID: String
     public let botID: String
-    public init(scopeID: String, botID: String) { self.scopeID = scopeID; self.botID = botID }
+    /// The channel's name as the computer saved it. Every save sends it back, or the computer forgets it.
+    public let label: String?
+    public init(scopeID: String, botID: String, label: String? = nil) {
+        self.scopeID = scopeID; self.botID = botID; self.label = label
+    }
+}
+
+/// Where a connection listens: everywhere, or only in the listed channels (ChannelScope, bot_channels.rs).
+public struct SettingsBotChannelScope: Equatable, Sendable {
+    public var isListed: Bool
+    public var channelIDs: [String]
+    public init(isListed: Bool, channelIDs: [String]) { self.isListed = isListed; self.channelIDs = channelIDs }
 }
 
 public struct SettingsSlackScopeReport: Equatable, Sendable {
@@ -80,6 +91,10 @@ public struct SettingsBotChannelConnection: Identifiable, Equatable, Sendable {
     public let remoteRevokeWarning: String?
     public var bindings: [SettingsBotChannelBinding]
     public let scopeReport: SettingsSlackScopeReport?
+    /// Nil when the computer does not report it.
+    public var channelScope: SettingsBotChannelScope?
+    public var toolOptIns: SettingsSlackToolOptIns?
+    public var hasUserToken: Bool?
     public init(id: String, platform: SettingsBotChannelPlatform, name: String, status: String, linkedUsers: [SettingsBotChannelLinkedUser] = [], mode: String? = nil, externalScopeID: String? = nil, authMode: String? = nil, runtimeMode: String? = nil, inboundDirect: Bool? = nil, outboundDirect: Bool? = nil, attachmentNote: String? = nil, lastError: String? = nil, remoteRevokeWarning: String? = nil, bindings: [SettingsBotChannelBinding] = [], scopeReport: SettingsSlackScopeReport? = nil) {
         self.id = id; self.platform = platform; self.name = name; self.status = status; self.linkedUsers = linkedUsers
         self.mode = mode; self.externalScopeID = externalScopeID; self.authMode = authMode; self.runtimeMode = runtimeMode

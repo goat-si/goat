@@ -389,7 +389,20 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         }
         let client = try await makeConnectedLiveClient(bridge: bridge, fakeInner: bridge)
 
+        // The host rejects relative workspace roots, so with no known project folder nothing is sent.
+        do {
+            _ = try await client.loadFilePreview(threadID: "env-hub::thr-1", path: "Sources/App.swift", startLine: 1, endLine: 10)
+            XCTFail("A preview without an absolute workspace folder must be refused")
+        } catch {
+            XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "workspace_read_file" })
+        }
+        let socketID = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID,
+            rawJSON: #"{"type":"projects","projects":[{"id":"p1","title":"App","workspaceRoot":"/repo/app"}]}"#)
+
         let preview = try await client.loadFilePreview(threadID: "env-hub::thr-1", path: "Sources/App.swift", startLine: 1, endLine: 10)
+        let readRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "workspace_read_file" }))
+        XCTAssertEqual(parseJSON(readRPC.paramsJSON)?["cwd"] as? String, "/repo/app")
         XCTAssertEqual(preview.slice?.lines.map(\.text), ["line 1", "line 2", "line 3"])
         XCTAssertEqual(preview.meta.totalBytes, 20)
 

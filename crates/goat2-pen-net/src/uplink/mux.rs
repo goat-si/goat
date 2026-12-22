@@ -2,12 +2,15 @@
 //!
 //! Owner: lane P1-D (net). Ports: `pen/internal/relay/uplink.go` (`mux`, `muxConn`).
 
-use super::{AUTH_REFRESH_CAP, AUTH_REFRESH_NO, AUTH_REFRESH_OK, AcceptQueue, UplinkError};
+use super::{
+    AUTH_REFRESH_CAP, AUTH_REFRESH_NO, AUTH_REFRESH_OK, AcceptQueue, UplinkError, WebhookBridge,
+};
 use crate::clock::Cancel;
 use crate::conn::{Conn, Inbox, Link, LinkError, close_code};
 use crate::limits::MAX_SESSIONS;
 use crate::ws::{Acker, NetEnv, ReadEnd, WS_CLOSE_HANDSHAKE_WAIT, WsWriter, read_message};
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::webhook;
 use goat2_pen_proto::wire::{FRAME_CLOSE, FRAME_DATA, FRAME_OPEN, MuxFrame};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -129,8 +132,11 @@ impl Mux {
         accept: &Arc<AcceptQueue>,
         received: usize,
         on_pong: Option<Arc<dyn Fn(Duration) + Send + Sync>>,
+        webhooks: Option<&Arc<WebhookBridge>>,
     ) -> UplinkError {
         let mut ack = Acker::starting_at(received as u64);
+        // Set once the relay offered webhooks; dropping it (any way out of this loop) takes the link down.
+        let mut hooks = None;
         loop {
             let m = tokio::select! {
                 m = read_message(read) => m,
@@ -176,6 +182,10 @@ impl Mux {
                         }
                     } else if text == AUTH_REFRESH_CAP {
                         self.auth_cap.store(true, Ordering::SeqCst);
+                    } else if text == webhook::CAP {
+                        if hooks.is_none() {
+                            hooks = webhooks.map(|bridge| bridge.link_up(self));
+                        }
                     } else if text.starts_with(AUTH_REFRESH_OK) || text.starts_with(AUTH_REFRESH_NO)
                     {
                         self.auth_reply(text);
@@ -185,7 +195,14 @@ impl Mux {
                 Message::Binary(p) => p,
                 _ => continue,
             };
-            if let Some(a) = ack.add(p.len())
+            // The relay sends no second delivery before the first one's bytes are acknowledged.
+            let hook = hooks.as_ref().filter(|_| webhook::is_webhook_frame(&p));
+            let due = if hook.is_some() {
+                Some(ack.add_now(p.len()))
+            } else {
+                ack.add(p.len())
+            };
+            if let Some(a) = due
                 && self
                     .writer
                     .send(Message::text(a), &self.life)
@@ -193,6 +210,12 @@ impl Mux {
                     .is_err()
             {
                 return UplinkError::Closed(close_code::ABNORMAL);
+            }
+            if let Some(hook) = hook {
+                if hook.receive(&p) {
+                    continue;
+                }
+                return self.protocol_error("malformed webhook frame".into()).await;
             }
             let f = match MuxFrame::decode(&p) {
                 Ok(f) => f,

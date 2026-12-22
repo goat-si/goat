@@ -46,13 +46,11 @@ public struct ThreadGateScriptOutputFrame: Sendable, Equatable {
     public let promptWithoutGateFrame: String
 }
 
-/// Thin Swift facade over canonical Rust R-19C `parse_remote_reports` and `sanitize_assistant_text`,
+/// Thin Swift facade over canonical Rust R-19C `parse_remote_reports` and `sanitize_assistant_reply`,
 /// preserving full SwiftPM `#else` test parity.
 public enum ThreadRemoteReportsParser {
     private static let markdownMarkerRegex = try? NSRegularExpression(pattern: #"^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)"#)
     private static let markdownLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
-    private static let fenceOpenRegex = try? NSRegularExpression(pattern: #"^[ \t]{0,3}(`{3,}|~{3,})"#)
-    private static let strayRemoteReportsLineRegex = try? NSRegularExpression(pattern: #"^[ \t]*</?remote_reports\b[^>]*>[ \t]*$"#, options: [.caseInsensitive])
     #if !canImport(GoatClientCore)
     private static let headerWithThreadRegex = try? NSRegularExpression(
         pattern: #"^Report(?: (\d+))? from thread ("(?:[^"\\]|\\.)*") on ("(?:[^"\\]|\\.)*") \[("(?:[^"\\]|\\.)*")\]: ([A-Za-z_-]+)( \(observed by GOAT\))?\s*$"#
@@ -62,7 +60,6 @@ public enum ThreadRemoteReportsParser {
     )
     private static let legacyLineRegex = try? NSRegularExpression(pattern: #"^Thread (\S+) \(([A-Za-z_-]+)\): ?(.*)$"#)
     private static let quotedLineRegex = try? NSRegularExpression(pattern: #"^\s*> ?(.*)$"#)
-    private static let protocolOpenRegex = try? NSRegularExpression(pattern: #"^[ \t]*<(USER_REQUEST|ADDITIONAL_METADATA|remote_reports)\b[^>]*>"#, options: [.caseInsensitive])
     #endif
 
     public static func parse(_ text: String) -> ThreadRemoteReportsMessage? {
@@ -87,66 +84,13 @@ public enum ThreadRemoteReportsParser {
         #endif
     }
 
-    public static func sanitizeLeakedProtocolTags(_ text: String) -> String {
+    /// What a person sees of an assistant reply or a delivered body: leaked turn echoes after a silent marker and
+    /// leaked protocol blocks come off. While `streaming`, a tag that has only started stays hidden.
+    public static func sanitizeLeakedProtocolTags(_ text: String, streaming: Bool = false) -> String {
         #if canImport(GoatClientCore)
-        let rustClean = GoatClientCore.sanitizeAssistantText(text: text, assumeProtocolContext: false)
-        guard rustClean.range(of: "remote_reports", options: .caseInsensitive) != nil else {
-            return rustClean == text ? text : rustClean.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return stripLeakedRemoteReportsOutsideFences(rustClean)
+        return GoatClientCore.sanitizeAssistantReply(text: text, streaming: streaming)
         #else
-        guard text.range(of: "remote_reports", options: .caseInsensitive) != nil
-            || text.range(of: "<user_request", options: .caseInsensitive) != nil
-            || text.range(of: "</user_request", options: .caseInsensitive) != nil
-            || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil
-            || text.range(of: "</additional_metadata", options: .caseInsensitive) != nil else { return text }
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var out: [String] = [], fenceChar: Character?, fenceLen = 0, activeTag: String?, innerFenceChar: Character?, innerFenceLen = 0
-        for rawLine in lines {
-            var line = rawLine
-            if let tag = activeTag {
-                if let fence = matchFenceOpener(line) {
-                    if let activeInner = innerFenceChar {
-                        if fence.first == activeInner && fence.count >= innerFenceLen && line.trimmingCharacters(in: .whitespaces).dropFirst(fence.count).trimmingCharacters(in: .whitespaces).isEmpty {
-                            innerFenceChar = nil; innerFenceLen = 0
-                        }
-                    } else { innerFenceChar = fence.first; innerFenceLen = fence.count }
-                    continue
-                }
-                if innerFenceChar != nil { continue }
-                if let closeRegex = try? NSRegularExpression(pattern: "^[ \\t]*</\(tag)>[ \\t]*(.*)$", options: [.caseInsensitive]),
-                   let match = firstMatch(closeRegex, in: line) {
-                    line = captureGroup(match, at: 1, in: line) ?? ""; activeTag = nil
-                    if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-                } else { continue }
-            }
-            if let activeFence = fenceChar {
-                out.append(line)
-                if let fence = matchFenceOpener(line), fence.first == activeFence, fence.count >= fenceLen,
-                   line.trimmingCharacters(in: .whitespaces).dropFirst(fence.count).trimmingCharacters(in: .whitespaces).isEmpty {
-                    fenceChar = nil; fenceLen = 0
-                }
-                continue
-            }
-            if let fence = matchFenceOpener(line) { fenceChar = fence.first; fenceLen = fence.count; out.append(line); continue }
-            if let strayRegex = strayRemoteReportsLineRegex, firstMatch(strayRegex, in: line) != nil { continue }
-            let trimmedRight = line.replacingOccurrences(of: #"[ \t]*</remote_reports>[ \t]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            if trimmedRight != line { line = trimmedRight; if line.trimmingCharacters(in: .whitespaces).isEmpty { continue } }
-            if let openRegex = protocolOpenRegex, let match = firstMatch(openRegex, in: line) {
-                let tagName = (captureGroup(match, at: 1, in: line) ?? "").lowercased()
-                let afterOpen = String(line[(Range(match.range, in: line)?.upperBound ?? line.endIndex)...])
-                if let closeRange = afterOpen.range(of: "</\(tagName)>", options: [.caseInsensitive]) {
-                    let rem = String(afterOpen[closeRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if !rem.isEmpty { out.append(rem) }
-                } else { activeTag = tagName; innerFenceChar = nil; innerFenceLen = 0 }
-                continue
-            }
-            let upper = line.trimmingCharacters(in: .whitespaces).uppercased()
-            if upper == "</USER_REQUEST>" || upper == "</ADDITIONAL_METADATA>" { continue }
-            out.append(line)
-        }
-        return out.joined(separator: "\n").replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ThreadAssistantReplyFallback.sanitize(text, streaming: streaming)
         #endif
     }
 
@@ -162,45 +106,6 @@ public enum ThreadRemoteReportsParser {
             return line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty }.joined(separator: " ")
         return plain.count <= maxChars ? plain : String(plain.prefix(maxChars - 1)).trimmingCharacters(in: .whitespaces) + "…"
-    }
-
-    static func stripLeakedRemoteReportsOutsideFences(_ text: String) -> String {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var out: [String] = [], fenceChar: Character?, fenceLen = 0, insideRemote = false
-        for rawLine in lines {
-            var line = rawLine
-            if insideRemote {
-                if let close = line.range(of: "</remote_reports>", options: .caseInsensitive) {
-                    insideRemote = false
-                    let rem = String(line[close.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if !rem.isEmpty { out.append(rem) }
-                }
-                continue
-            }
-            if let activeFence = fenceChar {
-                out.append(line)
-                if let fence = matchFenceOpener(line), fence.first == activeFence, fence.count >= fenceLen,
-                   line.trimmingCharacters(in: .whitespaces).dropFirst(fence.count).trimmingCharacters(in: .whitespaces).isEmpty {
-                    fenceChar = nil; fenceLen = 0
-                }
-                continue
-            }
-            if let fence = matchFenceOpener(line) { fenceChar = fence.first; fenceLen = fence.count; out.append(line); continue }
-            if let strayRegex = strayRemoteReportsLineRegex, firstMatch(strayRegex, in: line) != nil { continue }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.lowercased().hasPrefix("<remote_reports>") || trimmed.lowercased().hasPrefix("<remote_reports ") {
-                if let close = trimmed.range(of: "</remote_reports>", options: .caseInsensitive) {
-                    let rem = String(trimmed[close.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if !rem.isEmpty { out.append(rem) }
-                } else { insideRemote = true }
-                continue
-            }
-            let trimmedRight = line.replacingOccurrences(of: #"[ \t]*</remote_reports>[ \t]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            if trimmedRight != line { line = trimmedRight; if line.trimmingCharacters(in: .whitespaces).isEmpty { continue } }
-            out.append(line)
-        }
-        return out.joined(separator: "\n").replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     #if canImport(GoatClientCore)
@@ -286,10 +191,6 @@ public enum ThreadRemoteReportsParser {
     }
     #endif
 
-    private static func matchFenceOpener(_ line: String) -> String? {
-        guard let r = fenceOpenRegex, let m = firstMatch(r, in: line) else { return nil }
-        return captureGroup(m, at: 1, in: line)
-    }
     private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> NSTextCheckingResult? {
         regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     }

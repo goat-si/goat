@@ -4,7 +4,7 @@ import SwiftUI
 /// Composer-facing state of the thread view model: follow-up, trailing control, placeholder and resume.
 extension ThreadDetailViewModel {
     public var isMultilineDraft: Bool {
-        draftText.contains("\n") || draftText.count > 44
+        composerText.contains("\n") || composerText.count > 44
     }
 
     public var composerCornerRadius: CGFloat {
@@ -24,7 +24,8 @@ extension ThreadDetailViewModel {
     /// RN `ThreadDetailScreen.tsx:1978-1982`: steer is forced while an approval is open and no question waits.
     public var effectiveFollowUp: ComposerFollowUpBehavior {
         ComposerFollowUpBehavior.resolve(
-            preference: preferences.followUpBehavior,
+            // A thread that queues follow-ups wins over the app's preference (RN use-thread-composer-state.ts:817-819).
+            preference: turnControl.control.followUpMode == .followup ? .queue : preferences.followUpBehavior,
             approvalOpen: hasOpenApproval,
             userInputRequestOpen: hasOpenUserInputRequest
         )
@@ -44,7 +45,8 @@ extension ThreadDetailViewModel {
                 attachmentUploading: isStagingAttachments,
                 isDraft: false,
                 isRemoteMachineTarget: ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
-            )
+            ),
+            collectsFollowUps: turnControl.control.followUpMode == .collect && !hasOpenApproval
         )
     }
 
@@ -57,7 +59,8 @@ extension ThreadDetailViewModel {
         guard hasOpenApproval else { return ComposerPlaceholder.resolve(pendingApprovalSupportsFeedback: nil) }
         let supportsFeedback: Bool
         if case .loaded(let detail) = loadState {
-            supportsFeedback = detail.pendingApprovalSupportsFeedback ?? false
+            supportsFeedback = detail.pendingApprovalSupportsFeedback
+                ?? ThreadPendingRequests.approvals(in: messages).first?.supportsFeedback ?? false
         } else {
             supportsFeedback = false
         }

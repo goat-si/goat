@@ -459,6 +459,8 @@ fn rollback_keeps_the_fence_until_the_imported_task_is_gone() {
         "CREATE TRIGGER keep_import BEFORE DELETE ON scheduled_tasks \
          BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
     );
+    // The source took the webhook back, so the import is rolled back.
+    world.relay.back_on("hook", &world.old, 7);
     let report = world.recover().unwrap();
     assert_eq!((report.rolled_back, report.deferred), (0, 1));
     exec_sql(tasks_db, "DROP TRIGGER keep_import;");

@@ -1,5 +1,67 @@
 use super::*;
 
+/// The name lookup of this computer's own name is a second, independent source of its addresses.
+#[cfg(windows)]
+#[test]
+fn windows_lists_this_computers_own_addresses_and_blocks_them() {
+    use std::net::ToSocketAddrs as _;
+    let own = own_non_loopback_addresses();
+    assert!(own.iter().all(|ip| !ip.is_loopback()), "{}", own.len());
+    let name = std::env::var("COMPUTERNAME").unwrap();
+    let mut known: Vec<IpAddr> = (name.as_str(), 0)
+        .to_socket_addrs()
+        .unwrap()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_loopback())
+        .collect();
+    known.sort();
+    known.dedup();
+    if known.is_empty() {
+        eprintln!("NOT RUN: this computer has no address besides loopback");
+        return;
+    }
+    let opts = EgressOptions {
+        allow_loopback: true,
+    };
+    for ip in known {
+        // Counts, not addresses: test output is stored.
+        assert!(
+            own.contains(&ip),
+            "one of {} addresses is missing",
+            own.len()
+        );
+        assert_eq!(classify_ip(ip, &own), AddressClass::Blocked);
+        assert!(!is_allowed_egress_host(&ip.to_string(), opts));
+    }
+}
+
+/// A public address is blocked when it is this computer's own, in every spelling.
+#[test]
+fn an_own_public_address_is_blocked() {
+    let own: Vec<IpAddr> = vec![
+        "8.8.8.8".parse().unwrap(),
+        "2606:4700::1111".parse().unwrap(),
+    ];
+    for ip in [
+        "8.8.8.8",
+        "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+        "2002:808:808::",
+        "2606:4700::1111",
+    ] {
+        assert_eq!(
+            classify_ip(ip.parse().unwrap(), &own),
+            AddressClass::Blocked,
+            "{ip}"
+        );
+        assert_eq!(
+            classify_ip(ip.parse().unwrap(), &[]),
+            AddressClass::Public,
+            "{ip}"
+        );
+    }
+}
+
 #[test]
 fn addresses_and_loopback_subrequests() {
     for (ip, expected) in [
