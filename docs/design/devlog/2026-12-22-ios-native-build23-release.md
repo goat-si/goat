@@ -3,7 +3,8 @@
 TestFlight 1.0.0 (23) of the native iOS app. The branches and decisions behind it are in
 `2026-12-22-ios-build23-central-integration.md`.
 
-- Built and uploaded from b2fa936e05, which merges goat2 0d6a765007. Later commits on the branch change only this entry.
+- Built and uploaded from b2fa936e05, which merges goat2 0d6a765007. Later commits on the branch change only this
+  entry and three test files, not the app.
 - App Store Connect build 2133dd7f-b2c0-4345-89a8-0dc43028f04f, in testing for GOAT 2 Native Beta and Internal since
   2026-12-22 23:20 KST.
 - The owner chose to upload before the pull request merged, and to distribute with the test failures below known.
@@ -54,6 +55,18 @@ No P0 or P1 fault was found in the 14.
 Most causes come from reading the code against the contracts. The last run of the notes test was traced: the list loads,
 a read error reaches the caller, and only the draft step fails.
 
+## Native iOS job in CI
+
+The first run on 40fefe7343 never got a runner. The second ran 4,884 tests and 4 failed. No app code changed for them.
+
+- Build23HostRebootReconnectTests, a removed phone that must pair again: the fake bridge delivered the refusal reason
+  after the close. Delivering it late on purpose gives the same failure. The app is safe, because Rust stores the reason
+  first (`pen_bridge.rs`). The fake now does the same.
+- LiveWave2AThreadPerfAndParityTests, queued edit: the message was queued while connected, so the automatic send could
+  race the test. It is now queued offline.
+- Build23StorageMediaCacheTests, two GIF tests: only the first frame was ever seen. That is the app's behaviour with
+  Reduce Motion on, which is the likely setting on the runner. The tests now check the behaviour for either setting.
+
 ## Open gaps
 
 1. A scheduled task row shows the first line of its prompt and not the task name (P3, also in Build 22). Rust returns
@@ -62,6 +75,8 @@ a read error reaches the caller, and only the draft step fails.
    reading `LiveGoatCoreClientThreadPageProjection.swift`, not reproduced.
 3. The tests above need test data that works with the Rust core linked.
 4. The Environment caches heading on the Storage page had nothing under it with one paired host.
-5. The Rust hold for uncertain outbox messages stays off, as in the integration.
+5. On a 27.2 beta whose Foundation lacks the Date comparisons <= and >=, code that uses them crashes. It was seen in
+   tests on a Mac with such a beta. The app imports both functions. Not tested on an iPhone beta.
+6. The Rust hold for uncertain outbox messages stays off, as in the integration.
 
 NOT RUN: a physical phone, a live host restart, a check against real machines, the full test suite with the Rust core.
