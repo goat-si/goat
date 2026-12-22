@@ -23,6 +23,7 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -33,8 +34,10 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.git.GitLiveSubscriptionController
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
+import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** States that used to last until the app was killed: each one now recovers while the app keeps running. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -61,6 +64,19 @@ class Beta22StuckStateRecoveryTest {
         @Volatile var deadline: Long? = null
         val deadlineReads = CopyOnWriteArrayList<String>()
         override fun nextOutboxRetryDeadlineMs(environmentId: String): Long? { deadlineReads += environmentId; return deadline }
+        val lastIdByTopic = ConcurrentHashMap<String, String>()
+        private val subSeq = AtomicInteger()
+
+        /** Like the Rust client: every subscribe gets an id of its own. */
+        override fun subscribeStream(
+            scopeId: String, environmentId: String, socketId: String, attachmentEpoch: Long,
+            topic: String, paramsJson: String?, cursor: String?, sendViaPen: Boolean,
+        ): NativeRpcOutboundFrame {
+            val id = "sub-" + subSeq.incrementAndGet()
+            lastIdByTopic[topic] = id
+            return fake.subscribeStream(scopeId, environmentId, socketId, attachmentEpoch, topic, paramsJson, cursor, sendViaPen)
+                .copy(subscriptionId = id)
+        }
     }
 
     private inner class Phone(val scope: TestScope, val store: Store) {
@@ -233,6 +249,74 @@ class Beta22StuckStateRecoveryTest {
     fun aSingleQuestionStillFailsAtOnceWhileOffline() = phoneTest { phone ->
         assertNull(phone.client.runtime.subscribeOnHostWithId("ws:settings:once", HUB, "subscribe_settings", null))
         assertNull(phone.client.runtime.subscribeOnHostWithId("vcs:x", "unknown", "subscribe_vcs_status", null))
+    }
+
+    // ---- Screens that only take frames with the subscription id they first got ----
+
+    private fun groups(sub: String, name: String) = JSONObject().put("type", "thread_groups").put("subId", sub).put(
+        "groups",
+        JSONArray().put(
+            JSONObject().put("groupId", name).put("id", name).put("name", name).put("title", name).put("position", 1)
+                .put("createdAt", "2026-12-22T00:00:00Z").put("updatedAt", "2026-12-22T00:00:00Z"),
+        ),
+    ).toString()
+
+    private fun TestScope.pull(phone: Phone, socket: String) {
+        val refresh = async { phone.client.refreshWorkspace() }
+        runCurrent()
+        val question = JSONObject(phone.bridge.sentRawTextFrames.last { "link-check" in it.second }.second).getString("subId")
+        phone.bridge.emitInboundFrame(HUB, socket, JSONObject().put("type", "host_status").put("subId", question).toString())
+        runCurrent()
+        assertTrue(refresh.isCompleted)
+    }
+
+    @Test
+    fun threadGroupsKeepUpdatingAfterAPullAndAfterAReconnect() = phoneTest { phone ->
+        val first = phone.connect()
+        val screen = ThreadGroupsAndAttentionController(phone.client, HUB, backgroundScope)
+        screen.start()
+        val held = phone.retry.lastIdByTopic.getValue("subscribe_thread_groups")
+        pull(phone, first)
+        assertFalse("the screen's own subscription stays open", held in phone.bridge.unsubscribedIds)
+        phone.bridge.emitInboundFrame(HUB, first, groups(held, "a"))
+        assertEquals(listOf("a"), screen.groupsState.value.groups.map { it.groupId })
+
+        phone.drop(first)
+        advanceTimeBy(2_000L)
+        runCurrent()
+        val second = phone.connect()
+        val replayed = phone.retry.lastIdByTopic.getValue("subscribe_thread_groups")
+        assertTrue(replayed != held)
+        phone.bridge.emitInboundFrame(HUB, second, groups(replayed, "b"))
+        assertEquals(listOf("b"), screen.groupsState.value.groups.map { it.groupId })
+        screen.stop()
+        assertTrue("closing ends the subscription the host has now", replayed in phone.bridge.unsubscribedIds)
+    }
+
+    @Test
+    fun aPullReplacesTheSharedListsInsteadOfAddingCopies() = phoneTest { phone ->
+        val socket = phone.connect()
+        val old = phone.retry.lastIdByTopic.getValue("subscribe_inbox")
+        pull(phone, socket)
+        assertTrue(phone.retry.lastIdByTopic.getValue("subscribe_inbox") != old)
+        assertTrue(old in phone.bridge.unsubscribedIds)
+    }
+
+    @Test
+    fun twoScreensOpenedOfflineOnOneScopeDoNotEndEachOther() = phoneTest { phone ->
+        fun open() = phone.client.runtime.subscribeOnHostWithId("pr:x", HUB, "subscribe_pull_request", null)!!
+        val first = open()
+        open()
+        phone.client.runtime.unsubscribeOnHost(HUB, first)
+        phone.connect()
+        assertEquals(1, phone.bridge.sentSubscriptions.count { it.topic == "subscribe_pull_request" })
+    }
+
+    @Test
+    fun aDamagedListIsKeptAsideAndPairingWorks() = phoneTest(Store().apply { map[HOSTS] = "[{" }) { phone ->
+        phone.pairing().upsertCloudAdmittedHost("new", "node-new", "New", "KEY", "dev", listOf("wss://relay.example.test"), emptyList())
+        assertEquals(listOf("new"), phone.store.savedIds())
+        assertEquals("[{", phone.store.map["$HOSTS.unreadable"])
     }
 
     // ---- SL-08: browser tabs of a session that is over ----

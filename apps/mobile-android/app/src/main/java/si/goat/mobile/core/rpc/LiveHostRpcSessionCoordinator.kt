@@ -2,7 +2,9 @@ package si.goat.mobile.core.rpc
 
 import si.goat.mobile.core.ffi.DirectHostRpcUniFfi
 import si.goat.mobile.core.ffi.RpcScopeIdCompactor
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import si.goat.mobile.core.models.GoatCoreLog
+import java.util.concurrent.ConcurrentHashMap
 
 /** Replayed or registered host stream subscription emitted by `RS-6` [LiveHostRpcSessionCoordinator]. */
 internal data class ReplayedHostSubscription(
@@ -75,6 +77,8 @@ internal class LiveHostRpcSessionCoordinator(
     private val revokedEnvs = HashSet<String>()
     private val pendingQuotaByEnv = HashMap<String, MutableSet<String>>()
     private val desiredByEnv = HashMap<String, LinkedHashMap<String, DesiredSubscription>>()
+    /** The id on the wire now to the id the screen got, for screens that only take frames with the id they got. */
+    private val screenIdByWireId = ConcurrentHashMap<String, String>()
     private var quotaSeq = 0L
 
     fun isRevoked(environmentId: String): Boolean = synchronized(lock) {
@@ -196,8 +200,19 @@ internal class LiveHostRpcSessionCoordinator(
     fun bindSubscriptionId(environmentId: String, scopeId: String, subscriptionId: String) = synchronized(lock) {
         desiredByEnv[environmentId]?.get(scopeId)?.let {
             it.bridgeSubscriptionId = subscriptionId
-            if (it.firstSubscriptionId == null) it.firstSubscriptionId = subscriptionId
+            val firstId = it.firstSubscriptionId ?: subscriptionId.also { id -> it.firstSubscriptionId = id }
+            if (it.topic in FIRST_ID_TOPICS) {
+                screenIdByWireId.values.remove(firstId)
+                if (firstId != subscriptionId) screenIdByWireId[subscriptionId] = firstId
+            }
         }
+    }
+
+    /** A reconnect gives every subscription a new id. Hands such a screen its frames under the id it knows. */
+    fun withScreenSubscriptionId(rawJson: String): String {
+        if (screenIdByWireId.isEmpty() || UniFFIPenSocketProxy.extractTopLevelFrameType(rawJson) !in FIRST_ID_FRAMES) return rawJson
+        val (wireId, screenId) = screenIdByWireId.entries.firstOrNull { rawJson.contains("\"${it.key}\"") } ?: return rawJson
+        return rawJson.replace("\"$wireId\"", "\"$screenId\"")
     }
 
     fun subscriptionIdForScope(environmentId: String, scopeId: String): String? = synchronized(lock) {
@@ -319,5 +334,7 @@ internal class LiveHostRpcSessionCoordinator(
         private const val WS_CLOSE_REVOKED: Int = 4401
         private const val WS_CLOSE_ABNORMAL: Int = 1006
         const val REFUSAL_UNLISTED: String = "unlisted"
+        private val FIRST_ID_TOPICS = setOf("subscribe_thread_groups", "subscribe_attention", "subscribe_storage_cleanup")
+        private val FIRST_ID_FRAMES = setOf("thread_groups", "attention", "storage_cleanup_report", "storage_cleanup_run")
     }
 }

@@ -117,7 +117,8 @@ internal class LiveGoatCoreClientHostConnector(
         runtime.paintHotShellFromCache()
         // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
         // so 21+ paired machines never burst Pen socket handshakes simultaneously.
-        hosts.filter { it.isEnabled }.forEachIndexed { index, host ->
+        val waiting = hosts.filter { it.isEnabled && !runtime.isDirectlyConnected(it.environmentId) && !runtime.hasPendingSocket(it.environmentId) }
+        waiting.forEachIndexed { index, host ->
             val staggerMs = LiveGoatCoreClientReconnect.computeWaveStaggerDelayMs(index)
             if (staggerMs <= 0L) {
                 tryDial(host)
@@ -426,7 +427,7 @@ internal class LiveGoatCoreClientHostConnector(
         onSetEnvironmentEnabled = ::setHostEnabled,
         onUpdateEnvironment = ::updateHost,
         fleetDependentsProvider = ::dependentPeerLabelsForHub,
-        supervisorStateFor = runtime.reconnect::supervisorState,
+        supervisorStateFor = runtime::connectionStateFor,
         clockMs = clockMs,
     )
 

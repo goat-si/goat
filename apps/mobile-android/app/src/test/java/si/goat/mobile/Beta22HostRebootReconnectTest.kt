@@ -3,6 +3,7 @@ package si.goat.mobile
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -23,15 +24,21 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeClientFfiSession
 import si.goat.mobile.core.ffi.PenOpenSocketRequest
+import si.goat.mobile.core.ffi.RustManagedSocketInfo
+import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveHostRpcSessionCoordinator
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.core.transport.PairingHostPersistence
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.devtools.CoreValueResult
+import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -62,6 +69,18 @@ class Beta22HostRebootReconnectTest {
         }
     }
 
+    private fun pairedStore(ids: List<String>) = MemoryStore().apply {
+        putString(
+            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
+            JSONArray(ids.map { id ->
+                JSONObject().put("environmentId", id).put("label", "Host " + id).put("nodeId", "node-" + id)
+                    .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=")
+                    .put("deviceId", "dev-" + id).put("relays", JSONArray().put("wss://relay.example.test"))
+                    .put("direct", JSONArray())
+            }).toString(),
+        )
+    }
+
     private inner class Phone(val scope: TestScope, ids: List<String>, latching: Boolean = false) {
         val bridge = FakeNativeClientBridge()
         val latch = LatchingBridge(bridge)
@@ -69,17 +88,7 @@ class Beta22HostRebootReconnectTest {
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,
             bridge = if (latching) latch else bridge,
-            secretStore = MemoryStore().apply {
-                putString(
-                    LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-                    JSONArray(ids.map { id ->
-                        JSONObject().put("environmentId", id).put("label", "Host " + id).put("nodeId", "node-" + id)
-                            .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=")
-                            .put("deviceId", "dev-" + id).put("relays", JSONArray().put("wss://relay.example.test"))
-                            .put("direct", JSONArray())
-                    }).toString(),
-                )
-            },
+            secretStore = pairedStore(ids),
             ioDispatcher = UnconfinedTestDispatcher(scope.testScheduler),
             clockMs = { START_MS + scope.testScheduler.currentTime },
         )
@@ -216,6 +225,47 @@ class Beta22HostRebootReconnectTest {
         runCurrent()
         assertTrue(result.await() is CoreActionResult.Unavailable)
         assertEquals(dials, phone.dials())
+    }
+
+    @Test
+    fun aRefusalWithoutAReasonNamesBothCausesAndKeepsAsking() = phoneTest { phone ->
+        phone.close(HUB, phone.lastSocket(), 4401)
+        val state = phone.client.workspace.value.connectionState
+        assertTrue(state.toString(), state is CoreConnectionState.Error && "pair this phone again" in state.message)
+        advanceTimeBy(30_500L)
+        runCurrent()
+        assertEquals(2, phone.dials())
+    }
+
+    /** The native client reports the closed socket first and its reason after that; the reason is already on record. */
+    @Test
+    fun theReasonOnRecordDecidesWhenTheStateChangeComesFirst() {
+        for ((reason, revoked) in listOf("unlisted" to true, "unregistered" to false)) runTest {
+            val session = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(NativeClientFfiSession::class.java)) { _, method, args ->
+                when (method.name) {
+                    "managedSocketInfo" -> RustManagedSocketInfo(HUB, args[0] as String, 1L, 0L, false, "", 4401, "", true, reason, null)
+                    else -> when (method.returnType) {
+                        java.lang.Boolean.TYPE -> false
+                        java.lang.Long.TYPE -> 0L
+                        java.lang.Integer.TYPE -> 0
+                        List::class.java -> emptyList<Any>()
+                        else -> null
+                    }
+                }
+            } as NativeClientFfiSession
+            val client = LiveGoatCoreClient(
+                penChannel = PenChannel.DEV, bridge = UniFFINativeClientBridge.createForTest(session), secretStore = pairedStore(listOf(HUB)),
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { START_MS + testScheduler.currentTime },
+            )
+            try {
+                runCurrent()
+                client.runtime.pendingSockets[HUB] = "pen-hub-dial"
+                client.runtime.handleTerminalSocketClose(HUB, "pen-hub-dial", 0L, 4401, null)
+                assertEquals(reason, revoked, client.runtime.reconnect.isRevoked(HUB))
+            } finally {
+                client.runtime.scope.cancel()
+            }
+        }
     }
 
     @Test
@@ -360,15 +410,25 @@ class Beta22HostRebootReconnectTest {
     }
 
     @Test
-    fun pullingRedialsTheSelectedMachineWhileAnotherOneIsConnected() = phoneTest(listOf(HUB, OTHER)) { phone ->
-        val other = phone.connect(OTHER)
+    fun pullingRedialsTheSelectedMachineAfterALongOutageWithTwoMachines() = phoneTest(listOf(HUB, OTHER)) { phone ->
+        phone.connect(OTHER)
         phone.close(HUB, phone.connect(HUB), 1006)
         repeat(4) { advanceTimeBy(30_500L); runCurrent(); phone.close(HUB, phone.lastSocket(HUB), 1006) }
         val dials = phone.dials(HUB)
-        val otherNow = if (phone.isOnline(OTHER)) phone.lastSocket(OTHER) else other
         phone.pull()
-        phone.answerStatusQuestions(otherNow, OTHER)
         assertEquals(dials + 1, phone.dials(HUB))
+    }
+
+    @Test
+    fun aMachineThatIsOffDoesNotHoldUpAnApprovalOnTheConnectedOne() = phoneTest(listOf(HUB, OTHER)) { phone ->
+        phone.close(HUB, phone.connect(HUB), 1006)
+        val other = phone.connect(OTHER)
+        val dials = phone.dials(HUB)
+        val result = phone.pull()
+        phone.answerStatusQuestions(other, OTHER)
+        assertEquals(dials + 1, phone.dials(HUB))
+        assertTrue(result.isCompleted)
+        assertEquals(CoreActionResult.Accepted, result.await())
     }
 
     // ---- Links that die next to a connected machine ----
@@ -495,5 +555,40 @@ class Beta22HostRebootReconnectTest {
         const val OTHER = "other"
         const val PEER = "peer"
         const val PEER_THREAD = "peer::thr-1"
+    }
+
+    // ---- Why a machine could not be reached ----
+
+    @Test
+    fun settingsLearnsThatTheMachineIsOfflineOrTheRelayIsBusy() = phoneTest { phone ->
+        fun cause() = (phone.client.runtime.connectionStateFor(HUB) as SupervisorHostState.Backoff).lastError
+        for (code in listOf(4404, 4429)) {
+            val dials = phone.dials()
+            phone.close(HUB, phone.lastSocket(), code)
+            assertEquals("closed $code", cause())
+            advanceTimeBy(30_500L)
+            runCurrent()
+            assertTrue("still retried", phone.dials() > dials)
+        }
+        phone.close(HUB, phone.lastSocket(), 1006)
+        assertEquals("an older cause is not repeated", "transport_closed", cause())
+    }
+
+    @Test
+    fun theCauseReplacesOnlyWhatTheNativeSupervisorFlattened() {
+        val backoff = SupervisorHostState.Backoff(1, 5L, "transport_closed")
+        assertEquals(backoff.copy(lastError = "closed 4404"), LiveGoatCoreClientRuntime.withCloseCause(backoff, "closed 4404"))
+        val limited = backoff.copy(lastError = "ERR_PEN_OVER_CAP")
+        assertEquals(limited, LiveGoatCoreClientRuntime.withCloseCause(limited, "closed 4404"))
+    }
+
+    @Test
+    fun pairingWhileGoatIsClosedAsksToOpenIt() {
+        fun text(message: String) = PairingHostPersistence.sanitizePairingError(IllegalStateException(message), "fallback")
+        assertEquals(
+            "GOAT is not running on that computer right now. Open it there, then try again.",
+            text("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: the machine is not registered right now (4401)"),
+        )
+        assertTrue("already used" in text("ERR_PEN_REFUSED: the invite was used (4401)"))
     }
 }

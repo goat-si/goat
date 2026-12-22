@@ -77,8 +77,12 @@ internal class LiveGoatCoreClientPairing(
     fun loadPersistedHosts(): List<PersistedPairedHost> {
         return synchronized(lock) {
             val raw = hostStorage { secretStore?.getString(KEY_PAIRED_HOSTS) }
-            val parsed = if (raw == null) emptyList() else hostStorage {
+            val parsed = if (raw == null) emptyList() else try {
                 PairingHostPersistence.parsePersistedHosts(raw) { penChannel.compiledDefaultRelays() }
+            } catch (_: org.json.JSONException) {
+                // Damaged for good: keep a copy and start over, or no computer could ever be paired again.
+                secretStore?.saveHostValue("$KEY_PAIRED_HOSTS.unreadable", raw)
+                emptyList()
             }
             hostsLoaded = true
             if (raw != null) {

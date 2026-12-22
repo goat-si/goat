@@ -31,6 +31,7 @@ import si.goat.mobile.core.transport.LiveOutboxRetryTimer
 import si.goat.mobile.core.transport.LiveRemoteThreadRecovery
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -92,6 +93,8 @@ internal class LiveGoatCoreClientRuntime(
     internal val latestSeqByThread = ConcurrentHashMap<String, Long>()
     internal val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
     internal val lastRefusalReasonByEnv = ConcurrentHashMap<String, String>()
+    /** "closed 4404" or "closed 4429" of the last dial: the native supervisor keeps only "transport_closed" of it. */
+    internal val closeCauseByEnv = ConcurrentHashMap<String, String>()
     internal val lastInboundFrameMsByEnv = ConcurrentHashMap<String, Long>()
     internal val activeTransportPathByEnv = ConcurrentHashMap<String, String>()
     internal val pageSubCounter = AtomicLong(1L)
@@ -162,8 +165,9 @@ internal class LiveGoatCoreClientRuntime(
         frames.onThreadCursorUpdated = { transportEnvId, scopedId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(transportEnvId, "thread:$scopedId", cursorJson)
         }
-        bridge.setInboundFrameListener { envId, socketId, rawJson ->
+        bridge.setInboundFrameListener { envId, socketId, wireJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
+                val rawJson = rpcCoordinator.withScreenSubscriptionId(wireJson)
                 lastInboundFrameMsByEnv[envId] = clockMs()
                 linkCheck.onInboundText(rawJson)
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
@@ -193,6 +197,8 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     internal fun managedSocketInfo(socketId: String): RustManagedSocketInfo? = uniBridge?.managedSocketInfo(socketId)
+    internal fun connectionStateFor(environmentId: String): SupervisorHostState =
+        withCloseCause(reconnect.supervisorState(environmentId), closeCauseByEnv[environmentId])
     internal fun queryRootCardsPage(query: RustRootCardsPageQuery? = null): RustShellCardsPage? =
         if (query == null) uniBridge?.queryRootCardsPage() else uniBridge?.queryRootCardsPage(query)
     internal fun shellSummaryCounts(): RustShellSummaryCounts? = uniBridge?.shellSummaryCounts()
@@ -313,7 +319,8 @@ internal class LiveGoatCoreClientRuntime(
                     var pendingInboxRefresh = false
                     var latestNeedsYouCount: Int? = null
                     while (hasMore && batches < MAX_DRAIN_BATCHES_PER_PASS) {
-                        val batch = runCatching { bridge.drainChanges(0L) }.getOrNull() ?: break
+                        val batch = runCatching { bridge.drainChanges(0L) }.getOrNull()
+                        if (batch == null) { hasMore = false; break } // The next wake asks again; asking at once would spin.
                         for (change in batch.changes) {
                             when (change.kind) {
                                 NativeChangeKind.INBOX_SUMMARY_UPDATED -> { latestNeedsYouCount = change.needsYouCount; pendingInboxRefresh = true }
@@ -565,7 +572,8 @@ internal class LiveGoatCoreClientRuntime(
         rpcCoordinator.registerSubscription(
             scopeId = scopeId, environmentId = environmentId, socketId = "", topic = topic, paramsJson = params?.toString(), cursor = null,
         ) ?: return null
-        return "waiting-${RpcScopeIdCompactor.compact(scopeId)}".also { rpcCoordinator.bindSubscriptionId(environmentId, scopeId, it) }
+        return "waiting-${pageSubCounter.getAndIncrement()}-${RpcScopeIdCompactor.compact(scopeId)}"
+            .also { rpcCoordinator.bindSubscriptionId(environmentId, scopeId, it) }
     }
 
     fun unsubscribeOnHost(environmentId: String?, subId: String) {
@@ -626,5 +634,12 @@ internal class LiveGoatCoreClientRuntime(
 
         private fun isTestDispatcher(dispatcher: CoroutineDispatcher): Boolean =
             dispatcher.javaClass.name.contains("TestDispatcher")
+
+        internal fun withCloseCause(state: SupervisorHostState, cause: String?): SupervisorHostState = when {
+            cause == null -> state
+            state is SupervisorHostState.Backoff && state.lastError == "transport_closed" -> state.copy(lastError = cause)
+            state is SupervisorHostState.CircuitOpen && state.reason == "transport_closed" -> state.copy(reason = cause)
+            else -> state
+        }
     }
 }

@@ -5,9 +5,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
@@ -55,27 +53,30 @@ internal class LiveHostLinkCheck(
     }
 
     private suspend fun checkAll(reason: String): CoreActionResult {
-        val (required, others) = targets()
-        if (required.isEmpty()) return CoreActionResult.Unavailable("No paired host is connected.")
-        // A second computer that is asleep must not hold up or fail the refresh of the one on screen.
-        others.forEach { id -> rt.scope.launch { withTimeoutOrNull(CHECK_BUDGET_MS) { check(id, reason) } } }
-        val results = coroutineScope {
-            required.map { id -> async { id to (withTimeoutOrNull(CHECK_BUDGET_MS) { check(id, reason) } ?: false) } }.awaitAll()
+        val ids = targets()
+        val first = ids.firstOrNull() ?: return CoreActionResult.Unavailable("No paired host is connected.")
+        val connected = rt.attachedSockets.keys.toSet()
+        val checks = ids.associateWith { id ->
+            rt.scope.async { withTimeoutOrNull(CHECK_BUDGET_MS) { check(id, reason) } ?: false }
         }
-        val failed = results.firstOrNull { !it.second }?.first ?: return CoreActionResult.Accepted
-        return CoreActionResult.Unavailable("Could not connect to ${rt.hostLookup(failed)?.label ?: failed}.")
+        // The computer on screen decides. While it is away, another connected one that answers is enough: its lists are
+        // fresh, and the dial of the first goes on.
+        val others = checks.filterKeys { it != first && it in connected }.values
+        val refreshed = (first !in connected && others.awaitAll().any { it }) || checks.getValue(first).await() || others.awaitAll().any { it }
+        return if (refreshed) CoreActionResult.Accepted
+        else CoreActionResult.Unavailable("Could not connect to ${rt.hostLookup(first)?.label ?: first}.")
     }
 
-    private fun targets(): Pair<List<String>, List<String>> {
+    /** The computer on screen (or the one that relays it), then the hub and every other link of the phone. */
+    private fun targets(): List<String> {
         val paired = rt.allHostsProvider()
         val dialable = paired.map { it.environmentId }.filter(::isDialable)
         fun known(id: String?) = id?.takeIf { it in dialable || rt.attachedSockets.containsKey(it) }
         val active = rt.activeEnvironmentId
         val viewed = known(active) ?: known(rt.resolveRouteTarget(active)?.transportEnvironmentId)
-        val required = listOfNotNull(viewed, known(rt.reconnect.currentHomeHostId())).distinct()
-            .ifEmpty { (rt.attachedSockets.keys + dialable).take(1) }
         val direct = if (paired.size <= LiveGoatCoreClientReconnect.MAX_ACTIVE_MOBILE_SOCKETS) dialable else emptyList()
-        return required to (rt.attachedSockets.keys + direct).distinct() - required.toSet()
+        return (listOfNotNull(viewed, known(rt.reconnect.currentHomeHostId())) + rt.attachedSockets.keys + direct).distinct()
+            .ifEmpty { dialable.take(1) }
     }
 
     private fun isDialable(id: String): Boolean =
@@ -92,9 +93,12 @@ internal class LiveHostLinkCheck(
             runCatching(forgetPaths)
         }
         redial(id, attached)
+        var idle = 0
         while (!rt.attachedSockets.containsKey(id)) {
             val retrying = rt.hasPendingSocket(id) || rt.reconnect.hasPendingTimer(id)
-            if (!retrying || rt.reconnect.isRetryBlocked(id)) return false
+            // Between a retry timer and its dial neither is set for a moment.
+            idle = if (retrying) 0 else idle + 1
+            if (idle > MAX_IDLE_POLLS || rt.reconnect.isRetryBlocked(id)) return false
             delay(POLL_MS)
         }
         return true
@@ -132,5 +136,6 @@ internal class LiveHostLinkCheck(
         const val ANSWER_TIMEOUT_MS: Long = 5_000L
         private const val FRESH_DIAL_MS: Long = 5_000L
         private const val POLL_MS: Long = 100L
+        private const val MAX_IDLE_POLLS: Int = 3
     }
 }

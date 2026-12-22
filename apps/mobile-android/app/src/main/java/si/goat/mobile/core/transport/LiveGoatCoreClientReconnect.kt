@@ -394,6 +394,8 @@ internal class LiveGoatCoreClientReconnect(
         offlineWatchdogDeadlineMs = Long.MAX_VALUE
     }
     fun resetBackoff(environmentId: String) { cancelPendingTimer(environmentId); supervisor.clearHostForManualRetry(environmentId) }
+    /** Ends the retry pause but keeps the host known: removing it would hand its hub role to a standby at once. */
+    private fun endRetryPause(environmentId: String) { cancelPendingTimer(environmentId); supervisor.requestDisconnect(environmentId) }
     fun hasPendingTimer(environmentId: String): Boolean = reconnectJobs[environmentId]?.isActive == true
 
     fun scheduleBackoffIfEligible(environmentId: String, closeCode: Int? = null, reason: String = "transport_closed", nowMs: Long = nowMs()) {
@@ -418,7 +420,7 @@ internal class LiveGoatCoreClientReconnect(
 
     /** Dials again after a fixed wait without counting a failure: the host answered, GOAT there is just not up yet. */
     internal fun scheduleRecheck(environmentId: String, waitMs: Long, nowMs: Long = nowMs()) {
-        supervisor.clearHostForManualRetry(environmentId)
+        endRetryPause(environmentId)
         syncCatalog()
         if (eligible(environmentId, supersedePending = false)) armRetryTimer(environmentId, waitMs, "recheck")
         armOfflineWatchdog(nowMs)
@@ -434,7 +436,7 @@ internal class LiveGoatCoreClientReconnect(
             if (!hasPendingTimer(environmentId)) scheduleFromSupervisorState(environmentId, state, now)
             return
         }
-        resetBackoff(environmentId)
+        endRetryPause(environmentId)
         syncCatalog()
         retry(environmentId)
     }
@@ -721,7 +723,7 @@ internal class LiveGoatCoreClientReconnect(
             // Opening the app is a request to connect: a circuit opened while the host was down must not hold it up.
             for (h in allHostsProvider()) {
                 val state = supervisor.hostState(h.environmentId)
-                if (state is SupervisorHostState.CircuitOpen && !isOverCap(state) && !isRevoked(h.environmentId)) resetBackoff(h.environmentId)
+                if (state is SupervisorHostState.CircuitOpen && !isOverCap(state) && !isRevoked(h.environmentId)) endRetryPause(h.environmentId)
             }
             syncCatalog()
         }
