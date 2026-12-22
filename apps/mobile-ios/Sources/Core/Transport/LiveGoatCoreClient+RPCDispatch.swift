@@ -181,7 +181,11 @@ extension LiveGoatCoreClient {
     private func validateDirectSocketParamsWithR19A(
         method: String, paramsJSON: String, transportEnvID: String, clientRequestID: String?
     ) throws -> String {
-        guard !method.hasPrefix("notes.") else { return paramsJSON }
+        // Exempt standalone `notes.*` and Swift-fallback extension methods (`decision.list`, `cancel_worktree_setup`)
+        // that are intentionally outside Rust's `ClientFrame` table and handle host `bad_frame` fallbacks locally.
+        guard !method.hasPrefix("notes."),
+              method != "decision.list",
+              method != "cancel_worktree_setup" else { return paramsJSON }
         let normalized = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : paramsJSON
         guard let obj = LiveGoatCoreClientProjections.parseJSONObject(normalized) else { return paramsJSON }
         guard let rawMachine = obj["machine"] else { return paramsJSON }

@@ -565,6 +565,32 @@ public struct BotStallDockView: View {
     }
 }
 
+/// Container mounting `BotStallDockView` inside `GoatBotChatView` when active bot work stalls.
+struct GoatBotStallDockContainerView: View {
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
+    let viewModel: GoatBotFullViewModel
+    @State private var controller: BotWorkController?
+    @State private var stallNotices: [BotWorkStallNotice] = []
+
+    var body: some View {
+        let stalls = controller?.visibleStalls(from: stallNotices) ?? []
+        BotStallDockView(
+            stalls: stalls,
+            busyStallID: controller?.busyStallID,
+            errorMessage: controller?.errorMessage,
+            onStop: { stall in Task { await controller?.stopStalled(stall) } },
+            onKeepWaiting: { stall in Task { await controller?.keepWaiting(on: stall) } },
+            onOpenTask: { threadID in viewModel.navigation.openThread(threadID) }
+        )
+        .task(id: "\(viewModel.bot?.machineID ?? "")::\(viewModel.bot?.id ?? "")") {
+            guard let workspace, let bot = viewModel.bot, !bot.id.isEmpty else { controller = nil; return }
+            let next = BotWorkController(client: workspace.client, environmentID: bot.machineID, botID: bot.id)
+            controller = next
+            await next.refresh()
+        }
+    }
+}
+
 private extension String {
     var nonEmptyBotWork: String? { isEmpty ? nil : self }
 }

@@ -183,6 +183,9 @@ public struct GoatBotChatView: View {
             }
             feedArea
                 .frame(maxHeight: .infinity)
+            if viewModel.showsChatChrome {
+                GoatBotStallDockContainerView(viewModel: viewModel)
+            }
             if viewModel.showsLiveStatusFooter {
                 GoatBotLiveStatusFooter(
                     phase: viewModel.liveStatus,

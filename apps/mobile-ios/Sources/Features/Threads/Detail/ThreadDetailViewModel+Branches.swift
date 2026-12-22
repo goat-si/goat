@@ -207,6 +207,8 @@ public final class ThreadBranchState {
     public internal(set) var lastBranchError: String?
     public var pendingRewindRunID: String?
     public var rewindEditedText: String = ""
+    public var siblingRunIDs: [String] = []
+    public var currentSiblingIndex: Int = 0
 
     public init() {}
 }
@@ -373,6 +375,29 @@ public struct ThreadBranchSwitcherPillView: View {
             .background(palette.card.color)
             .clipShape(Capsule())
             .buttonStyle(.plain)
+        }
+    }
+}
+
+/// Container mounting `ThreadBranchSwitcherPillView` inside `ThreadDetailView` when sibling branches exist.
+struct ThreadBranchSwitcherContainerView: View {
+    let viewModel: ThreadDetailViewModel
+
+    var body: some View {
+        let state = viewModel.branchState
+        if state.siblingRunIDs.count > 1, state.siblingRunIDs.indices.contains(state.currentSiblingIndex) {
+            HStack {
+                Spacer()
+                ThreadBranchSwitcherPillView(
+                    siblings: state.siblingRunIDs,
+                    currentIndex: state.currentSiblingIndex,
+                    isBusy: state.isBranchMutating
+                ) { targetRunID in
+                    Task { _ = await viewModel.switchBranch(targetRunID: targetRunID) }
+                }
+                Spacer()
+            }
+            .padding(.vertical, 4)
         }
     }
 }

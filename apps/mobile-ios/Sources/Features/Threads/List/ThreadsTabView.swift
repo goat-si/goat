@@ -305,6 +305,8 @@ public struct ThreadsTabView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
+                    ThreadsTabGroupsAndAttentionContainerView(viewModel: viewModel, workspace: workspace, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines, onOpenThread: { open($0) })
+                        .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
                         displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
                             .listRowInsets(EdgeInsets())

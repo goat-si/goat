@@ -140,6 +140,7 @@ public struct ThreadDetailView: View {
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadRunStopBannerView(viewModel: viewModel)
+            ThreadBranchSwitcherContainerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)

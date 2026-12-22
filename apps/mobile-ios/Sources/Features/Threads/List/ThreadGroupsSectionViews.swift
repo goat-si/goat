@@ -217,3 +217,84 @@ public struct ThreadLiveAttentionStripView: View {
         }
     }
 }
+
+/// Container mounting `ThreadLiveAttentionStripView` and `ThreadGroupsSectionListView`
+/// inside `ThreadsTabView` while keeping `ThreadsTabView.swift` under the 800-line ratchet.
+struct ThreadsTabGroupsAndAttentionContainerView: View {
+    let viewModel: ThreadsViewModel
+    let workspace: WorkspaceViewModel
+    let resolvedThreads: [ThreadSummary]
+    let resolvedMachines: [MachineSummary]
+    let onOpenThread: (ThreadSummary) -> Void
+    @State private var isCreateAlertPresented = false
+    @State private var createGroupTitle = ""
+    @State private var renamingGroup: ThreadGroupRecord?
+    @State private var renameGroupTitle = ""
+
+    private var onlineMachineIDs: [String] {
+        resolvedMachines.filter { $0.status.countsAsOnline }.map(\.id).sorted()
+    }
+
+    var body: some View {
+        let store = viewModel.groupsAndAttention
+        let sections = viewModel.resolvedThreadGroupSections(threads: resolvedThreads)
+        Group {
+            if !store.attentionEvents.isEmpty {
+                ThreadLiveAttentionStripView(
+                    events: store.attentionEvents,
+                    onOpenThread: openAttentionEvent,
+                    onDismiss: { store.dismissAttentionEvent($0) }
+                )
+            }
+            if !sections.isEmpty {
+                ThreadGroupsSectionListView(
+                    sections: sections,
+                    onSelectThread: onOpenThread,
+                    onCreateGroup: {
+                        createGroupTitle = ""
+                        isCreateAlertPresented = true
+                    },
+                    onRenameGroup: { group in
+                        renameGroupTitle = group.title ?? ""
+                        renamingGroup = group
+                    },
+                    onDeleteGroup: { group in
+                        Task { _ = await store.deleteGroup(group, client: workspace.client) }
+                    }
+                )
+            }
+        }
+        .task(id: onlineMachineIDs.joined(separator: ",")) {
+            viewModel.syncThreadGroupsAndAttention(client: workspace.client, connectedMachineIDs: onlineMachineIDs)
+        }
+        .alert("New thread group", isPresented: $isCreateAlertPresented) {
+            TextField("Group title", text: $createGroupTitle)
+            Button("Create") {
+                let title = createGroupTitle
+                let envID = viewModel.selectedMachineID ?? onlineMachineIDs.first
+                Task { _ = await store.createManualGroup(title: title, threads: [], environmentID: envID, client: workspace.client) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Rename thread group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
+            TextField("Group title", text: $renameGroupTitle)
+            Button("Save") {
+                if let group = renamingGroup {
+                    let title = renameGroupTitle
+                    Task { _ = await store.renameGroup(group, newTitle: title, client: workspace.client) }
+                }
+                renamingGroup = nil
+            }
+            Button("Cancel", role: .cancel) { renamingGroup = nil }
+        }
+    }
+
+    private func openAttentionEvent(_ event: ThreadAttentionEventRecord) {
+        let scopedID = HostScopedThreadID.format(environmentID: event.environmentID, threadID: event.threadID)
+        if let match = resolvedThreads.first(where: { $0.id == scopedID || $0.id == event.threadID }) {
+            onOpenThread(match)
+        } else {
+            workspace.navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: event.environmentID, threadId: event.threadID))))
+        }
+    }
+}
