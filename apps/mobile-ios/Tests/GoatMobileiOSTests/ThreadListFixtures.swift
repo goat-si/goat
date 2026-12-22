@@ -13,7 +13,8 @@ enum ThreadListFixtures {
 
     /// A view model on its own preferences suite and Terminals selection, so tests never share state.
     @MainActor
-    static func viewModel(copied: (@MainActor @Sendable (String) -> Void)? = nil) -> ThreadsViewModel {
+    static func viewModel(copied: (@MainActor @Sendable (String) -> Void)? = nil,
+                          now clock: (@MainActor () -> Date)? = nil) -> ThreadsViewModel {
         let suite = "threads-vm-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
@@ -22,7 +23,7 @@ enum ThreadListFixtures {
             tabFilter: ThreadsTabFilterStore(),
             appPreferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
             effects: ThreadsPlatformEffects(copy: { copied?($0) }, lightImpact: {}),
-            now: { now }
+            now: { clock?() ?? now }
         )
     }
 

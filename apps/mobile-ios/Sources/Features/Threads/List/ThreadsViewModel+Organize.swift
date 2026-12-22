@@ -5,7 +5,7 @@ extension ThreadsViewModel {
     func rowActionContext(for row: ThreadListRowModel, destinations: ThreadsTabDestinations,
                           client: any GoatCoreClientProtocol) -> ThreadRowActionContext {
         let thread = row.thread
-        let store = groupsAndAttention
+        let store = threadGroups
         var context = ThreadRowActionContext(
             row: row,
             capabilities: lifecycle.capabilities(forMachine: thread.machineID),

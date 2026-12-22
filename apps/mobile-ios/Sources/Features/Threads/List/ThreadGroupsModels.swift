@@ -144,7 +144,7 @@ extension ThreadGroupRecord {
 
 /// The group prompt the Threads tab shows.
 enum ThreadGroupPrompt: Equatable {
-    case create(environmentID: String, thread: ThreadSummary?)
+    case create(environmentID: String, thread: ThreadSummary)
     case rename(ThreadGroupRecord)
     case delete(ThreadGroupRecord)
 }
@@ -330,18 +330,6 @@ public enum ThreadAttentionKind: String, Sendable, Equatable, Hashable {
 
     public init(wireValue: String) {
         self = ThreadAttentionKind(rawValue: wireValue.lowercased()) ?? .unknown
-    }
-
-    public func localizedLabel(locale: Locale = .current) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
-        switch self {
-        case .question: return isKo ? "질문" : "Question"
-        case .approval: return isKo ? "승인 필요" : "Approval"
-        case .signIn: return isKo ? "로그인 필요" : "Sign in"
-        case .failed: return isKo ? "오류" : "Failed"
-        case .finished: return isKo ? "완료" : "Finished"
-        case .unknown: return isKo ? "알림" : "Attention"
-        }
     }
 }
 
