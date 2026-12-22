@@ -734,12 +734,19 @@ fn a_held_file_and_a_wrong_object_are_told_apart() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("held");
     std::fs::write(&file, b"x").unwrap();
+    // Read and write: Windows may share an exclusive open that only reads with other readers
+    // (IoSetShareAccessEx), and then nothing is held.
     let held = std::fs::OpenOptions::new()
         .read(true)
+        .write(true)
         .share_mode(0)
         .open(&file)
         .unwrap();
-    let err = Pinned::open_readonly(&file, Kind::File).unwrap_err();
+    // Control: a plain open, without the pin's backup semantics, is refused too.
+    let plain = std::fs::File::open(&file).expect_err("the fixture does not hold the file");
+    assert!(is_transient_lock(&plain), "{plain}");
+    let err = Pinned::open_readonly(&file, Kind::File)
+        .expect_err("the pin opened a file that a plain open could not");
     assert!(is_transient_lock(&err) && !WrongObject::is(&err), "{err}");
     drop(held);
     Pinned::open_readonly(&file, Kind::File).unwrap();

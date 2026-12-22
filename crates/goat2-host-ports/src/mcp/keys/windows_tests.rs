@@ -725,8 +725,10 @@ fn a_file_in_use_is_not_recorded_and_the_store_opens_later() {
     for suffix in ["", "-wal"] {
         let data = tempfile::tempdir().unwrap();
         let (args, ok, t0) = write_outcomes_and_crash(data.path());
+        // Read and write: an exclusive open that only reads may be shared with other readers.
         let held = std::fs::OpenOptions::new()
             .read(true)
+            .write(true)
             .share_mode(0)
             .open(side_file(data.path(), suffix))
             .unwrap();

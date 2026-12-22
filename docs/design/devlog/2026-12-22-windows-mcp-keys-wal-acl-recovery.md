@@ -71,13 +71,27 @@ On Linux, 2026-12-22, on the branch tip:
   empty objects, so it type-checks and lints the Windows Rust code and tests and links nothing.
 - `cargo fmt --check`, `pnpm check:ratchets`, `python3 scripts/check-layers.py --manifests`: pass.
 
-NOT RUN: every Windows-only test (`owner_acl_tests.rs`, `mcp/keys/windows_tests.rs`). No Windows machine here.
+Windows, reported by the coordinator on 2026-12-22 for `4d3b8750c434`:
+
+- Standard user: `owner_acl::tests` 13 of 13, `mcp::keys::windows_tests` 24 of 24, `mcp::keys::tests` 12 of 12.
+- Elevated CI runner (`lane=windows`, run 51011963174): `goat2-engine-api` 145 passed, 1 failed.
+  `a_held_file_and_a_wrong_object_are_told_apart` held its file with an exclusive open that only read, and the
+  pin still opened it.
+
+Diagnosis of that failure: the test's setup, inferred and not yet confirmed on the runner. Microsoft documents
+that `IoSetShareAccessEx` turns an exclusive read into a shared one when the opener is taken to lack write
+permission. Backup semantics relax permission checks, and no source found says they relax share modes. In the
+same run `a_pinned_object_cannot_be_moved` passed, so the pins' own share mode was enforced. Production code is
+unchanged. Both tests that hold a file now ask for write access too, and the failing one first checks that a
+plain open is refused, so another failure would tell the setup from the pin.
+
+NOT RUN: the corrected tests on Windows, and `mcp::keys::windows_tests` in an elevated process.
 NOT RUN: `cargo xwin clippy`. cargo-xwin is not installed here.
 
 ## Open Gaps
 
-1. Run both Windows test files on Windows, elevated and not. `gh workflow run ci.yml -f lane=windows` covers
-   `goat2-engine-api` only: `goat2-host-ports` is not in `WINDOWS_TEST_CRATES`.
+1. Run `lane=windows` again on the corrected tests. It covers `goat2-engine-api` only: `goat2-host-ports` is not
+   in `WINDOWS_TEST_CRATES`, so its elevated run is by hand.
 2. A side file owned by Administrators is still refused and recorded. An older elevated build that was killed
    leaves one, and so does this build when it is killed before the first tables exist or when another
    program held the file at that moment. This is the likely cause of #7004 (inferred). Accepting that owner
