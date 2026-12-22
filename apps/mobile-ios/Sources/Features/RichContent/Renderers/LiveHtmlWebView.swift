@@ -173,15 +173,13 @@ private struct LiveHtmlTouchObserver: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let marker, let window = marker.window else { return false }
-            let own = marker.convert(marker.bounds, to: window)
-            guard own.contains(touch.location(in: window)) else { return false }
+            guard let marker, let window = marker.window,
+                  marker.convert(marker.bounds, to: window).contains(touch.location(in: window)) else { return false }
             var view = touch.view
             while let candidate = view, !(candidate is WKWebView) { view = candidate.superview }
-            // This visual's own web view fills the marker; one in a sheet over it does not.
-            guard let touched = view.map({ $0.convert($0.bounds, to: window) }) else { return false }
-            return abs(touched.minX - own.minX) < 1 && abs(touched.minY - own.minY) < 1
-                && abs(touched.width - own.width) < 1 && abs(touched.height - own.height) < 1
+            // Only this visual's layer of the window: a web view in a sheet over it is another one.
+            guard let touched = view, let layer = window.subviews.last(where: { marker.isDescendant(of: $0) }) else { return false }
+            return touched.isDescendant(of: layer)
         }
 
         func gestureRecognizer(
