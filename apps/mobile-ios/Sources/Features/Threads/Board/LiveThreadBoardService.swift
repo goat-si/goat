@@ -8,6 +8,14 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
     private let projector: RustThreadBoardProjectorBridge
     private let scopeLock = NSLock()
     private var scopeByBoardID: [String: ThreadBoardProjectorScope] = [:]
+    /// Board member id to its thread. A nil entry was asked for and is not on the board.
+    private var memberThreadsByBoardID: [String: [String: MemberThread?]] = [:]
+
+    private struct MemberThread: Sendable {
+        let threadKey: String
+        /// Runs on the board's own machine, so it can be opened even before this phone lists it.
+        let isOnBoardMachine: Bool
+    }
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -412,6 +420,206 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+// MARK: - Plan (P1-41)
+
+extension LiveThreadBoardService: ThreadBoardPlanEditing {
+    private static func boundRoute(_ live: LiveGoatCoreClient, boardID: String) throws -> LiveBoardEventBroker.BoardRoute {
+        guard let route = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID) else {
+            throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
+        }
+        return route
+    }
+
+    private static func boardResult(_ raw: String?) -> [String: Any] {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let action = (root["boardAction"] as? [String: Any]) ?? root
+        return (action["result"] as? [String: Any]) ?? action
+    }
+
+    private static func canOperate(_ live: LiveGoatCoreClient, transportEnvironmentID: String) -> Bool {
+        let connected = live.lock.withLock { live.socketIDByEnv[transportEnvironmentID] != nil }
+        return live.frames.botSettings.snapshot(for: transportEnvironmentID).canOperate(connected: connected)
+    }
+
+    public func canEditPlan(boardID: String) async -> Bool {
+        guard let live = try? await mobileLiveClient(client), let route = try? Self.boundRoute(live, boardID: boardID) else { return false }
+        return Self.canOperate(live, transportEnvironmentID: route.transportEnvironmentID)
+    }
+
+    /// The host answers without channel and members until this connection watches the board with v2, and a later save
+    /// would then erase them (goat2-host-ws board.rs v2_for). So the watch is set first, on the same socket.
+    public func readPlan(boardID: String) async throws -> ThreadBoardPlanDocument {
+        let live = try await mobileLiveClient(client)
+        let route = try Self.boundRoute(live, boardID: boardID)
+        let socketID = try live.requireAttachedSocket(for: route.transportEnvironmentID)
+        var watch: [String: Any] = ["boardId": boardID, "v2": true]
+        if let scope = scopeLock.withLock({ scopeByBoardID[boardID] }),
+           let seq = live.frames.botSettings.boardEvents
+               .cachedSnapshot(environmentID: route.transportEnvironmentID, boardID: boardID)?.highWaterSeq {
+            watch["epoch"] = scope.epoch
+            watch["afterSeq"] = seq
+        }
+        _ = try await live.performCanonicalRPC(
+            environmentID: route.transportEnvironmentID, method: "subscribe_board",
+            paramsJSON: Self.encodeBoardPayload(watch, remoteMachine: route.remoteMachine),
+            clientRequestID: nil, expectedSocketID: socketID
+        )
+        let raw = try await live.performCanonicalRPC(
+            environmentID: route.transportEnvironmentID, method: "board_action",
+            paramsJSON: Self.encodeBoardPayload(
+                ["action": ["action": "plan_read", "input": ["boardId": boardID]]], remoteMachine: route.remoteMachine
+            ),
+            clientRequestID: UUID().uuidString, expectedSocketID: socketID
+        )
+        guard let plan = Self.boardResult(raw)["plan"] as? [String: Any],
+              let revision = LiveGoatCoreClientProjections.uint64Value(plan["revision"]) else {
+            throw ThreadBoardPlanError.unreadable
+        }
+        let goal = (plan["goal"] as? [String: Any]).map {
+            ThreadBoardGoal(title: ($0["title"] as? String) ?? "", summary: ($0["line"] as? String) ?? "")
+        }
+        // An outcome this phone cannot read must stop the edit, since saving replaces the whole list.
+        let outcomes = try ((plan["outcomes"] as? [[String: Any]]) ?? []).map { item in
+            guard let id = item["id"] as? String, let text = item["text"] as? String else { throw ThreadBoardPlanError.unreadable }
+            return ThreadBoardPlanOutcomeDraft(
+                id: id, text: text, channel: item["channel"] as? String, members: (item["members"] as? [String]) ?? []
+            )
+        }
+        return ThreadBoardPlanDocument(boardID: boardID, revision: revision, goal: goal, outcomes: outcomes)
+    }
+
+    public func updatePlan(
+        boardID: String,
+        expectedRevision: UInt64,
+        goal: ThreadBoardGoal?,
+        outcomes: [ThreadBoardPlanOutcomeDraft]
+    ) async throws -> ThreadBoardPlanDocument {
+        let live = try await mobileLiveClient(client)
+        let route = try Self.boundRoute(live, boardID: boardID)
+        var input: [String: Any] = [
+            "boardId": boardID,
+            "expectedRevision": expectedRevision,
+            "outcomes": outcomes.map { item in
+                var wire: [String: Any] = ["id": item.id, "text": item.text]
+                if let channel = item.channel { wire["channel"] = channel }
+                if !item.members.isEmpty { wire["members"] = item.members }
+                return wire
+            },
+        ]
+        if let goal { input["goal"] = ["title": goal.title, "line": goal.summary] }
+        do {
+            let raw = try await live.performCanonicalRPCWithStructuredError(
+                environmentID: route.transportEnvironmentID, method: "board_action",
+                paramsJSON: Self.encodeBoardPayload(["action": ["action": "plan_update", "input": input]], remoteMachine: route.remoteMachine),
+                clientRequestID: UUID().uuidString
+            )
+            let saved = Self.boardResult(raw)["plan"] as? [String: Any]
+            // The answer can come back without channel and members, so the document keeps what was sent.
+            return ThreadBoardPlanDocument(
+                boardID: boardID,
+                revision: LiveGoatCoreClientProjections.uint64Value(saved?["revision"]) ?? expectedRevision + 1,
+                goal: goal, outcomes: outcomes
+            )
+        } catch let error as LiveStructuredRPCError where error.reason == "plan_conflict" {
+            throw ThreadBoardPlanError.conflict
+        }
+    }
+}
+
+// MARK: - Manage live work (P1-42)
+
+extension LiveThreadBoardService: ThreadBoardLiveWorkControlling {
+    public func liveWorkTargets(boardID: String, memberIDs: [String]) async throws -> [ThreadBoardLiveWorkTarget] {
+        let live = try await mobileLiveClient(client)
+        let route = try Self.boundRoute(live, boardID: boardID)
+        var threads = scopeLock.withLock { memberThreadsByBoardID[boardID] ?? [:] }
+        if memberIDs.contains(where: { threads[$0] == nil }) {
+            let raw = try await live.performCanonicalRPC(
+                environmentID: route.transportEnvironmentID, method: "board_action",
+                paramsJSON: Self.encodeBoardPayload(
+                    ["action": ["action": "members", "input": ["boardId": boardID]]], remoteMachine: route.remoteMachine
+                ),
+                clientRequestID: UUID().uuidString
+            )
+            threads = Self.memberThreads(Self.boardResult(raw), boardID: boardID)
+            for id in memberIDs where threads[id] == nil { threads.updateValue(nil, forKey: id) }
+            scopeLock.withLock { memberThreadsByBoardID[boardID] = threads }
+        }
+        return memberIDs.compactMap { id in
+            guard let known = threads[id], let thread = known else { return nil }
+            return Self.liveWorkTarget(live, route: route, memberID: id, thread: thread)
+        }
+    }
+
+    /// The host names each member's machine. The owner's machine is the board's.
+    private static func memberThreads(_ result: [String: Any], boardID: String) -> [String: MemberThread?] {
+        let members = (result["members"] as? [[String: Any]]) ?? []
+        let ownerKey = boardID.hasPrefix("brd_") ? String(boardID.dropFirst(4)) : boardID
+        let boardHost = members.first { $0["threadKey"] as? String == ownerKey }?["hostName"] as? String
+        var threads: [String: MemberThread?] = [:]
+        for member in members {
+            guard let id = member["memberId"] as? String, let key = member["threadKey"] as? String, !key.isEmpty else { continue }
+            let host = member["hostName"] as? String
+            threads[id] = MemberThread(threadKey: key, isOnBoardMachine: host == nil || host == boardHost)
+        }
+        return threads
+    }
+
+    private static func liveWorkTarget(
+        _ live: LiveGoatCoreClient,
+        route: LiveBoardEventBroker.BoardRoute,
+        memberID: String,
+        thread: MemberThread
+    ) -> ThreadBoardLiveWorkTarget? {
+        let raw = HostScopedThreadID.rawThreadID(from: thread.threadKey)
+        let here = HostScopedThreadID.format(environmentID: route.logicalEnvironmentID, threadID: raw)
+        // A child on another machine is found where this phone lists it, and only when that is one place.
+        let elsewhere = thread.isOnBoardMachine
+            ? [] : live.frames.liveThreads().filter { HostScopedThreadID.rawThreadID(from: $0.id) == raw }
+        let scoped = elsewhere.count == 1 ? elsewhere[0].id : here
+        guard let target = try? live.resolveReadPageTarget(
+            threadID: scoped, machineID: elsewhere.count == 1 ? elsewhere[0].machineID : route.logicalEnvironmentID
+        ) else { return nil }
+        let isKnown = thread.isOnBoardMachine || elsewhere.count == 1
+        let run = isKnown ? activeRun(live, target) : nil
+        let allowed = run != nil && canOperate(live, transportEnvironmentID: target.transportEnvironmentID)
+        return ThreadBoardLiveWorkTarget(
+            memberID: memberID,
+            environmentID: target.logicalEnvironmentID,
+            threadID: target.cacheScopedID,
+            activeRunID: run,
+            canOpen: isKnown,
+            canStop: allowed,
+            canForceStop: allowed && target.remoteMachineWire == nil
+        )
+    }
+
+    private static func activeRun(_ live: LiveGoatCoreClient, _ target: LiveGoatCoreClient.ReadPageTarget) -> String? {
+        let runtime = live.frames.botSettings.runtimeStore
+        return runtime.activeRunID(
+            environmentID: runtime.canonicalEnvironmentID(target.logicalEnvironmentID), rawThreadID: target.wireThreadID
+        )
+    }
+
+    /// Compared right before the request goes out. The host pins only a force stop to its run.
+    private static func requireSameRun(_ live: LiveGoatCoreClient, _ target: ThreadBoardLiveWorkTarget) throws {
+        let now = activeRun(live, try live.resolveReadPageTarget(threadID: target.threadID, machineID: target.environmentID))
+        guard let now, now == target.activeRunID else { throw ThreadBoardLiveWorkError.runChanged }
+    }
+
+    public func stopLiveWork(_ target: ThreadBoardLiveWorkTarget) async throws {
+        let live = try await mobileLiveClient(client)
+        try Self.requireSameRun(live, target)
+        try await live.interruptThreadTurn(environmentID: target.environmentID, threadID: target.threadID)
+    }
+
+    public func forceStopLiveWork(_ target: ThreadBoardLiveWorkTarget) async throws -> ThreadForceStopResponse {
+        let live = try await mobileLiveClient(client)
+        try Self.requireSameRun(live, target)
+        return try await live.forceStopThread(threadID: target.threadID, runID: target.activeRunID)
+    }
 }
 
 extension LiveGoatCoreClient: GoatThreadBoardProviding {

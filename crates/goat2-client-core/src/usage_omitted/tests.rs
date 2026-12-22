@@ -619,7 +619,10 @@ fn file_change_inline_diff_respects_patch_omitted_git_quotes_and_400_line_cap() 
         "+world\n",
         " \n"
     );
-    let extracted = extract_file_patch(multi_patch, &["/repo/src/한.rs".to_owned()], Some("/repo"));
+    let extraction =
+        extract_file_patch(multi_patch, &["/repo/src/한.rs".to_owned()], Some("/repo"));
+    assert!(extraction.matched);
+    let extracted = extraction.patch;
     assert!(extracted.contains("+world"));
     assert!(!extracted.contains("src/other.rs"));
     assert!(

@@ -29,6 +29,8 @@ struct ThreadSelectableProseText: UIViewRepresentable {
         view.linkTextAttributes = [:]
         view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // The string is built at the scaled size (GoatDynamicTypeMetrics), which also carries the in-app Text size.
+        // UIKit's own scaling knows only the system size and would be applied on top of it.
         view.adjustsFontForContentSizeCategory = false
         return view
     }
@@ -120,13 +122,13 @@ extension ThreadInlineMarkdownRenderer {
                 append(value, [.font: body, .foregroundColor: UIColor(palette.foregroundMuted.color), .strikethroughStyle: NSUnderlineStyle.single.rawValue])
             case .inlineCode(let value):
                 append(value, [
-                    .font: UIFont.monospacedSystemFont(ofSize: 14.5, weight: .regular),
+                    .font: UIFont.monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),
                 ])
             case .inlineMath(let value):
                 append("\u{00A0}\(value)\u{00A0}", [
-                    .font: UIFont.monospacedSystemFont(ofSize: 14.5, weight: .regular),
+                    .font: UIFont.monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),
                 ])
@@ -152,7 +154,7 @@ extension ThreadInlineMarkdownRenderer {
                 let linkURL = URL(string: href)
                 let icon = NSTextAttachment()
                 icon.image = UIImage(systemName: "text.bubble")?
-                    .withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+                    .withConfiguration(UIImage.SymbolConfiguration(pointSize: ThreadRNFeedStyle.scaled(12), weight: .medium))
                     .withTintColor(UIColor(palette.iconMuted.color), renderingMode: .alwaysOriginal)
                 var iconAttributes: [NSAttributedString.Key: Any] = [
                     .backgroundColor: UIColor(chipBackground),
@@ -163,7 +165,7 @@ extension ThreadInlineMarkdownRenderer {
                 iconPart.addAttributes(iconAttributes, range: NSRange(location: 0, length: iconPart.length))
                 result.append(iconPart)
                 var attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 13, weight: .medium),
+                    .font: UIFont.systemFont(ofSize: ThreadRNFeedStyle.scaled(13), weight: .medium),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(chipBackground),
                 ]

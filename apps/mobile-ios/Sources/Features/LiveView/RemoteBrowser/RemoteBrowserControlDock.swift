@@ -1,5 +1,27 @@
 import SwiftUI
 
+/// Stop and Resume copy for this phone. The computer takes `stop_computer_use` from a phone but refuses
+/// `resume_computer_use` (phone_policy.rs, ResumeComputerUse), so the copy names the place where Resume works.
+enum RemoteBrowserPhoneCopy {
+    static func stopDisclosure(machineName: String?, locale: Locale = GoatL10n.activeLocale) -> String {
+        let name = machineName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let machine = name.isEmpty ? RemoteBrowserL10n.defaultMachineLabel(locale: locale) : name
+        return GoatL10n.isKoreanLocale(locale)
+            ? "\(machine)의 브라우저, 화면 및 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며, 재개는 컴퓨터의 GOAT에서 할 수 있어요."
+            : "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. You can resume from GOAT on your computer."
+    }
+
+    static func resumeOnComputer(surface: RemoteBrowserSurface, locale: Locale = GoatL10n.activeLocale) -> String {
+        let korean = GoatL10n.isKoreanLocale(locale)
+        switch surface {
+        case .browser:
+            return korean ? "브라우저 제어를 재개하려면 컴퓨터의 GOAT를 여세요." : "To resume browser control, open GOAT on your computer."
+        case .desktop:
+            return korean ? "컴퓨터 사용을 재개하려면 컴퓨터의 GOAT를 여세요." : "To resume computer use, open GOAT on your computer."
+        }
+    }
+}
+
 /// The RN control dock (`BrowserPreviewRouteScreen.tsx` `goat2-live-view-controls`): edge-to-edge bottom panel
 /// with address field + Go pill, error/status/stop notices, bordered circular Back/Forward/Reload pills, solid
 /// crimson Stop control pill, Take/Release control pill, and the text row while in control.
@@ -27,12 +49,6 @@ struct RemoteBrowserControlDock: View {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(palette.danger.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let feedback = viewModel.resumeFeedbackMessage {
-                Text(feedback)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(notices, id: \.self) { notice in
@@ -81,7 +97,12 @@ struct RemoteBrowserControlDock: View {
     }
 
     private var notices: [String] {
-        [viewModel.statusNotice, viewModel.stopDisclosure, viewModel.displayBrowserStoppedNotice].compactMap { $0 }
+        [
+            viewModel.statusNotice,
+            viewModel.showsStop ? RemoteBrowserPhoneCopy.stopDisclosure(machineName: viewModel.remoteMachineName) : nil,
+            viewModel.displayBrowserStoppedNotice == nil ? nil : RemoteBrowserL10n.browserStoppedNotice(canResume: false),
+            viewModel.showsDockResume ? RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface) : nil,
+        ].compactMap { $0 }
     }
 
     private var historyButtons: some View {
@@ -117,34 +138,6 @@ struct RemoteBrowserControlDock: View {
 
     private var controlButtons: some View {
         HStack(spacing: 8) {
-            if viewModel.showsDockResume {
-                Button {
-                    Task { _ = await viewModel.resumeComputerUse() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if viewModel.isResuming {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(palette.primaryForeground.color)
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        Text(viewModel.isResuming ? RemoteBrowserL10n.resumingTitle() : RemoteBrowserL10n.resumeButtonTitle())
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(palette.primaryForeground.color)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(palette.primary.color, in: Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isResuming)
-                .accessibilityLabel(RemoteBrowserL10n.resumeActionLabel(surface: viewModel.surface))
-                .fixedSize()
-            }
             if viewModel.showsStop {
                 Button {
                     Task { await viewModel.emergencyStop() }

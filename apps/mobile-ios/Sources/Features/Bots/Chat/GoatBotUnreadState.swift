@@ -109,7 +109,7 @@ public func goatBotUnreadMark(
     var ids: [String] = []
     for row in rows {
         if !kept.contains(row.id) {
-            guard row.kind == .bot else { continue }
+            guard row.countsAsUnread else { continue }
             let spoke = row.createdAt.timeIntervalSinceReferenceDate
             guard intervals.contains(where: { spoke > $0.after && spoke <= $0.upTo }) else {
                 continue
@@ -433,7 +433,7 @@ public struct GoatBotNewBelowTracker: Sendable, Equatable {
     public var count: Int { atEnd ? 0 : unread.count }
 
     public static func botRowIDs(_ rows: [GoatBotChatRow]) -> [String] {
-        rows.compactMap { $0.kind == .bot ? $0.id : nil }
+        rows.compactMap { $0.countsAsUnread ? $0.id : nil }
     }
 
     /// Updates tracked messages for `scope`. Disjoint older-history pages never count;

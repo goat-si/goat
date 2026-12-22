@@ -37,6 +37,8 @@
   --signal-danger: #B51D2B;
   --signal-success: #0F6D43;
   --signal-warning: #9A4708;
+  --settings-scope-remote-rim: color-mix(in srgb, var(--signal-warning) 78%, transparent);
+  --settings-scope-remote-surface: color-mix(in srgb, var(--signal-warning) 10%, transparent);
 
   --goat2-bg: #F1F2F4;
   --goat2-canvas: #FBFCFD;
@@ -201,6 +203,8 @@ html.dark {
   --signal-danger: #FF7B86;
   --signal-success: #6EE7B7;
   --signal-warning: #FCD34D;
+  --settings-scope-remote-rim: color-mix(in srgb, var(--signal-warning) 60%, transparent);
+  --settings-scope-remote-surface: color-mix(in srgb, var(--signal-warning) 10%, transparent);
 
   --goat2-bg: #0B0B0D;
   --goat2-canvas: #16171A;

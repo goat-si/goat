@@ -19,9 +19,13 @@ public enum ThreadScreenCellParser {
             || t.hasSuffix("_screen_run") || t.hasSuffix(".screen_run") || t.hasSuffix("screen.run") else { return nil }
         let rawIn = item["input"] as? [String: Any], inputRec = (rawIn?["arguments"] as? [String: Any]) ?? rawIn
         let rawOut = item["output"] as? [String: Any], outputRec = (rawOut?["structuredContent"] as? [String: Any]) ?? rawOut
+        // The host clears a screen call's input and output and keeps what it may show in outputMeta.screenRun; a call that just
+        // started has neither (turn_item/sanitize.rs, redact_screen_tool).
+        let isHostScreenCall = t.hasSuffix("goat_screen_run")
+            && (lifecycle == .inProgress || (item["outputMeta"] as? [String: Any])?["screenRun"] is [String: Any])
         // Match RN `screenCellPresentation.ts:436-445`: only bare `screen_run` matches unconditionally;
         // `goat_screen_run` / `mcp__goat__goat_screen_run` require structured screen-cell fields.
-        let hasPayload = t == "screen_run"
+        let hasPayload = t == "screen_run" || isHostScreenCall
             || (outputRec?["screenRun"] is [String: Any]) || (outputRec?["cellStatus"] is String)
             || (outputRec?["images"] is [Any]) || (inputRec?["action"] is String)
             || (inputRec?["kind"] as? String) == "screen_cell" || (outputRec?["kind"] as? String) == "screen_cell"
@@ -34,6 +38,7 @@ public enum ThreadScreenCellParser {
         hostTitle: String, fallbackLifecycle: ThreadFeedLifecycle?
     ) -> ThreadScreenCellData {
         let run = (outputRecord?["screenRun"] as? [String: Any]) ?? (item["screenRun"] as? [String: Any])
+            ?? ((item["outputMeta"] as? [String: Any])?["screenRun"] as? [String: Any])
         let rawAction = ((inputRecord?["action"] as? String) ?? (run?["action"] as? String) ?? (item["action"] as? String) ?? "run")
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let action = rawAction.isEmpty ? "run" : rawAction
@@ -59,8 +64,21 @@ public enum ThreadScreenCellParser {
             receipts: extractReceipts(outputRecord, run, item),
             diagnosticNote: resolveDiagnostic(status: status, rawStatus: rawStatus, outputRecord: outputRecord, item: item),
             engineLabel: formatEngine(engRaw)?.label,
-            engineReason: sanitizeText(engChoice?["reason"] as? String, maxLen: 160)
+            engineReason: sanitizeText(engChoice?["reason"] as? String, maxLen: 160),
+            iconHash: extractIconHash(run)
         )
+    }
+
+    /// The icon of the target the row names: the last labelled target, else the last labelled call subject
+    /// (RN `extractTargetFromScreenRun`, `screenCellPresentation.ts:252-289`).
+    private static func extractIconHash(_ run: [String: Any]?) -> String? {
+        let targets = (run?["targets"] as? [[String: Any]]) ?? []
+        let subjects = ((run?["calls"] as? [[String: Any]]) ?? []).compactMap { $0["subject"] as? [String: Any] }
+        for list in [targets, subjects] {
+            guard let named = list.last(where: { sanitizeText($0["label"] as? String, maxLen: 60) != nil }) else { continue }
+            return WorkLogSurfaceIconLoader.cleanHash(named["iconHash"] as? String)
+        }
+        return nil
     }
 
     private static func fallbackTitle(_ action: String) -> String {

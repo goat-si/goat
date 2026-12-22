@@ -33,6 +33,8 @@ pub enum FfiConversationFindError {
     InvalidJson { reason: String },
     #[error("host response missing expected payload: {reason}")]
     MissingResponsePayload { reason: String },
+    #[error("{reason}")]
+    HostRejected { code: String, reason: String },
     #[error("internal state lock poisoned")]
     LockPoisoned,
 }
@@ -49,6 +51,9 @@ impl From<ConversationFindError> for FfiConversationFindError {
             ConversationFindError::InvalidJson { reason } => Self::InvalidJson { reason },
             ConversationFindError::MissingResponsePayload { reason } => {
                 Self::MissingResponsePayload { reason }
+            }
+            ConversationFindError::HostRejected { code, reason } => {
+                Self::HostRejected { code, reason }
             }
         }
     }
@@ -150,7 +155,8 @@ impl ConversationFindHandle {
 
     /// Applies a host `search_threads` JSON response if `generation` is still current.
     /// Optional `filter_envelope_json`: `VersionedEnvelope<HistorySearchProjectionFilter>`.
-    /// Output: `VersionedEnvelope<HistorySearchApplyOutcome>`.
+    /// Output: `VersionedEnvelope<HistorySearchApplyOutcome>`. A host error or unreadable answer throws
+    /// and leaves `history_state_json` at `failed`, so it never looks like an empty result.
     pub fn apply_history_search_response_json(
         &self,
         generation: i64,
@@ -208,7 +214,8 @@ impl ConversationFindHandle {
     }
 
     /// Applies a `HostFrame::ThreadFindMatches` response if `generation` is still current.
-    /// Output: `VersionedEnvelope<FindInThreadApplyOutcome>`.
+    /// Output: `VersionedEnvelope<FindInThreadApplyOutcome>`. Throws on failure like
+    /// `apply_history_search_response_json`.
     pub fn apply_find_in_thread_response_json(
         &self,
         generation: i64,
@@ -613,5 +620,135 @@ mod tests {
             aw_env["payload"]["backgroundWork"]["capsuleLabel"],
             "Running · Checker"
         );
+    }
+
+    fn payload(raw: &str) -> Value {
+        let env: Value = serde_json::from_str(raw).expect("json");
+        env["payload"].clone()
+    }
+
+    fn begin(handle: &ConversationFindHandle) -> i64 {
+        let ticket = handle
+            .begin_history_search_json(
+                json!({
+                    "schemaVersion": 1,
+                    "payload": { "reqId": "r", "clientRequestId": "c", "query": "alpha" }
+                })
+                .to_string(),
+                true,
+            )
+            .expect("ticket");
+        payload(&ticket)["generation"].as_i64().expect("generation")
+    }
+
+    #[test]
+    fn history_search_failure_is_thrown_and_never_reads_as_empty_results() {
+        let handle = ConversationFindHandle::new();
+
+        // The host's own rejection reaches the caller and the state, code included.
+        let generation = begin(&handle);
+        let rejected = handle.apply_history_search_response_json(
+            generation,
+            json!({
+                "type": "command_result",
+                "reqId": "r",
+                "ok": false,
+                "error": { "code": "not_available", "message": "Search index is offline" }
+            })
+            .to_string(),
+            None,
+        );
+        assert_eq!(
+            rejected,
+            Err(FfiConversationFindError::HostRejected {
+                code: "not_available".into(),
+                reason: "Search index is offline".into(),
+            })
+        );
+        let failed = payload(&handle.history_state_json().expect("state"));
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["errorMessage"], "Search index is offline");
+        assert_eq!(failed["errorCode"], "not_available");
+
+        // A real empty answer is done, with no error.
+        let generation = begin(&handle);
+        handle
+            .apply_history_search_response_json(
+                generation,
+                json!({ "searchThreads": { "matches": [], "total": 0 } }).to_string(),
+                None,
+            )
+            .expect("empty result applies");
+        let empty = payload(&handle.history_state_json().expect("state"));
+        assert_eq!(empty["status"], "done");
+        assert_eq!(empty["errorMessage"], Value::Null);
+        assert_eq!(empty["errorCode"], Value::Null);
+    }
+
+    #[test]
+    fn awareness_rows_and_fleet_send_gate_carry_child_kind() {
+        let handle = ConversationFindHandle::new();
+        let agent = |id: &str, kind: Option<&str>| {
+            let mut value = json!({
+                "id": id,
+                "threadId": "t1",
+                "status": "running",
+                "origin": "app_owned",
+                "childThreadId": format!("child-{id}"),
+                "updatedAtMs": 2000
+            });
+            if let Some(kind) = kind {
+                value["childKind"] = json!(kind);
+            }
+            value
+        };
+        let rollup = payload(
+            &handle
+                .project_agent_awareness_json(
+                    json!({
+                        "schemaVersion": 1,
+                        "payload": {
+                            "environmentId": "env-1",
+                            "agents": [agent("a1", None), agent("a2", Some("subthread"))],
+                            "nowMs": 3500
+                        }
+                    })
+                    .to_string(),
+                )
+                .expect("rollup"),
+        );
+        assert_eq!(rollup["sheetRows"][0]["childKind"], "subagent");
+        assert_eq!(rollup["sheetRows"][0]["model"]["title"], "Subagent");
+        assert_eq!(rollup["sheetRows"][1]["childKind"], "subthread");
+        assert_eq!(rollup["sheetRows"][1]["model"]["title"], "Subthread");
+
+        let gate = payload(
+            &handle
+                .resolve_new_task_send_gate_json(
+                    json!({
+                        "schemaVersion": 1,
+                        "payload": {
+                            "draftId": "d1", "hasProject": true, "text": "Ship it",
+                            "attachmentCount": 0, "failedAttachmentCount": 0,
+                            "pendingFleetAttachmentCount": 0, "isFleetDraft": true,
+                            "isCloneBlocking": false, "isSubmitting": false,
+                            "isVoiceRecording": false, "isCheckingOut": false,
+                            "hydrationFailed": false, "isEnvironmentConnected": false,
+                            "canOperate": true, "workspaceMode": "local",
+                            "isGitRepository": true, "hasEffectiveSelection": true,
+                            "childKind": "subagent", "fleetMachineLabel": "Mac Mini"
+                        }
+                    })
+                    .to_string(),
+                )
+                .expect("gate"),
+        );
+        assert_eq!(gate["allowed"], false);
+        assert_eq!(
+            gate["blockReason"],
+            "Reconnect to start a subagent on Mac Mini."
+        );
+        assert_eq!(gate["blockCode"], "fleet_offline");
+        assert_eq!(gate["childKind"], "subagent");
     }
 }

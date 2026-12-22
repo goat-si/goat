@@ -236,7 +236,11 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             #if os(iOS) && canImport(AVFoundation)
             if hardwareMode == .liveHardware {
                 let session = AVAudioSession.sharedInstance()
-                try? session.overrideOutputAudioPort(enabled ? .speaker : .none)
+                // The category goes first: with .defaultToSpeaker left in it, clearing the override keeps the speaker.
+                if stateLock.withLock({ isAudioSessionActive }) {
+                    try? session.setCategory(.playAndRecord, mode: .voiceChat, options: Self.categoryOptions(speakerEnabled: enabled))
+                    try? session.overrideOutputAudioPort(enabled ? .speaker : .none)
+                }
             }
             #endif
             stateLock.withLock { isPerformingSelfConfig = false }
@@ -672,13 +676,15 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     }
 
     #if os(iOS) && canImport(AVFoundation)
+    static func categoryOptions(speakerEnabled: Bool) -> AVAudioSession.CategoryOptions {
+        speakerEnabled
+            ? [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+            : [.allowBluetoothHFP, .allowBluetoothA2DP]
+    }
+
     private func configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: Bool) throws {
         let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
-        if speakerEnabled {
-            options.insert(.defaultToSpeaker)
-        }
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: Self.categoryOptions(speakerEnabled: speakerEnabled))
         try? session.setPreferredSampleRate(Double(LiveVoicePcmConstants.canonicalUplinkSampleRateHz))
         try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true)

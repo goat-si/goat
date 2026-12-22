@@ -110,6 +110,11 @@ the member's login user and its signed host keys) and puts an `Include` for it f
 current as members join. `goat2-pen ssh-config --uninstall` removes both. Each host keeps its first connection open for 10 minutes
 (`ControlMaster`), so a repeat `ssh` skips the relay and key exchange round trips; `ssh -o ControlPath=none` opens a fresh one.
 
+Only the daemon of your own node, the one in the default state folder, writes to `~/.ssh`. A node on another
+`GOAT2_PEN_HOME` keeps its `known_hosts` in `<state folder>/ssh`, or in `GOAT2_PEN_SSH_DIR` when that is set. You can still
+run `ssh-config --install` for such a node when its state folder is a lasting one: it writes `~/.ssh` once, and you run it
+again after a machine joins. From a state folder in a temporary folder it refuses (`protocol/CONTRACT.md`, "State folder").
+
 ## Relays
 
 A node keeps an uplink on every relay in its list (`goat2-pen relay ls|add|rm`, or `goat2-pen up --relay a --relay b`); dials race all

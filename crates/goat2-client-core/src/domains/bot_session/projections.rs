@@ -311,8 +311,8 @@ fn decode_routine_run(obj: &Map<String, Value>) -> Option<RoutineRunRecord> {
         .or_else(|| non_empty_str(obj.get("dispatchedAt")));
     let completed_at =
         non_empty_str(obj.get("completedAt")).or_else(|| non_empty_str(obj.get("finishedAt")));
-    let reply_text =
-        non_empty_str(obj.get("replyText")).or_else(|| non_empty_str(obj.get("error")));
+    let error = non_empty_str(obj.get("error"));
+    let reply_text = non_empty_str(obj.get("replyText")).or_else(|| error.clone());
     Some(RoutineRunRecord {
         firing_id,
         status,
@@ -324,6 +324,7 @@ fn decode_routine_run(obj: &Map<String, Value>) -> Option<RoutineRunRecord> {
         requested_at,
         completed_at,
         reply_text,
+        error,
     })
 }
 
@@ -441,6 +442,11 @@ fn decode_routine_row(
         .or_else(|| row.get("last_run"))
         .and_then(Value::as_object)
         .and_then(decode_routine_run);
+    let last_error = ["lastRunError", "last_run_error"]
+        .iter()
+        .find_map(|key| non_empty_str(row.get(*key)))
+        .or_else(|| last_run.as_ref().and_then(|run| run.error.clone()))
+        .or_else(|| non_empty_str(row.get("lastError")));
     let recent_runs: Vec<RoutineRunRecord> = row
         .get("recentRuns")
         .or_else(|| row.get("recent_runs"))
@@ -481,6 +487,7 @@ fn decode_routine_row(
         next_run_at,
         last_run_at,
         last_run_status,
+        last_error,
         last_run,
         recent_runs,
         recent_runs_incomplete,

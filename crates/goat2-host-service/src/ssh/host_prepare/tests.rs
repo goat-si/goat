@@ -1,3 +1,60 @@
+/// join starts the node's daemon, and an older goat2-pen on the remote writes ~/.ssh/goat2-pen whatever its folder is:
+/// a node outside ~/.goat2 is given its own ssh folder, the default one (also through a symlink) keeps the user's. The
+/// command runs in a real sh with a fake goat2-pen that prints what it was given.
+#[cfg(unix)]
+#[test]
+fn pen_join_gives_a_custom_node_its_own_ssh_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("ho me");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".goat2")).unwrap();
+    let custom = root.path().join("goat2 data");
+    std::fs::create_dir_all(&custom).unwrap();
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(home.join(".goat2"), &link).unwrap();
+    let pen = bin.join("goat2-pen");
+    std::fs::write(
+        &pen,
+        r#"#!/bin/sh
+if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
+printf '%s|%s' "$GOAT2_PEN_HOME" "${GOAT2_PEN_SSH_DIR-unset}"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&pen, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |data: &str| {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(super::build_pen_join_command("code", data))
+            .env("HOME", &home)
+            .env_remove("GOAT2_PEN_SSH_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (home, custom, link) = (home.display(), custom.display(), link.display());
+    for (data, dir) in [
+        ("~/.goat2".to_owned(), format!("{home}/.goat2")),
+        (format!("{home}/.goat2/"), format!("{home}/.goat2")),
+        (link.to_string(), link.to_string()),
+    ] {
+        assert_eq!(run(&data), format!("{dir}/pen|unset"), "{data}");
+    }
+    for (data, dir) in [
+        (custom.to_string(), custom.to_string()),
+        ("~/other".to_owned(), format!("{home}/other")),
+    ] {
+        assert_eq!(run(&data), format!("{dir}/pen|{dir}/pen/ssh"), "{data}");
+    }
+}
+
 /// The join of an already-installed host targets the Pen node goat2-host supervises (<data dir>/pen), as the
 /// installer does, so a non-default data dir never joins ~/.goat2/pen.
 #[test]

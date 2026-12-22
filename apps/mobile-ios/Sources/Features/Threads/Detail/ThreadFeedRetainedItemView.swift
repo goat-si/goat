@@ -171,6 +171,8 @@ struct ThreadFeedRetainedItemView: View {
                 .padding(.bottom, 8)
             }
             #endif
+        case .mediaGen(let media):
+            ThreadMediaGenFeedItemView(media: media)
         }
     }
 }

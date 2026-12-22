@@ -494,7 +494,7 @@ extension WorkspaceViewModel {
         if prepared.botsChanged { bots = next.bots }
         if prepared.threadsChanged { threads = next.threads }
         if prepared.machinesChanged || prepared.threadsChanged {
-            deliveryThreadIndex = ThreadDeliveryThreadIndex(threads: next.threads, machines: next.machines)
+            invalidateDeliveryThreadIndex()
         }
         switch prepared.titleUpdate {
         case .unchanged:

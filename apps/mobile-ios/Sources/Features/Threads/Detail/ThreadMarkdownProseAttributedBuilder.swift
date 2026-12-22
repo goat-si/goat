@@ -129,7 +129,7 @@ extension ThreadMarkdownProseGroupBuilder {
         var bodyBoldFont: ThreadMarkdownPlatformFont { .systemFont(ofSize: bodyFontSize, weight: .semibold) }
         var inlineCodeFont: ThreadMarkdownPlatformFont { .monospacedSystemFont(ofSize: max(12, bodyFontSize - 1.5), weight: .regular) }
         var markerFont: ThreadMarkdownPlatformFont { .monospacedDigitSystemFont(ofSize: bodyFontSize, weight: .regular) }
-        var chipFont: ThreadMarkdownPlatformFont { .systemFont(ofSize: 13, weight: .medium) }
+        var chipFont: ThreadMarkdownPlatformFont { .systemFont(ofSize: max(12, bodyFontSize * 13 / 16), weight: .medium) }
 
         func headingFont(level: Int) -> ThreadMarkdownPlatformFont {
             let scale = bodyFontSize / ThreadRNFeedStyle.bodyFontSize

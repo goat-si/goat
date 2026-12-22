@@ -2428,6 +2428,7 @@ mod promote_and_delete_receipt_tests {
                 .then(|| terminal_at.map(str::to_owned))
                 .flatten(),
             closed_at: terminal_at.map(str::to_owned),
+            watching: None,
         }
     }
 

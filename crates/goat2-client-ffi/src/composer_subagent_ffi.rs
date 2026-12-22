@@ -10,7 +10,6 @@
 mod child_types;
 mod composer_types;
 
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use goat2_client_core::composer_subagent as core;
@@ -51,16 +50,7 @@ pub fn fold_nested_thread_tree(
             nodes.into_iter().map(Into::into).collect();
         core::fold_nested_thread_tree(&core_nodes, options.into()).into()
     }))
-    .unwrap_or(FfiThreadFoldResult {
-        root_scoped_ids: Vec::new(),
-        nested_children: Vec::new(),
-        summaries: Vec::new(),
-        state_by_id: HashMap::new(),
-        lift_by_parent_id: HashMap::new(),
-        folded_unseen_ids: Vec::new(),
-        hidden_subagent_ids: Vec::new(),
-        excluded_ids: Vec::new(),
-    })
+    .unwrap_or_default()
 }
 
 #[uniffi::export]
@@ -95,6 +85,22 @@ pub fn summarize_mixed_fold_with_host_counts(
     catch_unwind(AssertUnwindSafe(|| {
         let core_base: core::MixedFoldSummary = base.into();
         core::summarize_mixed_fold_with_host_counts(&core_base, host_counts.into()).into()
+    }))
+    .unwrap_or(fallback)
+}
+
+/// The host roll-up for counts that also hold children with a row of their own.
+#[uniffi::export]
+pub fn summarize_mixed_fold_with_unfolded(
+    base: FfiMixedFoldSummary,
+    host_counts: FfiHostChildCounts,
+    unfolded: FfiLaunchUnfoldedSummary,
+) -> FfiMixedFoldSummary {
+    let fallback = base.clone();
+    catch_unwind(AssertUnwindSafe(|| {
+        let core_base: core::MixedFoldSummary = base.into();
+        core::summarize_mixed_fold_with_unfolded(&core_base, host_counts.into(), &unfolded.into())
+            .into()
     }))
     .unwrap_or(fallback)
 }
@@ -252,6 +258,26 @@ pub fn composer_serialize_file_link(path: String) -> String {
     .unwrap_or(path)
 }
 
+/// `[Title](goat-thread://v1/<id>)` for a picked thread, or `None` for an id no link can hold.
+#[uniffi::export]
+pub fn composer_serialize_thread_link(title: String, thread_id: String) -> Option<String> {
+    catch_unwind(AssertUnwindSafe(|| {
+        core::serialize_composer_thread_link(&title, &thread_id)
+    }))
+    .ok()
+    .flatten()
+}
+
+/// `[Name](goat-context://v1/app/<app id>)` for a picked app, or `None` for an empty or unprintable id.
+#[uniffi::export]
+pub fn composer_serialize_app_link(name: String, app_id: String) -> Option<String> {
+    catch_unwind(AssertUnwindSafe(|| {
+        core::serialize_composer_app_link(&name, &app_id)
+    }))
+    .ok()
+    .flatten()
+}
+
 #[uniffi::export]
 pub fn composer_score_trigger_text(
     raw_query: String,
@@ -271,6 +297,40 @@ pub fn composer_score_trigger_text(
     }))
     .ok()
     .flatten()
+}
+
+/// [`composer_score_trigger_text`] with any number of weighted fields.
+#[uniffi::export]
+pub fn composer_score_trigger_fields(
+    raw_query: String,
+    primary: String,
+    aliases: Vec<String>,
+    secondary: Vec<FfiWeightedSearchField>,
+) -> Option<f64> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let fields: Vec<core::WeightedSearchField> =
+            secondary.into_iter().map(Into::into).collect();
+        core::score_composer_fields(&raw_query, &primary, &aliases, &fields)
+    }))
+    .ok()
+    .flatten()
+}
+
+/// Ranks a trigger's rows in one call: `100 * match + prior`, best first, rows without a match left out.
+#[uniffi::export]
+pub fn composer_rank_trigger_candidates(
+    raw_query: String,
+    candidates: Vec<FfiComposerRankCandidate>,
+) -> Vec<FfiComposerRankedCandidate> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let rows: Vec<core::ComposerRankCandidate> =
+            candidates.into_iter().map(Into::into).collect();
+        core::rank_composer_candidates(&raw_query, &rows)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }))
+    .unwrap_or_default()
 }
 
 #[uniffi::export]

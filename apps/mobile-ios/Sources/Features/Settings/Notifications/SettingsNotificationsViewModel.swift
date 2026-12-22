@@ -1,6 +1,48 @@
 import Foundation
 import Observation
 
+/// Keeps the client's lock-screen privacy equal to the saved preference. The client holds its copy in memory and starts
+/// at safe_generic, so the saved choice is sent at app start, when the page loads and on every change.
+@MainActor
+enum SettingsNotificationPrivacySync {
+    typealias Update = @MainActor (NotificationPrivacyMode) async throws -> NotificationPrivacyMode
+
+    static func mode(_ preferences: SettingsPreferences) -> NotificationPrivacyMode {
+        preferences.document.resolvedGoatBotLockScreenPreview == .full ? .fullPreview : .safeGeneric
+    }
+
+    /// Sends the saved choice, and again when it changed while the call was waiting, so the newest one always wins.
+    static func push(_ preferences: SettingsPreferences, update: Update) async throws {
+        var sent: NotificationPrivacyMode?
+        while sent != mode(preferences) {
+            let next = mode(preferences)
+            _ = try await update(next)
+            sent = next
+        }
+    }
+
+    /// App start: sends a saved "full" once the client accepts it. A locked phone refuses calls until its data is
+    /// readable, so a refusal waits for the next workspace change. Safe generic is already the client's start value.
+    @discardableResult
+    static func restore(
+        _ preferences: SettingsPreferences, center: NotificationCenter = .default, update: @escaping Update
+    ) -> Task<Void, Never>? {
+        guard mode(preferences) == .fullPreview else { return nil }
+        RustPreferencesStore.shared.applyPatch(["notificationPrivacy": NotificationPrivacyMode.fullPreview.rawValue])
+        return Task {
+            let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let observer = center.addObserver(forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil) { _ in
+                continuation.yield()
+            }
+            defer { center.removeObserver(observer) }
+            continuation.yield()
+            for await _ in changes {
+                if (try? await push(preferences, update: update)) != nil { return }
+            }
+        }
+    }
+}
+
 /// Notifications settings (SettingsNotificationsRouteScreen.tsx plus the two sections it mounts).
 /// Goat Bot rows follow GoatBotLocalNotificationsSettings.tsx. Host sections follow
 /// HostNotificationSettingsSection.tsx and stay hidden until a service answers (lines 98-100).
@@ -22,6 +64,7 @@ public final class SettingsNotificationsViewModel {
 
     @ObservationIgnored private let notifications: any LocalNotificationControlling
     @ObservationIgnored private let hostSettings: (any HostNotificationSettingsServing)?
+    @ObservationIgnored private let updatePrivacy: SettingsNotificationPrivacySync.Update?
     @ObservationIgnored private let timeZone: @MainActor () -> String?
     @ObservationIgnored private let onOpenSystemSettings: @MainActor () -> Void
 
@@ -29,18 +72,22 @@ public final class SettingsNotificationsViewModel {
         preferences: SettingsPreferences,
         notifications: any LocalNotificationControlling,
         hostSettings: (any HostNotificationSettingsServing)? = nil,
+        updatePrivacy: (@MainActor (NotificationPrivacyMode) async throws -> NotificationPrivacyMode)? = nil,
         timeZone: @escaping @MainActor () -> String? = { TimeZone.current.identifier },
         onOpenSystemSettings: @escaping @MainActor () -> Void
     ) {
         self.preferences = preferences
         self.notifications = notifications
         self.hostSettings = hostSettings
+        self.updatePrivacy = updatePrivacy
         self.timeZone = timeZone
         self.onOpenSystemSettings = onOpenSystemSettings
     }
 
     public func load() async {
         permission = await notifications.currentPermission()
+        // A refusal here keeps the saved choice; the start-up restore or the next visit sends it again.
+        if let updatePrivacy { try? await SettingsNotificationPrivacySync.push(preferences, update: updatePrivacy) }
         hostSnapshot = await hostSettings?.read()
     }
 
@@ -82,9 +129,8 @@ public final class SettingsNotificationsViewModel {
             await setBotAlerts(!botAlertsOn)
         case "lock-screen-privacy":
             // On means hide (GoatBotLocalNotificationsSettings.tsx:219-226): turning it off writes "full".
-            let hide = preferences.document.resolvedGoatBotLockScreenPreview != .full
-            preferences.update { $0.goatBotLockScreenPreview = hide ? .full : .safeGeneric }
-            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": hide ? "full_preview" : "safe_generic"])
+            let hidden = preferences.document.resolvedGoatBotLockScreenPreview != .full
+            await setLockScreenPreview(hidden ? .full : .safeGeneric)
         case "allow-notifications":
             await setBotAlerts(true)
         case "open-system-settings":
@@ -112,6 +158,29 @@ public final class SettingsNotificationsViewModel {
                 await save { $0.heldEscalationSecs = seconds }
             }
         }
+    }
+
+    private func setLockScreenPreview(_ next: GoatBotLockScreenPreview) async {
+        let previous = preferences.document.goatBotLockScreenPreview
+        saveLockScreenPreview(next)
+        guard let updatePrivacy else { return }
+        do {
+            try await SettingsNotificationPrivacySync.push(preferences, update: updatePrivacy)
+        } catch {
+            // A later tap may already have changed it again; only this change is put back.
+            guard preferences.document.goatBotLockScreenPreview == next else { return }
+            saveLockScreenPreview(previous)
+            alertOpensSystemSettings = false
+            alert = SettingsDeviceAlert(
+                title: SettingsL10n.pair(en: "Lock screen setting not changed", ko: "잠금 화면 설정을 변경하지 못함"),
+                message: SettingsL10n.pair(en: "GOAT could not apply this setting. Try again.", ko: "GOAT가 이 설정을 적용하지 못했습니다. 다시 시도해 주세요.")
+            )
+        }
+    }
+
+    private func saveLockScreenPreview(_ value: GoatBotLockScreenPreview?) {
+        preferences.update { $0.goatBotLockScreenPreview = value }
+        RustPreferencesStore.shared.applyPatch(["notificationPrivacy": SettingsNotificationPrivacySync.mode(preferences).rawValue])
     }
 
     public func dismissAlert() {

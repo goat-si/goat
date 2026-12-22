@@ -220,13 +220,14 @@ extension GoatBotFullViewModel {
         guard chatCanSend, let bot, let chatID else { return }
         nextClientKey += 1
         let key = "local-\(UUID().uuidString)"
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baselineCount = rows.filter {
-            $0.kind == .user && !$0.id.hasPrefix("local-")
-                && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        let row = GoatBotChatRow(
+            id: key, kind: .user, text: text, createdAt: now(), delivery: .sending,
+            attachments: sent.map(ThreadMessageAttachment.init(onPhone:))
+        )
+        let match = Self.matchKey(row)
+        optimisticBaselineUserCountByKey[key] = rows.filter {
+            $0.kind == .user && !$0.id.hasPrefix("local-") && Self.matchKey($0) == match
         }.count
-        optimisticBaselineUserCountByKey[key] = baselineCount
-        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
         var next = rows
         next.append(row)
         replaceRows(next)
@@ -278,6 +279,13 @@ extension GoatBotFullViewModel {
         return (nil, .rejected)
     }
 
+    /// What tells a message's own row and the host's copy of it apart from other messages: its words, or its file names
+    /// when it has none. Extensions are left out because the upload turns a HEIC photo into a JPEG.
+    static func matchKey(_ row: GoatBotChatRow) -> String {
+        guard !row.showsText else { return row.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return "files:" + row.attachments.map { ($0.name as NSString).deletingPathExtension }.joined(separator: "/")
+    }
+
     /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
     /// stays available) while dropping any optimistic row only once the server snapshot echoes a NEW matching user
     /// message beyond the baseline count present when the message was enqueued.
@@ -300,7 +308,7 @@ extension GoatBotFullViewModel {
         let incomingIDs = Set(incoming.map(\.id))
         var incomingCountByText: [String: Int] = [:]
         for row in incoming where row.kind == .user {
-            let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = matchKey(row)
             if !trimmed.isEmpty {
                 incomingCountByText[trimmed, default: 0] += 1
             }
@@ -312,10 +320,15 @@ extension GoatBotFullViewModel {
                 preserved.append(row)
                 continue
             }
+            // Addressed to another bot: the host writes it to that bot's chat, and its own send removes this row.
+            if row.id.hasPrefix("local-bot-") {
+                preserved.append(row)
+                continue
+            }
             if incomingIDs.contains(row.id) {
                 continue
             }
-            let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = matchKey(row)
             let baseline = baselineCounts[row.id] ?? 0
             let incomingTotal = incomingCountByText[trimmed, default: 0]
             let alreadyConsumed = consumedNewByText[trimmed, default: 0]

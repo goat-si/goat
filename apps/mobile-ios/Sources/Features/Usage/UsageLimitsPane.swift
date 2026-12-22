@@ -3,7 +3,9 @@ import SwiftUI
 struct UsageLimitsPane: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var viewModel: UsageViewModel
+    var fleetLimits: UsageFleetLimitsFeed?
     var onOpenUsageAccount: (SettingsRouteRequest) -> Void
     var canOpenUsageAccount: () -> Bool
     @State private var pendingCredit: (account: UsageLimitAccount, option: UsageResetCreditOption?)?
@@ -14,15 +16,22 @@ struct UsageLimitsPane: View {
         TimelineView(.everyMinute) { _ in
             pane
         }
+        .task(id: followedHosts) { await fleetLimits?.follow(hosts: followedHosts) }
     }
+
+    /// RN reads the feed only while Usage is focused and the app is active (UsageRouteScreen.tsx:177-179).
+    private var followedHosts: [String] { scenePhase == .background ? [] : viewModel.fleetLimitHosts }
 
     @ViewBuilder
     private var pane: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let accounts = viewModel.limitAccounts
-        let emptyPeers = viewModel.emptyLimitPeers
+        let sections = viewModel.peerLimitSections(fleetLimits)
+        // A picked machine always has its own section; without a pick, machines that report nothing share one row.
+        let shownPeers = sections.filter { viewModel.selectedPeer != nil || !$0.readings.isEmpty }
+        let emptyPeers = viewModel.selectedPeer == nil ? sections.filter(\.readings.isEmpty).map(\.peer) : []
         Group {
-            if let message = viewModel.limitsMessage, accounts.isEmpty, viewModel.visibleLimitPeers.isEmpty, emptyPeers.isEmpty {
+            if let message = viewModel.limitsMessage, accounts.isEmpty, shownPeers.isEmpty, emptyPeers.isEmpty {
                 ScrollView {
                     VStack(spacing: 24) {
                         UsageTabPicker(viewModel: viewModel)
@@ -43,7 +52,7 @@ struct UsageLimitsPane: View {
                             .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                             .listRowBackground(Color.clear)
                     }
-                    if let message = viewModel.limitsMessage, accounts.isEmpty, viewModel.visibleLimitPeers.isEmpty {
+                    if let message = viewModel.limitsMessage, accounts.isEmpty, shownPeers.isEmpty {
                         Section {
                             Text(message)
                                 .font(GoatTokens.Typography.body)
@@ -81,21 +90,23 @@ struct UsageLimitsPane: View {
                         }
                     }
                     // RN UsagePeerLimits.tsx:13-74: peer readings are read-only and remain under their machine.
-                    ForEach(viewModel.visibleLimitPeers) { peer in
+                    ForEach(shownPeers) { section in
+                        let peer = section.peer
                         Section {
-                            let readings = (viewModel.snapshot.peerLimits[peer.id] ?? []).map { freshUsageAccount($0, now: viewModel.currentTime) }
+                            let readings = section.readings
                             if !peer.online || readings.isEmpty {
                                 Text(peer.online ? "No reading" : "Offline")
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .listRowBackground(palette.card.color)
                             }
-                            ForEach(readings) { account in
-                                if !peer.online && !account.windows.isEmpty {
+                            ForEach(readings) { reading in
+                                let showsLastKnown = reading.isLastKnown && !reading.account.windows.isEmpty
+                                if showsLastKnown {
                                     Text("Last known limits")
                                         .foregroundStyle(palette.foregroundMuted.color)
                                         .listRowBackground(palette.card.color)
                                 }
-                                limitRow(account)
+                                limitRow(reading.account, showsStatus: !showsLastKnown)
                                     .listRowBackground(palette.card.color)
                             }
                         } header: {
@@ -196,7 +207,7 @@ struct UsageLimitsPane: View {
         }
     }
 
-    private func limitRow(_ account: UsageLimitAccount) -> some View {
+    private func limitRow(_ account: UsageLimitAccount, showsStatus: Bool = true) -> some View {
         let displayName = account.name.contains("@") ? UsageFormatting.maskedAccount(account.name) : account.name
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -204,13 +215,15 @@ struct UsageLimitsPane: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                 Spacer()
-                Text(account.status.label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(statusColor(account.status))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.screen.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                if showsStatus {
+                    Text(account.status.label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(statusColor(account.status))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(palette.screen.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
             }
             if let detail = detailLine(account) {
                 Text(detail)
@@ -503,5 +516,228 @@ struct UsageResetCreditsRow: View {
         }
         // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
         .buttonStyle(.settingsRowAction)
+    }
+}
+
+// MARK: - Fleet provider limits (subscribe_fleet_usage)
+
+/// One provider instance's limits on a fleet machine (RN UsagePeerLimits.tsx).
+struct UsageFleetProviderReading: Sendable, Equatable, Identifiable {
+    var account: UsageLimitAccount
+    /// The machine is offline or its last read failed, so these are the last limits it reported.
+    var isLastKnown: Bool
+    var id: String { account.id }
+}
+
+/// Folds `fleet_usage` and `fleet_usage_delta` as packages/goat2-client/src/fleetUsage.ts does: a snapshot replaces
+/// everything, a delta applies only at the next seq, and a gap keeps the readings until a new snapshot.
+struct UsageFleetUsageFold: Sendable, Equatable {
+    private(set) var seq: UInt64 = 0
+    private(set) var byNode: [String: [UsageFleetProviderReading]] = [:]
+    private(set) var hasSnapshot = false
+    private(set) var needsResync = false
+
+    mutating func apply(_ event: LiveFleetUsageSubscriptionEvent) {
+        switch event {
+        case .snapshot(_, _, let next, let machines):
+            byNode = Self.machines(machines)
+            (seq, hasSnapshot, needsResync) = (next, true, false)
+        case .delta(_, _, let next, let updated, let removed):
+            if needsResync || (hasSnapshot && next <= seq) { return }
+            guard hasSnapshot, next == seq + 1 else {
+                needsResync = true
+                return
+            }
+            byNode.merge(Self.machines(updated)) { _, new in new }
+            for node in removed { byNode[node] = nil }
+            seq = next
+        }
+    }
+
+    private static func machines(_ json: String) -> [String: [UsageFleetProviderReading]] {
+        let rows = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
+        var result: [String: [UsageFleetProviderReading]] = [:]
+        for row in rows {
+            guard let node = (row["machine"] as? [String: Any])?["nodeId"] as? String, !node.isEmpty else { continue }
+            let online = row["state"] as? String == "online"
+            result[node] = (row["providers"] as? [[String: Any]] ?? []).compactMap { reading($0, machineOnline: online) }
+        }
+        return result
+    }
+
+    private static func reading(_ row: [String: Any], machineOnline: Bool) -> UsageFleetProviderReading? {
+        guard let instance = row["instanceId"] as? String, let driver = row["driver"] as? String,
+              let usage = row["usage"] as? [String: Any], usage["providerInstanceId"] as? String == instance else { return nil }
+        let windows = (usage["windows"] as? [[String: Any]] ?? []).compactMap(window)
+        let exhausted = windows.filter { $0.exhausted ?? ($0.usedPercent >= 100) }
+        let kind = LiveGoatCoreClient.mapUsageProviderKind(driver)
+        let account = UsageLimitAccount(
+            id: instance,
+            // RN names an unknown driver as the host does and draws it in the Codex color.
+            provider: kind ?? .codex,
+            name: kind?.label ?? driver,
+            status: windows.isEmpty ? .unknown : exhausted.isEmpty ? .ready : .blocked,
+            releaseAt: exhausted.contains { $0.resetsAt == nil } ? nil : exhausted.compactMap(\.resetsAt).max(),
+            note: (usage["accountLabel"] as? String).map(UsageFormatting.maskedAccount),
+            windows: windows,
+            checkedAt: RFC3339FastParser.parseDate(usage["checkedAt"] as? String)
+        )
+        return UsageFleetProviderReading(account: account, isLastKnown: !machineOnline || usage["status"] is String)
+    }
+
+    /// packages/usage-model/src/v1Bridge.ts:64-104.
+    private static func window(_ row: [String: Any]) -> UsageLimitWindow? {
+        func text(_ key: String) -> String? {
+            let value = (row[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value?.isEmpty == false ? value : nil
+        }
+        guard let id = text("id"), let label = text("label"),
+              let used = (row["usedPercent"] as? NSNumber)?.doubleValue, used.isFinite else { return nil }
+        return UsageLimitWindow(
+            id: id, label: label, usedPercent: min(100, max(0, used)),
+            resetsAt: RFC3339FastParser.parseDate(row["resetsAt"] as? String),
+            windowDurationMins: (row["windowDurationMins"] as? NSNumber)?.doubleValue,
+            kind: row["kind"] as? String,
+            observedAt: RFC3339FastParser.parseDate(row["observedAt"] as? String),
+            exhausted: row["exhausted"] as? Bool
+        )
+    }
+}
+
+/// Follows `subscribe_fleet_usage` on every paired host that relays a visible peer, while Limits is on screen
+/// (RN UsageRouteScreen.tsx:177-179, state/fleetUsage.ts).
+@Observable @MainActor
+final class UsageFleetLimitsFeed {
+    private(set) var readingsByHost: [String: [String: [UsageFleetProviderReading]]] = [:]
+    @ObservationIgnored private let subscribe: @MainActor (String) -> AsyncStream<LiveFleetUsageSubscriptionEvent>
+    /// The host's current socket, or nil while it is not connected.
+    @ObservationIgnored private let socket: @MainActor (String) async -> String?
+    @ObservationIgnored private let center: NotificationCenter
+    @ObservationIgnored private var socketByHost: [String: String] = [:]
+    @ObservationIgnored private var retries: [String: Int] = [:]
+
+    init(
+        subscribe: @escaping @MainActor (String) -> AsyncStream<LiveFleetUsageSubscriptionEvent>,
+        socket: @escaping @MainActor (String) async -> String?,
+        center: NotificationCenter = .default
+    ) {
+        self.subscribe = subscribe
+        self.socket = socket
+        self.center = center
+    }
+
+    static func live(_ client: any GoatCoreClientProtocol) -> UsageFleetLimitsFeed? {
+        guard let source = client as? any GoatLiveSubscriptionsClientProtocol else { return nil }
+        return UsageFleetLimitsFeed(
+            subscribe: { source.subscribeFleetUsage(environmentID: $0) },
+            socket: { host in
+                guard let live = try? await mobileLiveClient(client) else { return nil }
+                return try? live.requireAttachedSocket(for: host)
+            }
+        )
+    }
+
+    func readings(for peer: UsagePeer) -> [UsageFleetProviderReading] {
+        readingsByHost[peer.viaEnvironmentID]?[peer.id] ?? []
+    }
+
+    /// Runs until the calling task is cancelled.
+    func follow(hosts: [String]) async {
+        for host in readingsByHost.keys where !hosts.contains(host) { forget(host) }
+        await withTaskGroup(of: Void.self) { group in
+            for host in hosts { group.addTask { await self.follow(host) } }
+        }
+    }
+
+    private func follow(_ host: String) async {
+        while !Task.isCancelled {
+            let current = await socket(host)
+            // Readings from an earlier connection are cleared before the next one answers.
+            if current != socketByHost[host] { forget(host) }
+            socketByHost[host] = current
+            await withTaskGroup(of: Void.self) { group in
+                if current != nil { group.addTask { await self.consume(host) } }
+                // The hub does not end a stream whose socket was replaced, so the connection is watched here.
+                group.addTask { await self.waitForSocketChange(host, from: current) }
+                await group.next()
+                group.cancelAll()
+            }
+            guard !Task.isCancelled, await socket(host) == current else { continue }
+            let retry = retries[host, default: 0]
+            retries[host] = retry + 1
+            try? await Task.sleep(for: .milliseconds(min(30_000, 100 << min(retry, 9))))
+        }
+    }
+
+    private func consume(_ host: String) async {
+        var fold = UsageFleetUsageFold()
+        for await event in subscribe(host) {
+            if Task.isCancelled { continue }
+            fold.apply(event)
+            if fold.needsResync {
+                // Cancelling this child task ends the stream, which sends `unsubscribe`; the caller subscribes again.
+                withUnsafeCurrentTask { $0?.cancel() }
+                continue
+            }
+            retries[host] = 0
+            readingsByHost[host] = fold.byNode
+        }
+    }
+
+    private func waitForSocketChange(_ host: String, from current: String?) async {
+        let center = center
+        let changes = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let observer = UsageNotificationToken(center.addObserver(
+                forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil
+            ) { _ in continuation.yield() })
+            continuation.onTermination = { _ in center.removeObserver(observer.value) }
+            // Checks once after registering, so a change made in between is not lost.
+            continuation.yield()
+        }
+        for await _ in changes where await socket(host) != current { return }
+    }
+
+    private func forget(_ host: String) {
+        readingsByHost[host] = nil
+        socketByHost[host] = nil
+        retries[host] = nil
+    }
+}
+
+private struct UsageNotificationToken: @unchecked Sendable {
+    let value: any NSObjectProtocol
+    init(_ value: any NSObjectProtocol) { self.value = value }
+}
+
+/// A fleet machine's section on Limits.
+struct UsagePeerLimitSection: Equatable, Identifiable {
+    var peer: UsagePeer
+    var readings: [UsageFleetProviderReading]
+    var id: String { peer.id }
+}
+
+extension UsageViewModel {
+    /// The fleet machines the current filter shows: the picked one, or all of them without a filter.
+    var limitPeersInScope: [UsagePeer] {
+        if let selectedPeer { return [selectedPeer] }
+        return selectedEnvironmentIDs == nil ? snapshot.peers : []
+    }
+
+    /// The paired hosts that relay those machines.
+    var fleetLimitHosts: [String] {
+        Set(limitPeersInScope.map(\.viaEnvironmentID)).filter { !$0.isEmpty }.sorted()
+    }
+
+    func peerLimitSections(_ feed: UsageFleetLimitsFeed?) -> [UsagePeerLimitSection] {
+        limitPeersInScope.map { peer in
+            var readings = feed?.readings(for: peer) ?? []
+            if readings.isEmpty {
+                readings = (snapshot.peerLimits[peer.id] ?? []).map {
+                    UsageFleetProviderReading(account: freshUsageAccount($0, now: currentTime), isLastKnown: false)
+                }
+            }
+            if !peer.online { for index in readings.indices { readings[index].isLastKnown = true } }
+            return UsagePeerLimitSection(peer: peer, readings: readings)
+        }
     }
 }

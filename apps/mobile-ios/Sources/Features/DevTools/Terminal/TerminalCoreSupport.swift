@@ -11,12 +11,27 @@ func terminalRuntimeConfig(userdata: UnsafeMutableRawPointer) -> ghostty_runtime
     userdata: userdata,
     supports_selection_clipboard: false,
     wakeup_cb: { _ in },
-    action_cb: { _, _, _ in false },
+    action_cb: { _, target, action in recordHoveredTerminalLink(target: target, action: action) },
     read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
     confirm_read_clipboard_cb: { _, _, _, _ in },
     write_clipboard_cb: { _, _, _, _, _ in },
     close_surface_cb: { _, _ in }
   )
+}
+
+/// Ghostty names the link under the pointer, plain or OSC 8, while ghostty_surface_mouse_pos runs on the main thread.
+/// Every other action stays declined.
+private func recordHoveredTerminalLink(target: ghostty_target_s, action: ghostty_action_s) -> Bool {
+  guard action.tag == GHOSTTY_ACTION_MOUSE_OVER_LINK, target.tag == GHOSTTY_TARGET_SURFACE, Thread.isMainThread,
+        let surface = target.target.surface, let userdata = ghostty_surface_userdata(surface) else { return false }
+  let over = action.action.mouse_over_link
+  let link = over.url.flatMap { over.len > 0 ? String(data: Data(bytes: $0, count: Int(over.len)), encoding: .utf8) : nil }
+  let view = UInt(bitPattern: userdata)
+  MainActor.assumeIsolated {
+    guard let view = UnsafeMutableRawPointer(bitPattern: view) else { return }
+    Unmanaged<GoatTerminalCoreView>.fromOpaque(view).takeUnretainedValue().hoveredLink = link
+  }
+  return true
 }
 
 func installTerminalWriteCallback(surface: ghostty_surface_t, userdata: UnsafeMutableRawPointer) {

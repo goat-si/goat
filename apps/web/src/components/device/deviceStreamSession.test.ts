@@ -92,6 +92,7 @@ vi.mock("~/device/stream.ts", async (importOriginal) => {
 import {
   buildPhysicalIosHevcUrl,
   buildPhysicalIosInputUrl,
+  buildPhysicalIosScreenshotUrl,
   deviceStreamScreenAtom,
   deviceStreamSessionAtom,
   TICKET_REFRESH_COOLDOWN_MS,
@@ -897,6 +898,421 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
       expect(drawImage).toHaveBeenCalledTimes(3);
       unsub();
     } finally {
+      getContextSpy.mockRestore();
+    }
+  });
+
+  it("falls back to bounded single-in-flight adaptive snapshots on video_stream_unavailable and stops cleanly on dispose", async () => {
+    vi.useFakeTimers();
+    streamMock.hevcStart.mockClear();
+    streamMock.hevcStop.mockClear();
+    streamMock.physicalAct.mockClear();
+    streamMock.hevcOptions = null;
+
+    const drawImage = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage } as unknown as RenderingContext);
+
+    const origFetch = globalThis.fetch;
+    const origCreateImageBitmap = (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+    const closeBitmap = vi.fn();
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const pendingResolvers: Array<(res: Response) => void> = [];
+    const fetchCalls: Array<{ url: string; signal?: AbortSignal | null | undefined }> = [];
+    let nextStatus = 200;
+
+    const fetchMock = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      inFlight++;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      fetchCalls.push({ url: String(url), signal: init?.signal });
+      return new Promise<Response>((resolve, reject) => {
+        const resolver = (res: Response) => {
+          inFlight = Math.max(0, inFlight - 1);
+          resolve(res);
+        };
+        pendingResolvers.push(resolver);
+        init?.signal?.addEventListener("abort", () => {
+          const idx = pendingResolvers.indexOf(resolver);
+          if (idx >= 0) pendingResolvers.splice(idx, 1);
+          inFlight = Math.max(0, inFlight - 1);
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    });
+
+    Object.defineProperty(globalThis, "fetch", { configurable: true, value: fetchMock });
+    Object.defineProperty(globalThis, "createImageBitmap", {
+      configurable: true,
+      value: vi.fn(async () => ({
+        width: 834,
+        height: 1194,
+        close: closeBitmap,
+      })),
+    });
+
+    const access = {
+      httpBase: "http://127.0.0.1:49201/api/device-hub",
+      wsBase: "ws://127.0.0.1:49201/api/device-hub",
+      query: { wsTicket: "media-tok-fallback", hostId: "local" },
+      credentials: false,
+    };
+
+    try {
+      expect(buildPhysicalIosScreenshotUrl(access, "00008027-IPAD18")).toBe(
+        "http://127.0.0.1:49201/api/device/physical-ios/00008027-IPAD18/screenshot?wsTicket=media-tok-fallback",
+      );
+
+      const registry = AtomRegistry.make();
+      const atom = deviceStreamSessionAtom({
+        environmentId: EnvironmentId.make("goat2-local"),
+        hostId: "local",
+        platform: "ios",
+        deviceId: "00008027-IPAD18",
+        physical: true,
+        access,
+        viewId: "view-snapshot-fallback",
+      });
+      const unsub = registry.subscribe(atom, () => {});
+      const session = registry.get(atom);
+
+      // Trigger `video_stream_unavailable` from HEVC stream -> stops HEVC WS and starts snapshot fallback.
+      (streamMock.hevcOptions as HevcStreamOptions | null)?.onStreamError?.({
+        code: "video_stream_unavailable",
+        message: "HEVC streaming requires iOS >= 27.0",
+      });
+      expect(streamMock.hevcStop).toHaveBeenCalledTimes(1);
+      expect(registry.get(atom).state.snapshotFallback).toBe(true);
+      expect(registry.get(atom).state.streamError).toBeNull();
+      expect(fetchCalls.length).toBe(1);
+      expect(fetchCalls[0]?.url).toContain("/api/device/physical-ios/00008027-IPAD18/screenshot");
+
+      // Single in-flight backpressure: advancing timers while 1st fetch is pending MUST NOT launch a 2nd fetch.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetchCalls.length).toBe(1);
+      expect(maxConcurrent).toBe(1);
+
+      // Complete 1st screenshot -> transitions to streaming, presents bitmap, and closes bitmap.
+      pendingResolvers.shift()?.(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: nextStatus,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(registry.get(atom).state.status).toBe("streaming");
+      expect(registry.get(atom).state.snapshotFallback).toBe(true);
+      expect(registry.get(atom).state.screen).toEqual({
+        width: 834,
+        height: 1194,
+        orientation: "portrait",
+      });
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+
+      // Adaptive idle backoff starts at 1.5s for the 1st idle poll, then backs off to 2.5s.
+      await vi.advanceTimersByTimeAsync(1_400);
+      expect(fetchCalls.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(fetchCalls.length).toBe(2);
+      pendingResolvers.shift()?.(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(2_400);
+      expect(fetchCalls.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(fetchCalls.length).toBe(3);
+
+      // Visibility hide MUST abort an in-flight snapshot fetch immediately and pause polling;
+      // returning visible MUST resume polling cleanly (never permanently frozen).
+      const origVisibilityDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(fetchCalls[2]?.signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetchCalls.length).toBe(3);
+
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(fetchCalls.length).toBe(4);
+      if (origVisibilityDesc) {
+        Object.defineProperty(document, "visibilityState", origVisibilityDesc);
+      } else {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+      }
+      pendingResolvers.shift()?.(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      // User input resets idle backoff and triggers a fast 250ms refresh.
+      // Also stage an older in-flight HTTP input that resolves ok AFTER a 423 screenshot refusal;
+      // the refusal advances secureRefusalFloor so the older input completion MUST NOT clear secureScreen.
+      let resolveOlderInput!: (res: { ok: boolean }) => void;
+      streamMock.physicalAct.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            resolveOlderInput = resolve;
+          }),
+      );
+      session.stream.pressButton("home");
+      await vi.advanceTimersByTimeAsync(260);
+      expect(fetchCalls.length).toBe(5);
+
+      // Fail closed on 423 BEFORE response.text() even resolves: canvas is cleared & secureScreen latches immediately.
+      let resolveBody!: (text: string) => void;
+      const slow423 = {
+        status: 423,
+        ok: false,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((resolve) => {
+            resolveBody = resolve;
+          }),
+      } as unknown as Response;
+      pendingResolvers.shift()?.(slow423);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      expect(session.canvas.width).toBe(0);
+      expect(session.canvas.height).toBe(0);
+
+      // Older in-flight input succeeding now MUST NOT clear secureScreen!
+      resolveOlderInput({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+
+      resolveBody("secure_screen_active");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      expect(registry.get(atom).state.input).toEqual({
+        connected: true,
+        detail: "secure_screen_active",
+      });
+
+      // Disposing/unmounting aborts scheduled polling cleanly with zero further fetches.
+      unsub();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetchCalls.length).toBe(5);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "fetch", { configurable: true, value: origFetch });
+      Object.defineProperty(globalThis, "createImageBitmap", {
+        configurable: true,
+        value: origCreateImageBitmap,
+      });
+      getContextSpy.mockRestore();
+    }
+  });
+
+  it("gates pending createImageBitmap across hide/resume and fences prior in-flight input WS ok after 423 refusal", async () => {
+    vi.useFakeTimers();
+    streamMock.hevcStart.mockClear();
+    streamMock.hevcStop.mockClear();
+    streamMock.physicalAct.mockClear();
+    streamMock.physicalInputTicket.mockReset();
+    streamMock.physicalInputTicket.mockResolvedValue({
+      ticket: "input-tok-ws-fence",
+      expiresAtMs: Date.now() + 60_000,
+      expiresInSecs: 60,
+    });
+    streamMock.hevcOptions = null;
+
+    const drawImage = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage } as unknown as RenderingContext);
+
+    const origFetch = globalThis.fetch;
+    const origCreateImageBitmap = (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+    const origWebSocket = globalThis.WebSocket;
+    const origVisibilityDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const closeBitmap = vi.fn();
+    const pendingFetches: Array<(res: Response) => void> = [];
+    const pendingBitmaps: Array<(bmp: { width: number; height: number; close: () => void }) => void> = [];
+    const wsInstances: FakeWs[] = [];
+
+    class FakeWs {
+      static readonly OPEN = 1;
+      readonly url: string;
+      readyState = 0;
+      sent: string[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        wsInstances.push(this);
+      }
+      open() {
+        this.readyState = FakeWs.OPEN;
+        this.onopen?.();
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      receiveJson(payload: unknown) {
+        this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(payload) }));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      return new Promise<Response>((resolve, reject) => {
+        const resolver = (res: Response) => resolve(res);
+        pendingFetches.push(resolver);
+        init?.signal?.addEventListener("abort", () => {
+          const idx = pendingFetches.indexOf(resolver);
+          if (idx >= 0) pendingFetches.splice(idx, 1);
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    });
+
+    Object.defineProperty(globalThis, "fetch", { configurable: true, value: fetchMock });
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FakeWs });
+    Object.defineProperty(globalThis, "createImageBitmap", {
+      configurable: true,
+      value: vi.fn(
+        () =>
+          new Promise<{ width: number; height: number; close: () => void }>((resolve) => {
+            pendingBitmaps.push(resolve);
+          }),
+      ),
+    });
+
+    const setVisibility = (state: "visible" | "hidden") => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => state,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+
+    try {
+      const registry = AtomRegistry.make();
+      const atom = deviceStreamSessionAtom({
+        environmentId: EnvironmentId.make("goat2-local"),
+        hostId: "local",
+        platform: "ios",
+        deviceId: "00008027-DECODE-FENCE",
+        physical: true,
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: { wsTicket: "media-tok-decode", hostId: "local" },
+          credentials: false,
+        },
+        viewId: "view-snapshot-decode-ws-fence",
+      });
+      const unsub = registry.subscribe(atom, () => {});
+      const session = registry.get(atom);
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = wsInstances[wsInstances.length - 1];
+      expect(ws).toBeDefined();
+      ws?.open();
+
+      // Enter snapshot fallback -> fetch #1 returns PNG -> decode starts and stays pending.
+      (streamMock.hevcOptions as HevcStreamOptions | null)?.onStreamError?.({
+        code: "video_stream_unavailable",
+        message: "HEVC unavailable",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      pendingFetches.shift()?.(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingBitmaps.length).toBe(1);
+
+      // 1) Hiding while createImageBitmap is pending invalidates the decode: resolving it while
+      //    hidden MUST NOT draw and MUST still close the bitmap.
+      setVisibility("hidden");
+      pendingBitmaps.shift()?.({ width: 834, height: 1194, close: closeBitmap });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+
+      // 2) Becoming visible starts fetch #2 -> decode #2 stays pending -> hide -> return visible
+      //    BEFORE decode #2 resolves: fetch #3 MUST start immediately without waiting for decode #2,
+      //    and decode #2 resolving later MUST NOT draw or break fetch #3!
+      setVisibility("visible");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      pendingFetches.shift()?.(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingBitmaps.length).toBe(1);
+
+      setVisibility("hidden");
+      setVisibility("visible");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      // Stale decode #2 resolves now -> suppressed and closed.
+      pendingBitmaps.shift()?.({ width: 834, height: 1194, close: closeBitmap });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(closeBitmap).toHaveBeenCalledTimes(2);
+
+      // 3) Send an input command over the live WS BEFORE fetch #3 answers 423.
+      session.stream.pressButton("home");
+      expect(ws?.sent.length).toBe(1);
+
+      // Fetch #3 returns 423 -> latches secureScreen and advances WS refusal floor.
+      pendingFetches.shift()?.(new Response("device_locked", { status: 423 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+
+      // Late { ok: true } on the input WS for the command sent BEFORE 423 MUST NOT clear secureScreen!
+      ws?.receiveJson({ ok: true });
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+
+      // A NEW input command sent AFTER 423 resolving { ok: true } DOES clear secureScreen.
+      session.stream.pressButton("home");
+      expect(ws?.sent.length).toBe(2);
+      ws?.receiveJson({ ok: true });
+      expect(registry.get(atom).state.secureScreen).toBe(false);
+
+      unsub();
+    } finally {
+      vi.useRealTimers();
+      if (origVisibilityDesc) {
+        Object.defineProperty(document, "visibilityState", origVisibilityDesc);
+      } else {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+      }
+      Object.defineProperty(globalThis, "fetch", { configurable: true, value: origFetch });
+      Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: origWebSocket });
+      Object.defineProperty(globalThis, "createImageBitmap", {
+        configurable: true,
+        value: origCreateImageBitmap,
+      });
       getContextSpy.mockRestore();
     }
   });

@@ -64,14 +64,19 @@ pub fn test_git_config() -> &'static std::path::Path {
     })
 }
 
-fn write_test_git_config() -> std::io::Result<std::path::PathBuf> {
+/// This crate's folder in the lanes' scratch root (AGENTS.md).
+fn testkit_scratch() -> std::path::PathBuf {
     let root = match std::env::var_os("HOME") {
         Some(home) if !home.is_empty() => {
             std::path::PathBuf::from(home).join(".cache/goat2/scratch")
         }
         _ => std::env::temp_dir(),
     };
-    let dir = root.join("testkit");
+    root.join("testkit")
+}
+
+fn write_test_git_config() -> std::io::Result<std::path::PathBuf> {
+    let dir = testkit_scratch();
     let path = dir.join(format!(
         "gitconfig-{:016x}",
         fnv1a(TEST_GIT_CONFIG.as_bytes())
@@ -143,6 +148,50 @@ extern "C" fn isolate_git_before_main() {
 )]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static ISOLATE_GIT_BEFORE_MAIN: extern "C" fn() = isolate_git_before_main;
+
+/// Keeps this process, and every host or goat2-pen it starts, away from the user's Pen node and ssh files:
+/// GOAT2_MANAGED_PEN=off (a test host starts no goat2-pen it finds on the machine), and for the release and the Dev
+/// node a scratch GOAT2_PEN_SSH_DIR and GOAT2_PEN_HOSTKEYS=none (no sshd key of this machine in a test mesh). An
+/// inherited GOAT2_PEN_HOME, which would name the user's node, is removed. A test of a real or fake Pen sets what it
+/// needs on its own command.
+///
+/// Why: a test host found the installed goat2-pen and started it with only GOAT2_PEN_HOME in the test's folder, and
+/// that node replaced the owner's ~/.ssh/goat2-pen/config and known_hosts (P0 2026-12-22, live SSH to three machines
+/// broke).
+///
+/// Like [isolate_git_config], it already ran before `main` in every test binary that links this crate.
+pub fn isolate_pen() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let ssh = testkit_scratch().join("pen-ssh");
+        // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
+        unsafe {
+            std::env::set_var("GOAT2_MANAGED_PEN", "off");
+            for pen in ["GOAT2_PEN", "GOAT2_DEV_PEN"] {
+                std::env::remove_var(format!("{pen}_HOME"));
+                std::env::set_var(format!("{pen}_SSH_DIR"), &ssh);
+                std::env::set_var(format!("{pen}_HOSTKEYS"), "none");
+            }
+        }
+    });
+}
+
+extern "C" fn isolate_pen_before_main() {
+    isolate_pen();
+}
+
+/// Runs [isolate_pen] before `main` (same initializer table as [ISOLATE_GIT_BEFORE_MAIN]).
+#[used]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+    unsafe(link_section = ".init_array")
+)]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__mod_init_func")
+)]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static ISOLATE_PEN_BEFORE_MAIN: extern "C" fn() = isolate_pen_before_main;
 
 extern "C" fn keep_tracing_callsites_before_main() {
     keep_tracing_callsites_live();

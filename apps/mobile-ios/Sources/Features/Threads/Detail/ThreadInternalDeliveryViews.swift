@@ -233,9 +233,43 @@ private struct ThreadSingleRemoteReportCard: View {
 
 // MARK: - RN-Parity Internal / Cross-Thread / Bot Delivery Card View (`InternalSystemMessageRow.tsx`)
 
+/// Outcome of a delegated child, mapped like Web `mapChildNotificationOutcome`: a status that is neither completed nor
+/// failed (`interrupted`, `interrupted_by_restart`, `not_started`, `cancelled`) means the child stopped.
+enum ThreadChildWakeOutcome: Equatable {
+    case completed, failed, needsInput, stopped
+
+    init(status: String?) {
+        switch (status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed": self = .completed
+        case "failed": self = .failed
+        case "needs_input": self = .needsInput
+        default: self = .stopped
+        }
+    }
+
+    func label(locale: Locale) -> String {
+        switch self {
+        case .completed: MobileFeatureL10n.string(.remoteReportCompleted, locale: locale)
+        case .failed: MobileFeatureL10n.string(.remoteReportFailed, locale: locale)
+        case .needsInput: MobileFeatureL10n.string(.remoteReportNeedsInput, locale: locale)
+        case .stopped: GoatSupportedLocale.resolve(from: locale) == .ko ? "중지됨" : "Stopped"
+        }
+    }
+
+    func color(in palette: GoatColorPalette) -> Color {
+        switch self {
+        case .completed: palette.statusOnline.color
+        case .failed: palette.danger.color
+        case .needsInput: palette.warning.color
+        case .stopped: palette.foregroundMuted.color
+        }
+    }
+}
+
 struct ThreadInternalDeliveryCardView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatOpenThreadReference) private var openThreadReference
     @Environment(\.threadDeliveryContext) private var deliveryContext
@@ -306,6 +340,7 @@ struct ThreadInternalDeliveryCardView: View {
         case .prWatch: return "arrow.triangle.pull"
         case .boardWake: return "square.grid.2x2"
         case .remoteReports, .decision, .systemNotice: return "info.circle"
+        case .childWake: return "arrow.turn.down.right"
         }
     }
 
@@ -331,7 +366,112 @@ struct ThreadInternalDeliveryCardView: View {
         case .remoteReports: return MobileFeatureL10n.string(.threadDeliveryReport, locale: locale)
         case .decision: return MobileFeatureL10n.string(.threadDeliveryDecision, locale: locale)
         case .systemNotice: return MobileFeatureL10n.string(.threadDeliverySystem, locale: locale)
+        case .childWake:
+            // Web `resolveChildWakeTitle`: the held thread's title, the header's title, then the child id.
+            for candidate in [resolvedTitle, presentation.senderLabel] {
+                if let title = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+            }
+            return ThreadRemoteReportsParser.shortThreadIDLabel(presentation.senderThreadID ?? "")
         }
+    }
+
+    private var hasVisibleAttachments: Bool {
+        !SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs).isEmpty
+    }
+
+    private var hasReport: Bool {
+        hasVisibleAttachments || !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// One row: the title opens the child thread, everything after it expands the report. The time moves to the
+    /// expanded footer so the title keeps the width, and stays in the row when there is nothing to expand.
+    private func childWakeHeader(title: String, target: ThreadDeliveryResolvedTarget?) -> some View {
+        let outcome = ThreadChildWakeOutcome(status: presentation.childStatus)
+        let status = outcome.label(locale: effectiveLocale)
+        // At accessibility sizes the status needs its own line, or it would squeeze the title down to an ellipsis.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(outcome.color(in: palette))
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                if openThreadReference != nil, target != nil {
+                    Button { openSourceThread(target) } label: {
+                        HStack(spacing: 4) {
+                            childWakeTitle(title)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
+                } else {
+                    childWakeTitle(title)
+                }
+            }
+            .layoutPriority(1)
+            if hasReport {
+                Button { toggleExpanded() } label: { childWakeTrailing(status: status, outcome: outcome) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(status), \(isExpanded ? (isKo ? "리포트 접기" : "Hide report") : (isKo ? "리포트 펼치기" : "Show report"))")
+            } else {
+                childWakeTrailing(status: status, outcome: outcome)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, hasReport ? 8 : 14)
+        .padding(.vertical, 2)
+    }
+
+    private func childWakeTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(palette.foreground.color)
+            .lineLimit(isExpanded ? nil : (dynamicTypeSize.isAccessibilitySize ? 3 : 1))
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var childWakeTimestamp: some View {
+        if !timestampLabel.isEmpty {
+            Text(timestampLabel)
+                .font(ThreadRNFeedStyle.footerTimestampFont)
+                .monospacedDigit()
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize()
+        }
+    }
+
+    private func childWakeTrailing(status: String, outcome: ThreadChildWakeOutcome) -> some View {
+        HStack(spacing: 8) {
+            Text(status)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(outcome.color(in: palette))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(palette.recessedTray.color, in: Capsule())
+                .fixedSize()
+            Spacer(minLength: 0)
+            if !hasReport {
+                childWakeTimestamp
+            } else {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: 24)
+            }
+        }
+        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .contentShape(Rectangle())
     }
 
     var body: some View {
@@ -344,70 +484,77 @@ struct ThreadInternalDeliveryCardView: View {
             locale: effectiveLocale
         )
         let badge = presentation.watchdogCode?.replacingOccurrences(of: "_", with: " ")
+        let isChildWake = presentation.kind == .childWake
 
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: iconName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .accessibilityHidden(true)
+            if isChildWake {
+                childWakeHeader(title: title, target: sourceTarget)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
 
-                if canOpenSourceThread {
-                    Button { openSourceThread(sourceTarget) } label: {
-                        HStack(spacing: 4) {
-                            Text(title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.foreground.color)
-                                .lineLimit(1)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.iconMuted.color)
-                                .accessibilityHidden(true)
+                    if canOpenSourceThread {
+                        Button { openSourceThread(sourceTarget) } label: {
+                            HStack(spacing: 4) {
+                                Text(title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.foreground.color)
+                                    .lineLimit(1)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
                         }
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
+                    } else {
+                        Text(title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                    }
+
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(palette.recessedTray.color, in: Capsule())
+                    }
+                    Spacer(minLength: 4)
+                    if !timestampLabel.isEmpty {
+                        Text(timestampLabel)
+                            .font(ThreadRNFeedStyle.footerTimestampFont)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    Button {
+                        toggleExpanded()
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: 32, height: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
-                } else {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
                 }
-
-                if let badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(palette.recessedTray.color, in: Capsule())
-                }
-                Spacer(minLength: 4)
-                if !timestampLabel.isEmpty {
-                    Text(timestampLabel)
-                        .font(ThreadRNFeedStyle.footerTimestampFont)
-                        .monospacedDigit()
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
-                Button {
-                    toggleExpanded()
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 32, height: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.top, 4)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .padding(.top, 4)
 
-            if !isExpanded, !presentation.summary.isEmpty {
+            if isChildWake, !isExpanded {
+                EmptyView()
+            } else if !isExpanded, !presentation.summary.isEmpty {
                 Button {
                     toggleExpanded()
                 } label: {
@@ -428,7 +575,6 @@ struct ThreadInternalDeliveryCardView: View {
             }
 
             if isExpanded {
-                let hasVisibleAttachments = !SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs).isEmpty
                 VStack(alignment: .leading, spacing: 8) {
                     if hasVisibleAttachments {
                         ThreadMessageAttachmentsView(
@@ -445,21 +591,29 @@ struct ThreadInternalDeliveryCardView: View {
                         )
                         .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
                     }
-                    if canOpenSourceThread {
-                        Button { openSourceThread(sourceTarget) } label: {
-                            HStack(spacing: 4) {
-                                Text(isKo ? "스레드 열기" : "Open thread")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(palette.foreground.color)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(palette.iconMuted.color)
-                                    .accessibilityHidden(true)
+                    if canOpenSourceThread || isChildWake {
+                        HStack(spacing: 8) {
+                            if canOpenSourceThread {
+                                Button { openSourceThread(sourceTarget) } label: {
+                                    HStack(spacing: 4) {
+                                        Text(isKo ? "스레드 열기" : "Open thread")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(palette.foreground.color)
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(palette.iconMuted.color)
+                                            .accessibilityHidden(true)
+                                    }
+                                    .frame(minHeight: 32)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .frame(minHeight: 32)
-                            .contentShape(Rectangle())
+                            if isChildWake {
+                                Spacer(minLength: 0)
+                                childWakeTimestamp
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 14)

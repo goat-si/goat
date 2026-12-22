@@ -33,7 +33,7 @@ struct SentAttachmentScreen: View {
     var body: some View {
         Group {
             if let attachment {
-                SentAttachmentContent(thread: thread, attachment: attachment, loader: loader)
+                SentAttachmentContent(thread: thread, attachment: attachment, loader: loader, composer: detail)
             } else if failed {
                 Button("Retry") { retry += 1 }
             } else {
@@ -67,6 +67,8 @@ struct SentAttachmentContent: View {
     let thread: GoatThreadRef
     let attachment: ThreadMessageAttachment
     let loader: any SentAttachmentLoading
+    /// The thread whose composer takes files from here. The media gallery passes none and keeps its own toolbar.
+    var composer: ThreadDetailViewModel?
     @State private var model = SentAttachmentImageModel()
     @State private var retry = 0
 
@@ -78,22 +80,81 @@ struct SentAttachmentContent: View {
             case .loaded(let data):
                 if attachment.kind == .image {
                     SentAttachmentDecodedImageView(data: data, failureView: { failure })
+                        .modifier(SentAttachmentShare(name: attachment.name, data: composer == nil ? nil : data))
                 } else if ThreadMessageAttachmentsView.isPDF(attachment) {
                     SentAttachmentAsyncPDFView(data: data, failureView: { failure })
-                } else if let text = String(data: data, encoding: .utf8), !text.contains("\0") {
-                    ScrollView { Text(text).textSelection(.enabled).padding() }
+                        .modifier(SentAttachmentShare(name: attachment.name, data: composer == nil ? nil : data))
+                } else if AttachmentDocument.isZip(name: attachment.name, mimeType: attachment.mimeType) {
+                    ZipArchiveView(name: attachment.name, subtitle: subtitle, source: .data(data), actions: actions)
                 } else {
-                    ContentUnavailableView("No preview for this file", systemImage: "doc", description: Text(attachment.name))
+                    AttachmentDocumentViewer(
+                        name: attachment.name, mimeType: attachment.mimeType, subtitle: subtitle,
+                        source: .data(data), sizeBytes: data.count
+                    )
                 }
             }
         }
         .task(id: retry) { await model.load(loader: loader, thread: thread, attachment: attachment) }
     }
 
+    private var subtitle: String {
+        attachment.sizeBytes > 0 ? AttachmentViewerL10n.size(attachment.sizeBytes) : ""
+    }
+
+    private var actions: AttachmentDocumentActions {
+        guard let composer else { return AttachmentDocumentActions() }
+        return AttachmentDocumentActions(addToChat: { name, _, data in await Self.add(data, name: name, to: composer) })
+    }
+
+    /// Stages a file in the thread's composer through its own limits. Returns the composer's reason when it refuses.
+    static func add(_ data: Data, name: String, to composer: ThreadDetailViewModel) async -> String? {
+        do {
+            let file = try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
+            let before = composer.stagedAttachments.count
+            await composer.stageImportedFileURLsAsync([file.url])
+            guard composer.stagedAttachments.count > before else {
+                return composer.sendErrorMessage ?? AttachmentViewerL10n.pick("Please try again.", "다시 시도하세요.")
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     private var failure: some View {
         VStack {
             Text("Could not open attachment")
             Button("Retry") { retry += 1 }
+        }
+    }
+}
+
+/// Save or share for images and PDFs, which draw in their own views.
+private struct SentAttachmentShare: ViewModifier {
+    let name: String
+    let data: Data?
+    @State private var file: SentAttachmentFile?
+    @State private var alert: UserVisibleAlert?
+
+    func body(content: Content) -> some View {
+        if let data {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(AttachmentViewerL10n.pick("Save or share", "저장 또는 공유"), systemImage: "square.and.arrow.up") {
+                            do { file = try SentAttachmentFile(data: data, name: name) } catch {
+                                alert = UserVisibleAlert(
+                                    title: AttachmentViewerL10n.pick("Could not save file", "파일을 저장할 수 없음"),
+                                    message: error.localizedDescription
+                                )
+                            }
+                        }
+                    }
+                }
+                .attachmentShareSheet($file)
+                .attachmentAlert($alert)
+        } else {
+            content
         }
     }
 }

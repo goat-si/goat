@@ -43,7 +43,8 @@ function bot(botId: string, name: string, role: "main" | "member" = "member"): B
   } as unknown as BotProfile;
 }
 
-function makeHost(remoteBots: boolean, loseResetReply = false) {
+/** remoteSettings null: the host has not answered yet; false: an older host. */
+function makeHost(remoteBots: boolean, loseResetReply = false, remoteSettings: boolean | null = true) {
   const frameCbs = new Set<(frame: HostFrame) => void>();
   const stateCbs = new Set<(state: ConnectionState) => void>();
   const sent: ClientFrame[] = [];
@@ -62,12 +63,13 @@ function makeHost(remoteBots: boolean, loseResetReply = false) {
       const machine = (frame as { machine?: MachineRef }).machine;
       const reqId = (frame as { reqId?: string }).reqId ?? "";
       if (frame.type === "subscribe_host_status") {
+        if (remoteSettings === null) return;
         queueMicrotask(() => emit({
           type: "host_status", subId: frame.subId,
           pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
           disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
           admission: { running: 0, waiting: 0, maxRuns: null },
-          remoteSettings: true, botChannels: true,
+          ...(remoteSettings ? { remoteSettings: true } : {}), botChannels: true,
           poolMain: { nodeId: MAC_B.nodeId, botId: "bot_b_main" },
           poolOwner: { v: 1, ...owner, phase: "ready", roster: { "hub/main": "bot_b_main", "hub/scribe": "bot_b_scribe" } },
           ...(remoteBots ? { remoteBots: true } : {}),
@@ -179,6 +181,18 @@ describe("Settings > Bots & Channels on another machine", () => {
     const direct = await client.command({ type: "list_bots", machine: MAC_B } as never);
     expect(direct.ok).toBe(false);
     expect(direct.error?.reason).toBe("remote_outdated");
+  });
+
+  it.each([
+    { state: "the selection still loads", remoteSettings: null, marker: "[data-bots-scope-pending]" },
+    { state: "an older host can't open the selection", remoteSettings: false, marker: "[data-bots-scope-unavailable]" },
+  ])("never shows this machine's bots in place of Mac B while $state", async ({ remoteSettings, marker }) => {
+    const { client, transport, sent } = makeHost(true, false, remoteSettings);
+    const container = await mount(client, transport);
+    expect(container.querySelector(marker)).not.toBeNull();
+    expect(container.querySelector("h1")).toBeNull();
+    expect([...container.querySelectorAll("button")]).toHaveLength(0);
+    expect(sent.filter((f) => f.type === "list_bots" || f.type === "bot_channel")).toHaveLength(0);
   });
 
   it("sets Mac B's bot runtime mode from its settings page", async () => {

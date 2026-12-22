@@ -314,6 +314,16 @@ pub struct PullRequestSummary {
     #[schemars(with = "String")]
     #[ts(optional)]
     pub closed_at: Option<String>,
+    /// Whether an explicit pull request watch is active for the thread that was asked about. Only
+    /// `thread_pull_request` fills it. Absent when unknown; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub watching: Option<bool>,
 }
 
 crate::open_enum! {
@@ -718,3 +728,37 @@ mod issues;
 pub use git::*;
 pub(crate) use issues::card_pull_requests_serde;
 pub use issues::*;
+
+#[cfg(test)]
+mod tests {
+    use super::PullRequestSummary;
+    use serde_json::json;
+
+    fn summary_json() -> serde_json::Value {
+        json!({
+            "host": "github.com", "repository": "acme/goat", "number": 7,
+            "url": "https://github.com/acme/goat/pull/7", "state": "open", "title": "PR 7",
+            "headBranch": "feat/7", "baseBranch": "main", "isDraft": false,
+            "updatedAt": null, "syncedAt": "2026-12-22T00:00:00Z",
+        })
+    }
+
+    #[test]
+    fn forge_summary_carries_watching_both_ways() {
+        for watching in [true, false] {
+            let mut wire = summary_json();
+            wire["watching"] = json!(watching);
+            let parsed: PullRequestSummary = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn forge_summary_without_watching_stays_readable_and_null_is_refused() {
+        let parsed: PullRequestSummary = serde_json::from_value(summary_json()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), summary_json());
+        let mut null = summary_json();
+        null["watching"] = json!(null);
+        assert!(serde_json::from_value::<PullRequestSummary>(null).is_err());
+    }
+}

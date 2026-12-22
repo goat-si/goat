@@ -92,7 +92,14 @@ A cold cross-build of all four binaries in one four-core job took 101 minutes fo
   (`scripts/release/signpath-workflows.test.ts` checks this). The repository's Actions cache holds 10 GB and evicts the least
   recently used entries first. A nightly that finds no cache builds cold and still succeeds.
 
-Stable restores neither cache. The stable build that SignPath signs starts from an empty target directory and a fresh
+A leg that builds natively on nightly restores a cache of its own (shared key `goat2-release-v2-<key>`), which the `ci.yml`
+job `warm-windows-native-cache` saves on `goat2`. `windows-release-cache-refresh.yml` checks it every three hours while
+releases build natively. It dispatches `ci.yml` with `lane=warm-windows-native-cache` when an entry is missing, when
+`rust-toolchain.toml` changed, or when `Cargo.lock` changed and the last warm run is at least 3 days old. It waits 6 hours
+after a successful warm run and 24 hours after any other. The cross-build cache above still needs a dispatch by hand.
+`pr-cache-cleanup.yml` deletes a pull request's own caches when it closes, which leaves more of the 10 GB to these.
+
+Stable restores none of these caches. The stable build that SignPath signs starts from an empty target directory and a fresh
 CRT and SDK download, so none of its output comes from an earlier run.
 
 Each cross-build job uploads its cargo `--timings` report as `<key>-<part>-cargo-timings` (kept 7 days).

@@ -82,6 +82,7 @@
   "deviceUi.sensorBusy": "Der Mediensensor des Geräts ist belegt. Setzen Sie den Stream zurück und versuchen Sie es erneut.",
   "deviceUi.showHere": "Hier anzeigen",
   "deviceUi.small": "Klein",
+  "deviceUi.snapshotMode": "Schnappschussmodus",
   "deviceUi.start": "Starten",
   "deviceUi.startedBy": "Begonnen von",
   "deviceUi.startedThisThread": "Begonnen durch diesen Thread",

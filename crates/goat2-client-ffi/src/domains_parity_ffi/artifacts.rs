@@ -8,18 +8,26 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::domains::artifacts::{
-    ARTIFACT_ENVELOPE_SCHEMA_VERSION, ArtifactCacheLimits, ArtifactCreateInput,
+    ARTIFACT_CACHE_NAMESPACE, ARTIFACT_ENVELOPE_SCHEMA_VERSION, ArtifactCacheBatch,
+    ArtifactCacheKv, ArtifactCacheLimits, ArtifactCacheRead, ArtifactCreateInput,
     ArtifactDeleteInput, ArtifactDetail, ArtifactExportDescriptor, ArtifactListFilter,
     ArtifactListInput, ArtifactPagedReadInput, ArtifactPinInput, ArtifactPromoteInput,
     ArtifactReadTextInput, ArtifactRecord, ArtifactRenameInput, ArtifactRestoreInput,
-    ArtifactStarInput, ArtifactStore, ArtifactStoreError, ArtifactUpdateInput, ArtifactWireFrame,
-    build_artifact_create_frame, build_artifact_get_frame, build_artifact_list_frame,
-    build_artifact_paged_read_rpc, build_artifact_promote_frame, build_artifact_read_text_frame,
-    build_artifact_rename_frame, build_artifact_set_pinned_frame, build_artifact_set_starred_frame,
-    build_subscribe_artifacts_frame, project_turn_artifact, resolve_export_descriptor,
-    slice_artifact_text_page, validate_artifact_wire_frame,
+    ArtifactStarInput, ArtifactStoreError, ArtifactUpdateInput, ArtifactWireFrame,
+    PersistentArtifactStore, build_artifact_create_frame, build_artifact_get_frame,
+    build_artifact_list_frame, build_artifact_paged_read_rpc, build_artifact_promote_frame,
+    build_artifact_read_text_frame, build_artifact_rename_frame, build_artifact_set_pinned_frame,
+    build_artifact_set_starred_frame, build_subscribe_artifacts_frame, project_turn_artifact,
+    resolve_export_descriptor, slice_artifact_text_page, validate_artifact_wire_frame,
 };
 use serde::Serialize;
+
+use super::bot_session::commit_shell_rows;
+use crate::cache::{CacheReadClass, CacheWriteClass};
+use crate::cache_shell_ffi::{
+    CacheShellHandle,
+    types::{CacheShellError, FfiKvDurability, FfiKvWrite},
+};
 
 /// Typed error surface for `ArtifactStoreHandle` (strictly signed numeric fields).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -40,6 +48,8 @@ pub enum FfiArtifactError {
     CapacityExceeded { reason: String },
     #[error("contract violation `{code}`: {reason}")]
     ContractViolation { code: String, reason: String },
+    #[error("artifact cache storage failed: {reason}")]
+    Persistence { reason: String },
     #[error("artifact store handle poisoned; rebuild handle and resync")]
     Poisoned,
 }
@@ -71,6 +81,7 @@ impl From<ArtifactStoreError> for FfiArtifactError {
             ArtifactStoreError::ContractViolation { code, reason } => {
                 Self::ContractViolation { code, reason }
             }
+            ArtifactStoreError::Persistence { reason } => Self::Persistence { reason },
         }
     }
 }
@@ -196,14 +207,78 @@ pub fn artifact_validate_wire_frame(
         .map_err(Into::into)
 }
 
-/// Thread-safe UniFFI facade over [`ArtifactStore`].
+/// The offline copies in `shell-store.sqlite`.
+struct ShellArtifactKv(Arc<CacheShellHandle>);
+
+fn storage_error(error: CacheShellError) -> ArtifactStoreError {
+    ArtifactStoreError::Persistence {
+        reason: error.to_string(),
+    }
+}
+
+impl ArtifactCacheKv for ShellArtifactKv {
+    fn get(&self, key: &str, now_ms: i64) -> Result<Option<String>, ArtifactStoreError> {
+        let (generation, class) = (self.0.generation(), CacheReadClass::Required);
+        let namespace = ARTIFACT_CACHE_NAMESPACE.to_owned();
+        let row = self
+            .0
+            .kv_get(generation, class, namespace, key.to_owned(), now_ms)
+            .map_err(storage_error)?;
+        Ok(row.map(|row| row.value))
+    }
+
+    fn keys(&self, prefix: &str, limit: u32) -> Result<Vec<String>, ArtifactStoreError> {
+        let (generation, class) = (self.0.generation(), CacheReadClass::Required);
+        let namespace = ARTIFACT_CACHE_NAMESPACE.to_owned();
+        let rows = self
+            .0
+            .kv_prefix_scan(
+                generation,
+                class,
+                namespace,
+                prefix.to_owned(),
+                Some(limit),
+                0,
+            )
+            .map_err(storage_error)?;
+        Ok(rows.into_iter().map(|row| row.key).collect())
+    }
+
+    fn commit(&self, batch: ArtifactCacheBatch) -> Result<(), ArtifactStoreError> {
+        let puts = batch.puts.into_iter().map(|put| FfiKvWrite {
+            namespace: ARTIFACT_CACHE_NAMESPACE.to_owned(),
+            key: put.key,
+            value: put.value,
+            durability: FfiKvDurability::Volatile,
+            expires_at_ms: Some(put.expires_at_ms),
+            updated_at_ms: put.updated_at_ms,
+        });
+        let class = if batch.essential {
+            CacheWriteClass::Essential
+        } else {
+            CacheWriteClass::Optional
+        };
+        commit_shell_rows(
+            class,
+            &self.0,
+            ARTIFACT_CACHE_NAMESPACE,
+            puts.collect(),
+            &batch.deletes,
+        )
+        .map_err(storage_error)
+    }
+}
+
+type Store = PersistentArtifactStore<ShellArtifactKv>;
+
+/// Thread-safe UniFFI facade over [`PersistentArtifactStore`].
 #[derive(uniffi::Object)]
 pub struct ArtifactStoreHandle {
-    state: Mutex<ArtifactStore>,
+    state: Mutex<Store>,
 }
 
 impl ArtifactStoreHandle {
-    fn lock_store(&self) -> Result<MutexGuard<'_, ArtifactStore>, FfiArtifactError> {
+    fn lock_store(&self) -> Result<MutexGuard<'_, Store>, FfiArtifactError> {
         self.state.lock().map_err(|_| FfiArtifactError::Poisoned)
     }
 
@@ -222,6 +297,12 @@ impl ArtifactStoreHandle {
         })
     }
 
+    fn encode_read<T: Serialize>(
+        read: ArtifactCacheRead<T>,
+    ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
+        Self::encode_envelope(read.epoch, &read)
+    }
+
     fn decode_params<T: serde::de::DeserializeOwned>(
         params_json: &str,
     ) -> Result<T, FfiArtifactError> {
@@ -236,20 +317,98 @@ impl ArtifactStoreHandle {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(ArtifactStore::new()),
+            state: Mutex::default(),
         })
     }
 
+    /// Opens a store with an offline copy in the shared `shell-store.sqlite`. Rows of the iOS artifact cache are read.
     #[uniffi::constructor]
-    pub fn with_limits(limits: FfiArtifactCacheLimits) -> Result<Arc<Self>, FfiArtifactError> {
-        let store = ArtifactStore::with_limits(limits.into())?;
+    pub fn open_with_shell_cache(
+        shell_cache: Arc<CacheShellHandle>,
+        limits: Option<FfiArtifactCacheLimits>,
+    ) -> Result<Arc<Self>, FfiArtifactError> {
+        let limits = limits.map(Into::into).unwrap_or_default();
+        let store = Store::new(limits, Some(ShellArtifactKv(shell_cache)))?;
         Ok(Arc::new(Self {
             state: Mutex::new(store),
         }))
     }
 
+    #[uniffi::constructor]
+    pub fn with_limits(limits: FfiArtifactCacheLimits) -> Result<Arc<Self>, FfiArtifactError> {
+        let store = Store::new(limits.into(), None)?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(store),
+        }))
+    }
+
+    /// Puts an offline copy behind a store that is already in use. What memory knows wins over older rows.
+    pub fn attach_shell_cache(
+        &self,
+        shell_cache: Arc<CacheShellHandle>,
+    ) -> Result<(), FfiArtifactError> {
+        self.lock_store()?.attach(ShellArtifactKv(shell_cache));
+        Ok(())
+    }
+
+    /// The known list as `{tier, savedAtMs, stale, value}`. The first call after a start reads the offline copy, which
+    /// the projections then see too. `tier` is `memory`, `persistent` (not confirmed by the computer yet) or `miss`.
+    pub fn read_list_through(
+        &self,
+        environment_id: String,
+        now_ms: i64,
+    ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
+        Self::encode_read(self.lock_store()?.read_list(&environment_id, now_ms))
+    }
+
+    /// One detail from memory, else from the offline copy. `stale` marks a copy older than the artifact's last change.
+    pub fn read_detail_through(
+        &self,
+        environment_id: String,
+        artifact_id: String,
+        now_ms: i64,
+    ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
+        let mut guard = self.lock_store()?;
+        Self::encode_read(guard.read_detail(&environment_id, &artifact_id, now_ms))
+    }
+
+    /// One version's text from memory, else from the offline copy.
+    pub fn read_text_through(
+        &self,
+        environment_id: String,
+        artifact_id: String,
+        version_id: String,
+        content_sha256: String,
+        now_ms: i64,
+    ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
+        let mut guard = self.lock_store()?;
+        let (version, sha) = (&version_id, &content_sha256);
+        Self::encode_read(guard.read_text(&environment_id, &artifact_id, version, sha, now_ms))
+    }
+
+    /// Clears a removed host and drops replies that still arrive for it, until `reopen_environment`.
+    pub fn retire_environment(&self, environment_id: String) -> Result<i64, FfiArtifactError> {
+        Ok(self.lock_store()?.retire_environment(&environment_id)?)
+    }
+
+    /// Lets a host that was added again use the cache.
+    pub fn reopen_environment(&self, environment_id: String) -> Result<(), FfiArtifactError> {
+        Ok(self.lock_store()?.reopen_environment(&environment_id)?)
+    }
+
+    /// State of the offline copy, with the count and the last reason of failed store operations.
+    pub fn cache_status(
+        &self,
+        environment_id: String,
+    ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
+        let guard = self.lock_store()?;
+        let epoch = guard.memory().epoch_for_environment(&environment_id);
+        Self::encode_envelope(epoch, &guard.status(&environment_id))
+    }
+
     pub fn epoch_for_environment(&self, environment_id: String) -> Result<i64, FfiArtifactError> {
-        Ok(self.lock_store()?.epoch_for_environment(&environment_id))
+        let guard = self.lock_store()?;
+        Ok(guard.memory().epoch_for_environment(&environment_id))
     }
 
     pub fn apply_artifact_changed_event(
@@ -259,7 +418,7 @@ impl ArtifactStoreHandle {
         now_ms: i64,
     ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
         let mut guard = self.lock_store()?;
-        let outcome = guard.apply_artifact_changed_json(&environment_id, &event_json, now_ms)?;
+        let outcome = guard.apply_changed_event(&environment_id, &event_json, now_ms)?;
         Self::encode_envelope(outcome.epoch, &outcome)
     }
 
@@ -273,7 +432,7 @@ impl ArtifactStoreHandle {
         let records: Vec<ArtifactRecord> = Self::decode_params(&records_json)?;
         let mut guard = self.lock_store()?;
         let epoch = guard.apply_list_snapshot(&environment_id, records, complete, now_ms)?;
-        let stats = guard.stats_for_environment(&environment_id);
+        let stats = guard.memory().stats_for_environment(&environment_id);
         Self::encode_envelope(epoch, &stats)
     }
 
@@ -287,7 +446,7 @@ impl ArtifactStoreHandle {
         let artifact_id = detail.artifact.artifact_id.clone();
         let mut guard = self.lock_store()?;
         let epoch = guard.apply_detail_snapshot(&environment_id, detail, now_ms)?;
-        let stored = guard.get_detail(&environment_id, &artifact_id);
+        let stored = guard.memory().get_detail(&environment_id, &artifact_id);
         Self::encode_envelope(epoch, &stored)
     }
 
@@ -321,10 +480,13 @@ impl ArtifactStoreHandle {
         content_sha256: String,
     ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
         let mut guard = self.lock_store()?;
-        let epoch = guard.epoch_for_environment(&environment_id);
-        let Some(cached) =
-            guard.get_text(&environment_id, &artifact_id, &version_id, &content_sha256)
-        else {
+        let epoch = guard.memory().epoch_for_environment(&environment_id);
+        let Some(cached) = guard.memory_mut().get_text(
+            &environment_id,
+            &artifact_id,
+            &version_id,
+            &content_sha256,
+        ) else {
             return Ok(None);
         };
         Self::encode_envelope(epoch, &cached).map(Some)
@@ -336,8 +498,8 @@ impl ArtifactStoreHandle {
         artifact_id: String,
     ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
         let guard = self.lock_store()?;
-        let epoch = guard.epoch_for_environment(&environment_id);
-        let Some(detail) = guard.get_detail(&environment_id, &artifact_id) else {
+        let epoch = guard.memory().epoch_for_environment(&environment_id);
+        let Some(detail) = guard.memory().get_detail(&environment_id, &artifact_id) else {
             return Ok(None);
         };
         Self::encode_envelope(epoch, detail).map(Some)
@@ -376,7 +538,7 @@ impl ArtifactStoreHandle {
             project_id,
             starred_only,
         };
-        let projection = guard.project_list(&environment_id, &filter);
+        let projection = guard.memory().project_list(&environment_id, &filter);
         Self::encode_envelope(projection.epoch, &projection)
     }
 
@@ -386,7 +548,9 @@ impl ArtifactStoreHandle {
         thread_id: String,
     ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
         let guard = self.lock_store()?;
-        let projection = guard.project_thread_artifacts(&environment_id, &thread_id);
+        let projection = guard
+            .memory()
+            .project_thread_artifacts(&environment_id, &thread_id);
         Self::encode_envelope(projection.epoch, &projection)
     }
 
@@ -413,9 +577,13 @@ impl ArtifactStoreHandle {
         connected: bool,
     ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
         let guard = self.lock_store()?;
-        let epoch = guard.epoch_for_environment(&environment_id);
-        let toggle =
-            guard.pin_toggle_for_artifact(&environment_id, &artifact_id, version, connected);
+        let epoch = guard.memory().epoch_for_environment(&environment_id);
+        let toggle = guard.memory().pin_toggle_for_artifact(
+            &environment_id,
+            &artifact_id,
+            version,
+            connected,
+        );
         Self::encode_envelope(epoch, &toggle)
     }
 
@@ -429,10 +597,13 @@ impl ArtifactStoreHandle {
     ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
         let params: SlicePageParams = Self::decode_params(&params_json)?;
         let mut guard = self.lock_store()?;
-        let epoch = guard.epoch_for_environment(&environment_id);
-        let Some(cached) =
-            guard.get_text(&environment_id, &artifact_id, &version_id, &content_sha256)
-        else {
+        let epoch = guard.memory().epoch_for_environment(&environment_id);
+        let Some(cached) = guard.memory_mut().get_text(
+            &environment_id,
+            &artifact_id,
+            &version_id,
+            &content_sha256,
+        ) else {
             return Ok(None);
         };
         let page = slice_artifact_text_page(
@@ -450,7 +621,7 @@ impl ArtifactStoreHandle {
         environment_id: String,
     ) -> Result<FfiArtifactEnvelope, FfiArtifactError> {
         let guard = self.lock_store()?;
-        let stats = guard.stats_for_environment(&environment_id);
+        let stats = guard.memory().stats_for_environment(&environment_id);
         Self::encode_envelope(stats.epoch, &stats)
     }
 
@@ -519,6 +690,7 @@ impl ArtifactStoreHandle {
         let input: ArtifactUpdateInput = Self::decode_params(&params_json)?;
         Ok(self
             .lock_store()?
+            .memory()
             .build_checked_update_frame(&environment_id, &req_id, &client_request_id, &input)?
             .into())
     }
@@ -573,6 +745,7 @@ impl ArtifactStoreHandle {
         let input: ArtifactRestoreInput = Self::decode_params(&params_json)?;
         Ok(self
             .lock_store()?
+            .memory()
             .build_checked_restore_frame(&environment_id, &req_id, &client_request_id, &input)?
             .into())
     }
@@ -587,6 +760,7 @@ impl ArtifactStoreHandle {
         let input: ArtifactDeleteInput = Self::decode_params(&params_json)?;
         Ok(self
             .lock_store()?
+            .memory()
             .build_checked_delete_frame(&environment_id, &req_id, &client_request_id, &input)?
             .into())
     }
@@ -730,6 +904,84 @@ mod tests {
         )
         .expect("valid phone frame");
         assert!(ok.phone_allowed);
+    }
+
+    #[test]
+    fn offline_copy_survives_a_restart_and_a_removed_host() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("s.sqlite").to_string_lossy().into_owned();
+        let shell = || {
+            let config = crate::cache_shell_ffi::types::default_cache_shell_config();
+            CacheShellHandle::new(path.clone(), config).expect("shell")
+        };
+        let json = |envelope: FfiArtifactEnvelope| {
+            serde_json::from_str::<serde_json::Value>(&envelope.payload_json).expect("json")
+        };
+        let (env, aid, now) = ("env-1".to_owned(), art_id('a'), 1_000);
+        let artifact = serde_json::json!({
+            "artifactId": aid, "title": "Plan", "kind": "markdown", "latestVersion": 1,
+            "latestVersionId": artv_id('1'), "versionCount": 1, "createdAtMs": 1, "updatedAtMs": 2
+        });
+        let read = |handle: &ArtifactStoreHandle| {
+            let text =
+                handle.read_text_through(env.clone(), aid.clone(), artv_id('1'), "sha".into(), now);
+            json(text.expect("text"))
+        };
+        let first = shell();
+        let handle = ArtifactStoreHandle::new();
+        let list = serde_json::json!([artifact]).to_string();
+        handle
+            .apply_list_snapshot_json(env.clone(), list, true, now)
+            .expect("list");
+        handle
+            .attach_shell_cache(Arc::clone(&first))
+            .expect("attach");
+        let detail = serde_json::json!({ "artifact": artifact, "versions": [] }).to_string();
+        handle
+            .apply_detail_snapshot_json(env.clone(), detail, now)
+            .expect("detail");
+        let put = |handle: &ArtifactStoreHandle| {
+            handle.put_text(
+                env.clone(),
+                aid.clone(),
+                artv_id('1'),
+                "sha".into(),
+                "body".into(),
+                now,
+            )
+        };
+        assert_eq!(put(&handle), Ok(true));
+        first.shutdown();
+        let second = shell();
+        let handle =
+            ArtifactStoreHandle::open_with_shell_cache(Arc::clone(&second), None).expect("open");
+        let listed = json(handle.read_list_through(env.clone(), now).expect("list"));
+        assert_eq!(listed["tier"], "persistent");
+        assert_eq!(listed["value"][0]["title"], "Plan");
+        let detail = handle.read_detail_through(env.clone(), aid.clone(), now);
+        assert_eq!(json(detail.expect("detail"))["tier"], "persistent");
+        assert_eq!(read(&handle)["value"], "body");
+        assert_eq!(read(&handle)["tier"], "memory");
+
+        second.shutdown();
+        let refused = handle.retire_environment(env.clone());
+        assert!(matches!(refused, Err(FfiArtifactError::Persistence { .. })));
+        assert_eq!(read(&handle)["tier"], "miss");
+        let status = json(handle.cache_status(env.clone()).expect("status"));
+        assert_eq!(status["retired"], true);
+        assert_eq!(status["deletePending"], true);
+        // Back in the foreground the delete goes through, and a late reply is dropped.
+        let third = shell();
+        handle
+            .attach_shell_cache(Arc::clone(&third))
+            .expect("attach");
+        handle.reopen_environment(env.clone()).expect("reopen");
+        handle.retire_environment(env.clone()).expect("retire");
+        assert_eq!(put(&handle), Ok(false));
+        third.shutdown();
+        let handle = ArtifactStoreHandle::open_with_shell_cache(shell(), None).expect("open");
+        let listed = handle.read_list_through(env.clone(), now);
+        assert_eq!(json(listed.expect("list"))["tier"], "miss");
     }
 
     #[test]

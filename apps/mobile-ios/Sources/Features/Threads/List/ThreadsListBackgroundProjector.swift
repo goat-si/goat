@@ -231,6 +231,9 @@ extension ThreadsViewModel {
             backgroundProjectionTask?.cancel()
             backgroundProjectionTask = nil
             lastScheduledProjectionKey = nil
+            projectionPacer.projectionCancelled()
+            if pageReloadCheckTask != nil { pendingWorkspaceRefreshOnActivate = true }
+            projectionPacer.pageReloadBaseline = nil
             pageReloadCheckTask?.cancel()
             pageReloadCheckTask = nil
             retainedObservedWorkspaceThreads = nil
@@ -325,6 +328,11 @@ extension ThreadsViewModel {
         )
 
         if let entry = projectedRenderEntry, entry.key == projectionKey {
+            // The list is back in the state on screen; a request queued for the state between is out of date.
+            if projectionPacer.queued != nil {
+                projectionPacer.queued = nil
+                lastScheduledProjectionKey = projectionKey
+            }
             lastActiveRenderSnapshot = entry.snapshot
             return entry.snapshot
         }
@@ -381,6 +389,7 @@ extension ThreadsViewModel {
             backgroundProjectionTask = nil
             pendingProjectionRequestAfterSettle = nil
             lastScheduledProjectionKey = nil
+            projectionPacer.projectionCancelled()
         }
 
         let botSessionIDs = knownBotSessionThreadIDs(bots: bots, threads: liveThreads ?? [])
@@ -496,30 +505,69 @@ extension ThreadsViewModel {
         if lastScheduledProjectionKey == request.key, backgroundProjectionTask != nil {
             return
         }
+        let previousKey = lastScheduledProjectionKey
         lastScheduledProjectionKey = request.key
+        projectionPacer.queued = request
+        let isLiveOnly = previousKey.map { request.key.differsOnlyInLiveData(from: $0) } ?? false
+        if isLiveOnly {
+            let answersPerson = projectionPacer.followsRecentInteraction
+            if answersPerson { projectionPacer.skipNextRest() }
+            // The task already waiting or projecting takes the queued request next; only a wait is cut short.
+            if backgroundProjectionTask != nil, projectionPacer.isProjecting || !answersPerson { return }
+        } else {
+            projectionPacer.noteInteraction()
+        }
         backgroundProjectionGeneration &+= 1
         let generation = backgroundProjectionGeneration
         backgroundProjectionTask?.cancel()
+        projectionPacer.projectionCancelled(keepingQueue: true)
         let projector = backgroundProjector
+        let firstRest: Duration = isLiveOnly ? projectionPacer.remainingRest() : .zero
         backgroundProjectionTask = Task { @MainActor [weak self] in
-            let output = await projector.projectAsync(request)
-            guard let self else { return }
-            if self.backgroundProjectionGeneration == generation {
-                self.backgroundProjectionTask = nil
+            var rest: Duration? = firstRest
+            while let pause = rest {
+                if pause > .zero { try? await Task.sleep(for: pause) }
+                guard let next = self?.takeQueuedProjection(generation: generation) else { return }
+                let output = await projector.projectAsync(next)
+                rest = self?.commitProjection(output, generation: generation)
             }
-            guard !Task.isCancelled,
-                  self.backgroundProjectionGeneration == generation,
-                  self.isTabActive else {
-                return
-            }
-            self.perfBackgroundProjectionCount &+= 1
-            if output.ranOffMainThread {
-                self.perfBackgroundProjectionOffMainCount &+= 1
-            }
-            self.computedLauncherRollups = output.launcherRollups
-            self.lastActiveRenderSnapshot = output.snapshot
-            self.projectedRenderEntry = (key: output.key, snapshot: output.snapshot)
         }
+    }
+
+    private func isCurrentProjection(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && backgroundProjectionGeneration == generation && isTabActive
+    }
+
+    private func takeQueuedProjection(generation: UInt64) -> ThreadsListBackgroundProjector.Request? {
+        guard isCurrentProjection(generation), let next = projectionPacer.queued else {
+            if backgroundProjectionGeneration == generation { backgroundProjectionTask = nil }
+            return nil
+        }
+        projectionPacer.queued = nil
+        projectionPacer.projectionStarted()
+        return next
+    }
+
+    /// Shows the finished pass and returns how long to rest before the queued one, or nil when none is queued.
+    private func commitProjection(_ output: ThreadsListBackgroundProjector.Output, generation: UInt64) -> Duration? {
+        // A replaced task leaves the newer task's state alone.
+        if backgroundProjectionGeneration == generation { projectionPacer.projectionFinished() }
+        guard isCurrentProjection(generation) else {
+            if backgroundProjectionGeneration == generation { backgroundProjectionTask = nil }
+            return nil
+        }
+        perfBackgroundProjectionCount &+= 1
+        if output.ranOffMainThread {
+            perfBackgroundProjectionOffMainCount &+= 1
+        }
+        computedLauncherRollups = output.launcherRollups
+        lastActiveRenderSnapshot = output.snapshot
+        projectedRenderEntry = (key: output.key, snapshot: output.snapshot)
+        guard projectionPacer.queued != nil else {
+            backgroundProjectionTask = nil
+            return nil
+        }
+        return projectionPacer.remainingRest()
     }
 
     /// Awaits any pending back-return settle or off-`@MainActor` projection (deterministic test hook).

@@ -692,9 +692,16 @@ if [ -n "$join" ]; then
  # The node goat2-host supervises is <data dir>/pen (crates/goat2-host-peer/src/pen.rs pen_node), so join that one.
  if [ "$verified" = 1 ]; then
   say "Joining with $pen"
+  # join starts the node's daemon. An older goat2-pen (one on PATH) writes ~/.ssh/goat2-pen whatever its folder is, so a
+  # node outside ~/.goat2 (also not reached through a symlink) gets an ssh folder of its own, as goat2-host gives it.
+  retry=
+  if [ "$data" != "$HOME/.goat2" ] && [ "$(cd "$data" 2>/dev/null && pwd -P)" != "$(cd "$HOME/.goat2" 2>/dev/null && pwd -P || echo none)" ]; then
+   GOAT2_PEN_SSH_DIR=$data/pen/ssh; export GOAT2_PEN_SSH_DIR
+   retry="GOAT2_PEN_SSH_DIR=$(squote "$GOAT2_PEN_SSH_DIR") "
+  fi
   if ! GOAT2_PEN_HOME=$data/pen "$pen" join "$join"; then
    say 'Generate a fresh Pen invite on the other machine, then replace NEW_INVITE_CODE in this command:'
-   say "  GOAT2_PEN_HOME=$(squote "$data/pen") $(squote "$pen") join 'NEW_INVITE_CODE'"
+   say "  ${retry}GOAT2_PEN_HOME=$(squote "$data/pen") $(squote "$pen") join 'NEW_INVITE_CODE'"
    fail 'Pen join failed; host is installed'
   fi
  else say 'Join skipped: verified Pen 2 (goat2-pen) is absent or could not be identified. This machine is not joined.'

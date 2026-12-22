@@ -7,15 +7,18 @@ public struct ThreadGroupsSectionListView: View {
     @Environment(\.locale) private var locale
     let sections: [ResolvedThreadGroupSection]
     let onSelectThread: (ThreadSummary) -> Void
-    let onCreateGroup: () -> Void
+    /// Nil while no online machine can keep a group.
+    let onCreateGroup: (() -> Void)?
     let onRenameGroup: (ThreadGroupRecord) -> Void
     let onDeleteGroup: (ThreadGroupRecord) -> Void
-    @State private var collapsedGroupIDs: Set<String> = []
+    /// Folded groups stay folded, as web keeps them (\`sections.ts:55-91\`).
+    @AppStorage("goat.threadGroups.collapsedIDs") private var collapsedIDList = ""
+    private var collapsedGroupIDs: Set<String> { Set(collapsedIDList.split(separator: ",").map(String.init)) }
 
     public init(
         sections: [ResolvedThreadGroupSection],
         onSelectThread: @escaping (ThreadSummary) -> Void,
-        onCreateGroup: @escaping () -> Void,
+        onCreateGroup: (() -> Void)?,
         onRenameGroup: @escaping (ThreadGroupRecord) -> Void,
         onDeleteGroup: @escaping (ThreadGroupRecord) -> Void
     ) {
@@ -35,26 +38,26 @@ public struct ThreadGroupsSectionListView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer()
-                Button(action: onCreateGroup) {
-                    Label(isKo ? "새 그룹" : "New group", systemImage: "folder.badge.plus")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.foreground.color)
+                if let onCreateGroup {
+                    Button(action: onCreateGroup) {
+                        Label(isKo ? "새 그룹" : "New group", systemImage: "folder.badge.plus")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
 
             ForEach(sections) { section in
                 let isCollapsed = collapsedGroupIDs.contains(section.id)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Button {
-                            if isCollapsed {
-                                collapsedGroupIDs.remove(section.id)
-                            } else {
-                                collapsedGroupIDs.insert(section.id)
-                            }
+                            collapsedIDList = collapsedGroupIDs.symmetricDifference([section.id]).sorted().joined(separator: ",")
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
@@ -80,6 +83,7 @@ public struct ThreadGroupsSectionListView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isCollapsed ? (isKo ? "접힘" : "Collapsed") : (isKo ? "펼쳐짐" : "Expanded"))
                         Spacer()
                         Menu {
                             Button(isKo ? "그룹 이름 변경" : "Rename group") {
@@ -92,12 +96,13 @@ public struct ThreadGroupsSectionListView: View {
                             Image(systemName: "ellipsis")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.foregroundMuted.color)
-                                .padding(6)
+                                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel(isKo ? "그룹 옵션" : "Group options")
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 4)
 
                     if !isCollapsed {
                         if section.threads.isEmpty {
@@ -105,7 +110,7 @@ public struct ThreadGroupsSectionListView: View {
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.horizontal, 28)
-                                .padding(.bottom, 6)
+                                .padding(.bottom, 12)
                         } else {
                             ForEach(section.threads) { thread in
                                 Button {
@@ -117,7 +122,7 @@ public struct ThreadGroupsSectionListView: View {
                                             .foregroundStyle(palette.foreground.color)
                                             .lineLimit(1)
                                         Spacer()
-                                        if thread.status == .approval || thread.status == .input {
+                                        if thread.status == .approval || thread.status == .input || thread.status == .request {
                                             Text(isKo ? "확인 필요" : "Needs you")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(palette.warning.color)
@@ -128,7 +133,8 @@ public struct ThreadGroupsSectionListView: View {
                                         }
                                     }
                                     .padding(.horizontal, 28)
-                                    .padding(.vertical, 6)
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -191,12 +197,13 @@ public struct ThreadLiveAttentionStripView: View {
                             Image(systemName: "xmark")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
+                                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isKo ? "알림 닫기" : "Dismiss attention")
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.leading, 12)
                     .background(palette.card.color)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
@@ -214,87 +221,6 @@ public struct ThreadLiveAttentionStripView: View {
         case .failed: return "exclamationmark.triangle"
         case .finished: return "checkmark.circle"
         case .unknown: return "bell"
-        }
-    }
-}
-
-/// Container mounting `ThreadLiveAttentionStripView` and `ThreadGroupsSectionListView`
-/// inside `ThreadsTabView` while keeping `ThreadsTabView.swift` under the 800-line ratchet.
-struct ThreadsTabGroupsAndAttentionContainerView: View {
-    let viewModel: ThreadsViewModel
-    let workspace: WorkspaceViewModel
-    let resolvedThreads: [ThreadSummary]
-    let resolvedMachines: [MachineSummary]
-    let onOpenThread: (ThreadSummary) -> Void
-    @State private var isCreateAlertPresented = false
-    @State private var createGroupTitle = ""
-    @State private var renamingGroup: ThreadGroupRecord?
-    @State private var renameGroupTitle = ""
-
-    private var onlineMachineIDs: [String] {
-        resolvedMachines.filter { $0.status.countsAsOnline }.map(\.id).sorted()
-    }
-
-    var body: some View {
-        let store = viewModel.groupsAndAttention
-        let sections = viewModel.resolvedThreadGroupSections(threads: resolvedThreads)
-        Group {
-            if !store.attentionEvents.isEmpty {
-                ThreadLiveAttentionStripView(
-                    events: store.attentionEvents,
-                    onOpenThread: openAttentionEvent,
-                    onDismiss: { store.dismissAttentionEvent($0) }
-                )
-            }
-            if !sections.isEmpty {
-                ThreadGroupsSectionListView(
-                    sections: sections,
-                    onSelectThread: onOpenThread,
-                    onCreateGroup: {
-                        createGroupTitle = ""
-                        isCreateAlertPresented = true
-                    },
-                    onRenameGroup: { group in
-                        renameGroupTitle = group.title ?? ""
-                        renamingGroup = group
-                    },
-                    onDeleteGroup: { group in
-                        Task { _ = await store.deleteGroup(group, client: workspace.client) }
-                    }
-                )
-            }
-        }
-        .task(id: onlineMachineIDs.joined(separator: ",")) {
-            viewModel.syncThreadGroupsAndAttention(client: workspace.client, connectedMachineIDs: onlineMachineIDs)
-        }
-        .alert("New thread group", isPresented: $isCreateAlertPresented) {
-            TextField("Group title", text: $createGroupTitle)
-            Button("Create") {
-                let title = createGroupTitle
-                let envID = viewModel.selectedMachineID ?? onlineMachineIDs.first
-                Task { _ = await store.createManualGroup(title: title, threads: [], environmentID: envID, client: workspace.client) }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("Rename thread group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
-            TextField("Group title", text: $renameGroupTitle)
-            Button("Save") {
-                if let group = renamingGroup {
-                    let title = renameGroupTitle
-                    Task { _ = await store.renameGroup(group, newTitle: title, client: workspace.client) }
-                }
-                renamingGroup = nil
-            }
-            Button("Cancel", role: .cancel) { renamingGroup = nil }
-        }
-    }
-
-    private func openAttentionEvent(_ event: ThreadAttentionEventRecord) {
-        let scopedID = HostScopedThreadID.format(environmentID: event.environmentID, threadID: event.threadID)
-        if let match = resolvedThreads.first(where: { $0.id == scopedID || $0.id == event.threadID }) {
-            onOpenThread(match)
-        } else {
-            workspace.navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: event.environmentID, threadId: event.threadID))))
         }
     }
 }

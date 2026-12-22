@@ -25,6 +25,7 @@ public struct GoatBotChatView: View {
     @State var isFollowingBottom = true
     @State private var topFadeBucket: UInt8 = 0
     @State private var isViewAppeared = false
+    @State private var chatApproval = GoatBotChatApprovalController()
 
     static let bottomAnchorID = "goat-bot-feed-bottom"
     static let scrollViewportSpace = "goat-bot-scroll-viewport"
@@ -48,10 +49,16 @@ public struct GoatBotChatView: View {
             }
         }
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
+        .environment(\.liveHtmlSendPrompt, staticLayout ? nil : viewModel.liveHtmlSendPrompt)
         .task {
             guard !staticLayout else { return }
             await viewModel.start()
         }
+        .task(id: viewModel.parityTaskID) {
+            guard !staticLayout else { return }
+            await viewModel.followParity()
+        }
+        .modifier(GoatBotDraftReplyPresentation(viewModel: viewModel))
         .onAppear {
             guard !staticLayout else { return }
             isViewAppeared = true
@@ -172,6 +179,7 @@ public struct GoatBotChatView: View {
     private var liveColumn: some View {
         VStack(spacing: 0) {
             chromeTop
+            GoatBotPoolFailoverBanner(viewModel: viewModel)
             if let briefing = viewModel.briefing {
                 ScrollView(.vertical) {
                     GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel)
@@ -210,6 +218,7 @@ public struct GoatBotChatView: View {
                 .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight, approvalsHeight > 0 ? approvalsHeight : .infinity))
                 .layoutPriority(1)
             }
+            GoatBotChildApprovalsStack(viewModel: viewModel)
             if !viewModel.questions.isEmpty {
                 ScrollView(.vertical) {
                     GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: false)
@@ -229,8 +238,12 @@ public struct GoatBotChatView: View {
                 .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
-                GoatBotComposerBar(viewModel: viewModel, staticLayout: false)
+                GoatBotPausedQueueStrip(viewModel: viewModel)
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
                     .layoutPriority(2)
+                    .task(id: "\(viewModel.chatID ?? "")|\(viewModel.approvals.map(\.requestID).joined(separator: ","))") {
+                        await chatApproval.prepare(viewModel)
+                    }
             }
         }
     }
@@ -239,12 +252,15 @@ public struct GoatBotChatView: View {
     private var staticColumn: some View {
         VStack(spacing: 0) {
             chromeTop
+            GoatBotPoolFailoverBanner(viewModel: viewModel)
             if let briefing = viewModel.briefing { GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel) }
             feedArea
             if let banner = viewModel.banner { bannerView(banner) }
             if !viewModel.approvals.isEmpty { approvalCards }
+            GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
             if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
+            GoatBotPausedQueueStrip(viewModel: viewModel)
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
     }
@@ -400,6 +416,7 @@ public struct GoatBotChatView: View {
                     }
                     Color.clear
                         .frame(height: 1)
+                        .modifier(ChatFeedTailProbe(tail: scrollTracker.tail) { recoverIfStranded(proxy: proxy) })
                         .id(Self.bottomAnchorID)
                         .accessibilityHidden(true)
                 }
@@ -412,7 +429,7 @@ public struct GoatBotChatView: View {
             // Keep initialOffset only for first bottom landing; omit sizeChanges/alignment anchors on
             // LazyVStack so iOS 18/26 never culls visible rows to blank white when a disclosure collapses.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollDismissesKeyboard(.interactively)
+            .modifier(GoatBotFeedInteractionModifier(viewModel: viewModel, tracker: scrollTracker) { recoverIfStranded(proxy: proxy) })
             .modifier(ThreadFeedTopEdgeEffectModifier())
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {

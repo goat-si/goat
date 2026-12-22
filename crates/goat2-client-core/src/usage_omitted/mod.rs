@@ -13,10 +13,13 @@ pub mod deferred_page;
 pub mod inline_diff;
 pub mod omitted_hydration;
 mod omitted_parsers;
+pub mod screen_cell;
 pub mod usage_collapse;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_r3;
 
 use thiserror::Error;
 
@@ -81,19 +84,23 @@ pub use deferred_page::{
     plan_next_deferred_work_page, resolve_deferred_turn_range,
 };
 pub use inline_diff::{
-    FileChangeInlineDiffResult, FileChangeInlineDiffStatus, extract_file_patch,
-    inline_diff_line_count, parse_file_change_inline_diff_json,
+    FileChangeInlineDiffResult, FileChangeInlineDiffStatus, FilePatchExtraction,
+    extract_file_patch, inline_diff_line_count, parse_file_change_inline_diff_json,
 };
 pub use omitted_hydration::{
     HydratedTurnItemDetail, HydratedTurnItemStatus, ParsedTurnItemKind, ParsedTurnItemSummary,
     SearchResultEntry, SearchResultKind, ToolOutputImage, ToolOutputLink, is_summarized_input_json,
     parse_get_turn_item_response_json, parse_turn_item_summary_json,
 };
+pub use screen_cell::{
+    ScreenCellDetail, ScreenCellImage, ScreenCellReceipt, ScreenCellStatus, ScreenCellTargetKind,
+};
 pub use usage_collapse::{
     FleetHubUsageInput, FleetLedgerStatus, FleetUsageCollapseInput, FleetUsageCollapseResult,
     MachineLedgerRow, MachineLedgerStatus, PeerScopedUsageResult, PeerScopedUsageStatus,
     ScopedFleetUsageParseResult, UsagePeerCollapseResult, UsagePeerCollapseScope,
     UsagePeerLimitCard, aggregate_fleet_usage_with_collapse, collapse_usage_limit_peers,
-    format_omitted_machines_notice, parse_omitted_machines_from_scope_json,
-    parse_peer_scoped_usage_payload, parse_scoped_fleet_usage_payload,
+    format_omitted_machines_notice, parse_direct_machine_usage_payload,
+    parse_omitted_machines_from_scope_json, parse_peer_scoped_usage_payload,
+    parse_scoped_fleet_usage_payload,
 };

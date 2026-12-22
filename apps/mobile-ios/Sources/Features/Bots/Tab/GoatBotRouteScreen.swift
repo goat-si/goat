@@ -54,20 +54,61 @@ final class GoatBotRouteState {
     }
 }
 
+/// Builds the route's models once, when the screen first draws. SwiftUI re-creates the screen value on every redraw of
+/// its parent, and seeding a model reads and sorts every thread of the fleet.
+@MainActor
+final class GoatBotRouteModels {
+    let state = GoatBotRouteState()
+    private let make: @MainActor (GoatBotRouteState) -> GoatBotFullViewModel
+    private(set) lazy var viewModel: GoatBotFullViewModel = make(state)
+    /// The thread and machine lists last handed to the model.
+    private var syncedThreads: [ThreadSummary]?
+    private var syncedMachines: [MachineSummary]?
+    private var syncedHomeWork = false
+
+    init(make: @escaping @MainActor (GoatBotRouteState) -> GoatBotFullViewModel) {
+        self.make = make
+    }
+
+    /// Hands the workspace's lists to the model when they changed since the last time.
+    func sync(from snapshot: WorkspaceSnapshot?, force: Bool = false) {
+        let includesHomeWork = state.isHomePresented
+        guard force || includesHomeWork != syncedHomeWork
+            || !ThreadsViewModel.sameOptionalThreads(syncedThreads, snapshot?.threads)
+            || syncedMachines != snapshot?.machines else { return }
+        syncedThreads = snapshot?.threads
+        syncedMachines = snapshot?.machines
+        syncedHomeWork = includesHomeWork
+        viewModel.triggerSources = GoatBotRouteScreen.triggerSources(snapshot)
+        viewModel.syncWorkspaceContext(from: snapshot, includesHomeWork: includesHomeWork)
+    }
+}
+
 /// The `GoatBot` route (RN `Stack.tsx` GoatBot, pushed from BotsTabScreen.tsx:495-510): GoatBotChatView on the
 /// workspace's data source. The preview client gets the preview bot service; any other client gets the shipping
 /// service. A member bot id opens that bot once the roster has loaded; no id opens the main bot (the first listed).
 public struct GoatBotRouteScreen: View {
-    @State private var viewModel: GoatBotFullViewModel
-    @State private var state: GoatBotRouteState
+    @State private var models: GoatBotRouteModels
+    @State private var isOnScreen = false
     private let attached: Bool
     private let workspace: WorkspaceViewModel
 
+    private var viewModel: GoatBotFullViewModel { models.viewModel }
+    private var state: GoatBotRouteState { models.state }
+
     public init(route: GoatRoute, workspace: WorkspaceViewModel) {
-        let state = GoatBotRouteState()
-        _state = State(initialValue: state)
         attached = Self.isAttached(workspace.client)
         self.workspace = workspace
+        _models = State(initialValue: GoatBotRouteModels { state in
+            Self.makeViewModel(route: route, workspace: workspace, state: state)
+        })
+    }
+
+    private static func makeViewModel(
+        route: GoatRoute,
+        workspace: WorkspaceViewModel,
+        state: GoatBotRouteState
+    ) -> GoatBotFullViewModel {
         let model = GoatBotFullViewModel(
             service: Self.service(for: workspace.client),
             navigation: Self.navigation(workspace: workspace, state: state, openURL: Self.openExternal)
@@ -81,8 +122,6 @@ public struct GoatBotRouteScreen: View {
         )
         model.deferHomeLoad = true
         model.seed(from: workspace.snapshot)
-        model.syncWorkspaceContext(from: workspace.snapshot)
-        model.triggerSources = Self.triggerSources(workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
                 return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)
@@ -93,7 +132,7 @@ public struct GoatBotRouteScreen: View {
             await workspace?.refresh()
         }
         model.liveVoiceClient = workspace.client as? any GoatCoreLiveVoiceProviding
-        _viewModel = State(initialValue: model)
+        return model
     }
 
     /// The bot the route names (RN `botId`) and, P7T1a-13 and P8A2-04, the machine the roster named for it by id
@@ -299,16 +338,24 @@ public struct GoatBotRouteScreen: View {
     private var chat: some View {
         @Bindable var state = state
         return GoatBotChatView(viewModel: viewModel, isCoveredBySheet: state.isHomePresented)
-            .onChange(of: workspace.snapshot?.threads) { _, _ in
-                viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
-                viewModel.syncWorkspaceContext(from: workspace.snapshot)
+            .onAppear {
+                isOnScreen = true
+                models.sync(from: workspace.snapshot)
             }
-            .onChange(of: workspace.snapshot?.machines) { _, _ in
-                viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
-                viewModel.syncWorkspaceContext(from: workspace.snapshot)
+            .onDisappear { isOnScreen = false }
+            // A page pushed over the chat hides it; it catches up when it shows again.
+            .onChange(of: isOnScreen ? workspace.snapshotRevision : 0) { _, _ in
+                guard isOnScreen else { return }
+                models.sync(from: workspace.snapshot)
+            }
+            .onChange(of: workspace.loadPhase) { _, _ in
+                models.sync(from: workspace.snapshot)
             }
             .onChange(of: viewModel.chatID) { _, _ in
-                viewModel.syncWorkspaceContext(from: workspace.snapshot)
+                models.sync(from: workspace.snapshot, force: true)
+            }
+            .onChange(of: state.isHomePresented) { _, _ in
+                models.sync(from: workspace.snapshot)
             }
             .sheet(isPresented: $state.isHomePresented, onDismiss: { [weak workspace] in
                 state.homeDismissed(navigator: workspace?.navigator, workspace: workspace)

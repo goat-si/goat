@@ -60,6 +60,10 @@ pub fn syntax_hint_for_path(path: &str) -> &'static str {
 }
 
 /// Parse a unified diff payload into deterministic per-file structures while enforcing byte/line caps.
+///
+/// Every section becomes one entry in patch order, so a git type change (a delete section plus an
+/// add section) yields two entries with the same path. A payload over
+/// [`DiffParseConfig::max_total_bytes`] is refused.
 pub fn parse_unified_diff(
     raw: &str,
     config: &DiffParseConfig,
@@ -71,6 +75,34 @@ pub fn parse_unified_diff(
             max_bytes: config.max_total_bytes,
         });
     }
+    // The whole payload fits, so only the per-file budgets can truncate.
+    parse_sections(raw, config, u64::MAX)
+}
+
+/// Same as [`parse_unified_diff`], but a payload over [`DiffParseConfig::max_total_bytes`] is
+/// truncated: hunk headers and lines past that budget are dropped and their files are marked
+/// truncated. Every file is listed and its addition and deletion counts stay exact.
+pub fn parse_unified_diff_truncated(
+    raw: &str,
+    config: &DiffParseConfig,
+) -> Result<Vec<DiffFile>, DiffReadError> {
+    let total_budget = if raw.len() as u64 > config.max_total_bytes {
+        config.max_total_bytes
+    } else {
+        u64::MAX
+    };
+    parse_sections(raw, config, total_budget)
+}
+
+fn parse_sections(
+    raw: &str,
+    config: &DiffParseConfig,
+    total_budget: u64,
+) -> Result<Vec<DiffFile>, DiffReadError> {
+    let mut budget = TotalBudget {
+        max_bytes: total_budget,
+        used_bytes: 0,
+    };
 
     if raw.trim().is_empty() {
         return Ok(Vec::new());
@@ -103,7 +135,7 @@ pub fn parse_unified_diff(
                     files.push(builder.finish());
                 }
                 let mut builder = FileBuilder::new(None, None);
-                builder.push_line(line, config)?;
+                builder.push_line(line, config, &mut budget)?;
                 current = Some(builder);
                 continue;
             }
@@ -113,7 +145,7 @@ pub fn parse_unified_diff(
             continue;
         };
 
-        builder.push_line(line, config)?;
+        builder.push_line(line, config, &mut budget)?;
     }
 
     if let Some(builder) = current.take() {
@@ -121,6 +153,22 @@ pub fn parse_unified_diff(
     }
 
     Ok(files)
+}
+
+/// Hunk bytes retained so far across every file of one payload.
+struct TotalBudget {
+    max_bytes: u64,
+    used_bytes: u64,
+}
+
+impl TotalBudget {
+    fn fits(&self, cost: u64) -> bool {
+        self.used_bytes.saturating_add(cost) <= self.max_bytes
+    }
+
+    fn truncation_reason(&self) -> String {
+        format!("diff exceeded total byte budget ({} bytes)", self.max_bytes)
+    }
 }
 
 struct FileBuilder {
@@ -190,7 +238,12 @@ impl FileBuilder {
         }
     }
 
-    fn push_line(&mut self, line: &str, config: &DiffParseConfig) -> Result<(), DiffReadError> {
+    fn push_line(
+        &mut self,
+        line: &str,
+        config: &DiffParseConfig,
+        budget: &mut TotalBudget,
+    ) -> Result<(), DiffReadError> {
         if !self.in_hunk_body() {
             if let Some(rest) = line.strip_prefix("rename from ") {
                 self.old_path = Some(decode_rename_path(rest)?);
@@ -255,8 +308,12 @@ impl FileBuilder {
                     config.max_file_bytes
                 ));
                 false
+            } else if !budget.fits(header_cost) {
+                self.mark_truncated(budget.truncation_reason());
+                false
             } else {
                 self.bytes_used = self.bytes_used.saturating_add(header_cost);
+                budget.used_bytes = budget.used_bytes.saturating_add(header_cost);
                 true
             };
 
@@ -306,7 +363,8 @@ impl FileBuilder {
             return Ok(());
         }
 
-        let next_bytes = self.bytes_used.saturating_add(line.len() as u64 + 1);
+        let line_cost = line.len() as u64 + 1;
+        let next_bytes = self.bytes_used.saturating_add(line_cost);
         let next_lines = self.lines_used.saturating_add(1);
         if next_bytes > config.max_file_bytes {
             self.mark_truncated(format!(
@@ -322,7 +380,12 @@ impl FileBuilder {
             ));
             return Ok(());
         }
+        if !budget.fits(line_cost) {
+            self.mark_truncated(budget.truncation_reason());
+            return Ok(());
+        }
 
+        budget.used_bytes = budget.used_bytes.saturating_add(line_cost);
         self.bytes_used = next_bytes;
         self.lines_used = next_lines;
 

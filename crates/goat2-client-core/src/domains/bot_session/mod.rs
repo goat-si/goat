@@ -7,6 +7,8 @@
 pub mod approvals;
 pub mod frames;
 pub mod frames_routines;
+pub mod outbox;
+pub mod outbox_store;
 pub mod projections;
 pub mod roster;
 pub mod store;
@@ -17,6 +19,8 @@ pub mod types;
 mod tests;
 #[cfg(test)]
 mod tests_frames;
+#[cfg(test)]
+mod tests_outbox;
 
 pub use approvals::parse_approvals_from_page_json;
 pub use frames::{
@@ -32,6 +36,15 @@ pub use frames_routines::{
     build_create_scheduled_task_frame, build_delete_scheduled_task_frame,
     build_list_scheduled_tasks_frame, build_run_scheduled_task_frame,
     build_toggle_scheduled_task_frame, build_update_scheduled_task_frame,
+};
+pub use outbox::{
+    BOT_OUTBOX_MAX_MESSAGE_BYTES, BOT_OUTBOX_MAX_MESSAGES, BOT_OUTBOX_MAX_TOTAL_BYTES,
+    BOT_OUTBOX_NOT_ACCEPTED, BotOutbox, BotOutboxChange, BotOutboxEntry, BotOutboxEvent,
+    BotOutboxFailure, BotOutboxRecord, BotOutboxRoute, BotOutboxStatus, BotOutboxStoredRow,
+    BotOutboxStoredStatus, BotOutboxTarget,
+};
+pub use outbox_store::{
+    BOT_OUTBOX_KV_NAMESPACE, BotOutboxError, BotOutboxKv, BotOutboxStore, BotOutboxView,
 };
 pub use projections::{
     normalize_raw_thread_id, parse_routines_from_json, project_bot_chat_tabs,

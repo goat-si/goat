@@ -7,6 +7,10 @@ struct ThreadBoardSheet: View {
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
+    @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @State private var planEditor: ThreadBoardPlanEditorModel?
+    @State private var threadToOpen: GoatThreadRef?
     let viewModel: ThreadBoardViewModel
     let window: ThreadWindowMetrics?
     let onClose: () -> Void
@@ -17,18 +21,84 @@ struct ThreadBoardSheet: View {
             ThreadBoardSheetFrame.derive(window: $0, verticalCompact: verticalSizeClass == .compact)
         }
         if let frame, let width = frame.cardWidth, let window {
-            ThreadBoardScreenView(viewModel: viewModel, onClose: onClose)
+            board
                 .frame(width: width, height: window.safeHeight * frame.heightFraction)
                 .presentationSizing(.form.fitted(horizontal: true, vertical: true))
                 .presentationDragIndicator(.visible)
         } else {
-            ThreadBoardScreenView(viewModel: viewModel, onClose: onClose)
+            board
                 .presentationDetents([.custom(ThreadBoardSheetDetent.self)])
                 .presentationDragIndicator(.visible)
         }
         #else
-        ThreadBoardScreenView(viewModel: viewModel, onClose: onClose)
+        board
         #endif
+    }
+
+    private var board: some View {
+        ThreadBoardScreenView(viewModel: viewModel, onClose: onClose)
+            .overlay(alignment: .topTrailing) { editPlanButton }
+            .environment(\.threadBoardOpenThread, openMemberThread)
+            .modifier(ThreadBoardLiveWorkLifecycle(viewModel: viewModel))
+            .task(id: viewModel.snapshot?.boardID) { await viewModel.refreshPlanAccess() }
+            .sheet(item: $planEditor) { editor in
+                ThreadBoardPlanEditorView(model: editor)
+                    .environment(\.goatPalette, palette)
+            }
+            // RN closes the board before it pushes the thread (MobileBoardRescue.tsx onBeforeNavigate).
+            .onDisappear {
+                guard let ref = threadToOpen else { return }
+                threadToOpen = nil
+                _ = navigator?.openLinkedThread(ref)
+            }
+    }
+
+    private var openMemberThread: (@MainActor (ThreadBoardLiveWorkTarget) -> Void)? {
+        guard navigator != nil else { return nil }
+        return { target in
+            threadToOpen = GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID)
+            onClose()
+        }
+    }
+
+    /// Sits in the board's header row, left of Close, so a board without a plan can still get one.
+    @ViewBuilder private var editPlanButton: some View {
+        if viewModel.canEditPlan {
+            Button { planEditor = viewModel.makePlanEditor() } label: {
+                Text("Edit plan")
+                    .font(GoatTokens.Typography.pill)
+                    .foregroundStyle(palette.foreground.color)
+                    .goatMinTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            .padding(.trailing, GoatTokens.Layout.screenHorizontalPadding + GoatTokens.Layout.minTouchTarget + 10)
+        }
+    }
+}
+
+/// Keeps Manage live work current while it is open, and shows its confirmation and notices.
+private struct ThreadBoardLiveWorkLifecycle: ViewModifier {
+    let viewModel: ThreadBoardViewModel
+
+    func body(content: Content) -> some View {
+        if let liveWork = viewModel.liveWork {
+            let shown = liveWork.isManaging ? viewModel.visibleMembers.map(\.id) : []
+            content
+                .modifier(ThreadBoardLiveWorkDialogs(model: liveWork))
+                .task(id: shown) { await refresh(liveWork) }
+                .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in
+                    guard liveWork.isManaging else { return }
+                    Task { await refresh(liveWork) }
+                }
+        } else {
+            content
+        }
+    }
+
+    private func refresh(_ liveWork: ThreadBoardLiveWorkModel) async {
+        guard let boardID = viewModel.snapshot?.boardID else { return }
+        await liveWork.refresh(boardID: boardID, memberIDs: viewModel.visibleMembers.map(\.id))
     }
 }
 

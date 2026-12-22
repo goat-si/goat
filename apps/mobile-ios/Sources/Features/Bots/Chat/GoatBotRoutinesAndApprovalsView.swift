@@ -167,6 +167,9 @@ struct GoatBotRoutinesContent: View {
             if showsNeedsYou {
                 needsYou
             }
+            if viewModel.bot?.isMain == true, let brain = viewModel.parity.live.pool {
+                GoatBotPoolPrimaryCardView(viewModel: viewModel, brain: brain)
+            }
             GoatBotHomeWorkSectionView(viewModel: viewModel)
             routines
             GoatBotHomeComputersSectionView(viewModel: viewModel)

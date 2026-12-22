@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::child_kind::{
-    FoldedNestedChild, LaunchChildState, LaunchLift, MixedFoldSummary, OrganizedParentMode,
-    SubagentOrigin, ThreadChildClassification, ThreadChildKind, ThreadFoldNodeInput,
-    ThreadFoldOptions, ThreadFoldResult, child_state_sort_rank, classify_thread_child,
-    is_active_local_subagent, machine_raw_key, more_urgent_lift, own_lift, state_of_lift,
-    stays_folded_under_launcher, summarize_mixed_fold,
+    EscapedLaunchChild, FoldedNestedChild, LaunchChildState, LaunchLift, LaunchUnfoldedSummary,
+    MixedFoldSummary, OrganizedParentMode, SubagentOrigin, ThreadChildClassification,
+    ThreadChildClassificationInput, ThreadChildKind, ThreadFoldNodeInput, ThreadFoldOptions,
+    ThreadFoldResult, child_state_sort_rank, classify_thread_child, is_active_local_subagent,
+    machine_raw_key, more_urgent_lift, own_lift, state_of_lift, stays_folded_under_launcher,
+    summarize_mixed_fold,
 };
 
 struct LookupIndex<'a> {
@@ -78,6 +79,59 @@ impl<'a> LookupIndex<'a> {
             cursor = self.hidden_owners.get(&key).cloned();
         }
         None
+    }
+}
+
+/// The row a thread's launch record folds it under, whatever its pin or display parent says.
+fn natural_parent(
+    index: &LookupIndex<'_>,
+    nodes: &[ThreadFoldNodeInput],
+    classifications: &[ThreadChildClassification],
+    idx: usize,
+    options: ThreadFoldOptions,
+) -> Option<usize> {
+    let node = &nodes[idx];
+    let input = &node.classification;
+    let moved = input.is_pinned || input.organized_parent_mode != OrganizedParentMode::Unspecified;
+    let natural = moved.then(|| {
+        classify_thread_child(&ThreadChildClassificationInput {
+            is_pinned: false,
+            organized_parent_mode: OrganizedParentMode::Unspecified,
+            organized_parent_thread_id: None,
+            ..input.clone()
+        })
+    });
+    let class = natural.as_ref().unwrap_or(&classifications[idx]);
+    let folds = class.folds_under_launcher_row
+        || (options.include_active_local_subagents && is_active_local_subagent(node, class));
+    if !folds {
+        return None;
+    }
+    index.resolve_target(
+        class.target_parent_environment_id.as_deref(),
+        &node.machine_id,
+        class.target_parent_thread_id.as_deref()?,
+        idx,
+        true,
+    )
+}
+
+fn count_unfolded(
+    by_parent: &mut BTreeMap<String, LaunchUnfoldedSummary>,
+    parent_scoped_id: &str,
+    state: LaunchChildState,
+) {
+    let entry = by_parent
+        .entry(parent_scoped_id.to_owned())
+        .or_insert_with(|| LaunchUnfoldedSummary {
+            parent_scoped_id: parent_scoped_id.to_owned(),
+            ..Default::default()
+        });
+    entry.total = entry.total.saturating_add(1);
+    match state {
+        LaunchChildState::Attention => entry.attention = entry.attention.saturating_add(1),
+        LaunchChildState::Working => entry.running = entry.running.saturating_add(1),
+        LaunchChildState::Finished => {}
     }
 }
 
@@ -432,6 +486,34 @@ pub fn fold_nested_thread_tree(
         .map(|(parent_id, kids)| summarize_mixed_fold(parent_id, kids))
         .collect();
 
+    // Pass 7: children that keep a row of their own, by the launcher whose counts still hold them.
+    let mut unfolded: BTreeMap<String, LaunchUnfoldedSummary> = BTreeMap::new();
+    let mut unfolded_escaped: BTreeMap<String, LaunchUnfoldedSummary> = BTreeMap::new();
+    let mut escaped_children = Vec::new();
+    for &idx in &visible_indices {
+        if parent_by_child.contains_key(&idx) {
+            continue;
+        }
+        let state = state_by_idx
+            .get(&idx)
+            .copied()
+            .unwrap_or(LaunchChildState::Finished);
+        if let Some(parent) = natural_parent(&index, nodes, &classifications, idx, options) {
+            count_unfolded(&mut unfolded, &nodes[parent].scoped_id, state);
+        }
+        if let Some(&parent) = candidate_parent.get(&idx) {
+            let parent_scoped_id = &nodes[parent].scoped_id;
+            count_unfolded(&mut unfolded_escaped, parent_scoped_id, state);
+            escaped_children.push(EscapedLaunchChild {
+                scoped_id: nodes[idx].scoped_id.clone(),
+                parent_scoped_id: parent_scoped_id.clone(),
+                kind: classifications[idx].kind,
+                state,
+                lift: combined_lift.get(&idx).copied().flatten(),
+            });
+        }
+    }
+
     let state_by_id: BTreeMap<String, LaunchChildState> = visible_indices
         .iter()
         .map(|&idx| {
@@ -465,5 +547,8 @@ pub fn fold_nested_thread_tree(
         folded_unseen_ids,
         hidden_subagent_ids,
         excluded_ids,
+        unfolded_by_parent: unfolded.into_values().collect(),
+        unfolded_escaped_by_parent: unfolded_escaped.into_values().collect(),
+        escaped_children,
     }
 }

@@ -11,6 +11,7 @@ mod listener;
 mod proof;
 mod service;
 mod snapshot;
+mod ssh_dir;
 
 pub use control::{
     ControlError, ControlStream, DirectSetAnswer, IMPL_CHECK_DEADLINE, InviteWas, NodeStatus,
@@ -47,6 +48,7 @@ pub use snapshot::{
     SNAPSHOT_LINE_CAP, Snapshot, SnapshotMember, SnapshotRelay, SnapshotRevoked, SnapshotWatch,
     WatchStale, parse_snapshot, watch_snapshots,
 };
+pub use ssh_dir::{MANAGED_PEN_ENV, isolated_ssh_dir, managed_pen_off};
 
 /// The service name GOAT 2 hosts register with their Pen 2 node (PRD part4/plan.md: `service goat2`).
 pub const GOAT2_SERVICE: &str = "goat2";

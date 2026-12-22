@@ -13,8 +13,6 @@ public enum NewTaskFilesUnavailableCopy {
     public static let fileTitle = "File unavailable"
     public static let invalidPathDetail = "This file path is invalid."
     public static let missingAttachmentDetail = "This draft attachment could not be found."
-    public static let noPreviewTitle = "No preview for this file"
-    public static let noPreviewDetail = "No app on this device can show this format."
 }
 
 /// Resolved presentation model for a local draft attachment preview.
@@ -108,18 +106,14 @@ public enum NewTaskFilesRouteSupport {
         }
 
         if let localURL, fileExists, isTextAttachment(lowerMime: lowerMime, ext: ext),
-           let data = try? Data(contentsOf: localURL) {
-            let truncated = data.count > maxInlineTextPreviewBytes
-            let slice = truncated ? data.prefix(maxInlineTextPreviewBytes) : data[...]
-            if let text = String(data: slice, encoding: .utf8) {
-                return .text(
-                    url: localURL,
-                    fileName: item.fileName,
-                    subtitle: subtitle,
-                    contents: text,
-                    truncated: truncated
-                )
-            }
+           let decoded = textHead(of: localURL).flatMap({ AttachmentDocument.decodeText($0, limit: maxInlineTextPreviewBytes) }) {
+            return .text(
+                url: localURL,
+                fileName: item.fileName,
+                subtitle: subtitle,
+                contents: decoded.text,
+                truncated: decoded.truncated
+            )
         }
 
         return .file(
@@ -128,6 +122,13 @@ public enum NewTaskFilesRouteSupport {
             subtitle: subtitle,
             fileExists: fileExists
         )
+    }
+
+    /// One byte past the preview limit, enough to know whether the file goes on.
+    private static func textHead(of url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: maxInlineTextPreviewBytes + 1) ?? Data()
     }
 
     private static func isTextAttachment(lowerMime: String, ext: String) -> Bool {
@@ -314,10 +315,13 @@ public struct NewTaskAttachmentScreen: View {
                 )
             case .image(let url, let fileName, let subtitle):
                 imageAttachmentBody(url: url, fileName: fileName, subtitle: subtitle)
-            case .text(_, let fileName, let subtitle, let contents, let truncated):
-                textAttachmentBody(fileName: fileName, subtitle: subtitle, contents: contents, truncated: truncated)
-            case .file(let fileName, let mimeType, let subtitle, let fileExists):
-                genericFileAttachmentBody(fileName: fileName, mimeType: mimeType, subtitle: subtitle, fileExists: fileExists)
+            case .text(_, let fileName, let subtitle, _, _), .file(let fileName, _, let subtitle, true):
+                if let item = NewTaskFilesRouteSupport.attachment(for: flow, attachmentId: attachmentId),
+                   let url = NewTaskFilesRouteSupport.localFileURL(for: item.localURI) {
+                    documentBody(item, url: url, fileName: fileName, subtitle: subtitle)
+                }
+            case .file(let fileName, _, let subtitle, false):
+                unavailableFileBody(fileName: fileName, subtitle: subtitle)
             }
         }
     }
@@ -382,62 +386,42 @@ public struct NewTaskAttachmentScreen: View {
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
     }
 
-    private func textAttachmentBody(
-        fileName: String,
-        subtitle: String,
-        contents: String,
-        truncated: Bool
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if truncated {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Partial file")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.foreground.color)
-                    Text("Preview limited to the first 1 MB.")
-                        .font(.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
-                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                .padding(.vertical, 10)
-            }
-            ScrollView {
-                Text(contents)
-                    .font(GoatTokens.Typography.mono)
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(GoatTokens.Layout.screenHorizontalPadding)
-            }
+    @ViewBuilder
+    private func documentBody(_ item: ComposerAttachmentItem, url: URL, fileName: String, subtitle: String) -> some View {
+        let actions = AttachmentDocumentActions(
+            addToChat: AttachmentDocument.isZip(name: fileName, mimeType: item.mimeType) ? addToDraft : nil,
+            pasteInline: AttachmentDocument(name: fileName, mimeType: item.mimeType).kind == .text ? pasteInline : nil,
+            removeFromDraft: removeFromDraft
+        )
+        if AttachmentDocument.isZip(name: fileName, mimeType: item.mimeType) {
+            ZipArchiveView(name: fileName, subtitle: subtitle, source: .file(url), actions: actions)
+        } else {
+            AttachmentDocumentViewer(name: fileName, mimeType: item.mimeType, subtitle: subtitle, source: .file(url), actions: actions)
         }
-        .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle(fileName)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar { attachmentToolbar(title: fileName, subtitle: subtitle) }
     }
 
-    private func genericFileAttachmentBody(
-        fileName: String,
-        mimeType: String,
-        subtitle: String,
-        fileExists: Bool
-    ) -> some View {
+    /// Adds a file from an open ZIP to the draft that holds the ZIP. Returns why when it cannot.
+    private func addToDraft(name: String, mimeType: String, data: Data) async -> String? {
+        await flow.addDraftFile(name: name, mimeType: mimeType, data: data)
+    }
+
+    private func pasteInline(_ text: String) -> String? {
+        let message = flow.pasteAttachmentInline(attachmentId, text: text)
+        if message == nil { close() }
+        return message
+    }
+
+    private func unavailableFileBody(fileName: String, subtitle: String) -> some View {
         VStack(spacing: 16) {
             attachmentMetadataCard(fileName: fileName, subtitle: subtitle, symbolName: "doc")
             VStack(spacing: 6) {
-                Text(fileExists ? NewTaskFilesUnavailableCopy.noPreviewTitle : NewTaskFilesUnavailableCopy.fileTitle)
+                Text(NewTaskFilesUnavailableCopy.fileTitle)
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text(
-                    fileExists
-                        ? (mimeType.isEmpty ? NewTaskFilesUnavailableCopy.noPreviewDetail : "\(mimeType) · \(NewTaskFilesUnavailableCopy.noPreviewDetail)")
-                        : "The local attachment file could not be opened."
-                )
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .multilineTextAlignment(.center)
+                Text("The local attachment file could not be opened.")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 16)
         }
@@ -514,10 +498,71 @@ public struct NewTaskAttachmentScreen: View {
                 record.attachments.removeAll { $0.id == attachmentId }
             }
         }
+        close()
+    }
+
+    private func close() {
         if let onBack {
             onBack()
         } else {
             dismiss()
+        }
+    }
+}
+
+// MARK: - Draft edits from an attachment
+
+extension NewTaskFlowStore {
+    /// Stages bytes in the active draft within its attachment count and the composer's size limits.
+    func addDraftFile(name: String, mimeType: String, data: Data) async -> String? {
+        guard let draftId = activeDraftId, store.record(draftId) != nil else { return "This draft is no longer open." }
+        let limit = context?.maxAttachments ?? NewTaskDraftViewModel.defaultMaxAttachments
+        let isImage = mimeType.lowercased().hasPrefix("image/")
+        let maxBytes = isImage ? ThreadDetailViewModel.maxImageAttachmentBytes : ThreadDetailViewModel.maxFileAttachmentBytes
+        guard Int64(data.count) <= Int64(maxBytes) else {
+            return isImage
+                ? ThreadDetailViewModel.imageSizeLimitErrorMessage(fileName: name, isKorean: GoatL10n.isKoreanLocale(GoatL10n.activeLocale))
+                : ThreadDetailViewModel.fileSizeLimitErrorMessage(fileName: name, isKorean: GoatL10n.isKoreanLocale(GoatL10n.activeLocale))
+        }
+        do {
+            let file = try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
+            guard let record = store.record(draftId) else { return "This draft is no longer open." }
+            guard record.attachments.count < limit else {
+                return "This message already has as many attachments as it can hold."
+            }
+            let item = ComposerAttachmentItem(
+                id: "att-\(makeID())", fileName: name, mimeType: mimeType,
+                sizeLabel: StorageCacheBreakdown.formatBytes(Int64(data.count)), localURI: file.url.absoluteString
+            )
+            // The store copies the file into the draft folder before this returns; the staged one goes with `file`.
+            store.update(draftId) { $0.attachments.append(ComposerDraftRecord.Attachment(item)) }
+            withExtendedLifetime(file) {}
+            let saved = store.record(draftId)?.attachmentItems.first { $0.id == item.id }
+            guard let saved, saved.localURI != item.localURI else {
+                store.update(draftId) { $0.attachments.removeAll { $0.id == item.id } }
+                return store.lastWriteError ?? "The file could not be saved to this draft."
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Moves a text attachment into the draft's message and drops the attachment in the same edit.
+    func pasteAttachmentInline(_ attachmentId: String, text: String) -> String? {
+        guard let draftId = activeDraftId, let record = store.record(draftId),
+              record.attachments.contains(where: { $0.id == attachmentId }) else { return NewTaskFilesUnavailableCopy.missingAttachmentDetail }
+        switch AttachmentPasteInline.merge(current: record.text, paste: text) {
+        case .text(let merged):
+            store.update(draftId) {
+                $0.text = merged
+                $0.attachments.removeAll { $0.id == attachmentId }
+            }
+            return nil
+        case .tooLargeForInline:
+            return "This text is too long to paste inline."
+        case .exceedsInputLimit:
+            return "Pasting this text would exceed the message character limit."
         }
     }
 }

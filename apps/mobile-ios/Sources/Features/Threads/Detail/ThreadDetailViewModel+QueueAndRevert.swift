@@ -82,8 +82,10 @@ extension ThreadDetailViewModel {
         client is any GoatThreadOpsControlClientProtocol
     }
 
+    /// False on a phone: the host refuses revert_checkpoint and its undo there (phone_policy.rs:792).
     public var canRevertCheckpoint: Bool {
-        canUseThreadOpsControl && !isMachineOffline && !isStreamingActive
+        ThreadHeaderLogic.phoneAllowed([.revertCheckpoint]).contains(.revertCheckpoint)
+            && canUseThreadOpsControl && !isMachineOffline && !isStreamingActive
     }
 
     public var canUndoLastCheckpointRevert: Bool {
@@ -128,7 +130,7 @@ extension ThreadDetailViewModel {
             let snap = try await ops.reorderQueuedMessages(
                 threadID: threadID,
                 inputIDs: inputIDs,
-                expectedQueueRevision: queueRevision
+                expectedQueueRevision: currentQueueRevision
             )
             silentRefreshGeneration &+= 1
             queueRevision = snap.queueRevision

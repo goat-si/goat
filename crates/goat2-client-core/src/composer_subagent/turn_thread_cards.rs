@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::child_kind::trim_opt;
 
@@ -31,7 +31,7 @@ pub enum TurnThreadCardVia {
 }
 
 /// Minimal turn item input for `TurnThreadCards` target extraction (`turnThreadTargets.ts`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnThreadItemInput {
     pub run_id: Option<String>,
@@ -44,6 +44,16 @@ pub struct TurnThreadItemInput {
     pub output_omitted: bool,
     pub target_thread_id: Option<String>,
     pub title: Option<String>,
+    /// `thread_created`: the item's `targetModel`.
+    pub target_model: Option<String>,
+    /// `thread_created`: the item's `targetProviderInstanceId`.
+    pub target_provider_instance_id: Option<String>,
+    /// `thread_created`: `targetMachine.name`, when the thread runs on another machine.
+    pub target_machine_name: Option<String>,
+    /// `thread_created`: `targetMachine.nodeId`, or `targetPeerNodeId`.
+    pub target_machine_node_id: Option<String>,
+    /// `thread_created`: how it was launched. `delegate_task` makes it a subagent.
+    pub launched_via: Option<String>,
 }
 
 /// Deduplicated target thread card attached to a run's answer (`TurnThreadCards`).
@@ -61,6 +71,10 @@ pub struct TurnThreadTarget {
     pub placed: bool,
     /// Originating item ID when `!placed` (caller can hydrate kept output via `get_turn_item`).
     pub source_item_id: Option<String>,
+    /// Model the thread was started with, as the result or the call names it.
+    pub model_label: Option<String>,
+    /// Provider instance the thread was started on.
+    pub provider_label: Option<String>,
 }
 
 /// Machine entry in the fleet for `TurnThreadCards` placement resolution.
@@ -85,10 +99,42 @@ pub struct TurnThreadCardLookup {
     pub unknown_host: Option<String>,
 }
 
-fn non_empty_str(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+/// An object, or the JSON text of one, as some engines record a call's arguments.
+fn as_object(value: Option<&Value>) -> Option<Map<String, Value>> {
+    match value? {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(text) => serde_json::from_str(text).ok(),
+        _ => None,
+    }
+}
+
+type JsonObject = Map<String, Value>;
+
+fn child<'a>(object: &'a JsonObject, key: &str) -> Option<&'a JsonObject> {
+    object.get(key).and_then(Value::as_object)
+}
+
+fn text_at(object: Option<&JsonObject>, key: &str) -> Option<String> {
+    trim_opt(object?.get(key).and_then(Value::as_str)).map(str::to_owned)
+}
+
+/// The model a result record or a call's arguments name.
+fn model_of(object: &JsonObject) -> Option<String> {
+    text_at(Some(object), "model")
+        .or_else(|| text_at(child(object, "modelSelection"), "model"))
+        .or_else(|| text_at(child(object, "target"), "model"))
+}
+
+/// The provider instance a result record or a call's arguments name.
+fn provider_of(object: &JsonObject) -> Option<String> {
+    let nested = |key: &str| {
+        let selection = child(object, key);
+        text_at(selection, "providerInstanceId").or_else(|| text_at(selection, "instanceId"))
+    };
+    text_at(Some(object), "providerInstanceId")
+        .or_else(|| nested("modelSelection"))
+        .or_else(|| nested("target"))
+        .or_else(|| text_at(Some(object), "provider"))
 }
 
 fn unwrap_tool_result(val: &Value, depth: u8) -> Option<Value> {
@@ -153,6 +199,13 @@ fn normalize_tool_name(raw: &str) -> String {
     // `t3-code-<threadId>_<tool>`. Thread IDs can contain `_`, so match the longest known suffix
     // preceded by `_` with a non-empty thread id (`goatMcpToolPresentationBase.ts:926-933`).
     const KNOWN_SUFFIXES: &[&str] = &[
+        "goat_create_threads",
+        "goat_delegate_task",
+        "goat_thread_start",
+        "thread_create_many",
+        "ssh_thread_launch",
+        "thread_start",
+        "thread.start",
         "goat_thread_create_many",
         "goat_ssh_thread_launch",
         "t3_ssh_thread_launch",
@@ -223,13 +276,17 @@ fn resolve_call_kind(
         "goat_thread_launch" | "t3_thread_launch" | "thread.launch" | "thread_launch" => {
             GoatThreadCallKind::Launch
         }
-        "create_threads" | "goat_thread_create_many" | "thread.create_many" => {
-            GoatThreadCallKind::CreateMany
-        }
-        "goat_ssh_thread_launch" | "t3_ssh_thread_launch" | "ssh.thread_launch" => {
-            GoatThreadCallKind::SshLaunch
-        }
-        "delegate_task" | "goat_task_create" | "task.create" | "task_create" => {
+        "create_threads"
+        | "goat_create_threads"
+        | "goat_thread_create_many"
+        | "thread_create_many"
+        | "thread.create_many" => GoatThreadCallKind::CreateMany,
+        "goat_ssh_thread_launch"
+        | "t3_ssh_thread_launch"
+        | "ssh_thread_launch"
+        | "ssh.thread_launch" => GoatThreadCallKind::SshLaunch,
+        "delegate_task" | "goat_delegate_task" | "goat_task_create" | "task.create"
+        | "task_create" | "goat_thread_start" | "thread.start" | "thread_start" => {
             GoatThreadCallKind::Task
         }
         "goat_thread_send" | "t3_thread_send" | "thread.send" | "thread_send" => {
@@ -240,12 +297,18 @@ fn resolve_call_kind(
     Some((kind, input_val.cloned()))
 }
 
-struct ParsedCall {
-    kind: GoatThreadCallKind,
-    thread_ids: Vec<String>,
+struct CalledThread {
+    thread_id: String,
     host: Option<String>,
     node_id: Option<String>,
     title: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+}
+
+struct ParsedCall {
+    kind: GoatThreadCallKind,
+    threads: Vec<CalledThread>,
     placed: bool,
 }
 
@@ -264,77 +327,112 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())?;
     let result = unwrap_tool_result(&output_raw, 0)?;
-
-    let records: Vec<&serde_json::Map<String, Value>> = match &result {
-        Value::Object(map) => {
-            if let Some(Value::Array(arr)) = map.get("threads") {
-                arr.iter().filter_map(Value::as_object).collect()
-            } else {
-                vec![map]
-            }
+    let result = result.as_object()?;
+    let records: Vec<&JsonObject> = match result.get("threads") {
+        Some(Value::Array(rows)) => rows.iter().filter_map(Value::as_object).collect(),
+        _ => vec![result],
+    };
+    let args = as_object(args_val.as_ref()).unwrap_or_default();
+    // create_threads names each thread in its arguments. Rows pair up only when none was dropped.
+    let requested: Vec<&JsonObject> = match args.get("threads") {
+        Some(Value::Array(rows)) if rows.len() == records.len() => {
+            rows.iter().filter_map(Value::as_object).collect()
         }
         _ => Vec::new(),
     };
+    let requested = (requested.len() == records.len()).then_some(requested);
 
-    let mut thread_ids = Vec::new();
-    for rec in &records {
-        let tid = non_empty_str(rec.get("threadId")).or_else(|| {
-            rec.get("thread")
-                .and_then(Value::as_object)
-                .and_then(|t| non_empty_str(t.get("threadId")))
+    let mut threads = Vec::new();
+    for (row, &record) in records.iter().enumerate() {
+        let started = child(record, "started");
+        let node_id =
+            text_at(Some(record), "peerNodeId").or_else(|| text_at(Some(result), "peerNodeId"));
+        // A task's id is its thread's id, except on another machine or when it continues an earlier task.
+        let task_is_thread = kind == GoatThreadCallKind::Task
+            && node_id.is_none()
+            && !args.contains_key("continueFrom");
+        let Some(thread_id) = text_at(Some(record), "threadId")
+            .or_else(|| text_at(child(record, "thread"), "threadId"))
+            .or_else(|| text_at(Some(record), "childThreadId"))
+            .or_else(|| text_at(started, "childThreadId"))
+            .or_else(|| {
+                task_is_thread
+                    .then(|| text_at(Some(record), "taskId"))
+                    .flatten()
+            })
+        else {
+            continue;
+        };
+        // A local launch's result names this machine without a node id, so it carries no host.
+        let host = (kind == GoatThreadCallKind::Send || node_id.is_some())
+            .then(|| {
+                text_at(Some(record), "host")
+                    .or_else(|| text_at(Some(result), "host"))
+                    .or_else(|| text_at(Some(&args), "host"))
+                    .or_else(|| text_at(child(&args, "target"), "host"))
+            })
+            .flatten();
+        let own_title = text_at(Some(record), "title").or_else(|| text_at(started, "title"));
+        let title = match kind {
+            GoatThreadCallKind::Send => None,
+            _ if records.len() > 1 => own_title,
+            _ => text_at(Some(&args), "title").or(own_title),
+        };
+        let asked = requested.as_ref().map(|rows| rows[row]);
+        let sources = [Some(record), started, asked, Some(&args)];
+        threads.push(CalledThread {
+            thread_id,
+            host,
+            node_id,
+            title,
+            model: sources.iter().flatten().find_map(|o| model_of(o)),
+            provider: sources.iter().flatten().find_map(|o| provider_of(o)),
         });
-        if let Some(id) = tid {
-            thread_ids.push(id);
-        }
     }
-    if thread_ids.is_empty() {
-        return None;
-    }
-
-    let first = records.first().copied();
-    let node_id = first.and_then(|f| non_empty_str(f.get("peerNodeId")));
-    let host = if kind == GoatThreadCallKind::Send || node_id.is_some() {
-        first.and_then(|f| non_empty_str(f.get("host")))
-    } else {
-        None
-    };
-    let args_title = args_val
-        .as_ref()
-        .and_then(Value::as_object)
-        .and_then(|m| non_empty_str(m.get("title")));
-    let first_title = first.and_then(|f| non_empty_str(f.get("title")));
-
-    Some(ParsedCall {
+    (!threads.is_empty()).then_some(ParsedCall {
         kind,
-        thread_ids,
-        host,
-        node_id,
-        title: args_title.or(first_title),
+        threads,
         placed: !item.output_omitted,
     })
 }
 
+/// Whether two mentions of one thread id are one card: yes, unless both name machines and the machines differ. A launch
+/// that names no machine is the same thread as a launch in this run that names one.
 fn same_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> bool {
     if existing.thread_id != next.thread_id {
         return false;
     }
+    let names_machine = |t: &TurnThreadTarget| t.host.is_some() || t.node_id.is_some();
+    let nodes_differ = matches!((&existing.node_id, &next.node_id), (Some(a), Some(b)) if a != b);
     if existing.placed && next.placed {
-        return existing.host == next.host && existing.node_id == next.node_id;
+        let both_launch =
+            existing.via == TurnThreadCardVia::Launch && next.via == TurnThreadCardVia::Launch;
+        let same_machine = existing.node_id == next.node_id
+            && (existing.node_id.is_some() || existing.host == next.host);
+        return same_machine || (both_launch && names_machine(existing) != names_machine(next));
     }
     if !existing.placed && !next.placed {
-        return true;
+        return !nodes_differ;
     }
     let placed = if existing.placed { existing } else { next };
-    placed.via == TurnThreadCardVia::Launch || (placed.host.is_none() && placed.node_id.is_none())
+    placed.via == TurnThreadCardVia::Launch || !names_machine(placed)
 }
 
 fn merge_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> TurnThreadTarget {
-    let placed_by = if existing.placed {
-        Some(existing)
-    } else if next.placed {
-        Some(next)
-    } else {
-        None
+    let names_machine = |t: &TurnThreadTarget| t.host.is_some() || t.node_id.is_some();
+    let placed_by = match (existing.placed, next.placed) {
+        (true, true) if !names_machine(existing) => Some(next),
+        (true, _) => Some(existing),
+        (false, true) => Some(next),
+        (false, false) => None,
+    };
+    // Until a whole result places the thread, whatever machine either mention names is the best label there is.
+    let (host, node_id) = match placed_by {
+        Some(by) => (by.host.clone(), by.node_id.clone()),
+        None => (
+            existing.host.clone().or_else(|| next.host.clone()),
+            existing.node_id.clone().or_else(|| next.node_id.clone()),
+        ),
     };
     let source_item_id = if placed_by.is_some() {
         None
@@ -355,10 +453,18 @@ fn merge_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> TurnThr
         },
         call_kind: existing.call_kind.or(next.call_kind),
         is_subagent: existing.is_subagent || next.is_subagent,
-        host: placed_by.unwrap_or(existing).host.clone(),
-        node_id: placed_by.unwrap_or(existing).node_id.clone(),
+        host,
+        node_id,
         placed: placed_by.is_some(),
         source_item_id,
+        model_label: existing
+            .model_label
+            .clone()
+            .or_else(|| next.model_label.clone()),
+        provider_label: existing
+            .provider_label
+            .clone()
+            .or_else(|| next.provider_label.clone()),
     }
 }
 
@@ -385,6 +491,9 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
         };
         if item.item_type == "thread_created" {
             if let Some(tid) = trim_opt(item.target_thread_id.as_deref()) {
+                let owned = |value: &Option<String>| trim_opt(value.as_deref()).map(str::to_owned);
+                let host = owned(&item.target_machine_name);
+                let node_id = owned(&item.target_machine_node_id);
                 push_target(
                     run_id,
                     TurnThreadTarget {
@@ -393,11 +502,14 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
                         title: trim_opt(item.title.as_deref()).map(str::to_owned),
                         via: TurnThreadCardVia::Launch,
                         call_kind: None,
-                        is_subagent: false,
-                        host: None,
-                        node_id: None,
-                        placed: false,
+                        is_subagent: item.launched_via.as_deref().map(str::trim)
+                            == Some("delegate_task"),
+                        placed: host.is_some() || node_id.is_some(),
+                        host,
+                        node_id,
                         source_item_id: None,
+                        model_label: owned(&item.target_model),
+                        provider_label: owned(&item.target_provider_instance_id),
                     },
                 );
             }
@@ -406,19 +518,13 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
         let Some(call) = read_goat_thread_call(item) else {
             continue;
         };
-        let multi = call.thread_ids.len() > 1;
-        for tid in call.thread_ids {
-            let title = if call.kind == GoatThreadCallKind::Send || multi {
-                None
-            } else {
-                call.title.clone()
-            };
+        for thread in call.threads {
             push_target(
                 run_id,
                 TurnThreadTarget {
                     run_id: run_id.to_owned(),
-                    thread_id: tid,
-                    title,
+                    thread_id: thread.thread_id,
+                    title: thread.title,
                     via: if call.kind == GoatThreadCallKind::Send {
                         TurnThreadCardVia::Send
                     } else {
@@ -426,14 +532,16 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
                     },
                     call_kind: Some(call.kind),
                     is_subagent: call.kind == GoatThreadCallKind::Task,
-                    host: call.host.clone(),
-                    node_id: call.node_id.clone(),
+                    host: thread.host,
+                    node_id: thread.node_id,
                     placed: call.placed,
                     source_item_id: if call.placed {
                         None
                     } else {
                         Some(item.item_id.clone())
                     },
+                    model_label: thread.model,
+                    provider_label: thread.provider,
                 },
             );
         }
@@ -455,10 +563,14 @@ pub fn kept_turn_thread_result_place(
     item: &TurnThreadItemInput,
 ) -> Option<(Option<String>, Option<String>)> {
     let call = read_goat_thread_call(item)?;
-    if !call.placed || !call.thread_ids.iter().any(|id| id == thread_id) {
+    if !call.placed {
         return None;
     }
-    Some((call.host, call.node_id))
+    let thread = call
+        .threads
+        .into_iter()
+        .find(|t| t.thread_id == thread_id)?;
+    Some((thread.host, thread.node_id))
 }
 
 /// Resolves which machine & store thread key a [`TurnThreadTarget`] names (`lookupMobileTurnThread`

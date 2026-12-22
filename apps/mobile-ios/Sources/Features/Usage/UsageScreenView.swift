@@ -6,6 +6,7 @@ public struct UsageScreenView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable public var viewModel: UsageViewModel
+    private var fleetLimits: UsageFleetLimitsFeed?
     private let onOpenConnections: () -> Void
     private let onStartThread: () -> Void
     private let onOpenUsageAccount: (SettingsRouteRequest) -> Void
@@ -31,6 +32,13 @@ public struct UsageScreenView: View {
         self.onManageChatGPTUsage = onManageChatGPTUsage
     }
 
+    /// Limits shows what the fleet reports through this feed.
+    func followingFleetLimits(_ feed: UsageFleetLimitsFeed?) -> UsageScreenView {
+        var view = self
+        view.fleetLimits = feed
+        return view
+    }
+
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
@@ -42,7 +50,7 @@ public struct UsageScreenView: View {
                     onStartThread: onStartThread
                 )
             case .limits:
-                UsageLimitsPane(viewModel: viewModel, onOpenUsageAccount: onOpenUsageAccount, canOpenUsageAccount: canOpenUsageAccount)
+                UsageLimitsPane(viewModel: viewModel, fleetLimits: fleetLimits, onOpenUsageAccount: onOpenUsageAccount, canOpenUsageAccount: canOpenUsageAccount)
             case .usage:
                 UsageTokensPane(viewModel: viewModel, onSelectMachine: onSelectMachine, onManageChatGPTUsage: onManageChatGPTUsage)
             }

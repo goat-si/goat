@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::wire::ChannelTag;
-use goat2_pen_store::dirs::{product, user_home};
+use goat2_pen_store::dirs::{self, product, user_home};
 
 use super::gopath::{self, cause};
 
@@ -37,12 +37,20 @@ pub fn default_known_hosts(ch: ChannelTag) -> Option<PathBuf> {
 }
 
 /// The `known_hosts` the daemon writes: `<GOAT2_PEN_SSH_DIR>/known_hosts` joined lexically as Go's
-/// `filepath.Join` and the ssh config's `UserKnownHostsFile` do (a `..` after a symlink is not followed), else
-/// [`default_known_hosts`]. The folder's name is taken as the OS gives it, UTF-8 or not.
+/// `filepath.Join` and the ssh config's `UserKnownHostsFile` do (a `..` after a symlink is not followed). Without it,
+/// [`default_known_hosts`] for the user's own node ([`dirs::uses_user_ssh_dir`]) and `<state folder>/ssh/known_hosts`
+/// for any other. The folder's name is taken as the OS gives it, UTF-8 or not.
 pub fn known_hosts_in(ssh_dir: Option<std::ffi::OsString>, ch: ChannelTag) -> Option<PathBuf> {
     match ssh_dir.filter(|d| !d.is_empty()) {
         Some(d) => Some(gopath::clean_path(&PathBuf::from(d).join("known_hosts"))),
-        None => default_known_hosts(ch),
+        None => {
+            let state = dirs::dir(ch).ok()?;
+            if dirs::uses_user_ssh_dir(ch, &state, user_home().as_deref()) {
+                default_known_hosts(ch)
+            } else {
+                Some(dirs::own_ssh_dir(&state).join("known_hosts"))
+            }
+        }
     }
 }
 

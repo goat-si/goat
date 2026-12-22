@@ -126,13 +126,21 @@ extension ThreadsViewModel {
             let gen = pageReloadCheckGeneration
             pageReloadCheckTask?.cancel()
             let projector = backgroundProjector
+            // A check replaced by a newer one hands on its baseline, so no change goes uncompared.
+            let held = projectionPacer.pageReloadBaseline ?? .init(threads: previous)
+            projectionPacer.pageReloadBaseline = held
+            let rest = projectionPacer.remainingPageReloadRest()
             pageReloadCheckTask = Task { @MainActor [weak self] in
-                let needsReload = await projector.requiresHostPageReloadAsync(previous: previous, next: threads)
+                if rest > .zero { try? await Task.sleep(for: rest) }
+                guard !Task.isCancelled else { return }
+                let needsReload = await projector.requiresHostPageReloadAsync(previous: held.threads, next: threads)
                 guard let self,
                       !Task.isCancelled,
                       self.pageReloadCheckGeneration == gen else { return }
                 self.pageReloadCheckTask = nil
+                self.projectionPacer.pageReloadBaseline = nil
                 guard needsReload else { return }
+                self.projectionPacer.pageReloaded()
                 guard self.isTabActive && !self.isResumingFromInactive else {
                     self.pendingWorkspaceRefreshOnActivate = true
                     return
@@ -179,7 +187,14 @@ extension ThreadsViewModel {
 
     private var pageLoading: Bool { pager.isPending || pageIsStale }
 
+    /// A row action, a retry and pull to refresh ask for the page here, so what they changed skips the live interval.
     public func loadPage(fetch: ThreadListPager.Fetch) async {
+        projectionPacer.noteInteraction()
+        await reloadPage(fetch: fetch)
+        projectionPacer.noteInteraction()
+    }
+
+    private func reloadPage(fetch: ThreadListPager.Fetch) async {
         let requestedKey = pageRequestKey
         let didCommit = await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
         if didCommit,
@@ -203,7 +218,7 @@ extension ThreadsViewModel {
            lastLoadedPageRequestKey == pageRequestKey {
             return
         }
-        await loadPage(fetch: fetch)
+        await reloadPage(fetch: fetch)
     }
 
     /// The threads the list partitions: the host page overlaid with fresher live `ThreadSummary` entries from

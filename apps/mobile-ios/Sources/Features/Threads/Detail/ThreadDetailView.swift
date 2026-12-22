@@ -76,6 +76,7 @@ public struct ThreadDetailView: View {
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
                 .environment(\.threadFeedAttachmentScope, viewModel.resolvedAttachmentCacheScope)
                 .environment(\.threadDeliveryContext, deliveryContext)
+                .environment(\.threadMessageBranchHost, viewModel)
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
                 // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
@@ -107,6 +108,7 @@ public struct ThreadDetailView: View {
                     )
                     .threadFeedTapExcluded()
                 }
+                .overlay { ThreadLiveBrowserFloatMount(viewModel: viewModel, clients: liveSurfaces, thread: floatingThread, isDraft: chrome.snapshot.isDraft) }
                 .overlay(alignment: .top) {
                     findBar
                 }
@@ -140,12 +142,14 @@ public struct ThreadDetailView: View {
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadRunStopBannerView(viewModel: viewModel)
-            ThreadBranchSwitcherContainerView(viewModel: viewModel)
+            ThreadRewoundBranchBannerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
-            ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
             ThreadDetailResendCardsContainerView(viewModel: viewModel)
             ThreadPendingRequestsView(viewModel: viewModel)
+            if let tasks = ThreadTasksProgressSnapshot.latest(in: currentLoadedDetail?.feed, isBusy: viewModel.isStreamingActive) {
+                ThreadTasksProgressBannerView(snapshot: tasks)
+            }
         } composer: {
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
@@ -164,7 +168,7 @@ public struct ThreadDetailView: View {
                 viewModel.requestKeyboardDismissal()
                 Task { @MainActor in
                     await Task.yield()
-                    scrolledMessageID = viewModel.messages.last?.id
+                    scrolledMessageID = viewModel.branchVisibleMessages.last?.id
                 }
             }
             .threadComposerSlotHidden(viewModel.isComposerSlotHidden)
@@ -260,10 +264,7 @@ public struct ThreadDetailView: View {
                     .environment(\.goatPalette, palette)
             }
         }
-        .sheet(isPresented: $viewModel.isCheckpointRevertSheetPresented) {
-            ThreadCheckpointRevertSheetView(viewModel: viewModel)
-                .environment(\.goatPalette, palette)
-        }
+        .modifier(ThreadDetailLiveStateModifier(viewModel: viewModel))
         .sheet(isPresented: $worktreeSetup.isSheetPresented) {
             if let snapshot = worktreeSetup.heldSnapshot {
                 ThreadWorktreeSetupSheetView(
@@ -309,7 +310,7 @@ public struct ThreadDetailView: View {
         .onChange(of: viewModel.loadState) { _, _ in
             worktreeSetup.sync(with: currentLoadedDetail, threadID: viewModel.threadID)
         }
-        .onChange(of: viewModel.messages) { _, messages in
+        .onChange(of: viewModel.branchVisibleMessages) { _, messages in
             chrome.updateFindEntries(messages)
         }
         .onChange(of: viewModel.loadState, initial: true) { _, state in
@@ -321,7 +322,7 @@ public struct ThreadDetailView: View {
             // refresh it in place on the return, so the feed keeps its rows and scroll position.
             if viewModel.isDetailLoaded { return }
             await viewModel.load()
-            scrolledMessageID = viewModel.messages.last?.id
+            scrolledMessageID = viewModel.branchVisibleMessages.last?.id
             viewModel.markJumpedToBottom()
         }
         // Shell hook (S1): visit, Pen active scope and return landing while the screen is focused (P14B-01, P14B-08).
@@ -395,7 +396,7 @@ public struct ThreadDetailView: View {
             scrollToEnd: {
                 // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
                 GoatHaptics.shared.trigger(.selectionTick)
-                scrolledMessageID = viewModel.messages.last?.id
+                scrolledMessageID = viewModel.branchVisibleMessages.last?.id
                 viewModel.markJumpedToBottom()
             }
         )
@@ -530,7 +531,7 @@ public struct ThreadDetailView: View {
         let currentRaw = HostScopedThreadID.rawThreadID(from: viewModel.threadID)
         let hitRaw = HostScopedThreadID.rawThreadID(from: hit.threadId)
         if hit.threadId == viewModel.threadID || (!currentRaw.isEmpty && hitRaw == currentRaw) {
-            chrome.openFind(messages: viewModel.messages)
+            chrome.openFind(messages: viewModel.branchVisibleMessages)
             chrome.findViewModel?.open(initialQuery: query, startEntryID: hit.messageId)
             if let messageId = hit.messageId {
                 scrolledMessageID = messageId
@@ -638,7 +639,7 @@ public struct ThreadDetailView: View {
                 snapshot: chrome.snapshot,
                 threadTitle: detail.summary.title,
                 threadID: viewModel.threadID,
-                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.messages),
+                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.branchVisibleMessages),
                 locale: effectiveLocale
             )
         }
@@ -676,12 +677,7 @@ public struct ThreadDetailView: View {
 
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
-        let available: Set<ThreadChromeActionKind> = {
-            var kinds = chrome.available(with: resolvedDestinations)
-            if !viewModel.canRevertCheckpoint { kinds.remove(.revertCheckpoint) }
-            if viewModel.canUndoLastCheckpointRevert { kinds.insert(.undoCheckpointRevert) }
-            return kinds
-        }()
+        let available = ThreadHeaderLogic.phoneAllowed(chrome.available(with: resolvedDestinations))
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
@@ -708,18 +704,10 @@ public struct ThreadDetailView: View {
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
             onAction: { action in
-                if action == .revertCheckpoint {
-                    viewModel.isCheckpointRevertSheetPresented = true
-                    return
-                }
-                if action == .undoCheckpointRevert {
-                    Task { _ = await viewModel.undoLastCheckpointRevert() }
-                    return
-                }
                 chrome.perform(
                     action,
                     destinations: resolvedDestinations,
-                    messages: viewModel.messages,
+                    messages: viewModel.branchVisibleMessages,
                     threadTitle: navigationTitle
                 )
             }
@@ -772,7 +760,7 @@ public struct ThreadDetailView: View {
             }
         case .loaded(let loaded):
             // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
-            let detail = viewModel.feedDetail ?? loaded
+            let detail = viewModel.branchVisibleDetail(viewModel.feedDetail ?? loaded)
             let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             // RN ThreadFeed.tsx:965-984 + B20 seq 920: show offline-uncached Retry state or empty placeholder.
             if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail, locale: effectiveLocale) {

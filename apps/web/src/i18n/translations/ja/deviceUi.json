@@ -82,6 +82,7 @@
   "deviceUi.sensorBusy": "デバイスのメディアセンサーは使用中です。ストリームをリセットして再試行してください。",
   "deviceUi.showHere": "ここに表示",
   "deviceUi.small": "小",
+  "deviceUi.snapshotMode": "スナップショットモード",
   "deviceUi.start": "起動",
   "deviceUi.startedBy": "によって開始されました",
   "deviceUi.startedThisThread": "このスレッドによって開始されました",

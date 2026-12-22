@@ -1,8 +1,8 @@
 use url::Url;
 
 use super::parser::{
-    MAX_ID_SEGMENT_BYTES, contains_control_char, contains_dangerous_residual_escape,
-    validate_segment_safety,
+    ALLOWED_UNIVERSAL_HOSTS, MAX_ID_SEGMENT_BYTES, contains_control_char,
+    contains_dangerous_residual_escape, validate_segment_safety,
 };
 use super::{BlockedLinkReason, DeepLinkError, DeepLinkTarget};
 
@@ -217,6 +217,7 @@ pub(super) fn route_segments_to_target(
                         detail: "pair link does not accept extra path segments".into(),
                     });
                 }
+                check_https_pen_invite(parsed)?;
                 let invite_code = query_param(parsed, "pen", MAX_INVITE_CODE_BYTES)?
                     .or(query_param(parsed, "code", MAX_INVITE_CODE_BYTES)?);
                 let relay_hint = query_relay_hint(parsed)?;
@@ -269,6 +270,35 @@ fn query_param(parsed: &Url, name: &str, max_len: usize) -> Result<Option<String
         }
     }
     Ok(None)
+}
+
+/// An `https://` pairing link comes from a web page or a printed QR: its `pen` must be one base64url value, and a
+/// pairing-only host must carry one.
+fn check_https_pen_invite(parsed: &Url) -> Result<(), DeepLinkError> {
+    if parsed.scheme() != "https" {
+        return Ok(());
+    }
+    let mut pens = parsed.query_pairs().filter(|(k, _)| k == "pen");
+    let is_valid = match (pens.next(), pens.next()) {
+        (Some((_, pen)), None) => {
+            !pen.is_empty()
+                && pen
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }
+        (None, _) => parsed
+            .host_str()
+            .is_some_and(|host| ALLOWED_UNIVERSAL_HOSTS.contains(&host)),
+        (Some(_), Some(_)) => false,
+    };
+    if is_valid {
+        Ok(())
+    } else {
+        Err(DeepLinkError::Blocked {
+            reason: BlockedLinkReason::MalformedTarget,
+            detail: "https pairing link requires one base64url `pen` parameter".into(),
+        })
+    }
 }
 
 fn query_id_param(

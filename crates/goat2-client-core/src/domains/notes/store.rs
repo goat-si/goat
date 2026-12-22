@@ -128,6 +128,22 @@ impl NotesStore {
         existed
     }
 
+    /// Forget everything held for this host after it was removed: notes, drafts and conflicts. The search filter is
+    /// the person's and stays. Returns how many notes and drafts were dropped.
+    pub fn clear_host(&mut self) -> usize {
+        let dropped = self.notes.len() + self.drafts.len();
+        self.notes.clear();
+        self.drafts.clear();
+        self.conflicts.clear();
+        if dropped > 0 {
+            self.push_change(NotesChange::CatalogHydrated {
+                note_count: 0,
+                conflict_count: 0,
+            });
+        }
+        dropped
+    }
+
     /// Start or edit a local draft for an existing note.
     pub fn edit_draft(
         &mut self,

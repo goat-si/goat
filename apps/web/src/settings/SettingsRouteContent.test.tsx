@@ -262,3 +262,23 @@ it("a page whose chunk fails shows the route's error once its one reload is spen
   expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
   act(() => root.unmount()); container.remove();
 });
+
+it("puts every Settings page inside the machine scope frame", async () => {
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  const panes: ReadonlyArray<readonly [string, string]> = [
+    ["/settings/general", "General pane"], ["/settings/appearance", "Appearance pane"], ["/settings/account", "Account pane"],
+    ["/settings/providers", "Providers pane"], ["/settings/bots-channels", "Bots & Channels pane"],
+    ["/settings/devices", "Devices pane"], ["/settings/secrets", "Vault & Secrets pane"],
+    ["/settings/projects-git", "Projects & Git pane"], ["/settings/memory-storage", "Memory & Storage pane"],
+    ["/settings/fleet", "Fleet pane"], ["/settings/machines", "Machines pane"], ["/settings/security-system", "Security & System pane"],
+  ];
+  for (const [route, pane] of panes) {
+    await act(async () => { root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: route }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={route} />); });
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector("[data-settings-scope-frame]")?.textContent, route).toContain(pane);
+    });
+  }
+  act(() => root.unmount()); container.remove();
+});

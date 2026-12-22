@@ -166,6 +166,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
 [data-settings-subpage-back]:focus-visible,
 [data-settings-drilldown-row]:focus-visible,
 [data-settings-scope-trigger]:focus-visible,
+[data-settings-scope-return]:focus-visible,
 [data-settings-scope-option]:focus-visible,
 [data-settings-page] button:not([data-slot="button"]):not([data-settings-disclosure]):focus-visible,
 [data-settings-page] a:focus-visible,
@@ -234,6 +235,75 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
 [data-settings-disclosure]:hover {
   transition-duration: 0ms;
   background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+}
+
+/* Machine scope frame (SettingsScopeFrame.tsx): nothing for this machine, a four-sided frame and bar for another one,
+   a neutral bar for all environments. Static by design: no motion, blur or shadow. The left radii sit inside the well's
+   1px rim. The well already clips this box, so clipping here only rounds the frame's inner corners. */
+[data-settings-scope-frame] {
+  border-bottom-left-radius: calc(var(--well-radius, 14px) - 1px);
+  border-top-left-radius: calc(var(--well-radius, 14px) - 1px);
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  outline: none;
+  overflow: clip;
+}
+
+/* The return button leaves with its bar, so a keyboard return lands here. Drawn inside, because the well clips. */
+[data-settings-scope-frame]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs));
+  outline-offset: -2px;
+}
+
+[data-settings-scope-frame="remote"],
+[data-settings-scope-frame="unavailable"] {
+  border: 2px solid var(--settings-scope-remote-rim);
+}
+
+[data-settings-scope-bar] {
+  align-items: center;
+  background-color: var(--surface-bevel-outer);
+  border-bottom: var(--hairline-width, 1px) solid var(--border-subtle);
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 44px;
+  padding: 7px 12px 7px 16px;
+}
+
+[data-settings-scope-bar="remote"],
+[data-settings-scope-bar="unavailable"] {
+  background-color: var(--settings-scope-remote-surface);
+}
+
+[data-settings-scope-bar-text] {
+  display: flex;
+  flex: 1 1 240px;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-settings-scope-return] {
+  appearance: none;
+  background-color: var(--surface-bevel-inner);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 5px 10px;
+}
+
+[data-settings-scope-return]:hover {
+  background-color: var(--surface-row-hover);
 }
 
 [data-settings-scope-trigger] {

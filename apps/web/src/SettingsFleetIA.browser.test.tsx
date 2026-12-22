@@ -22,6 +22,9 @@ const FIXED_NOW = new Date("2026-12-07T00:00:00.000Z");
 // Fleet, Machines and Devices are lazy Settings pages (#5520): the first visit waits for the page's chunk, which a
 // loaded CI Chromium served after expect.poll's 1 s default (ci:full 49001974276).
 const LAZY_PAGE = { timeout: 15_000 };
+// This machine's id in the fake host's own fleet. An id outside the fleet resolves to an unavailable machine, and Bots &
+// Channels then shows no bots (#7017).
+const THIS_MACHINE = "demo-local";
 
 afterEach(() => {
   for (const fn of cleanups.splice(0).reverse()) fn();
@@ -64,7 +67,7 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
 
     const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "test" });
     const store = new UiStore(
-      { ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { scopeMachine: "local" } },
+      { ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { scopeMachine: THIS_MACHINE } },
       null,
     );
     const host = document.createElement("div");
@@ -114,7 +117,7 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
     await expect.poll(() => document.querySelector('[data-settings-page="machines"]'), LAZY_PAGE).not.toBeNull();
     expect(store.get().mode).toBe("settings");
     expect(store.get().settingsPath).toBe("/settings/machines");
-    expect(store.get().settingsSearch?.scopeMachine).toBe("local");
+    expect(store.get().settingsSearch?.scopeMachine).toBe(THIS_MACHINE);
     expect(document.querySelector('[data-settings-section="/settings/machines"]')?.getAttribute("aria-current")).toBe("page");
     checkNoOuterOverflow();
 
@@ -138,7 +141,7 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
     await expect.poll(() => document.querySelector('[data-settings-page="devices"]'), LAZY_PAGE).not.toBeNull();
     expect(store.get().mode).toBe("settings");
     expect(store.get().settingsPath).toBe("/settings/devices");
-    expect(store.get().settingsSearch?.scopeMachine).toBe("local");
+    expect(store.get().settingsSearch?.scopeMachine).toBe(THIS_MACHINE);
     expect(document.querySelector('[data-settings-section="/settings/devices"]')?.getAttribute("aria-current")).toBe("page");
     checkNoOuterOverflow();
 

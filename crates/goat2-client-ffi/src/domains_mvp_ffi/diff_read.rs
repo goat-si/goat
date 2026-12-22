@@ -316,6 +316,8 @@ impl DiffReadStoreHandle {
         })
     }
 
+    /// Loads a diff and returns its files in patch order, one per path. Sections that repeat a path
+    /// (a git type change) are merged. A diff over `max_total_bytes` is refused.
     pub fn load_unified_diff(
         &self,
         scope: FfiDiffScope,
@@ -324,6 +326,21 @@ impl DiffReadStoreHandle {
         self.inner.mutate(|store| {
             store
                 .load_unified_diff(scope.into(), &raw_diff)
+                .map(|list| list.into_iter().map(Into::into).collect())
+                .map_err(Into::into)
+        })
+    }
+
+    /// Same as `load_unified_diff`, but a diff over `max_total_bytes` is truncated with exact counts.
+    /// The caller must show `is_truncated`, because files past the budget have no hunks.
+    pub fn load_unified_diff_truncated(
+        &self,
+        scope: FfiDiffScope,
+        raw_diff: String,
+    ) -> Result<Vec<FfiDiffFileSummary>, MvpDomainError> {
+        self.inner.mutate(|store| {
+            store
+                .load_unified_diff_truncated(scope.into(), &raw_diff)
                 .map(|list| list.into_iter().map(Into::into).collect())
                 .map_err(Into::into)
         })
@@ -414,5 +431,45 @@ impl DiffReadStoreHandle {
 
     pub fn listener_failures(&self) -> u64 {
         self.inner.listener_failures()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TYPE_CHANGE: &str = "diff --git a/z b/z\n--- a/z\n+++ b/z\n@@ -1 +1 @@\n-1\n+2\ndiff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-regular\ndiff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target\n";
+
+    #[test]
+    fn handle_merges_a_type_change_and_lists_files_in_patch_order() {
+        let handle = DiffReadStoreHandle::new(default_diff_parse_config());
+        let summaries = handle
+            .load_unified_diff(FfiDiffScope::WorkingTree, TYPE_CHANGE.to_owned())
+            .expect("type change");
+        let paths: Vec<&str> = summaries.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, vec!["z", "link"]);
+        let link = handle
+            .file_diff(FfiDiffScope::WorkingTree, "link".to_owned())
+            .expect("link");
+        assert_eq!(link.hunks.len(), 2);
+        assert_eq!((link.summary.additions, link.summary.deletions), (1, 1));
+    }
+
+    #[test]
+    fn handle_truncates_an_oversized_diff_only_on_request() {
+        let handle = DiffReadStoreHandle::new(FfiDiffParseConfig {
+            max_total_bytes: 20,
+            ..default_diff_parse_config()
+        });
+        assert!(matches!(
+            handle.load_unified_diff(FfiDiffScope::Staged, TYPE_CHANGE.to_owned()),
+            Err(MvpDomainError::PayloadTooLarge { .. })
+        ));
+        let summaries = handle
+            .load_unified_diff_truncated(FfiDiffScope::Staged, TYPE_CHANGE.to_owned())
+            .expect("truncated");
+        assert_eq!(summaries.len(), 2);
+        assert!(summaries[1].is_truncated);
+        assert_eq!((summaries[1].additions, summaries[1].deletions), (1, 1));
     }
 }

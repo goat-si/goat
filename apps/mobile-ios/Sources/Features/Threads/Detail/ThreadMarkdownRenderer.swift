@@ -207,10 +207,18 @@ public struct ThreadMarkdownRendererView: View {
                         )
 
                     case .mathBlock(_, let latex):
-                        MarkdownMathBlockView(
-                            latex: latex,
-                            insideBorderedSurface: insideBorderedSurface
-                        )
+                        if GoatReadingPreferences.shared.rendersMath {
+                            MarkdownMathBlockView(
+                                latex: latex,
+                                insideBorderedSurface: insideBorderedSurface
+                            )
+                        } else {
+                            Text(verbatim: "$$\n\(latex)\n$$")
+                                .goatScaledFont(size: ThreadRNFeedStyle.bodyDesignSize)
+                                .lineSpacing(ThreadRNFeedStyle.bodyLineSpacing)
+                                .foregroundStyle(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
+                                .textSelection(.enabled)
+                        }
 
                     case .horizontalRule(_):
                         Divider()
@@ -267,8 +275,18 @@ enum ThreadMarkdownRendererSegments {
 public enum MarkdownTableColumnLayout {
     public static let minColumnWidth: CGFloat = 96
     public static let maxColumnWidth: CGFloat = 220
+    /// The cell text size the widths are measured for.
+    static let designCellSize: CGFloat = 13
 
     public static func columnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
+        displayedColumnWidths(
+            headers: headers.map { MarkdownTableCellLineBreaks.normalized($0) },
+            rows: rows.map { $0.map { MarkdownTableCellLineBreaks.normalized($0) } }
+        )
+    }
+
+    /// Widths for cells as they are drawn, their line breaks already in place, in text of `cellSize`.
+    static func displayedColumnWidths(headers: [String], rows: [[String]], cellSize: CGFloat = designCellSize) -> [CGFloat] {
         guard !headers.isEmpty else { return [] }
         var widths = headers.map { estimateWidth($0, isHeader: true) }
         for row in rows {
@@ -280,10 +298,17 @@ public enum MarkdownTableColumnLayout {
                 }
             }
         }
-        return widths.map { min(maxColumnWidth, max(minColumnWidth, $0)) }
+        return widths.map { min(maxColumnWidth, max(minColumnWidth, $0)) * cellSize / designCellSize }
     }
 
+    /// A cell needs the width of its longest line.
     private static func estimateWidth(_ raw: String, isHeader: Bool) -> CGFloat {
+        raw.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { estimateLineWidth($0, isHeader: isHeader) }
+            .max() ?? 0
+    }
+
+    private static func estimateLineWidth(_ raw: Substring, isHeader: Bool) -> CGFloat {
         // Strip common inline markdown wrappers for visual width estimation.
         let stripped = raw
             .replacingOccurrences(of: "**", with: "")
@@ -305,9 +330,93 @@ public enum MarkdownTableColumnLayout {
     }
 }
 
+/// `<br>`, `<br/>` and `<br />` (any case) are how a table cell breaks a line, since a pipe table's row is one line of
+/// source. Code keeps them as text.
+enum MarkdownTableCellLineBreaks {
+    static func contains(_ text: String) -> Bool {
+        text.range(of: "<br", options: .caseInsensitive) != nil
+    }
+
+    /// Cell source with its break tags turned into newlines, except inside backtick code spans.
+    static func normalized(_ source: String) -> String {
+        guard contains(source) else { return source }
+        guard source.contains("`") else { return breakingLines(source) }
+        var result = "", plain = ""
+        var rest = Substring(source)
+        while let tick = rest.firstIndex(of: "`") {
+            plain += rest[..<tick]
+            let opening = rest[tick...].prefix { $0 == "`" }
+            let afterOpening = rest[opening.endIndex...]
+            // A code span closes at the next run of exactly as many backticks; without one the backticks are text.
+            if let closing = closingRun(in: afterOpening, length: opening.count) {
+                result += breakingLines(plain) + rest[tick..<closing]
+                plain = ""
+                rest = rest[closing...]
+            } else {
+                plain += opening
+                rest = afterOpening
+            }
+        }
+        return result + breakingLines(plain + rest)
+    }
+
+    /// The same for parsed cells, where code is already its own span.
+    static func normalized(_ spans: [MarkdownInlineSpan]) -> [MarkdownInlineSpan] {
+        spans.map { span in
+            switch span {
+            case .text(let value): .text(breakingLines(value))
+            case .bold(let value): .bold(breakingLines(value))
+            case .italic(let value): .italic(breakingLines(value))
+            case .boldItalic(let value): .boldItalic(breakingLines(value))
+            case .strikethrough(let value): .strikethrough(breakingLines(value))
+            case .link(let label, let urlString): .link(label: breakingLines(label), urlString: urlString)
+            case .boldLink(let label, let urlString): .boldLink(label: breakingLines(label), urlString: urlString)
+            case .inlineCode, .inlineMath, .threadReference: span
+            }
+        }
+    }
+
+    /// The spans a cell draws, or nil when it has no break tag and the caller's own cached text stands.
+    static func spans(source: String, parsed: [MarkdownInlineSpan]?) -> [MarkdownInlineSpan]? {
+        guard contains(source) else { return nil }
+        return normalized(parsed ?? RustRichMarkdownBridge.parseInlineSpansCached(source))
+    }
+
+    /// A cell's text as drawn. Text from the Rust core has lost its backticks, so only the spans know what is code there.
+    static func displayText(source: String, parsed: [MarkdownInlineSpan]?) -> String {
+        guard contains(source) else { return source }
+        guard let parsed else { return normalized(source) }
+        return normalized(parsed).map { span in
+            switch span {
+            case .text(let value), .bold(let value), .italic(let value), .boldItalic(let value), .strikethrough(let value),
+                 .inlineCode(let value), .inlineMath(let value): value
+            case .link(let label, _), .boldLink(let label, _), .threadReference(let label, _): label
+            }
+        }.joined()
+    }
+
+    private static func closingRun(in text: Substring, length: Int) -> String.Index? {
+        var rest = text
+        while let tick = rest.firstIndex(of: "`") {
+            let run = rest[tick...].prefix { $0 == "`" }
+            if run.count == length { return run.endIndex }
+            rest = rest[run.endIndex...]
+        }
+        return nil
+    }
+
+    private static func breakingLines(_ text: String) -> String {
+        guard contains(text) else { return text }
+        return text.replacingOccurrences(
+            of: #"[ \t]*<br\s*/?>[ \t]*"#, with: "\n", options: [.regularExpression, .caseInsensitive]
+        )
+    }
+}
+
 /// Collapsible `<details><summary>...</summary>...</details>` fold view (`P0-04`).
 private struct MarkdownDetailsFoldView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let summary: String
     let summarySpans: [MarkdownInlineSpan]?
     let bodyMarkdown: String
@@ -335,19 +444,20 @@ private struct MarkdownDetailsFoldView: View {
     }
 
     var body: some View {
+        let metrics = GoatReadingPreferences.shared.metrics(for: dynamicTypeSize)
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 isExpanded.toggle()
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .goatScaledFont(size: 12, weight: .semibold)
                         .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 14)
+                        .frame(minWidth: 14)
                     ThreadInlineProseView(
                         source: summary,
                         precomputedSpans: summarySpans,
-                        baseFont: GoatTokens.Typography.sectionTitle,
+                        baseFont: .system(size: metrics.pointSize(15), weight: .semibold),
                         baseColor: palette.foreground.color,
                         lineSpacing: 2,
                         insideBorderedSurface: true,
@@ -400,7 +510,7 @@ private struct MarkdownMathBlockView: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Text(latex)
-                .font(GoatTokens.Typography.mono)
+                .goatScaledFont(size: ThreadRNFeedStyle.codeDesignSize, design: .monospaced)
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)
                 .padding(.horizontal, 12)
@@ -419,6 +529,7 @@ private struct MarkdownMathBlockView: View {
 /// Horizontally scrollable bounded GFM table with synchronized per-column widths & GFM column alignment (`P0-05`).
 private struct ThreadMarkdownTableView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     let headers: [String]
@@ -450,6 +561,80 @@ private struct ThreadMarkdownTableView: View {
         }
     }
 
+    private func headerSpans(_ column: Int) -> [MarkdownInlineSpan]? {
+        guard let spans = precomputedCellSpans?.headerSpans, column < spans.count else { return nil }
+        return spans[column]
+    }
+
+    private func rowSpans(_ row: Int, _ column: Int) -> [MarkdownInlineSpan]? {
+        guard let spans = precomputedCellSpans?.rowSpans, row < spans.count, column < spans[row].count else { return nil }
+        return spans[row][column]
+    }
+
+    private var cellSize: CGFloat {
+        GoatReadingPreferences.shared.metrics(for: dynamicTypeSize).pointSize(MarkdownTableColumnLayout.designCellSize)
+    }
+
+    private func columnWidths(cellSize: CGFloat) -> [CGFloat] {
+        MarkdownTableColumnLayout.displayedColumnWidths(
+            headers: headers.enumerated().map { column, source in
+                MarkdownTableCellLineBreaks.displayText(source: source, parsed: headerSpans(column))
+            },
+            rows: rows.enumerated().map { row, cells in
+                cells.enumerated().map { column, source in
+                    MarkdownTableCellLineBreaks.displayText(source: source, parsed: rowSpans(row, column))
+                }
+            },
+            cellSize: cellSize
+        )
+    }
+
+    private func cellText(_ source: String, parsed: [MarkdownInlineSpan]?, font: Font) -> AttributedString {
+        if let spans = MarkdownTableCellLineBreaks.spans(source: source, parsed: parsed) ?? parsed {
+            return ThreadInlineMarkdownRenderer.attributedString(
+                from: spans, palette: palette, baseFont: font, baseColor: palette.foreground.color,
+                canOpenFeedFile: openFeedFile != nil
+            )
+        }
+        return ThreadInlineMarkdownRenderer.attributedString(
+            for: source, palette: palette, baseFont: font, baseColor: palette.foreground.color,
+            canOpenFeedFile: openFeedFile != nil
+        )
+    }
+
+    /// A lazy stack in a sideways scroll view reports the height of its first rows only, which hides lines and gives the
+    /// feed a wrong height to scroll by. Only a table too large to build at once accepts that.
+    private static let maxEagerCells = 400
+
+    @ViewBuilder
+    private func tableRows(widths: [CGFloat], cellSize: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
+                Text(cellText(header, parsed: headerSpans(colIndex), font: .system(size: cellSize, weight: .semibold)))
+                .multilineTextAlignment(textAlignment(for: colIndex))
+                .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(insideBorderedSurface ? palette.screen.color : palette.groupedCard.color)
+
+        ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+            Divider().overlay(palette.border.color)
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(0..<headers.count, id: \.self) { colIndex in
+                    let cell = colIndex < row.count ? row[colIndex] : ""
+                    Text(cellText(cell, parsed: rowSpans(rowIndex, colIndex), font: .system(size: cellSize)))
+                    .multilineTextAlignment(textAlignment(for: colIndex))
+                    .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
     var body: some View {
         let totalCells = headers.count * (rows.count + 1)
         if headers.count > MarkdownBlockParser.maxTableColumns
@@ -457,78 +642,18 @@ private struct ThreadMarkdownTableView: View {
             || totalCells > MarkdownBlockParser.maxTableTotalCells
         {
             Text((["| " + headers.joined(separator: " | ") + " |"] + rows.map { "| " + $0.joined(separator: " | ") + " |" }).joined(separator: "\n"))
-                .font(GoatTokens.Typography.mono)
+                .goatScaledFont(size: ThreadRNFeedStyle.codeDesignSize, design: .monospaced)
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)
         } else {
             let cornerRadius: CGFloat = insideBorderedSurface ? 8 : 10
-            let widths = MarkdownTableColumnLayout.columnWidths(headers: headers, rows: rows)
+            let cellSize = cellSize
+            let widths = columnWidths(cellSize: cellSize)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 0) {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
-                            let headerAttr: AttributedString = {
-                                if let preSpans = precomputedCellSpans?.headerSpans, colIndex < preSpans.count {
-                                    return ThreadInlineMarkdownRenderer.attributedString(
-                                        from: preSpans[colIndex],
-                                        palette: palette,
-                                        baseFont: GoatTokens.Typography.caption.weight(.semibold),
-                                        baseColor: palette.foreground.color,
-                                        canOpenFeedFile: openFeedFile != nil
-                                    )
-                                }
-                                return ThreadInlineMarkdownRenderer.attributedString(
-                                    for: header,
-                                    palette: palette,
-                                    baseFont: GoatTokens.Typography.caption.weight(.semibold),
-                                    baseColor: palette.foreground.color,
-                                    canOpenFeedFile: openFeedFile != nil
-                                )
-                            }()
-                            Text(headerAttr)
-                            .multilineTextAlignment(textAlignment(for: colIndex))
-                            .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                        }
-                    }
-                    .background(insideBorderedSurface ? palette.screen.color : palette.groupedCard.color)
-
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                        Divider().overlay(palette.border.color)
-                        HStack(alignment: .top, spacing: 0) {
-                            ForEach(0..<headers.count, id: \.self) { colIndex in
-                                let cell = colIndex < row.count ? row[colIndex] : ""
-                                let cellAttr: AttributedString = {
-                                    if let rowSpans = precomputedCellSpans?.rowSpans,
-                                       rowIndex < rowSpans.count,
-                                       colIndex < rowSpans[rowIndex].count
-                                    {
-                                        return ThreadInlineMarkdownRenderer.attributedString(
-                                            from: rowSpans[rowIndex][colIndex],
-                                            palette: palette,
-                                            baseFont: GoatTokens.Typography.caption,
-                                            baseColor: palette.foreground.color,
-                                            canOpenFeedFile: openFeedFile != nil
-                                        )
-                                    }
-                                    return ThreadInlineMarkdownRenderer.attributedString(
-                                        for: cell,
-                                        palette: palette,
-                                        baseFont: GoatTokens.Typography.caption,
-                                        baseColor: palette.foreground.color,
-                                        canOpenFeedFile: openFeedFile != nil
-                                    )
-                                }()
-                                Text(cellAttr)
-                                .multilineTextAlignment(textAlignment(for: colIndex))
-                                .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .textSelection(.enabled)
-                            }
-                        }
-                    }
+                if totalCells <= Self.maxEagerCells {
+                    VStack(alignment: .leading, spacing: 0) { tableRows(widths: widths, cellSize: cellSize) }
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) { tableRows(widths: widths, cellSize: cellSize) }
                 }
             }
             .background(palette.card.color)

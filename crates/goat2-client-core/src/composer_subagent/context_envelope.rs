@@ -5,9 +5,13 @@ use std::collections::HashSet;
 
 use goat2_contracts::context::MAX_CONTEXT_ID_CHARS;
 
+use super::context_links::{ComposerLinkTarget, parse_direct_link};
 use super::context_serializer::{
     CONTEXT_ENVELOPE_CLOSE, CONTEXT_ENVELOPE_OPEN, ComposerCapabilityKind, ExtractedGoatContext,
 };
+
+/// Longest link label, in UTF-16 units as the web and phones count it (`composerContextReferences.ts`).
+const MAX_LINK_LABEL_UTF16: usize = 512;
 
 // ============================================================================
 // Closed Fenced Code & Inline Code Scanner (matches composerCapabilityContext.ts)
@@ -216,15 +220,29 @@ where
     out
 }
 
-pub(super) struct InlineContextRef {
+pub(super) struct InlineContextRef<'a> {
     pub(super) start: usize,
     pub(super) end: usize,
-    kind: String,
-    pub(super) context_id: String,
-    is_image: bool,
+    pub(super) label: &'a str,
+    pub(super) target: ComposerLinkTarget,
+    pub(super) is_image: bool,
 }
 
-fn parse_context_href(href: &str) -> Option<(String, String)> {
+impl InlineContextRef<'_> {
+    /// The turn capability this chip asks for.
+    fn capability(&self) -> Option<ComposerCapabilityKind> {
+        match &self.target {
+            ComposerLinkTarget::Context { kind, context_id }
+                if !self.is_image && (kind == "capability" || kind == "phone-capability") =>
+            {
+                ComposerCapabilityKind::from_context_id(context_id)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn parse_context_href(href: &str) -> Option<ComposerLinkTarget> {
     let rest = href
         .strip_prefix("goat-context://v1/")
         .or_else(|| href.strip_prefix("t3-context://v1/"))?;
@@ -244,13 +262,13 @@ fn parse_context_href(href: &str) -> Option<(String, String)> {
     let valid_id = context_id
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !valid_kind || !valid_id {
-        return None;
-    }
-    Some((kind.to_owned(), context_id.to_owned()))
+    (valid_kind && valid_id).then(|| ComposerLinkTarget::Context {
+        kind: kind.to_owned(),
+        context_id: context_id.to_owned(),
+    })
 }
 
-pub(super) fn scan_inline_context_refs_in_segment(segment: &str) -> Vec<InlineContextRef> {
+pub(super) fn scan_inline_context_refs_in_segment(segment: &str) -> Vec<InlineContextRef<'_>> {
     let mut refs = Vec::new();
     let bytes = segment.as_bytes();
     let mut pos = 0usize;
@@ -266,7 +284,10 @@ pub(super) fn scan_inline_context_refs_in_segment(segment: &str) -> Vec<InlineCo
         };
         let close = open + 1 + rel_close;
         let label = &segment[open + 1..close];
-        if label.contains('[') || label.contains('\n') || label.len() > 512 {
+        if label.contains('[')
+            || label.contains('\n')
+            || label.encode_utf16().count() > MAX_LINK_LABEL_UTF16
+        {
             pos = open + 1;
             continue;
         }
@@ -274,22 +295,30 @@ pub(super) fn scan_inline_context_refs_in_segment(segment: &str) -> Vec<InlineCo
             pos = close + 1;
             continue;
         }
-        let href_start = close + 2;
-        let Some(rel_paren) = segment[href_start..].find(')') else {
+        let mut href_start = close + 2;
+        // `[Title](<goat-thread://v1/id>)` wraps an id that holds parentheses.
+        let closer = if bytes.get(href_start) == Some(&b'<') {
+            href_start += 1;
+            ">)"
+        } else {
+            ")"
+        };
+        let Some(rel_paren) = segment[href_start..].find(closer) else {
             pos = close + 1;
             continue;
         };
         let href_end = href_start + rel_paren;
         let href = &segment[href_start..href_end];
-        if let Some((kind, context_id)) = parse_context_href(href) {
+        if let Some(target) = parse_context_href(href).or_else(|| parse_direct_link(href)) {
+            let end = href_end + closer.len();
             refs.push(InlineContextRef {
                 start: link_start,
-                end: href_end + 1,
-                kind,
-                context_id,
+                end,
+                label,
+                target,
                 is_image,
             });
-            pos = href_end + 1;
+            pos = end;
         } else {
             pos = open + 1;
         }
@@ -345,10 +374,7 @@ pub(super) fn replace_draft_and_context_capabilities(
     let mut out = String::with_capacity(after_draft.len());
     let mut cursor = 0usize;
     for r in refs {
-        if !r.is_image
-            && (r.kind == "capability" || r.kind == "phone-capability")
-            && let Some(cap) = ComposerCapabilityKind::from_context_id(&r.context_id)
-        {
+        if let Some(cap) = r.capability() {
             out.push_str(&after_draft[cursor..r.start]);
             out.push_str(record_cap(cap));
             cursor = r.end;
@@ -615,10 +641,7 @@ pub fn collapse_goat_context_for_draft(text: &str) -> String {
         let mut out = String::with_capacity(segment.len());
         let mut cursor = 0usize;
         for r in refs {
-            if !r.is_image
-                && (r.kind == "capability" || r.kind == "phone-capability")
-                && let Some(cap) = ComposerCapabilityKind::from_context_id(&r.context_id)
-            {
+            if let Some(cap) = r.capability() {
                 out.push_str(&segment[cursor..r.start]);
                 out.push_str(cap.draft_markdown());
                 cursor = r.end;

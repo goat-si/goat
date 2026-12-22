@@ -24,7 +24,9 @@ public final class FilesBrowserViewModel {
     public var searchQuery: String = ""
     public private(set) var searchOpen = false
     public var selectedFilePath: String?
-    public private(set) var treeState: FilesBrowserLoadState = .idle
+    public private(set) var treeState: FilesBrowserLoadState = .idle {
+        didSet { followWorkspace() }
+    }
     public private(set) var loadingDirectories: Set<String> = []
     public private(set) var previewState: FilePreviewLoadState = .idle
     public private(set) var searchResults: [FileSearchMatchItem] = []
@@ -36,6 +38,7 @@ public final class FilesBrowserViewModel {
     private var previewGeneration: UInt64 = 0
     private var searchGeneration: UInt64 = 0
     private var activePreviewRange: (path: String, startLine: Int, endLine: Int)?
+    @ObservationIgnored private let workspaceWatch = WorkspaceWatchTask()
     @ObservationIgnored let filesStore = RustFilesStoreBridge(
         maxPreviewBytes: 2 * 1024 * 1024,
         maxSliceLines: UInt32(FilesBrowserViewModel.maxPreviewWindowLines)
@@ -409,4 +412,270 @@ public final class FilesBrowserViewModel {
 
     public func clearFolderError() { folderError = nil }
 
+}
+
+// MARK: - Live workspace changes (I-11, WEB/components/files/useDirectoryEntries.ts:322)
+
+/// Watches folders of a Files scope on the machine that lists them.
+public protocol GoatWorkspaceWatchClientProtocol: Sendable {
+    /// Events for directories until the consumer stops. The watch follows the machine through reconnects.
+    func watchWorkspace(scope: FilesScope, directories: [String]) -> AsyncStream<LiveWorkspaceSubscriptionEvent>
+}
+
+/// Owns the running watch, so it stops when the view model goes away.
+@MainActor
+private final class WorkspaceWatchTask {
+    private(set) var directories: [String]?
+    private var task: Task<Void, Never>?
+
+    func replace(directories: [String], with task: Task<Void, Never>) {
+        self.task?.cancel()
+        self.directories = directories
+        self.task = task
+    }
+
+    deinit { task?.cancel() }
+}
+
+/// One watch across reconnects. The host forgets subscriptions with their socket, so a new socket gets a new one.
+private final class WorkspaceWatchSession: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var client: LiveGoatCoreClient?
+    private let scope: FilesScope
+    private let directories: [String]
+    private let continuation: AsyncStream<LiveWorkspaceSubscriptionEvent>.Continuation
+    private var socketID: String?
+    private var environmentID: String?
+    private var pump: Task<Void, Never>?
+    private var observer: (any NSObjectProtocol)?
+    private var isStopped = false
+
+    init(
+        client: LiveGoatCoreClient, scope: FilesScope, directories: [String],
+        continuation: AsyncStream<LiveWorkspaceSubscriptionEvent>.Continuation
+    ) {
+        self.client = client
+        self.scope = scope
+        self.directories = directories
+        self.continuation = continuation
+    }
+
+    func start() {
+        let token = NotificationCenter.default.addObserver(
+            forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil
+        ) { [weak self] _ in self?.follow() }
+        lock.withLock { observer = token }
+        follow()
+    }
+
+    func stop() {
+        let (token, running): ((any NSObjectProtocol)?, Task<Void, Never>?) = lock.withLock {
+            isStopped = true
+            defer { observer = nil; pump = nil }
+            return (observer, pump)
+        }
+        if let token { NotificationCenter.default.removeObserver(token) }
+        running?.cancel()
+    }
+
+    /// Subscribes when the machine's socket is new. Called for every workspace notification, so it returns early.
+    private func follow() {
+        guard let client, !isFollowing(client), let target = client.workspaceWatchTarget(scope),
+              let attached = try? client.requireAttachedSocket(for: target.environmentID) else { return }
+        let previous: Task<Void, Never>?? = lock.withLock {
+            guard !isStopped, socketID != attached else { return nil }
+            socketID = attached
+            environmentID = target.environmentID
+            return .some(pump)
+        }
+        guard let previous else { return }
+        previous?.cancel()
+        let events = client.workspaceWatchStream(target, directories: directories)
+        let task = Task { [weak self, continuation] in
+            for await event in events { continuation.yield(event) }
+            if !Task.isCancelled { self?.forget(socketID: attached) }
+        }
+        let keep = lock.withLock {
+            guard !isStopped, socketID == attached else { return false }
+            pump = task
+            return true
+        }
+        if !keep { task.cancel() }
+    }
+
+    /// The cheap answer for almost every notification: the watch already runs on the machine's current socket.
+    private func isFollowing(_ client: LiveGoatCoreClient) -> Bool {
+        let (socket, environment, stopped) = lock.withLock { (socketID, environmentID, isStopped) }
+        if stopped { return true }
+        guard let socket, let environment else { return false }
+        return (try? client.requireAttachedSocket(for: environment)) == socket
+    }
+
+    /// The subscription ended by itself, so the next notification may try this socket again.
+    private func forget(socketID ended: String) {
+        lock.withLock { if socketID == ended { socketID = nil } }
+    }
+}
+
+extension LiveGoatCoreClient: GoatWorkspaceWatchClientProtocol {
+    /// The host refuses more folders than this in one subscription.
+    static let maxWatchedDirectories = 1024
+
+    struct WorkspaceWatchTarget: Sendable {
+        let environmentID: String
+        let cwd: String
+        let threadID: String?
+        let machine: RemoteMachineWireTarget?
+    }
+
+    public func watchWorkspace(scope: FilesScope, directories: [String]) -> AsyncStream<LiveWorkspaceSubscriptionEvent> {
+        AsyncStream { continuation in
+            let session = WorkspaceWatchSession(
+                client: self, scope: scope, directories: directories, continuation: continuation
+            )
+            continuation.onTermination = { _ in session.stop() }
+            session.start()
+        }
+    }
+
+    /// The folder and machine the Files listing reads. Nil while the thread's folder is not known yet.
+    func workspaceWatchTarget(_ scope: FilesScope) -> WorkspaceWatchTarget? {
+        let explicitEnv = scope.environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let thread = scope.threadId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let environmentID: String
+        var threadID: String?
+        var machine: RemoteMachineWireTarget?
+        if !thread.isEmpty {
+            guard let route = try? resolveDevSurfaceThreadRoute(
+                scopedOrRawThreadID: thread, explicitEnvironmentID: explicitEnv
+            ) else { return nil }
+            environmentID = route.transportEnvID
+            threadID = route.rawThreadID.isEmpty ? nil : route.rawThreadID
+            machine = route.remoteMachine
+        } else if let remote = TerminalLauncherLogic.parseRemoteMachineKey(explicitEnv) {
+            environmentID = remote.environmentId
+            let peer = frames.catalog.fleetPeer(nodeID: remote.nodeId, connectedTransports: Set(connectedEnvironmentIDs()))
+            machine = RemoteMachineWireTarget(nodeID: remote.nodeId, name: peer?.label ?? remote.nodeId)
+        } else {
+            guard let resolved = try? resolveEnvironmentID(explicit: explicitEnv.isEmpty ? nil : explicitEnv) else { return nil }
+            environmentID = resolved
+        }
+        let logicalEnv = machine?.nodeID ?? environmentID
+        let threadRoots: [String?] = threadID.map { raw in
+            [
+                frames.threadCardMetadata(
+                    environmentID: environmentID, rawThreadID: raw, remoteMachineNodeID: machine?.nodeID
+                )?.workspaceRoot,
+                frames.liveThreads().first {
+                    $0.id == HostScopedThreadID.format(environmentID: logicalEnv, threadID: raw)
+                }?.projectWorkspaceRoot,
+            ]
+        } ?? []
+        let projectRoot = scope.projectId.flatMap { id in
+            frames.catalog.liveProjects(environmentID: logicalEnv).first { $0.id == id }?.workspaceRoot
+        }
+        let cwd = ([scope.cwd] + threadRoots + [projectRoot]).lazy
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        // The host refuses a relative folder. "." is the listing's own way of saying "unknown".
+        guard let cwd, cwd.hasPrefix("/") || cwd.dropFirst().hasPrefix(":") || cwd.hasPrefix("\\\\") else { return nil }
+        return WorkspaceWatchTarget(environmentID: environmentID, cwd: cwd, threadID: threadID, machine: machine)
+    }
+
+    func workspaceWatchStream(
+        _ target: WorkspaceWatchTarget, directories: [String]
+    ) -> AsyncStream<LiveWorkspaceSubscriptionEvent> {
+        var fields: [String: Any] = [
+            "cwd": target.cwd, "directories": Array(directories.prefix(Self.maxWatchedDirectories)),
+        ]
+        if let threadID = target.threadID { fields["threadId"] = threadID }
+        if let machine = target.machine { fields["machine"] = machine.wireObject }
+        return openLiveSubscriptionStream(
+            environmentID: target.environmentID, subscribeType: "subscribe_workspace", subIDPrefix: "sub-files",
+            extraFields: fields, acceptedFrameTypes: ["workspace_watching", "workspace_changed"]
+        ) { environmentID, subID, frameType, root, _ in
+            let directories = (root["directories"] as? [String]) ?? []
+            if frameType == "workspace_watching" {
+                return .watching(
+                    environmentID: environmentID, subID: subID, directories: directories,
+                    failed: (root["failed"] as? [String]) ?? []
+                )
+            }
+            return .changed(
+                environmentID: environmentID, subID: subID, directories: directories,
+                overflow: (root["overflow"] as? Bool) ?? false
+            )
+        }
+    }
+}
+
+extension CutoverGatedGoatCoreClient: GoatWorkspaceWatchClientProtocol {
+    public func watchWorkspace(scope: FilesScope, directories: [String]) -> AsyncStream<LiveWorkspaceSubscriptionEvent> {
+        (underlying as? any GoatWorkspaceWatchClientProtocol)?.watchWorkspace(scope: scope, directories: directories)
+            ?? AsyncStream { $0.finish() }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: GoatWorkspaceWatchClientProtocol {
+    func watchWorkspace(scope: FilesScope, directories: [String]) -> AsyncStream<LiveWorkspaceSubscriptionEvent> {
+        (resolveForPenPairing() as? any GoatWorkspaceWatchClientProtocol)?.watchWorkspace(scope: scope, directories: directories)
+            ?? AsyncStream { $0.finish() }
+    }
+}
+
+extension FilesBrowserViewModel {
+    /// The folders whose rows are on screen: the listed one and every expanded one, nearest the root first.
+    static func watchedDirectories(listed: String, snapshot: FilesSnapshot) -> [String] {
+        let expanded = snapshot.visibleEntries.filter { $0.kind == .directory && $0.expanded }.map(\.path)
+        return Set(expanded + ["", listed]).sorted { ($0.count, $0) < ($1.count, $1) }
+    }
+
+    /// Follows the folders on screen. Runs after every tree change and does nothing while they stay the same.
+    private func followWorkspace() {
+        guard case .loaded(let snapshot) = treeState,
+              let watcher = client as? any GoatWorkspaceWatchClientProtocol else { return }
+        let directories = Self.watchedDirectories(listed: currentDirectoryPath, snapshot: snapshot)
+        guard directories != workspaceWatch.directories else { return }
+        let events = watcher.watchWorkspace(scope: scope, directories: directories)
+        workspaceWatch.replace(directories: directories, with: Task { [weak self] in
+            for await event in events {
+                guard let self, !Task.isCancelled else { return }
+                await self.receive(event, watching: directories)
+            }
+        })
+    }
+
+    private func receive(_ event: LiveWorkspaceSubscriptionEvent, watching: [String]) async {
+        switch event {
+        case .watching(_, _, let directories, _):
+            // Something may have changed between the listing and the start of the watch.
+            await reread(directories.isEmpty ? watching : directories)
+        case .changed(_, _, let directories, let overflow):
+            await reread(overflow ? watching : directories)
+        }
+    }
+
+    /// Reads folders again without a loading state. Parents come first, so a removed folder leaves with its row.
+    private func reread(_ directories: [String]) async {
+        for directory in directories.sorted(by: { ($0.count, $0) < ($1.count, $1) }) {
+            let listed = currentDirectoryPath
+            guard !Task.isCancelled, isOnScreen(directory) else { continue }
+            do {
+                _ = filesStore.invalidatePath(directory)
+                let next = try await client.invalidateFilePath(scope: scope, path: directory)
+                // The client answers with the whole tree it knows, so the newest answer is always right.
+                guard !Task.isCancelled, listed == currentDirectoryPath, case .loaded = treeState else { return }
+                filesStore.syncSnapshot(next)
+                treeState = .loaded(next)
+            } catch {
+                guard !Task.isCancelled, isOnScreen(directory) else { continue }
+                actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func isOnScreen(_ directory: String) -> Bool {
+        guard case .loaded(let snapshot) = treeState else { return false }
+        return Self.watchedDirectories(listed: currentDirectoryPath, snapshot: snapshot).contains(directory)
+    }
 }

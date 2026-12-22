@@ -11,12 +11,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use goat2_client_core::thread_control::{
-    self as core_tc, MappedModelOption, ModelSwitchGuard, ModelSwitchGuardConfig, ModelSwitchKind,
-    ModelSwitchPlan, ModelSwitchReconcileAction, ModelSwitchReconcileResult, PendingModelSwitch,
-    PendingSwitchPhase, ProjectedOpenRequest, ProjectedQueuedInput, ProjectedResendItem,
-    ProjectedStartHold, SanitizedModelOption, StartHoldReasonKind, SwitchBlockerKind,
-    SwitchBlockerState, SwitchConfirmOutcome, SwitchConfirmResult, SwitchFailOutcome,
-    SwitchFailResult, ThreadControlError, ThreadControlFoldProjector, ThreadControlFoldSnapshot,
+    self as core_tc, EffectiveComposerConfig, MappedModelOption, ModelSwitchGuard,
+    ModelSwitchGuardConfig, ModelSwitchKind, ModelSwitchPlan, ModelSwitchReconcileAction,
+    ModelSwitchReconcileResult, PendingModelSwitch, PendingSwitchPhase, ProjectedOpenRequest,
+    ProjectedQueuedInput, ProjectedResendItem, ProjectedStartHold, SanitizedModelOption,
+    StartHoldReasonKind, SwitchBlockerKind, SwitchBlockerState, SwitchConfirmOutcome,
+    SwitchConfirmResult, SwitchFailOutcome, SwitchFailResult, ThreadControlError,
+    ThreadControlFoldProjector, ThreadControlFoldSnapshot,
 };
 
 /// Typed UniFFI error surface for thread-control model switch and fold projector APIs.
@@ -183,6 +184,8 @@ pub struct FfiPendingModelSwitch {
     pub phase: FfiPendingSwitchPhase,
     pub switch_kind: FfiModelSwitchKind,
     pub target_selection_json: String,
+    pub target_runtime_mode: Option<String>,
+    pub target_interaction_mode: Option<String>,
     pub baseline_selection_json: Option<String>,
     pub started_at_ms: i64,
     pub confirmed_at_ms: Option<i64>,
@@ -198,6 +201,8 @@ impl From<PendingModelSwitch> for FfiPendingModelSwitch {
             phase: v.phase.into(),
             switch_kind: v.switch_kind.into(),
             target_selection_json: v.target_selection_json,
+            target_runtime_mode: v.target_runtime_mode,
+            target_interaction_mode: v.target_interaction_mode,
             baseline_selection_json: v.baseline_selection_json,
             started_at_ms: v.started_at_ms,
             confirmed_at_ms: v.confirmed_at_ms,
@@ -283,6 +288,7 @@ pub enum FfiModelSwitchReconcileAction {
     HoldPendingInFlight,
     SupersededByExternalSnapshot,
     ExpiredAdoptSnapshot,
+    HoldPendingSupersededTarget,
 }
 
 impl From<ModelSwitchReconcileAction> for FfiModelSwitchReconcileAction {
@@ -297,6 +303,9 @@ impl From<ModelSwitchReconcileAction> for FfiModelSwitchReconcileAction {
                 Self::SupersededByExternalSnapshot
             }
             ModelSwitchReconcileAction::ExpiredAdoptSnapshot => Self::ExpiredAdoptSnapshot,
+            ModelSwitchReconcileAction::HoldPendingSupersededTarget => {
+                Self::HoldPendingSupersededTarget
+            }
         }
     }
 }
@@ -305,6 +314,8 @@ impl From<ModelSwitchReconcileAction> for FfiModelSwitchReconcileAction {
 pub struct FfiModelSwitchReconcileResult {
     pub action: FfiModelSwitchReconcileAction,
     pub effective_selection_json: String,
+    pub effective_runtime_mode: Option<String>,
+    pub effective_interaction_mode: Option<String>,
     pub snapped_back_prevented: bool,
     pub pending: Option<FfiPendingModelSwitch>,
 }
@@ -314,15 +325,36 @@ impl From<ModelSwitchReconcileResult> for FfiModelSwitchReconcileResult {
         Self {
             action: v.action.into(),
             effective_selection_json: v.effective_selection_json,
+            effective_runtime_mode: v.effective_runtime_mode,
+            effective_interaction_mode: v.effective_interaction_mode,
             snapped_back_prevented: v.snapped_back_prevented,
             pending: v.pending.map(Into::into),
         }
     }
 }
 
+/// Model selection and modes the composer should show for a thread.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEffectiveComposerConfig {
+    pub selection_json: String,
+    pub runtime_mode: Option<String>,
+    pub interaction_mode: Option<String>,
+}
+
+impl From<EffectiveComposerConfig> for FfiEffectiveComposerConfig {
+    fn from(v: EffectiveComposerConfig) -> Self {
+        Self {
+            selection_json: v.selection_json,
+            runtime_mode: v.runtime_mode,
+            interaction_mode: v.interaction_mode,
+        }
+    }
+}
+
 /// Plans a canonical model switch, preserving real `providerInstanceId` (never downgrading to
 /// `"default"`), sanitizing/mapping options against `optionDescriptors`, and classifying
-/// same-provider vs cross-provider switches.
+/// same-provider vs cross-provider switches. option_descriptors_json is the descriptor array or the
+/// whole catalog model object (which adds supportsReasoning).
 #[uniffi::export]
 pub fn model_switch_plan(
     target_model_id: String,
@@ -366,7 +398,8 @@ pub fn sanitize_model_options(
     })
 }
 
-/// Thread-safe UniFFI handle for the deterministic pending-switch snap-back guard.
+/// Thread-safe UniFFI handle for the deterministic pending-switch snap-back guard. Selection JSON
+/// may be a ModelSelection with runtimeMode and interactionMode beside it, or ThreadCard.engine.
 #[derive(Debug, uniffi::Object)]
 pub struct ModelSwitchGuardHandle {
     inner: Mutex<ModelSwitchGuard>,
@@ -516,6 +549,41 @@ impl ModelSwitchGuardHandle {
                 .map_err(|_| FfiThreadControlError::Poisoned)?;
             guard
                 .effective_selection_json(&thread_key)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn effective_config(
+        &self,
+        thread_key: String,
+    ) -> Result<Option<FfiEffectiveComposerConfig>, FfiThreadControlError> {
+        run_contained(|| {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| FfiThreadControlError::Poisoned)?;
+            guard
+                .effective_config(&thread_key)
+                .map(|opt| opt.map(Into::into))
+                .map_err(Into::into)
+        })
+    }
+
+    /// Call from a timer while a switch is pending: ends it once its timeout passed, so a held
+    /// change shows even when no further card arrives.
+    pub fn expire_switch(
+        &self,
+        thread_key: String,
+        now_ms: i64,
+    ) -> Result<Option<FfiModelSwitchReconcileResult>, FfiThreadControlError> {
+        run_contained(|| {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| FfiThreadControlError::Poisoned)?;
+            guard
+                .expire_switch(&thread_key, now_ms)
+                .map(|opt| opt.map(Into::into))
                 .map_err(Into::into)
         })
     }
@@ -861,6 +929,8 @@ impl ThreadControlFoldProjectorHandle {
         })
     }
 
+    /// Applies one log line or card frame. For startHold: run.started of the held run keeps it,
+    /// run.started of another run, run.accepted, an accepted turn and run.finished end it.
     pub fn apply_event_json(&self, event_json: String) -> Result<(), FfiThreadControlError> {
         run_contained(|| {
             let mut proj = self
@@ -900,5 +970,25 @@ impl ThreadControlFoldProjectorHandle {
             proj.reset();
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_handle_exposes_modes_and_expiry() {
+        let plan = r#"{"instanceId":"codex","model":"m","interactionMode":"plan"}"#;
+        let guard = ModelSwitchGuardHandle::with_timeouts(10, 10);
+        let pending = guard
+            .begin_switch("t".into(), "r".into(), plan.into(), None, None, 0)
+            .expect("begin");
+        assert_eq!(pending.target_interaction_mode.as_deref(), Some("plan"));
+        let config = guard.effective_config("t".into()).expect("config");
+        assert_eq!(config.and_then(|c| c.interaction_mode), Some("plan".into()));
+        assert_eq!(guard.expire_switch("t".into(), 9), Ok(None));
+        let expired = guard.expire_switch("t".into(), 10).expect("expire");
+        assert!(expired.is_some_and(|result| result.pending.is_none()));
     }
 }

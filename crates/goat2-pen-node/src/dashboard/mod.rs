@@ -108,8 +108,8 @@ impl DashboardOptions {
     }
 
     /// `goat2-pen up`'s settings (`daemonOptions`): `GOAT2_PEN_HOSTKEYS`, `GOAT2_PEN_SSH_USER` and `GOAT2_PEN_SSH_DIR`
-    /// (whose `known_hosts` replaces `~/.ssh/goat2-pen/known_hosts`; the folder is taken as the OS gives it, so a
-    /// name that is not UTF-8 is never mistaken for an unset one).
+    /// (whose `known_hosts` replaces the node's own, [`hostkeys::known_hosts_in`]; the folder is taken as the OS gives
+    /// it, so a name that is not UTF-8 is never mistaken for an unset one).
     ///
     /// The ssh config refresh (Go's `OnView`) is added by `up` with [`DashboardOptions::ssh_config`] (it needs this
     /// binary's path, whose `pipe` the config runs).

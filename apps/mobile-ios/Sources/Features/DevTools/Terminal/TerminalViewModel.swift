@@ -11,6 +11,7 @@ public final class TerminalViewModel {
         case input(payload: String)
         case clearScrollback
         case reconnect
+        case restart
     }
 
     private struct QueuedSessionOperation {
@@ -25,7 +26,9 @@ public final class TerminalViewModel {
     public var browseMode = false
     public var pendingModifier = TerminalPendingModifier()
     public var closeFailed = false
-    public var textSize = TerminalTextSize().value
+    /// The one terminal text size, shared with Settings > Appearance.
+    public var textSize: Double { preferences.document.resolvedTerminalFontSize }
+    @ObservationIgnored private let preferences: SettingsPreferences
     public let client: any GoatCoreClientProtocol
     @ObservationIgnored var flushComposition: (() -> String)?
     @ObservationIgnored let terminalStore = RustTerminalStoreBridge()
@@ -35,6 +38,8 @@ public final class TerminalViewModel {
     public private(set) var loadState: TerminalLoadState = .idle
     public private(set) var isSendingInput: Bool = false
     public private(set) var isReconnecting: Bool = false
+    /// The person asked for a new process. Typing waits for it, since input meant for the old one must not run in the new one.
+    public private(set) var isRestarting: Bool = false
     public internal(set) var isOpeningTui: Bool = false
     /// True when the terminal is awaiting cursor-based transport resubscribe or `herdr-core` `signaled`
     /// self-recovery (never invokes destructive `terminal_restart`).
@@ -67,11 +72,13 @@ public final class TerminalViewModel {
     }
 
     public init(threadID: String? = nil, client: any GoatCoreClientProtocol,
-                environmentID: String? = nil, target: GoatTerminalTarget? = nil) {
+                environmentID: String? = nil, target: GoatTerminalTarget? = nil,
+                preferences: SettingsPreferences = .app) {
         self.threadID = threadID
         self.client = client
         self.environmentID = environmentID
         self.routeTarget = target
+        self.preferences = preferences
     }
 
     public var snapshot: TerminalSnapshot? {
@@ -321,6 +328,10 @@ public final class TerminalViewModel {
             bannerMessage = "Terminal input is unavailable while the session is disconnected."
             return false
         }
+        guard !isRestarting || reconnectingSessionID != session.sessionID else {
+            bannerMessage = "The terminal is restarting. Type again when it is ready."
+            return false
+        }
         let payload: String
         let pasteModifier: TerminalPendingModifier.Modifier = access.isMac ? .meta : .ctrl
         if applyingModifier, pendingModifier.pending == pasteModifier, text.lowercased() == "v" {
@@ -353,11 +364,20 @@ public final class TerminalViewModel {
         return bannerMessage == nil
     }
 
-    /// RN TerminalHeader.tsx:71-88 adjusts the persistent size in half-point steps.
+    /// RN TerminalHeader.tsx:71-88 adjusts the persistent size in half-point steps. The sum runs inside the update,
+    /// which loads the saved size first when the app has only just started.
     public func adjustTextSize(_ amount: Double) {
-        let size = TerminalTextSize()
-        size.adjust(by: amount)
-        textSize = size.value
+        preferences.update {
+            $0.terminalFontSize = SettingsAppearanceMath.snapTerminal($0.resolvedTerminalFontSize + amount)
+        }
+    }
+
+    /// Moves a size chosen in an earlier build's terminal into Settings once. A size chosen in Settings wins.
+    public func adoptLegacyTextSize(from legacy: TerminalTextSize = TerminalTextSize()) async {
+        guard let old = legacy.stored else { return }
+        await preferences.waitUntilHydrated()
+        preferences.update { $0.terminalFontSize = $0.terminalFontSize ?? old }
+        legacy.removeStored()
     }
 
     /// RN ThreadTerminalRouteScreen.tsx:600 fits the shared PTY to the phone.
@@ -508,6 +528,18 @@ public final class TerminalViewModel {
         await enqueueSessionOperation(sessionID: session.sessionID, kind: .reconnect)
     }
 
+    /// Ends the terminal the person confirmed and starts it again (web TerminalsMode.tsx restart). Its exit does not
+    /// leave the screen while the new one opens. Nothing happens when another terminal is on screen by then.
+    public func restartTerminal(id: String) async {
+        guard access.canOperate, !isReconnecting, activeSession?.sessionID == id else { return }
+        isReconnecting = true
+        isRestarting = true
+        reconnectingSessionID = id
+        pendingModifier = TerminalPendingModifier()
+        defer { isReconnecting = false; isRestarting = false; reconnectingSessionID = nil }
+        await enqueueSessionOperation(sessionID: id, kind: .restart)
+    }
+
     private func enqueueSessionOperation(sessionID: String, kind: SessionOperationKind) async {
         if case .input = kind {
             activeInputOperations += 1
@@ -606,7 +638,33 @@ public final class TerminalViewModel {
                     bannerMessage = error.localizedDescription
                 }
             }
+
+        case .restart:
+            let held = reconnectingInputs.removeValue(forKey: sessionID)
+            do {
+                let updated = try await client.reconnectTerminalSession(sessionID: sessionID)
+                replaceSession(updated, replacingSessionID: sessionID)
+                if activeSession?.sessionID == updated.sessionID {
+                    bannerMessage = "Restarted \(updated.metadata.title)."
+                }
+            } catch {
+                await showFailedRestart(of: sessionID, held: held, message: error.localizedDescription)
+            }
         }
+    }
+
+    /// The host closes the old terminal before it opens the new one, so a failure can leave neither. The list says which.
+    /// A terminal that survived gets back the typing that waited for it.
+    private func showFailedRestart(of id: String, held: [String]?, message: String) async {
+        let listed = try? await client.loadTerminalSnapshot(threadID: clientThreadID)
+        if let listed, !listed.sessions.contains(where: { $0.sessionID == id }),
+           let gone = sessions.first(where: { $0.sessionID == id }) {
+            replaceSession(updatingSession(gone, status: .exited))
+        } else if let held {
+            reconnectingInputs[id] = held
+            if sessions.first(where: { $0.sessionID == id })?.status == .running { flushQueuedReconnectInputs(for: id) }
+        }
+        if activeSession?.sessionID == id { bannerMessage = message }
     }
 
     private func replaceSession(_ updated: TerminalSessionItem, replacingSessionID: String? = nil) {

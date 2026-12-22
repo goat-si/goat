@@ -28,6 +28,7 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
    - Live signals: Needs-you / Unread (`--signal-needs`, `§2.2`) and Needs sign-in / Needs repair / Destructive (`--signal-danger`, `§2.2`). Failed and done thread states remain neutral ink/grey, never red/green.
    - Keyboard focus rings and prose hyperlinks (`--signal-needs`).
    - Bot face avatars (`@goat2/bot-face`), real provider marks (`@goat2/provider-icons`), syntax/diff/chart data series (`--chart-1..6`), and explicit semantic telemetry/status badges (`--signal-success` / `--signal-warning` in Fleet machine health and explicit warning/success badges only, never thread completion/failure dots).
+   - The Settings frame and bar for another machine (`--settings-scope-remote-rim`, `--settings-scope-remote-surface`, mixed from `--signal-warning`, §6.2; owner 2026-12-22). Controls inside the frame stay neutral.
 2. **Pervasive Crisp SVG Iconography (`ICON-SYSTEM-01`, `ICON-PROVIDER-01`, `INV-09`):**
    - `ICON-SYSTEM-01`: All navigation items, Settings groups/pages, Memory tree nodes, Thread Details, `Priority` sort (`•••`) and clear-read (`≡✓`) controls, and toolbar actions use unified **`1.75px` stroke `currentColor` monochrome geometric SVGs** (`1.5px` stroke geometric `›_` prompt SVG paths for terminal and work-log micro-glyphs). **Zero AI-slop or weird SVGs anywhere** — forbid `✨` Sparkles, `👻` Ghost, `🚀` Rocket, `🧠` anatomical Brain, and `⌘` for terminal, as well as emoji, raw ASCII pseudo-glyphs (`›`, `▾`), or 2-letter uppercase project monograms (`[AS]`). Work-log timeline rows use a dedicated `14px` / `1.5px` stroke 6-kind micro-glyph set (`INV-09`; zero `⌘`, zero `11.5px` horned GOAT mark, zero anatomical brain, with `3px` mid-dot deduplication on consecutive same-kind rows).
    - `ICON-PROVIDER-01`: Every surface identifying a model or agent — desktop composer, mobile 1-line composer, sidebar thread rows, Usage quota rows, and model picker — must render the real **`@goat2/provider-icons`** SVG mark.
@@ -191,7 +192,7 @@ All six built-in palettes share the neutral chrome/sidebar/overlay/ink tokens in
 
 - **Zero Extra Opacity on Dark Faint / Danger:** Dark `--fg-faint` (`#9BA3B3`, `4.56:1` on `#363940` overlay) and `--signal-danger` (`#FF7B86`, `4.64:1` on `#363940`) sit right above the `4.5:1` AA floor; never apply additional `opacity` reduction to them on overlays. Light `--fg-faint` locks `#555E6B` (superseding the earlier `#5B6472` draft for a `5.15:1` margin on `rowSelected`).
 - **Selected-Row Promotion Rule:** Inside `--surface-row-selected`, promote timestamps and secondary metadata one step from `--fg-faint` to `--fg-muted` so contrast stays comfortably above `5:1` in both themes.
-- **Retired State Hues:** Never use green or red for thread completion/failure status dots (`--color-done` / `--color-decide` are retired). `--signal-success` and `--signal-warning` are permitted only for Fleet machine health telemetry and explicit semantic status badges (`INV-01`, `INV-08`).
+- **Retired State Hues:** Never use green or red for thread completion/failure status dots (`--color-done` / `--color-decide` are retired). `--signal-success` and `--signal-warning` are permitted only for Fleet machine health telemetry and explicit semantic status badges (`INV-01`, `INV-08`). `--signal-warning` also mixes the frame and bar of the Settings remote-machine state (§6.2).
 
 ---
 
@@ -366,7 +367,13 @@ All desktop and mobile Settings share one canonical registry (`SETTINGS_ROUTES`)
 
 - **Single-Column Stack & Providers Master-Detail Exception (`IA-RULE-03`):** Settings pages render inside `<SettingsPageShell>` at `max-width: 720px` as a single vertical stack with `>` inner drill-down (`<- Back to [parent page]`), with two deliberate workspace exceptions: `Providers` preserves side-by-side master-detail (left provider list + right live account/model/probe detail) for rapid multi-provider switching, and `Memory & Storage` hosts the folder-accordion + editorial canvas split.
 - **Universal Return (`IA-RULE-04`):** `<SettingsNav>` pins **`<- Back to [prev] (Esc)`** at the top of the sidebar. Pressing it, `Esc`, or `⌘,` returns to `ui.returnContext` in one action.
-- **Scope Preservation:** Every cross-link and redirect inside Settings must preserve `?scopeMachine=`. `SettingsScopeBar` mounts automatically from `SETTINGS_ROUTES` metadata.
+- **Scope Preservation:** Every cross-link and redirect inside Settings must preserve `?scopeMachine=`. `SettingsScopeFrame` (`apps/web/src/settings/SettingsScopeFrame.tsx`) wraps every routed page.
+- **Which machine a page changes (owner 2026-12-22):** the frame follows the resolved scope, never the raw selection.
+  - This machine shows nothing extra. Its picker carries the `This machine` tag.
+  - Another machine gets a full four-sided `2px` frame and a bar above the scrolling page with its name and one click back to this machine. An unavailable selection uses the same treatment.
+  - All environments gets the same bar in neutral ink with the online count, and no frame.
+  - Pages and tabs that never follow the selected machine show neither. A page that also holds rows saved on this device says so in the bar.
+  - The return action selects this machine by its node id, because an empty selection can mean all environments or the pooled hub. No motion, blur or shadow.
 - **Single Search & Mandatory States (`UX-STATE-01`):** One search input at the top of `<SettingsNav>` (shared with `V1CommandPalette`, zero duplicate search bars inside page bodies). Every page implements `SettingsPageLead`, `SettingsDirtyBar`, `SettingsDangerZone` (where destructive), and all six `UX-STATE-01` states: Loading skeleton, Empty CTA, Error preserving user input, Offline, Remote Unavailable, and Permission tri-state.
 - **Progressive Disclosure & Wall-of-Noise Hygiene (`UX-STATE-01`, Wave 3E `#6278`):** Collapse raw technical lists, CLI paths, and plugin hook inventories (`Providers > Hooks`, `Skills & MCP`, `Worktrees`, `Computer Use`, `Memory Prompt`) into scannable **1-line summary rows** by default, keeping raw paths and verbose diagnostics inside `Details` disclosures with zero `break-all` orphan wraps. Security, approval, and unhealthy exceptions always remain surfaced immediately (never hidden behind disclosure).
 

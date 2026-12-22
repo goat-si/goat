@@ -82,6 +82,7 @@
   "deviceUi.sensorBusy": "기기의 미디어 센서를 사용 중입니다. 스트림을 초기화한 후 다시 시도하세요.",
   "deviceUi.showHere": "여기에 표시",
   "deviceUi.small": "작게",
+  "deviceUi.snapshotMode": "스냅샷 모드",
   "deviceUi.start": "시작",
   "deviceUi.startedBy": "시작한 스레드:",
   "deviceUi.startedThisThread": "이 스레드에서 시작함",
