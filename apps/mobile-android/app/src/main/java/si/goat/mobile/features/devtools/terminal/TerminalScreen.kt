@@ -69,6 +69,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -234,6 +235,8 @@ fun TerminalScreen(
     val openNewTerminalLabel = stringResource(R.string.threads_terminals_open_new)
     val disableLineWrapLabel = stringResource(R.string.rich_code_disable_line_wrap)
     val clearScrollbackLabel = stringResource(R.string.terminal_clear_scrollback)
+    val config = LocalConfiguration.current
+    val activeLocale = remember(config) { if (!config.locales.isEmpty) config.locales[0] ?: java.util.Locale.getDefault() else java.util.Locale.getDefault() }
     val optionsMenuItems = remember(
         state.sessions,
         activeSession?.sessionId,
@@ -243,6 +246,7 @@ fun TerminalScreen(
         openNewTerminalLabel,
         disableLineWrapLabel,
         clearScrollbackLabel,
+        activeLocale,
     ) {
         buildList<GoatMenuItem> {
             if (state.sessions.isNotEmpty()) {
@@ -271,6 +275,15 @@ fun TerminalScreen(
                     subtitle = headerSubtitle?.let { "Start another shell in $it" } ?: "Start another shell",
                     icon = Icons.Rounded.Add,
                     onClick = { viewModel.createSession() },
+                ),
+            )
+            add(
+                GoatMenuAction(
+                    id = "terminal-open-tui",
+                    title = TerminalTuiStrings.openTuiTitle(activeLocale),
+                    subtitle = TerminalTuiStrings.openTuiSubtitle(activeLocale),
+                    icon = Icons.Rounded.Terminal,
+                    onClick = { viewModel.openTuiSession() },
                 ),
             )
             add(
