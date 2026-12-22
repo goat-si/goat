@@ -43,7 +43,9 @@ final class FeedThemeStyles: @unchecked Sendable {
   /// Prose styles include `.hangulWordPriority`; code/tool styles keep default line breaking.
   let bodyProseParagraph: NSParagraphStyle
   let headingProseParagraphs: [NSParagraphStyle]
-  let listItemParagraph: NSParagraphStyle
+  /// Ordered-list styles by marker digit count (index 0 is one digit), so a long list costs no measuring per render.
+  private let orderedListParagraphs: [NSParagraphStyle]
+  private let bulletListParagraph: NSParagraphStyle
   let codeParagraph: NSParagraphStyle
   let toolOutputAttributes: [NSAttributedString.Key: Any]
   let codeBlockAttributes: [NSAttributedString.Key: Any]
@@ -110,14 +112,26 @@ final class FeedThemeStyles: @unchecked Sendable {
     bodyProseParagraph = makeProseParagraph(body.line)
     headingProseParagraphs = headings.map { makeProseParagraph(ceil($0 * 1.3)) }
 
-    let listStyle = NSMutableParagraphStyle()
-    listStyle.minimumLineHeight = body.line
-    listStyle.maximumLineHeight = body.line
-    listStyle.headIndent = 22
-    listStyle.tabStops = [NSTextTab(textAlignment: .left, location: 22)]
-    listStyle.paragraphSpacing = 4
-    listStyle.lineBreakStrategy.insert(.hangulWordPriority)
-    listItemParagraph = listStyle.copy() as! NSParagraphStyle
+    func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: bodyRegular]).width }
+    func makeListParagraph(markerWidth: CGFloat) -> NSParagraphStyle {
+      // 22pt is the column short lists have always used; wider markers push it out.
+      let column = max(22, ceil(markerWidth + body.size * 0.375))
+      let style = NSMutableParagraphStyle()
+      style.minimumLineHeight = body.line
+      style.maximumLineHeight = body.line
+      style.headIndent = column
+      style.tabStops = [NSTextTab(textAlignment: .left, location: column)]
+      // With no interval, a tab past the last stop ends layout and drops the rest of the list.
+      style.defaultTabInterval = column
+      style.paragraphSpacing = 4
+      style.lineBreakStrategy.insert(.hangulWordPriority)
+      return style.copy() as! NSParagraphStyle
+    }
+    let digitWidth = (0...9).map { width(String($0)) }.max() ?? 0
+    let dotWidth = width(".")
+    // The parser reads at most nine digits, and counting on from there can add one.
+    orderedListParagraphs = (1...10).map { makeListParagraph(markerWidth: CGFloat($0) * digitWidth + dotWidth) }
+    bulletListParagraph = makeListParagraph(markerWidth: width("•"))
 
     let rawCodeStyle = NSMutableParagraphStyle()
     rawCodeStyle.minimumLineHeight = code.line
@@ -151,6 +165,13 @@ final class FeedThemeStyles: @unchecked Sendable {
     ]
     toolOutputAttributes = codeAttrs
     codeBlockAttributes = codeAttrs
+  }
+
+  /// One style for a whole list, so every item aligns with the one that has the widest marker.
+  func listParagraph(ordered: Bool, start: Int, count: Int) -> NSParagraphStyle {
+    guard ordered else { return bulletListParagraph }
+    let digits = String(start + max(0, count - 1)).count
+    return orderedListParagraphs[min(digits, orderedListParagraphs.count) - 1]
   }
 }
 
