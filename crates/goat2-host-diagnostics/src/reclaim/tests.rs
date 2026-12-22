@@ -854,7 +854,6 @@ fn a_family_goes_together_or_not_at_all() {
         true,
         &mut BTreeMap::new(),
         &mut Scan::default(),
-        &mut Some(BTreeSet::new()),
         days(9),
         &|| false,
     );

@@ -281,6 +281,8 @@ struct Scan {
     at: Option<u64>,
     /// Conversations it could say nothing about.
     unknown: u64,
+    /// What was open last, read again after the look.
+    open: in_use::OpenPaths,
 }
 
 struct Found {
@@ -524,15 +526,17 @@ impl Reclaimer {
                 due.push(entry);
             }
         }
-        let mut open = if due.is_empty() {
-            Some(BTreeSet::new())
-        } else {
-            (self.in_use)()
+        let mut scan = Scan {
+            open: if due.is_empty() {
+                Some(BTreeSet::new())
+            } else {
+                (self.in_use)()
+            },
+            ..Scan::default()
         };
-        let mut scan = Scan::default();
         if area == Area::AgentConversations {
             // One that is open stays, so what it names stays as well.
-            if let Some(open) = &open {
+            if let Some(open) = &scan.open {
                 due.retain(|entry| {
                     let goes = entry.candidate.conversation.is_none() || !entry.is_open(open);
                     if !goes {
@@ -541,21 +545,13 @@ impl Reclaimer {
                     goes
                 });
             }
-            due = self.unnamed(
-                due,
-                how.asked,
-                &mut skipped,
-                &mut scan,
-                &mut open,
-                now,
-                stop,
-            );
+            due = self.unnamed(due, how.asked, &mut skipped, &mut scan, now, stop);
             remaining += scan.unknown;
         }
         let started = Instant::now();
         for entry in due {
             let late = started.elapsed() >= budget || stop();
-            let why = match &open {
+            let why = match &scan.open {
                 None => Some("cannot_tell_what_is_in_use"),
                 Some(_) if late => Some("out_of_time"),
                 Some(open) if entry.is_open(open) => Some("in_use"),
@@ -619,14 +615,12 @@ impl Reclaimer {
 
     /// Leaves out conversations something names, or that could not be checked. The others come back by
     /// family, so that a conversation and the agents it started go together or not at all.
-    #[allow(clippy::too_many_arguments)]
     fn unnamed(
         &self,
         due: Vec<Found>,
         asked: bool,
         skipped: &mut BTreeMap<String, u64>,
         scan: &mut Scan,
-        open: &mut in_use::OpenPaths,
         now: SystemTime,
         stop: &dyn Fn() -> bool,
     ) -> Vec<Found> {
@@ -672,9 +666,9 @@ impl Reclaimer {
         let named = named.and_then(|names| {
             // The look can take many minutes. Is one of them in use by now, then what it names is as
             // well, and all wait for the next look.
-            *open = (self.in_use)();
+            scan.open = (self.in_use)();
             let threads = self.context.get().map(|context| context());
-            let unused = open.as_ref().is_some_and(|open| {
+            let unused = scan.open.as_ref().is_some_and(|open| {
                 due.iter().all(|entry| {
                     entry.candidate.conversation.as_ref().is_none_or(|id| {
                         !entry.is_open(open)
