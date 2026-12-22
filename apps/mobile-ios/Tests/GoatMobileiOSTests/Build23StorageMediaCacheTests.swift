@@ -246,6 +246,10 @@ final class Build23StorageMediaCacheTests: XCTestCase {
             sentAttachmentCache: base.sentAttachmentCache, urlCaches: { [responses] }
         )
         await storage.removeMachineFiles(environmentID: Self.envID)
+        for _ in 0..<200 where responses.cachedResponse(for: request) != nil {
+            // discipline-allow: test-fixed-sleep bounded poll, URLCache clears in the background, no child process
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         XCTAssertNil(responses.cachedResponse(for: request))
     }
 
