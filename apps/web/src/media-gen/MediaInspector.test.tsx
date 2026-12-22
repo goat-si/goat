@@ -202,7 +202,7 @@ describe("MediaInspector facts", () => {
     await sameAsJpg.unmount();
 
     const differs = await mount(item({ mimeType: "image/png", outputFormat: "webp", resolution: "1K" }));
-    expect(differs.meta("format")?.textContent).toBe("PNG · requested WEBP");
+    expect(differs.meta("format")?.textContent).toBe("PNG · requested WebP");
     expect(differs.meta("format")?.hasAttribute("data-media-requested")).toBe(true);
     await differs.unmount();
   });

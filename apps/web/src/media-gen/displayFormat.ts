@@ -1,6 +1,6 @@
 // Media Studio display formatting helpers: eliminate raw provider IDs, raw model slugs,
 // raw aspect ratio tokens, and raw technical error dumps on Web surfaces.
-import { formatMediaProviderLabel } from "@goat2/client";
+import { classifyMediaGenerationError, formatMediaProviderLabel, type MediaGenerationErrorKind } from "@goat2/client";
 import type { WebTranslationKey } from "../i18n/index.ts";
 
 export interface MediaCapabilitiesLookup {
@@ -101,6 +101,21 @@ export function formatMediaRatioLabel(
   return key ? `${trimmed} · ${t(key)}` : trimmed;
 }
 
+const ERROR_KIND_KEYS: Readonly<Record<MediaGenerationErrorKind, WebTranslationKey>> = {
+  missing_key: "mediaGen.error.missingKey",
+  auth: "mediaGen.error.auth",
+  rate_limit: "mediaGen.error.rateLimit",
+  safety: "mediaGen.error.safety",
+  timeout: "mediaGen.error.timeout",
+  network: "mediaGen.error.network",
+  upstream: "mediaGen.error.upstream",
+};
+
+/** The plain sentence for a known failure kind (`classifyMediaGenerationError`, `MediaPendingJob.errorKind`). */
+export function mediaErrorKindMessage(kind: MediaGenerationErrorKind, t: (key: WebTranslationKey) => string): string {
+  return t(ERROR_KIND_KEYS[kind]);
+}
+
 const RAW_JSON_OR_STACK = /^\s*[{[]|\n\s*at\s+\S+|\bHTTP\s+\d{3}\b/i;
 const RAW_CODE_TOKEN = /^[a-z][a-z0-9_.:-]{2,}$/;
 const RAW_ENV_SECRET = /\b[A-Z]{2,}_(?:API_KEY|KEY|TOKEN|SECRET)\b/;
@@ -116,47 +131,46 @@ export function sanitizeMediaErrorMessage(
 ): string {
   const text = raw?.trim();
   if (!text) return fallback;
-  const lower = text.toLowerCase();
-  if (
-    lower.includes("rate_limit") ||
-    lower.includes("rate limit") ||
-    lower.includes("too many requests") ||
-    /\b429\b/.test(lower)
-  ) {
-    return t("mediaGen.error.rateLimit");
-  }
-  if (
-    RAW_ENV_SECRET.test(text) ||
-    lower.includes("unauthorized") ||
-    lower.includes("invalid_api_key") ||
-    lower.includes("invalid api key") ||
-    lower.includes("authentication") ||
-    /\b(401|403)\b/.test(lower)
-  ) {
-    return t("mediaGen.error.auth");
-  }
-  if (
-    lower.includes("econnrefused") ||
-    lower.includes("failed to fetch") ||
-    lower.includes("networkerror") ||
-    lower.includes("enotfound") ||
-    lower.includes("socket hang up")
-  ) {
-    return t("mediaGen.error.network");
-  }
-  if (
-    lower.includes("content_policy") ||
-    lower.includes("safety") ||
-    lower.includes("moderation") ||
-    lower.includes("policy_violation")
-  ) {
-    return t("mediaGen.error.safety");
-  }
-  if (lower.includes("timed out") || lower.includes("timeout") || lower.includes("etimedout")) {
-    return t("mediaGen.error.timeout");
-  }
+  const kind = classifyMediaGenerationError(text);
+  if (kind) return mediaErrorKindMessage(kind, t);
+  if (RAW_ENV_SECRET.test(text)) return t("mediaGen.error.auth");
   if (RAW_JSON_OR_STACK.test(text) || RAW_CODE_TOKEN.test(text)) {
     return fallback;
   }
   return text.length > 220 ? `${text.slice(0, 217)}…` : text;
+}
+
+const QUALITY_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  auto: "mediaGen.studio.auto",
+  low: "mediaGen.quality.low",
+  medium: "mediaGen.quality.medium",
+  high: "mediaGen.quality.high",
+  standard: "mediaGen.quality.standard",
+  hd: "mediaGen.quality.hd",
+};
+
+/** A quality value as people read it (Low, Medium, High); an unknown one is shown with a capital first letter. */
+export function mediaQualityLabel(quality: string, t: (key: WebTranslationKey) => string): string {
+  const key = QUALITY_LABEL_KEYS[quality.trim().toLowerCase()];
+  if (key) return t(key);
+  const trimmed = quality.trim();
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+const FORMAT_LABELS: Readonly<Record<string, string>> = { png: "PNG", jpeg: "JPEG", jpg: "JPEG", webp: "WebP", gif: "GIF", svg: "SVG" };
+
+/** A file format's usual name (PNG, JPEG, WebP). */
+export function mediaFormatLabel(format: string): string {
+  return FORMAT_LABELS[format.trim().toLowerCase()] ?? format.trim().toUpperCase();
+}
+
+/** "1536 × 1024", or "About 1536 × 1024" when the host only aims for that size. Digits are never grouped. */
+export function formatMediaSizeLabel(
+  width: number,
+  height: number,
+  approximate: boolean,
+  t: (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string,
+): string {
+  const vars = { width: String(Math.round(width)), height: String(Math.round(height)) };
+  return approximate ? t("mediaGen.studio.sizeAbout", vars) : t("mediaGen.studio.sizeExact", vars);
 }

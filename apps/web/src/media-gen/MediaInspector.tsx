@@ -2,7 +2,6 @@
 // so Save, Download, Edit, Reuse, Use as reference, Copy prompt and Delete behave the same everywhere.
 import { useState, type ReactNode } from "react";
 import {
-  formatMediaDimensions,
   formatMediaDuration,
   mediaStudioExpectedOutput,
   type MediaLibraryItem,
@@ -12,7 +11,7 @@ import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { formatBytes } from "../lib/formatBytes.ts";
 import { useMediaCapabilities } from "./capabilitiesStore.ts";
-import { formatFriendlyMediaModelLabel, formatMediaRatioLabel } from "./displayFormat.ts";
+import { formatFriendlyMediaModelLabel, formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "./displayFormat.ts";
 import { CheckSmallIcon, CopyPathIcon, DownloadIcon, EditPencilIcon, ReferenceIcon, RerollIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 import { downloadMediaItemFile, exceedsHostedMediaLimit } from "./useMediaFileSrcCache.ts";
@@ -77,9 +76,6 @@ function mimeSubtype(mimeType: string): string {
   return normalizeFormat(subtype.split("+")[0] ?? "");
 }
 
-function capitalize(value: string): string {
-  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
-}
 
 export interface MediaInspectorActions {
   readonly onToggleSaved: (item: MediaLibraryItem) => void;
@@ -108,7 +104,7 @@ export function MediaInspector({
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const pixels = formatMediaDimensions(item.width, item.height).replace("x", " × ");
+  const pixels = item.width && item.height && item.width > 0 && item.height > 0 ? formatMediaSizeLabel(item.width, item.height, false, t) : "";
   const duration = formatMediaDuration(item.durationMs);
   const created = new Date(item.createdAtMs).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
   const longPrompt = item.prompt.length > 280 || item.prompt.split("\n").length > 6;
@@ -164,7 +160,7 @@ export function MediaInspector({
   const resolutionText = resolution && resolutionDiffers ? t("mediaGen.meta.requested", { delivered: pixels, requested: resolution }) : resolution;
 
   const recordedQuality = item.quality?.trim() ?? "";
-  const quality = recordedQuality ? capitalize(recordedQuality) : null;
+  const quality = recordedQuality ? mediaQualityLabel(recordedQuality, t) : null;
 
   // Format: the recorded request, else the delivered file's type.
   const deliveredFormat = mimeSubtype(item.mimeType);
@@ -172,8 +168,8 @@ export function MediaInspector({
   const requestedFormat = recordedFormat ? normalizeFormat(recordedFormat) : null;
   const formatDiffers = requestRecorded && requestedFormat !== null && deliveredFormat !== "" && requestedFormat !== deliveredFormat;
   const formatText = formatDiffers
-    ? t("mediaGen.meta.requested", { delivered: deliveredFormat.toUpperCase(), requested: (requestedFormat ?? "").toUpperCase() })
-    : (requestedFormat ?? deliveredFormat).toUpperCase();
+    ? t("mediaGen.meta.requested", { delivered: mediaFormatLabel(deliveredFormat), requested: mediaFormatLabel(requestedFormat ?? "") })
+    : mediaFormatLabel(requestedFormat ?? deliveredFormat);
 
   const fileSize = item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : null;
 

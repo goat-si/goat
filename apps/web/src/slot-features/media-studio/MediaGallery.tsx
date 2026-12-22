@@ -9,13 +9,11 @@ import {
   classifyMediaGenerationError,
   formatMediaDuration,
   mediaAspect,
-  type MediaGenerationErrorKind,
   type MediaLibraryItem,
   type MediaPendingJob,
 } from "@goat2/client";
 import { redactDiagnosticText } from "@goat2/secret-redaction";
 import { useWebT } from "../../i18n/index.ts";
-import type { WebTranslationKey } from "../../i18n/index.ts";
 import { useMediaCapabilities } from "../../media-gen/capabilitiesStore.ts";
 import {
   AlertSmallIcon,
@@ -30,7 +28,12 @@ import {
   TrashIcon,
 } from "../../media-gen/icons.tsx";
 import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
-import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
+import {
+  formatMediaModelDisplayName,
+  mediaErrorKindMessage,
+  mediaQualityLabel,
+  sanitizeMediaErrorMessage,
+} from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   downloadMediaItemFile,
@@ -62,15 +65,6 @@ const STAGGER_STEP_MS = 28;
 /** Room kept between the last gallery row and the floating prompt dock. */
 const DOCK_GAP = 12;
 
-const ERROR_KIND_KEYS: Readonly<Record<MediaGenerationErrorKind, WebTranslationKey>> = {
-  missing_key: "mediaGen.error.missingKey",
-  auth: "mediaGen.error.auth",
-  rate_limit: "mediaGen.error.rateLimit",
-  safety: "mediaGen.error.safety",
-  timeout: "mediaGen.error.timeout",
-  network: "mediaGen.error.network",
-  upstream: "mediaGen.error.upstream",
-};
 
 const SKELETON_COLS = [["4 / 5", "1 / 1"], ["3 / 2", "1 / 1"], ["16 / 9", "2 / 3"]] as const;
 
@@ -413,16 +407,15 @@ function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly
   const aspect = String(mediaAspect(job.aspectRatio));
   // One quiet line of what was asked for: model, shape, resolution, quality.
   const args = job.request.args as { readonly provider?: string; readonly model?: string; readonly resolution?: string | null; readonly quality?: string | null };
-  const modelName =
-    caps.data?.models.find((m) => m.modelId === args.model && (!args.provider || m.provider === args.provider))?.displayName ?? args.model ?? "";
-  const quality = args.quality ? args.quality.charAt(0).toUpperCase() + args.quality.slice(1) : null;
+  const modelName = formatMediaModelDisplayName(args.provider, args.model, caps.data);
+  const quality = args.quality ? mediaQualityLabel(args.quality, t) : null;
   const optionsLine = [modelName, job.aspectRatio, args.resolution, quality].filter((part) => typeof part === "string" && part !== "").join(" · ");
   // A failed job says its cause in one plain sentence first; the provider's own words wait behind Details.
   const errorKind = running ? null : (job.errorKind ?? classifyMediaGenerationError(job.error));
   const failedSentence = running
     ? ""
     : errorKind
-      ? t(ERROR_KIND_KEYS[errorKind])
+      ? mediaErrorKindMessage(errorKind, t)
       : sanitizeMediaErrorMessage(job.error, t("mediaGen.card.failed"), t);
   const rawDetail = running || !job.error ? "" : redactDiagnosticText(job.error.trim());
   const technicalDetail = rawDetail && rawDetail !== failedSentence ? (rawDetail.length > 400 ? rawDetail.slice(0, 397) + "…" : rawDetail) : "";

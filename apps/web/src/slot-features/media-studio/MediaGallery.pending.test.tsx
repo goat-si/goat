@@ -77,7 +77,7 @@ describe("Media Studio gallery, generations in flight", () => {
 
   it("uses the kind the store recorded, and keeps one line for an unknown failure without a duplicate detail", async () => {
     await render([job("a", { status: "failed", error: "No OPENAI_API_KEY", errorKind: "missing_key" })]);
-    expect(container?.querySelector(".ms-failed-text")?.textContent).toContain("No API key is connected");
+    expect(container?.querySelector(".ms-failed-text")?.textContent).toContain("This model needs an API key");
     await render([job("b", { status: "failed", error: "Something odd happened" })]);
     expect(container?.querySelector(".ms-failed-text")?.textContent).toBe("Something odd happened");
     expect(container?.querySelector("[data-media-failed-detail]")).toBeNull();

@@ -73,3 +73,60 @@ New `src/mediaStudioDraftOptions.ts` (re-exported from `mediaStudioDraft.ts`):
 - `apps/web` at the PR2 head (no web change): `tsc -p tsconfig.json` exit 0; unit media tests 14 passed; browser media
   tests 6 passed.
 - NOT RUN: real or paid generations; a live host with PR1's behaviour commits (not pushed when this was written).
+
+## PR3: web options UI (`apps/web`)
+
+Files: `slot-features/media-studio/{MediaStudioOptions,MediaPromptBar,MediaStudioMode,useMediaStudioController}`,
+the option, prompt bar and sidebar parts of `media-gen/media-studio.css`, `media-gen/displayFormat.ts`,
+`media-gen/studio.ts` (option memory, scope extended by the coordinator), `mediaGen.json` in all nine locales, and the
+tests that assumed the old markup.
+
+- Sidebar order: Mode, Model, Size, Quality, Count or Length, Reference, More. The model list became one row with the
+  chosen model that opens the grouped list in a popover, so Size stays on screen at 1280x800.
+- Size is one decision: Shape grid plus Resolution chips and one result line (`1536 × 1024`, `About 1024 × 1024` for
+  Codex targets, or "The model decides the size"). Tabular numbers. 4K and 8K add "Larger output takes longer and may
+  cost more" (no prices). The old Quality label for resolution is now Resolution; true Quality is its own control.
+- Prompt bar: fixed slots Mode, Reference, Model, Size (shape · tier), Quality, Count or Length. The Size popover keeps
+  one silhouette across models (fixed width, two shape rows, one resolution row, a two-line result slot; a browser
+  test compares its box across models). Every menu opens above its own chip, clamped to the bar. 12px radius around
+  4px padding (8px inside the Size popover).
+- More holds Format and Transparent background as chips of one style (PHIL-05); its header names only non-default
+  values (PHIL-02). Transparency is dimmed with its reason on models without it.
+- A dimmed control says why on hover, on focus and in its accessible name, with no permanent text. Pixel-string models
+  say "The shape sets the size"; others "Set by the model".
+- A model switch that changed a chosen option shows one quiet line ("For Grok Imagine Image: Resolution 4K → 2k") until
+  the next option pick.
+- Keyboard: arrow keys, Home and End inside every radio group (roving tab stop); Escape closes a menu and returns focus
+  to its chip; menus take focus when they open.
+- Narrow windows (lane C row 8): when the frame passes no `wrapSidebar` (its responsive sidebar is closed) the studio
+  no longer draws its own inline sidebar. A leading Options chip opens the same filters and create options in an
+  opaque sheet over the stage (Escape, the backdrop or Close dismiss it; an open model picker inside closes first).
+  Chips stay in one horizontally scrolling row; under 420px Generate takes its own row and covers nothing.
+- Generate stays focusable while dimmed and says what is missing (prompt, model or key) in its hint and
+  `aria-description` (row 21).
+- Failures (row 13): `sanitizeMediaErrorMessage` uses `classifyMediaGenerationError`; new `mediaErrorKindMessage`
+  and copy for provider errors and a missing key, in nine locales.
+- Per-mode memory is saved to localStorage from `studio.ts` and applied at start.
+
+## Verification (PR3 head)
+
+- `apps/web`: `tsc -p tsconfig.json` exit 0; `vitest --project unit src/media-gen src/slot-features/media-studio`: 5
+  files, 27 tests passed (new `MediaStudioOptions.test.tsx`: order, picker, approximate size, model decides, cheaper
+  tier and 4K note, request options, switch notice, older-host shapes, keyboard and Escape focus, Format and Transparent,
+  memory across restart, no-sidebar sheet, Generate reason, failure copy); `vitest --project browser`
+  `MediaStudio*.browser.test.tsx`: 3 files, 7 passed (Size popover box equal across models).
+- `pnpm check:i18n`: 9 languages, 0 missing, 0 problems. `pnpm check:ratchets`: pass (React compiler bailouts 0).
+- `node scripts/react-compiler-bailouts.ts` on the changed files: clean. `git diff --check`: clean.
+- Screenshots: before (baseline) and after at 1440x900, 1280x800 and 390x844, light and dark, German at 1280x800,
+  Codex (approximate size, no resolution choice), Antigravity (no known size), GPT Image (shape sets the size, More
+  open) and Gemini (tiers, Size popover). Captured on the vite fake host with the real app frame (rail and top bar)
+  and a fake `/api/media-gen`; uploaded to the PR description, never committed.
+- NOT RUN: the packaged desktop app at narrow width; a live host with PR1's behaviour commits; real or paid
+  generations; full CI.
+
+## Open Items
+
+- Follow-ups from lane C: row 6 (not-ready models listed dimmed with a connect action), row 7 (capability hints per
+  model row), row 18 (custom W×H), row 19 (cost estimate), row 20 (moderation).
+- The frame keeps its responsive-sidebar rules; at 390px the sidebar toggle opens the frame's overlay, which now holds
+  the studio's options too.
