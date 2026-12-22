@@ -921,9 +921,17 @@ mod tests {
             lookup_pricing("grok-5").map(|p| p.canonical_model),
             Some("grok-4.7")
         );
-        // Older unlisted versions and distinct tiers still stay None.
+        assert_eq!(
+            lookup_pricing("gpt-6.4-astra-preview").map(|p| p.canonical_model),
+            Some("gpt-6.3-astra")
+        );
+        // Older unlisted versions and distinct/compound tier suffixes still stay None.
         assert_eq!(lookup_pricing("claude-opus-4-8"), None);
         assert_eq!(lookup_pricing("gpt-6.4-pro"), None);
+        assert_eq!(lookup_pricing("gpt-6.4-astra-preview-mini"), None);
+        assert_eq!(lookup_pricing("claude-opus-6-0-preview-fast"), None);
+        assert_eq!(lookup_pricing("gemini-5-neon-preview-lite"), None);
+        assert_eq!(lookup_pricing("grok-5-preview-heavy"), None);
     }
 
     #[test]

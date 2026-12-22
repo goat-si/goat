@@ -1,9 +1,28 @@
 //! Day-0 previous-generation pricing fallback for strictly newer frontier model releases
 //! (owner directive 2026-12-22). Remote LiteLLM pricing and user JSON overrides still take
 //! precedence in `PricingCatalog`, while older unlisted versions and distinct tiers (e.g.
-//! `claude-opus-4-8`, `gpt-5.2-pro`, `o3-deep-research`) remain `None`.
+//! `claude-opus-4-8`, `gpt-5.2-pro`, `gpt-6.4-astra-preview-mini`, `o3-deep-research`) remain
+//! `None`.
 
-use super::{MODEL_PRICING, ModelPricing, is_safe_prefix_suffix, strip_date_suffix};
+use super::{
+    DISALLOWED_FALLBACK_SUFFIX_TOKENS, MODEL_PRICING, ModelPricing, is_safe_prefix_suffix,
+    strip_date_suffix,
+};
+
+/// Verify the entire trailing suffix (not only its first token) is safe for fallback and does not
+/// hide a distinct tier token like `-preview-mini` or `-beta-fast`.
+fn is_safe_fallback_tail(tail: &str) -> bool {
+    if tail.is_empty() {
+        return true;
+    }
+    if !is_safe_prefix_suffix(tail) {
+        return false;
+    }
+    tail[1..]
+        .split(['-', '.', '_'])
+        .filter(|tok| !tok.is_empty())
+        .all(|tok| !DISALLOWED_FALLBACK_SUFFIX_TOKENS.contains(&tok))
+}
 
 /// Parse a leading `<major>` or `<major>(.|-)minor` at a token boundary, returning
 /// `(major, minor, rest)`.
@@ -44,7 +63,7 @@ pub(super) fn lookup_previous_generation_fallback(slug: &str) -> Option<&'static
             return None;
         }
         let (major, minor, tail) = parse_frontier_version(ver_rest)?;
-        if !tail.is_empty() && !is_safe_prefix_suffix(tail) {
+        if !is_safe_fallback_tail(tail) {
             return None;
         }
         (format!("claude-{family}-"), (major, minor), "")
@@ -56,7 +75,7 @@ pub(super) fn lookup_previous_generation_fallback(slug: &str) -> Option<&'static
             return None;
         }
         let after_tier = &tier[tier_token.len()..];
-        if !after_tier.is_empty() && !is_safe_prefix_suffix(after_tier) {
+        if !is_safe_fallback_tail(after_tier) {
             return None;
         }
         ("gpt-".to_owned(), (major, minor), tier_token)
@@ -68,13 +87,13 @@ pub(super) fn lookup_previous_generation_fallback(slug: &str) -> Option<&'static
             return None;
         }
         let after_tier = &tier[tier_token.len()..];
-        if !after_tier.is_empty() && !is_safe_prefix_suffix(after_tier) {
+        if !is_safe_fallback_tail(after_tier) {
             return None;
         }
         ("gemini-".to_owned(), (major, minor), tier_token)
     } else if let Some(rest) = stripped.strip_prefix("grok-") {
         let (major, minor, tail) = parse_frontier_version(rest)?;
-        if !tail.is_empty() && !is_safe_prefix_suffix(tail) {
+        if !is_safe_fallback_tail(tail) {
             return None;
         }
         ("grok-".to_owned(), (major, minor), "")

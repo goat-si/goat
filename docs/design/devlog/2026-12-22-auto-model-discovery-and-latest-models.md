@@ -227,6 +227,10 @@ Line-by-line audit of 18 core catalog/discovery/capability files (6,824 lines):
     - `goat2-engine-claude/src/model_infer.rs`: Unlisted Claude Opus/Sonnet >= 5.5 and Fable >= 5.0 inherit native `1_000_000` context window (even without `[1m]`) and adaptive effort fallback when CLI omits effort metadata.
     - `goat2-engine-acp/src/context_limits.rs`: Unlisted newer Claude (5.5+/6+) and Gemini (4+ Hydrogen/Neon) inherit previous-generation context limits when the agent does not report `usage_update.size`.
     - `goat2-host-engines/src/providers/usage_ledger/pricing_fallback.rs`: Strictly newer frontier models (`claude-opus-6-0`, `gpt-6.4-astra`, `gemini-5-neon`, `grok-5`, etc.) inherit the newest pinned same-tier pricing when not yet covered by user overrides or LiteLLM remote catalog (older unlisted versions like `claude-opus-4-8` and distinct tiers like `gpt-6.4-pro` stay `None`).
+- **Round 2 (`thr_1e50bb3a8818a2e896634a3d24f55fa5`, `gpt-6.1-terra` high) — Day-0 Inheritance Boundary Hardening (0 P0, 3 P1 fixed):**
+  1. `ReportedClaudeModel::supports_effort` changed from `bool` to `Option<bool>` so explicit `supportsEffort: false` suppresses Day-0 effort fallback (while omitted `None` inherits it).
+  2. `context_limits.rs`: Restricted fallback to strictly newer than `KNOWN` (`opus`/`sonnet > 5.6`, `fable > 5.2`, `gemini > 4`) and validated every trailing suffix token against disallowed tier tokens (`-mini`, `-fast`, `-lite`, etc.), rejecting `claude-fable-5-1`, `claude-opus-6-0-mini`, `claude-sonnet-6-0-preview-fast`, `gemini-5-neon-lite`.
+  3. `pricing_fallback.rs`: Added `is_safe_fallback_tail` scanning every suffix token so compound tier suffixes like `gpt-6.4-astra-preview-mini`, `claude-opus-6-0-preview-fast`, `gemini-5-neon-preview-lite`, `grok-5-preview-heavy` return `None`.
 
 ### Verification Proof (Fresh Runs)
 - `cargo fmt --check`: PASS

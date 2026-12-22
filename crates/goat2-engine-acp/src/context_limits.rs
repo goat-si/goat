@@ -68,18 +68,68 @@ fn parse_leading_version(rest: &str) -> Option<(u32, u32, &str)> {
     None
 }
 
-/// Day-0 previous-generation fallback for newer frontier releases not yet in [KNOWN] (owner
-/// directive 2026-12-22). Agent-reported `usage_update.size` still always wins in [apply].
+/// Suffix tokens indicating a distinct model tier or modality rather than a variant/date tag.
+const DISALLOWED_CONTEXT_TIER_TOKENS: &[&str] = &[
+    "pro",
+    "mini",
+    "nano",
+    "lite",
+    "flash",
+    "ultra",
+    "heavy",
+    "max",
+    "codex",
+    "deep",
+    "research",
+    "turbo",
+    "realtime",
+    "audio",
+    "image",
+    "video",
+    "search",
+    "embed",
+    "embedding",
+    "fast",
+    "haiku",
+    "sonnet",
+    "opus",
+    "fable",
+];
+
+/// Ensure every trailing suffix token (outside `[1m]`) is a benign variant/snapshot tag and does
+/// not name a distinct model tier like `-mini`, `-lite`, or `-preview-fast`.
+fn has_safe_context_suffix(tail: &str) -> bool {
+    if tail.is_empty() {
+        return true;
+    }
+    let without_1m = tail.strip_suffix("[1m]").unwrap_or(tail);
+    if without_1m.is_empty() {
+        return true;
+    }
+    if !without_1m.starts_with(['-', '@', ':']) {
+        return false;
+    }
+    without_1m
+        .split(['-', '.', '_', '@', ':', '[', ']'])
+        .filter(|tok| !tok.is_empty())
+        .all(|tok| !DISALLOWED_CONTEXT_TIER_TOKENS.contains(&tok))
+}
+
+/// Day-0 previous-generation fallback for strictly newer frontier releases not yet in [KNOWN]
+/// (owner directive 2026-12-22). Agent-reported `usage_update.size` still always wins in [apply].
 fn fallback_frontier_limits(id: &str) -> Option<ContextLimits> {
     if let Some(rest) = id.strip_prefix("claude-") {
         let (family, ver_rest) = rest.split_once('-')?;
-        let (major, minor, _) = parse_leading_version(ver_rest)?;
-        let inherits_1m = match family {
-            "opus" | "sonnet" => (major, minor) >= (5, 5),
-            "fable" => major >= 5,
+        let (major, minor, after) = parse_leading_version(ver_rest)?;
+        if !has_safe_context_suffix(after) {
+            return None;
+        }
+        let strictly_newer = match family {
+            "opus" | "sonnet" => (major, minor) > (5, 6),
+            "fable" => (major, minor) > (5, 2),
             _ => false,
         };
-        if inherits_1m {
+        if strictly_newer {
             return Some(ContextLimits {
                 max_tokens: Some(1_000_000),
                 auto_compact_threshold: Some(256_000),
@@ -88,14 +138,12 @@ fn fallback_frontier_limits(id: &str) -> Option<ContextLimits> {
     }
     if let Some(rest) = id.strip_prefix("gemini-")
         && let Some((major, _, after)) = parse_leading_version(rest)
-        && major >= 4
+        && major > 4
         && let Some(tier_rest) = after.strip_prefix('-')
     {
         for (tier, max) in [("hydrogen", 1_048_576), ("neon", 524_288)] {
-            if tier_rest == tier
-                || tier_rest
-                    .strip_prefix(tier)
-                    .is_some_and(|r| r.starts_with(['-', '@', '[', ':']))
+            if let Some(tail) = tier_rest.strip_prefix(tier)
+                && has_safe_context_suffix(tail)
             {
                 return Some(ContextLimits {
                     max_tokens: Some(max),
@@ -192,6 +240,10 @@ mod tests {
             "orchestrator-neon",
             "grok-5",
             "claude-opus-5",
+            "claude-fable-5-1",
+            "claude-opus-6-0-mini",
+            "claude-sonnet-6-0-preview-fast",
+            "gemini-5-neon-lite",
         ] {
             assert_eq!(model_limits(unknown), ContextLimits::default(), "{unknown}");
         }

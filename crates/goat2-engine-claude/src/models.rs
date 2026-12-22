@@ -21,7 +21,7 @@ pub struct ReportedClaudeModel {
     pub value: String,
     pub display_name: Option<String>,
     pub resolved_model: Option<String>,
-    pub supports_effort: bool,
+    pub supports_effort: Option<bool>,
     pub supported_effort_levels: Vec<String>,
     pub supports_fast_mode: Option<bool>,
     pub supports_adaptive_thinking: Option<bool>,
@@ -54,10 +54,7 @@ pub fn parse_reported_models(init_response: &Value) -> Vec<ReportedClaudeModel> 
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let supports_effort = obj
-                .get("supportsEffort")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let supports_effort = obj.get("supportsEffort").and_then(Value::as_bool);
             let supported_effort_levels = obj
                 .get("supportedEffortLevels")
                 .and_then(Value::as_array)
@@ -642,7 +639,7 @@ mod tests {
                 ReportedClaudeModel {
                     value: "gateway/custom-claude[1m]".into(),
                     display_name: Some("Gateway Custom".into()),
-                    supports_effort: true,
+                    supports_effort: Some(true),
                     supported_effort_levels: vec!["low".into(), "xhigh".into()],
                     ..Default::default()
                 },
@@ -702,7 +699,7 @@ mod tests {
                     value: "default".into(),
                     display_name: Some("Default (recommended)".into()),
                     resolved_model: Some("claude-opus-6-0".into()),
-                    supports_effort: true,
+                    supports_effort: Some(true),
                     supported_effort_levels: vec![
                         "low".into(),
                         "medium".into(),
@@ -719,7 +716,7 @@ mod tests {
                     value: "opus".into(),
                     display_name: Some("Opus 6.0".into()),
                     resolved_model: Some("claude-opus-6-0".into()),
-                    supports_effort: true,
+                    supports_effort: Some(true),
                     supported_effort_levels: vec![
                         "low".into(),
                         "medium".into(),
@@ -736,7 +733,7 @@ mod tests {
                     value: "sonnet[1m]".into(),
                     display_name: Some("Sonnet 6.0".into()),
                     resolved_model: Some("claude-sonnet-6-0[1m]".into()),
-                    supports_effort: true,
+                    supports_effort: Some(true),
                     supported_effort_levels: vec!["low".into(), "medium".into(), "high".into()],
                     supports_fast_mode: Some(false),
                     supports_adaptive_thinking: Some(false),
@@ -810,7 +807,7 @@ mod tests {
                     value: "opus".into(),
                     display_name: Some("Opus 6.0".into()),
                     resolved_model: Some("global.anthropic.claude-opus-6-0-v1".into()),
-                    supports_effort: true,
+                    supports_effort: Some(true),
                     supported_effort_levels: vec!["low".into(), "high".into()],
                     ..Default::default()
                 },
@@ -848,6 +845,61 @@ mod tests {
         assert_eq!(
             resolve_routed_model("claude-haiku-6-0", &routes),
             "claude-haiku-6-0@20270101"
+        );
+    }
+
+    #[test]
+    fn explicit_supports_effort_false_overrides_day0_effort_fallback() {
+        let base = manifest_models(Some("2.1.360"));
+        let (merged, _) = merge_reported_models(
+            base,
+            &[
+                ReportedClaudeModel {
+                    value: "claude-opus-6-0".into(),
+                    display_name: Some("Opus 6.0".into()),
+                    supports_effort: Some(false),
+                    ..Default::default()
+                },
+                ReportedClaudeModel {
+                    value: "claude-sonnet-6-0".into(),
+                    display_name: Some("Sonnet 6.0".into()),
+                    supports_effort: None,
+                    ..Default::default()
+                },
+            ],
+        );
+
+        let opus6 = merged.iter().find(|m| m.slug == "claude-opus-6-0").unwrap();
+        let opus6_caps = opus6.capabilities.as_ref().unwrap();
+        assert_eq!(opus6_caps.supports_reasoning, None);
+        assert!(
+            !opus6_caps
+                .option_descriptors
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(
+                    |d| matches!(d, ProviderOptionDescriptor::Select { id, .. } if id == "effort")
+                ),
+            "explicit supportsEffort=false must suppress Day-0 effort fallback"
+        );
+
+        let sonnet6 = merged
+            .iter()
+            .find(|m| m.slug == "claude-sonnet-6-0")
+            .unwrap();
+        let sonnet6_caps = sonnet6.capabilities.as_ref().unwrap();
+        assert_eq!(sonnet6_caps.supports_reasoning, Some(true));
+        assert!(
+            sonnet6_caps
+                .option_descriptors
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(
+                    |d| matches!(d, ProviderOptionDescriptor::Select { id, .. } if id == "effort")
+                ),
+            "omitted supportsEffort inherits Day-0 adaptive effort fallback"
         );
     }
 }

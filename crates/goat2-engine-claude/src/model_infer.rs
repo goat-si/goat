@@ -216,7 +216,7 @@ pub(crate) fn build_reported_model_capabilities(
     let mut supports_reasoning = None;
 
     let mut reported_levels: Vec<String> = Vec::new();
-    if info.supports_effort && !info.supported_effort_levels.is_empty() {
+    if info.supports_effort == Some(true) && !info.supported_effort_levels.is_empty() {
         for level in &info.supported_effort_levels {
             let trimmed = level.trim();
             if trimmed.is_empty() || trimmed == "default" {
@@ -305,9 +305,10 @@ pub(crate) fn build_reported_model_capabilities(
             current_value: Some(true),
         });
         supports_reasoning = Some(true);
-    } else if inherits_1m_gen {
+    } else if inherits_1m_gen && info.supports_effort != Some(false) {
         // Day-0 fallback when CLI omits effort metadata on a newer Opus/Sonnet/Fable generation:
-        // inherit the previous generation's adaptive effort ladder.
+        // inherit the previous generation's adaptive effort ladder. Explicit `supportsEffort: false`
+        // suppresses fallback so unsupported options are never sent.
         let mut options: Vec<ProviderOptionChoice> = CANONICAL_EFFORT_ORDER
             .iter()
             .map(|level| ProviderOptionChoice {
