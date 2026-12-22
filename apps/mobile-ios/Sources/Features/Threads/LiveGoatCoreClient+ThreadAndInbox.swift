@@ -332,6 +332,7 @@ extension LiveGoatCoreClient {
 
         var resolvedMessageID = clientRequestID
         if isConnected {
+            LiveDirectSendLedger.shared.note(clientRequestID)
             do {
                 let rpcJSON = try await performCanonicalRPC(
                     environmentID: envID,
@@ -339,13 +340,20 @@ extension LiveGoatCoreClient {
                     paramsJSON: payloadJSON,
                     clientRequestID: clientRequestID
                 )
+                LiveDirectSendLedger.shared.settle(clientRequestID)
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
                 _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
                 Self.removeLocalOutboxAttachmentPaths(for: entryID)
                 if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
                     resolvedMessageID = serverInputID
                 }
+            } catch where Self.mayHaveReachedHost(error) {
+                return keepCutOffMessage(
+                    entryID: entryID, environmentID: envID, threadID: rawThreadID, scopedThreadID: cacheScoped,
+                    text: trimmed, attachments: attachments
+                )
             } catch {
+                LiveDirectSendLedger.shared.settle(clientRequestID)
                 // Clean up the just-enqueued outbox entry so callers (ThreadDetailViewModel) never
                 // leave a duplicate/phantom SQLite outbox row on offline drop or RPC rejection.
                 _ = try? bridge.cancelOutbox(entryID: entryID)

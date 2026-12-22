@@ -136,4 +136,89 @@ extension Build23ThreadDetailSteerSyncTests {
         chrome.syncReadiness()
         XCTAssertEqual(key(), ready, "Other card changes do not reload the header")
     }
+
+    // MARK: TS-12 after an edit
+
+    func testCheckFindsAnEditedMessageTheHostHas() async throws {
+        let log = Log(Self.running)
+        let host = try await makeHost(lines: { log.lines }, other: { method, _ in
+            method == "send_input" ? (false, nil, "The host is busy, try again") : nil
+        })
+        _ = try host.bridge.enqueueOutbox(
+            entryID: "outbox-req-1", clientRequestID: "req-1", environmentID: "env-1", scopeID: "thr-1",
+            kind: .threadMessage, payloadJSON: "{\"threadId\":\"thr-1\",\"text\":\"First\"}", attachmentPaths: []
+        )
+        let vm = await openThread(host)
+        XCTAssertTrue(vm.outboxEntries.contains { $0.id == "outbox-req-1" })
+        _ = try await host.client.editQueuedMessage(threadID: Self.threadID, entryID: "outbox-req-1", newText: "Edited")
+        let requestID = try XCTUnwrap(host.bridge.outboxEntries.first?.clientRequestID)
+        XCTAssertNotEqual(requestID, "req-1")
+        log.append(Self.line(6, "input.accepted", ["inputId": "in_7", "text": "Edited", "from": "user", "mode": "followup", "clientRequestId": requestID]))
+        await vm.checkOutboxDelivery(id: "outbox-req-1")
+        XCTAssertFalse(vm.outboxEntries.contains { $0.id == "outbox-req-1" }, vm.sendErrorMessage ?? "")
+        XCTAssertNil(vm.sendErrorMessage)
+    }
+
+    func testAMessageWithoutAnAnswerWaitsInTheQueueUnderItsRequest() async throws {
+        let host = try await makeHost(lines: { Self.running }, other: { method, _ in
+            method == "send_input" ? (false, nil, "RPC 'send_input' timed out after 30000 ms") : nil
+        })
+        let vm = await openThread(host)
+        vm.draftText = "Hello there"
+        _ = await vm.sendDraft()
+        XCTAssertEqual(vm.outboxEntries.map(\.text), ["Hello there"])
+        XCTAssertFalse(vm.messages.contains { $0.body == "Hello there" && $0.id.hasPrefix("optimistic-") }, "It shows once")
+        XCTAssertEqual(vm.draftText, "", "Sending the draft again would send it twice")
+        XCTAssertNotNil(vm.sendErrorMessage)
+        let first = try XCTUnwrap(host.bridge.recordedRPCs.first { $0.method == "send_input" }?.clientRequestID)
+        XCTAssertEqual(host.bridge.outboxEntries.map(\.clientRequestID), [first])
+    }
+
+    func testTheHostIsAskedBackToTheTimeTheMessageWasWritten() async throws {
+        let host = try await makeHost(lines: { [] })
+        let writtenAt = LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-22T01:00:00Z")
+        let written = UInt64(try XCTUnwrap(writtenAt))
+        final class Pages: @unchecked Sendable {
+            private let lock = NSLock()
+            private var asked: [UInt64] = []
+            func next(_ before: UInt64) -> Int { lock.withLock { asked.append(before); return asked.count } }
+            var count: Int { lock.withLock { asked.count } }
+        }
+        let pages = Pages()
+        host.bridge.rpcResponder = { method, params in
+            guard method == "read_page" else { return (true, "{}", nil) }
+            let before = LiveGoatCoreClientProjections.uint64Value(LiveGoatCoreClientProjections.parseJSONObject(params)?["before"]) ?? 0
+            let line: [String: Any] = switch pages.next(before) {
+            case 1: ["seq": 900, "type": "item.completed", "at": "2026-12-22T01:30:00Z"]
+            case 2: ["seq": 400, "type": "input.accepted", "at": "2026-12-22T01:00:02Z", "clientRequestId": "far-back"]
+            default: ["seq": 100, "type": "item.completed", "at": "2026-12-21T01:00:00Z"]
+            }
+            return (true, Self.json(["type": "page", "threadId": "thr-1", "lines": [line], "hasMore": true]), nil)
+        }
+        let found = try await host.client.hostHasInput(threadID: Self.threadID, machineID: nil, clientRequestID: "far-back", writtenAtMs: written)
+        XCTAssertTrue(found, "The newest page alone does not have it")
+        XCTAssertEqual(pages.count, 2)
+        let missing = try await host.client.hostHasInput(threadID: Self.threadID, machineID: nil, clientRequestID: "nowhere", writtenAtMs: written)
+        XCTAssertFalse(missing, "The log before the message was written cannot have it")
+
+        host.bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        do {
+            _ = try await host.client.hostHasInput(threadID: Self.threadID, machineID: nil, clientRequestID: "nowhere", writtenAtMs: written)
+            XCTFail("An answer without a log proves nothing")
+        } catch {}
+    }
+
+    func testAQueueAnswerKeepsWhatEachRowAllows() async throws {
+        let host = try await makeHost(lines: { Self.running })
+        let vm = await openThread(host)
+        vm.hostQueuedInputs = [
+            ThreadQueuedInputSummary(inputID: "q1", text: "Report", isFromPerson: false),
+            ThreadQueuedInputSummary(inputID: "q2", text: "Other model", hasModelOverride: true),
+            ThreadQueuedInputSummary(inputID: "q3", text: "Mine"),
+        ]
+        vm.adoptQueuedInputs(["q3", "q1", "q2", "q4"].map { ThreadQueuedInputSummary(inputID: $0, text: "New \($0)") })
+        XCTAssertEqual(vm.hostQueuedInputs.map(\.text), ["New q3", "New q1", "New q2", "New q4"])
+        XCTAssertEqual(vm.hostQueuedInputs.map(\.isFromPerson), [true, false, true, true])
+        XCTAssertEqual(vm.hostQueuedInputs.map(\.hasModelOverride), [false, false, true, true])
+    }
 }

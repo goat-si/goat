@@ -252,9 +252,13 @@ extension ThreadDetailViewModel {
 
         do {
             if compactsFirst {
-                _ = try await client.dispatchMessage(
+                let compact = try await client.dispatchMessage(
                     threadID: threadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
                 )
+                // The message waits in the queue behind a compaction that waits there.
+                if case .queued(let kept) = compact.message.localTime {
+                    throw GoatCoreError.environmentOffline(environmentID: HostScopedThreadID.environmentID(from: kept.threadID) ?? "")
+                }
             }
             let result = try await client.dispatchMessage(
                 threadID: threadID,
@@ -264,6 +268,10 @@ extension ThreadDetailViewModel {
                 dispatchMode: compactsFirst ? .queue : dispatchMode
             )
             let appended = result.message
+            if case .queued(let kept) = appended.localTime {
+                showKeptMessage(kept, replacing: optimisticID)
+                return true
+            }
             runState = result.runState
             // Bump ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
             silentRefreshGeneration &+= 1
@@ -361,6 +369,7 @@ extension ThreadDetailViewModel {
         defer { inFlightOutboxIDs.remove(id) }
 
         let attachmentsSnapshot = outboxEntries.first(where: { $0.id == id })?.attachments ?? []
+        Self.readyLiveClient(client)?.noteDirectSend(entryID: id)
 
         do {
             let sent = try await client.retryOutboxMessage(entryID: id)

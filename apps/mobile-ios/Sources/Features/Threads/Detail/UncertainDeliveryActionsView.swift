@@ -60,18 +60,20 @@ extension ThreadDetailViewModel {
             sendErrorMessage = GoatL10n.isKoreanLocale() ? "호스트에 연결되면 다시 확인하세요." : "Check again once the host is connected."
             return
         }
-        if live.hostAcceptedInput(threadID: threadID, machineID: machineID, clientRequestID: String(id.dropFirst("outbox-".count))) {
-            await cancelOutboxEntry(id: id)
-        } else {
+        // An edit gives the message a new request ID, so the outbox knows it and the entry's name does not.
+        guard let record = try? live.persistedOutboxRecord(entryID: id, preferredEnvironmentID: machineID) else {
+            await refreshSilently(afterSave: false)
+            return
+        }
+        let arrived = try? await live.hostHasInput(
+            threadID: threadID, machineID: machineID, clientRequestID: record.clientRequestID, writtenAtMs: record.createdAtMs
+        )
+        switch arrived {
+        case true?: await cancelOutboxEntry(id: id)
+        case nil:
+            sendErrorMessage = GoatL10n.isKoreanLocale() ? "호스트가 이 메시지를 받았는지 확인하지 못했습니다." : "Could not confirm whether the host has this message."
+        case false?:
             sendErrorMessage = GoatL10n.isKoreanLocale() ? "호스트가 이 메시지를 받지 못했습니다. 다시 보낼 수 있습니다." : "The host did not receive this message. You can resend it."
         }
-    }
-}
-
-extension LiveGoatCoreClient {
-    func hostAcceptedInput(threadID: String, machineID: String?, clientRequestID: String) -> Bool {
-        guard !clientRequestID.isEmpty, let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID),
-              let lines = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.lines else { return false }
-        return lines.contains { ($0["type"] as? String) == "input.accepted" && ($0["clientRequestId"] as? String) == clientRequestID }
     }
 }

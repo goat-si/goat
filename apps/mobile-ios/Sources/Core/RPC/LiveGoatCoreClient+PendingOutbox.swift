@@ -335,7 +335,7 @@ extension LiveGoatCoreClient {
         }
 
         var blockedScopes = Set<String>()
-        var anyDelivered = false
+        var deliveredCount = 0
 
         func requeueAborted(_ rec: NativeOutboxEntryRecord, dispatchGeneration: UInt64, reason: String) {
             guard usesNativeDispatch, let failureBridge else { return }
@@ -371,7 +371,7 @@ extension LiveGoatCoreClient {
                 let rpcJSON = try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                 do { try bridge.ackOutboxDelivered(clientRequestID: rec.clientRequestID) } catch { _ = try? bridge.cancelOutbox(entryID: rec.entryID) }
                 Self.removeLocalOutboxAttachmentPaths(for: rec.entryID)
-                anyDelivered = true
+                deliveredCount += 1
                 if let msgID = newThreadMsgID {
                     let o = LiveGoatCoreClientProjections.parseJSONObject(rpcJSON)
                     let tid = (o?["threadId"] as? String) ?? ((o?["thread"] as? [String: Any])?["threadId"] as? String) ?? rec.scopeID
@@ -417,7 +417,9 @@ extension LiveGoatCoreClient {
         }
 
         if usesNativeDispatch, let failureBridge {
-            for _ in 0..<4 {
+            // The core hands out the first message of each thread, so a thread with five waiting takes five rounds.
+            for _ in 0..<(rawEntries.count + 4) {
+                let deliveredBefore = deliveredCount
                 guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { break }
                 let batch: (generation: UInt64, entries: [NativeOutboxEntryRecord])?
                 do {
@@ -437,10 +439,6 @@ extension LiveGoatCoreClient {
                         aborted = true
                         break
                     }
-                    if !rec.scopeID.isEmpty && blockedScopes.contains(rec.scopeID) {
-                        requeueAborted(rec, dispatchGeneration: batch.generation, reason: "Deferred behind blocked scope")
-                        continue
-                    }
                     let shouldContinue = await dispatchOne(rec, dispatchGeneration: batch.generation)
                     if !shouldContinue {
                         if idx + 1 < batch.entries.count {
@@ -452,7 +450,7 @@ extension LiveGoatCoreClient {
                         break
                     }
                 }
-                if aborted || batch.entries.count < 32 { break }
+                if aborted || (deliveredCount == deliveredBefore && batch.entries.count < 32) { break }
             }
         } else {
             for rec in pending {
@@ -462,7 +460,7 @@ extension LiveGoatCoreClient {
                 if !shouldContinue { break }
             }
         }
-        if anyDelivered { notifyWorkspaceChanged() }
+        if deliveredCount > 0 { notifyWorkspaceChanged() }
         if let rem = try? bridge.listOutbox(environmentID: envID, scopeID: "") {
             hydrateOutboxScopesFromRecords(rem); if !Self.hasPendingOutboxEntries(rem) { markOutboxEmptyIfUnchanged([(envID, startGen)]) }
         }
@@ -513,7 +511,8 @@ extension NativeOutboxEntryRecord {
         guard status != "sending", status != "in_flight", status != "delivered", let r = lastError?.trimmedNonEmpty else { return nil }
         switch r {
         case "Attachment upload failed. Retry to send this message.": return .uploadRetryExhausted
-        case "socket reconnected before delivery ack": return .deliveryUncertain
+        case "socket reconnected before delivery ack", "in-flight delivery lease expired before ack",
+             "Environment disconnected before delivery ack": return .deliveryUncertain
         default: return .serverReason(r)
         }
     }

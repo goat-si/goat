@@ -129,9 +129,10 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
             let scopeID = tracked?.threadID ?? persistedRecord?.scopeID ?? wireThreadID
             let previousRequestID = persistedRecord?.clientRequestID ?? tracked?.clientRequestID ?? ""
-            if hostAcceptedInput(threadID: threadID, machineID: nil, clientRequestID: previousRequestID) {
-                throw GoatCoreError.rpcFailure(message: "That message was already sent.")
-            }
+            try await confirmEditable(
+                threadID: threadID, entryID: entryID, environmentID: envID,
+                clientRequestID: previousRequestID, writtenAtMs: persistedRecord?.createdAtMs ?? 0
+            )
             // The outbox refuses the request ID of a message it has tried to send, so the edit is a new request.
             let clientRequestID = UUID().uuidString
             guard try bridge.cancelOutbox(entryID: entryID) else {

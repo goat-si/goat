@@ -70,6 +70,7 @@ final class Build23ThreadDetailSteerSyncStuckStateTests: XCTestCase {
         let bridge = Build23RetryBridge(inner: inner)
         bridge.retryDelayMs = 60_000
         inner.rpcResponder = { method, params in
+            if method == "read_page" { return (true, "{\"type\":\"page\",\"threadId\":\"thr-1\",\"lines\":[],\"hasMore\":false}", nil) }
             guard method == "send_input" else { return (true, "{}", nil) }
             return sent.add(params) == 1 ? (false, nil, "The host is busy, try again") : (true, "{}", nil)
         }
@@ -119,6 +120,84 @@ final class Build23ThreadDetailSteerSyncStuckStateTests: XCTestCase {
         XCTAssertEqual(kept.entryID, "outbox-1")
         XCTAssertTrue(kept.payloadJSON.contains("First words"))
         withExtendedLifetime(client) {}
+    }
+
+    func testAnEditWaitsForTheHostWhenTheMessageMayHaveArrived() async throws {
+        let sent = Sent()
+        let (client, bridge) = try await attemptedMessage(sent)
+        let socket = try XCTUnwrap(client.liveSocketID(environmentID: "env-1"))
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-1", socketID: socket, state: "disconnected", detail: "1006")], hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        do {
+            _ = try await client.editQueuedMessage(threadID: "env-1::thr-1", entryID: "outbox-1", newText: "Better words")
+            XCTFail("The host may already have the first text")
+        } catch {}
+        XCTAssertEqual(bridge.inner.outboxEntries.first?.clientRequestID, "req-1", "The message stays as it was")
+    }
+
+    func testAnEditOfAMessageTheHostAlreadyHasIsRefused() async throws {
+        let sent = Sent()
+        let (client, bridge) = try await attemptedMessage(sent)
+        bridge.inner.rpcResponder = { method, params in
+            if method == "send_input" { _ = sent.add(params) }
+            return (true, LiveGoatCoreClientProjections.encodeJSON(["type": "page", "threadId": "thr-1", "hasMore": false, "lines": [
+                ["seq": 1, "type": "input.accepted", "inputId": "in_1", "text": "First words", "clientRequestId": "req-1"],
+            ]]), nil)
+        }
+        do {
+            _ = try await client.editQueuedMessage(threadID: "env-1::thr-1", entryID: "outbox-1", newText: "Better words")
+            XCTFail("The host has the message, although the phone's copy of the thread does not show it")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("already sent"), error.localizedDescription)
+        }
+        try await Task.sleep(for: .milliseconds(500))  // discipline-allow: test-fixed-sleep a set time in which nothing may happen
+        XCTAssertEqual(sent.texts, ["First words"])
+    }
+
+    func testEveryMessageOfAThreadGoesOutAfterAReconnect() async throws {
+        let inner = FakeNativeClientBridge()
+        let bridge = Build23RetryBridge(inner: inner)
+        bridge.dispatchesNatively = true
+        let sent = Sent()
+        inner.rpcResponder = { method, params in
+            if method == "send_input" { _ = sent.add(params) }
+            return (true, "{}", nil)
+        }
+        for index in 1...6 {
+            _ = try inner.enqueueOutbox(
+                entryID: "outbox-\(index)", clientRequestID: "req-\(index)", environmentID: "env-1", scopeID: "thr-1",
+                kind: .threadMessage, payloadJSON: "{\"threadId\":\"thr-1\",\"text\":\"Message \(index)\"}", attachmentPaths: []
+            )
+        }
+        let (client, _) = try await makeClient(bridge, inner: inner)
+        await waitUntil { sent.texts.count == 6 }
+        XCTAssertEqual(sent.texts, (1...6).map { "Message \($0)" })
+        withExtendedLifetime(client) {}
+    }
+
+    func testAMessageCutOffWhileSendingKeepsItsRequest() async throws {
+        let inner = FakeNativeClientBridge()
+        let (client, first) = try await makeClient(inner, inner: inner)
+        func sends() -> [FakeNativeClientBridge.RecordedRPC] { inner.recordedRPCs.filter { $0.method == "send_input" } }
+        let send = Task {
+            try? await client.dispatchMessage(
+                threadID: "env-1::thr-1", text: "Hello", attachments: [], configuration: nil, dispatchMode: .auto
+            )
+        }
+        await waitUntil { sends().count == 1 }
+        // The socket goes away before the host answers. It may have the message.
+        inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-1", socketID: first, state: "disconnected", detail: "1006")], hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        _ = await send.value
+        inner.rpcResponder = { _, _ in (true, "{}", nil) }
+        await connect(inner, client, "sock-next")
+        await waitUntil { sends().count == 2 }
+        XCTAssertEqual(sends().count, 2)
+        XCTAssertEqual(Set(sends().map(\.clientRequestID)).count, 1, "The host accepts one request ID only once")
     }
 
     // MARK: SL-09
@@ -262,6 +341,16 @@ private final class Build23RetryBridge: NativeClientBridgeProtocol, NativeOutbox
     }
 
     nonisolated(unsafe) var retryDelayMs: UInt64 = 150
+    /// Hands out messages as Rust does: the first of each thread, one at a time (outbox_delivery/dispatch.rs).
+    nonisolated(unsafe) var dispatchesNatively = false
+    var usesNativeOutboxDispatch: Bool { dispatchesNatively }
+
+    func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])? {
+        guard dispatchesNatively else { return nil }
+        var threads = Set<String>()
+        return (1, inner.outboxEntries.filter { threads.insert($0.scopeID).inserted && $0.status == "queued" })
+    }
+
     nonisolated(unsafe) var refusedEnqueues = 0
     private var retiredRequestIDs: Set<String> = []
 

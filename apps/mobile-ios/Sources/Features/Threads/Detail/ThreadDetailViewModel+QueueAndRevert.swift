@@ -135,7 +135,7 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             queueRevision = snap.queueRevision
             if !snap.queuedInputs.isEmpty {
-                hostQueuedInputs = snap.queuedInputs
+                adoptQueuedInputs(snap.queuedInputs)
             } else {
                 hostQueuedInputs = ThreadQueueControlLogic.applyingOrder(inputIDs, to: hostQueuedInputs)
             }
@@ -171,7 +171,7 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             if let snap = result.queueState {
                 queueRevision = snap.queueRevision
-                hostQueuedInputs = snap.queuedInputs
+                adoptQueuedInputs(snap.queuedInputs)
             } else if result.accepted {
                 hostQueuedInputs.removeAll { $0.inputID == id }
             }
