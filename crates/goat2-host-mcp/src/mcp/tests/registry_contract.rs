@@ -290,7 +290,6 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             // Part 5 coding entries this lane adds.
             "html.render"
             | "bot.notes_change"
-            | "bot.proactive_quiet"
             | "bot.wait_until"
             | "decision.request"
             | "pull_request.link"
@@ -331,6 +330,9 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             "board.ack" | "board.channel" | "board.join" | "board.leave" | "board.plan.update"
             | "board.wait"
                 if mode.is_none() => {}
+            // Each field sets a state, so a repeat changes nothing more. A repeated pause ends the few
+            // seconds later that it was asked.
+            "bot.proactive_update" if mode.is_none() => {}
             // Universal Code Mode cells replay inner steps via lineageId journal (D-2026-12-01-R).
             "code.run" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),

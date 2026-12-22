@@ -1,13 +1,13 @@
 # Proactive main bot on by default
 
-Status: in progress (Phase A). Base: `goat2` at `d5373ad510`. Work class: C4 parts (public contract, persisted
+Status: built, in final checks (Phase C). Base: `goat2` at `d5373ad510`. Work class: C4 parts (public contract, persisted
 settings migration, a new agent-writable path) inside a C3 feature.
 
 ## Outcome
 
 A fresh or untouched install gets a main bot that briefs the person each weekday morning and speaks up during the day
-only for high-severity changes, in the main bot chat, at zero model cost when nothing changed. A person can stop it in
-one click or by telling the bot, and the stop is a change to the host's saved settings.
+only for high-severity changes, in the main bot chat, at zero model cost when nothing changed. The person controls it by
+telling the bot, and what they say changes the host's saved settings.
 
 ## Wiring
 
@@ -25,11 +25,11 @@ one click or by telling the bot, and the stop is a change to the host's saved se
 | 10 | Signed-out or limited host | `harvester.rs` host breaker in `proactive_source_cooldowns` | one probe per window | 15-repository test |
 | 11 | Fresh items survive | `proactive/synthesis.rs` | `user.notified` with `source: proactive`, push, card, saved recommendations | engine test with the fake provider |
 | 12 | `[SILENT]` | `synthesis.rs` | nothing written to chat, no push | engine test |
-| 13 | "Stop the briefings" in chat | `bot.proactive_quiet`, `proactive/silence.rs` | saved settings reduced, loop parks | reduction-only matrix, caller matrix |
+| 13 | "Stop", "pause", "make it 9" in chat | `bot.proactive_update`, `proactive/chat_tool.rs` | saved settings change, loop follows | what the person says, caller matrix, channel matrix |
 | 14 | Reconnect with unread | `ws/cards_answer.rs` from the cached summary | `proactive_changed`, 0 B when empty | ws test, wire budget |
-| 15 | Hub transfer | `auto_hub/archive.rs` | database snapshot travels, claims stay the dedup authority | archive round trip |
+| 15 | Hub transfer | `proactive/hub_copy.rs`, `auto_hub/transfer` | settings and typed rows travel beside the archive, claims stay the dedup authority | stop, move, still silent |
 
-Web: conversational footer, card reasons, collapse and controls, settings status header, sidebar dot. Native mobile:
+Web: plain messages without buttons, card reasons, collapse and controls, settings status header, sidebar dot. Native mobile:
 fallback defaults and copy only.
 
 ## Decisions
@@ -57,10 +57,15 @@ fallback defaults and copy only.
    Input and a 4,000-token answer are reserved before the call. Too little left uses the zero-token text. A fully spent
    budget keeps today's `BudgetPaused` outcome before any harvest.
 4. **Links** in a generated message are kept only when they are in the evidence given to the model.
-5. **`bot.proactive_quiet`** can turn off, lower to briefings only, stop morning briefings, pause for a bounded time or
-   mute a source. The result is compared with the settings before it and refused unless every field is equal or
-   quieter. Only the main bot's own session thread, in a run that carries a person's message, may call it.
-   `proactiveBot` stays person-only everywhere else.
+5. **`bot.proactive_update`** changes the saved settings when the person says so in the main bot's chat. It first
+   shipped in this branch as `bot.proactive_quiet`, which could only reduce. The owner then decided the same day that
+   messages carry no buttons and that the person controls everything by talking: off and on, pause and resume, time,
+   days, level, mute and unmute. What did not change is who may call it (audit P1-7) and channels: the arguments have no
+   way to add, turn on or unmute a Slack or Discord channel, and the result is checked for it again before saving.
+   `proactiveBot` stays person-only for every other tool.
+   - Accepted risk: in a run the person started, text the bot reads (a page, a file) could talk it into calling this.
+     It could then turn messages on or off, never open a channel. The tool's guide forbids it and every change is
+     confirmed in chat.
 6. **A busy main bot** defers a scheduled run by 60 s for at most 10 minutes; after that the card is surfaced alone.
 
 ## Phase A audit, round 1 (claude-sonnet-5-6, high): seven P1, all accepted
@@ -115,3 +120,17 @@ breaker. 4. Synthesis, delivery, continuity. 5. Silence path. 6. Reconnect hydra
 defaults. 9. Gates, captures, independent diff review.
 
 Out of scope: merging, new mobile controls, enabling channels, any budget ceiling raise.
+
+## Changes after the audit
+
+- **No buttons on messages (owner).** The message footer was built and then removed. The card and Settings keep their
+  controls. The first message says once, in words, that telling the bot stops or changes these.
+- **One morning briefing a day.** The record of a sent briefing includes its time, so moving the time after it went out
+  sent a second one. A day that had its briefing is now done, and a time that has already passed starts the next day.
+  Without the fix the new test counts two.
+- **Hub message size.** The settings and rows first travelled as a byte array, which JSON makes about four times
+  larger and could pass the 2 MiB request limit. They travel as text, at most 512 KiB.
+- **Tool contract.** `bot.proactive_update` has no request key. Each field sets a state, so it is listed with the other
+  tools that are idempotent by state.
+- **A Hub move only makes the new machine quieter.** After off on A, move to B and on again at B, a move back to A
+  finds A's saved "off" and stays off until the person says otherwise.

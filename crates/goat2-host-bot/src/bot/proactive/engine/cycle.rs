@@ -319,6 +319,7 @@ impl Cycle<'_> {
             earlier: self
                 .store
                 .delivered_since(self.now - synthesis::CONTINUITY_MS)?,
+            first: self.store.delivered_since(0)?.is_empty(),
         };
         let written = synthesis::write(
             self.host,
@@ -344,6 +345,7 @@ impl Cycle<'_> {
                         self.request.kind,
                         &g.items,
                         synthesis::wrote_korean(&context.recent),
+                        context.first,
                     ),
                     tokens,
                 }
@@ -477,12 +479,13 @@ impl Cycle<'_> {
         }
         verify_fence_now(host, bot_thread.as_ref())?;
         // Words about items that dropped out since are not sent; the plain list of the rest is.
+        let first = store.delivered_since(0)?.is_empty();
         let delivery = delivery.map(|d| {
             if items.len() == g.items.len() {
                 d
             } else {
                 let korean = d.text.chars().any(|c| ('가'..='힣').contains(&c));
-                synthesis::plain(r.kind, &items, korean)
+                synthesis::plain(r.kind, &items, korean, first)
             }
         });
         let briefing = self.briefing(&g, items, tokens);

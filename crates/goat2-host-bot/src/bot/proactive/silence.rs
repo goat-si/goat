@@ -1,25 +1,10 @@
-//! Making proactive activity quieter, and only quieter. The bot's own tool
-//! (`bot.proactive_quiet`) and a Hub move both go through here, so neither can turn it on, raise
-//! its level, unmute a source or add a channel. Those stay with a person in Settings.
+//! The quieter of two machines' settings. A Hub move goes through here, so it cannot turn proactive
+//! activity on, raise its level, unmute a source or add a channel on the machine the bot moves to.
 
-use goat2_contracts::{ProactiveBotSettings, ProactiveLevel, ProactiveSourceKind};
+use goat2_contracts::{ProactiveBotSettings, ProactiveLevel};
 
 /// `ProactiveBotSettings::normalized` drops mutes past this many without saying so.
-const MAX_MUTES: usize = 200;
-/// The longest pause the bot may set. A longer stop is "turn off".
-pub(crate) const MAX_PAUSE_HOURS: u32 = 24 * 30;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Quiet {
-    TurnOff,
-    BriefingsOnly,
-    StopMorningBriefings,
-    PauseUntil(i64),
-    Mute {
-        kind: ProactiveSourceKind,
-        id: String,
-    },
-}
+pub(super) const MAX_MUTES: usize = 200;
 
 fn rank(level: &ProactiveLevel) -> u8 {
     match level {
@@ -30,21 +15,13 @@ fn rank(level: &ProactiveLevel) -> u8 {
     }
 }
 
-fn mutes(s: &mut ProactiveBotSettings, kind: ProactiveSourceKind) -> &mut Vec<String> {
-    match kind {
-        ProactiveSourceKind::Threads => &mut s.muted_projects,
-        ProactiveSourceKind::Github => &mut s.muted_repos,
-        ProactiveSourceKind::Slack | ProactiveSourceKind::Discord => &mut s.muted_channels,
-    }
-}
-
-fn add_mute(list: &mut Vec<String>, id: &str) -> Result<(), String> {
+pub(super) fn add_mute(list: &mut Vec<String>, id: &str) -> Result<(), String> {
     if list.iter().any(|m| m == id) {
         return Ok(());
     }
     if list.len() >= MAX_MUTES {
         return Err(format!(
-            "the mute list is full ({MAX_MUTES} entries); a person can remove some in Settings"
+            "the mute list is full ({MAX_MUTES} entries); remove one first"
         ));
     }
     list.push(id.to_owned());
@@ -53,7 +30,8 @@ fn add_mute(list: &mut Vec<String>, id: &str) -> Result<(), String> {
 
 /// Whether `after` does nothing that `before` did not. Every field is named, so a new setting does
 /// not compile until someone decides which direction is quieter.
-pub(crate) fn is_no_louder(before: &ProactiveBotSettings, after: &ProactiveBotSettings) -> bool {
+#[cfg(test)]
+fn is_no_louder(before: &ProactiveBotSettings, after: &ProactiveBotSettings) -> bool {
     let ProactiveBotSettings {
         enabled,
         delivery_mode,
@@ -89,32 +67,6 @@ pub(crate) fn is_no_louder(before: &ProactiveBotSettings, after: &ProactiveBotSe
         && *sources == before.sources
         && *daily_token_budget == before.daily_token_budget
         && *nudge_cooldown_minutes == before.nudge_cooldown_minutes
-}
-
-/// `current` made quieter by `change`. Only the fields the change is about move.
-pub(crate) fn apply(
-    current: &ProactiveBotSettings,
-    change: &Quiet,
-) -> Result<ProactiveBotSettings, String> {
-    let mut next = current.clone();
-    match change {
-        Quiet::TurnOff => next.enabled = false,
-        Quiet::BriefingsOnly => {
-            if rank(&next.proactivity_level) > rank(&ProactiveLevel::BriefingsOnly) {
-                next.proactivity_level = ProactiveLevel::BriefingsOnly;
-            }
-        }
-        Quiet::StopMorningBriefings => next.morning_briefing_enabled = false,
-        // An earlier end never shortens a pause that is already longer.
-        Quiet::PauseUntil(until) => {
-            next.paused_until_ms = next.paused_until_ms.max(Some(*until));
-        }
-        Quiet::Mute { kind, id } => add_mute(mutes(&mut next, *kind), id)?,
-    }
-    if !is_no_louder(current, &next) {
-        return Err("this change would make proactive activity louder".into());
-    }
-    Ok(next)
 }
 
 /// The quieter of two machines' settings, for a bot that moves here with a person's stop.
@@ -184,26 +136,8 @@ mod tests {
     }
 
     #[test]
-    fn proactive_quiet_never_makes_any_setting_louder() {
-        let mute = |kind, id: &str| Quiet::Mute {
-            kind,
-            id: id.into(),
-        };
-        let changes = [
-            Quiet::TurnOff,
-            Quiet::BriefingsOnly,
-            Quiet::StopMorningBriefings,
-            Quiet::PauseUntil(1_000),
-            mute(ProactiveSourceKind::Github, "acme/api"),
-            mute(ProactiveSourceKind::Threads, "prj_1"),
-            mute(ProactiveSourceKind::Slack, "slack:C1"),
-        ];
+    fn proactive_move_never_makes_any_setting_louder() {
         for before in starts() {
-            for change in &changes {
-                let after = apply(&before, change).expect("a reduction applies");
-                assert!(is_no_louder(&before, &after), "{change:?} on {before:?}");
-                assert_eq!(apply(&after, change).expect("again"), after, "{change:?}");
-            }
             for moved in starts() {
                 let after = quieter_of(&before, &moved);
                 assert!(is_no_louder(&before, &after));
@@ -213,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn proactive_quiet_check_refuses_every_louder_field() {
+    fn proactive_louder_check_names_every_field() {
         let quiet = ProactiveBotSettings {
             enabled: false,
             proactivity_level: ProactiveLevel::Off,
@@ -251,16 +185,11 @@ mod tests {
     }
 
     #[test]
-    fn proactive_quiet_reports_a_full_mute_list() {
+    fn proactive_move_with_more_mutes_than_fit_is_off() {
         let full = ProactiveBotSettings {
             muted_repos: (0..MAX_MUTES).map(|n| format!("a/r{n}")).collect(),
             ..Default::default()
         };
-        let mute = Quiet::Mute {
-            kind: ProactiveSourceKind::Github,
-            id: "a/new".into(),
-        };
-        assert!(apply(&full, &mute).unwrap_err().contains("full"));
         let moved = ProactiveBotSettings {
             muted_repos: vec!["a/new".into()],
             ..Default::default()

@@ -258,7 +258,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "bot.proposals",
             "bot.notes_read",
             "bot.notes_change",
-            "bot.proactive_quiet",
+            "bot.proactive_update",
             "bot.wait_until",
             "bot.list_waits",
             "bot.cancel_wait",

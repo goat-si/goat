@@ -126,6 +126,8 @@ pub(super) struct Context {
     pub preferences: String,
     pub recent: Vec<brief::Said>,
     pub earlier: Vec<Delivered>,
+    /// Nothing was ever sent on the bot's own initiative.
+    pub first: bool,
 }
 
 /// Preferences under the same rule the bot's session has: nothing when its memory is withheld.
@@ -172,6 +174,11 @@ Rules:\n\
             "- This is an interruption during the day. Send it only for something serious or something that changes your earlier advice; otherwise answer [SILENT].\n"
         }
     });
+    if context.first {
+        out.push_str(
+            "- The person has never had a message like this. After it, add one short sentence: you will send these on your own from now on, and they can just tell you to stop, pause or change the time.\n",
+        );
+    }
     out.push_str("- recommendations: up to 5 things you advised, with the urls that support them.\n\n## CHANGES\n");
     for (n, item) in items.iter().take(MAX_ITEMS).enumerate() {
         out.push_str(&format!(
@@ -397,6 +404,7 @@ pub(super) fn plain(
     kind: ProactiveBriefingKind,
     items: &[ProactiveBriefingItem],
     korean: bool,
+    first: bool,
 ) -> Delivery {
     let count = items.len();
     let mut text = match (kind, korean) {
@@ -434,6 +442,13 @@ pub(super) fn plain(
             format!("\n- 외 {more}건은 브리핑 카드에 있어요.")
         } else {
             format!("\n- {more} more on the briefing card.")
+        });
+    }
+    if first {
+        text.push_str(if korean {
+            "\n\n앞으로 이런 소식은 먼저 알려드릴게요. 그만 받거나 시간을 바꾸고 싶으면 말씀만 해 주세요."
+        } else {
+            "\n\nI will send updates like this from now on. To stop them or change the time, just tell me."
         });
     }
     Delivery {

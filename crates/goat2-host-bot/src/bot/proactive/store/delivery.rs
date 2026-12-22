@@ -121,6 +121,22 @@ impl ProactiveStore {
         Ok(marks)
     }
 
+    /// Whether the morning briefing of that firing's day went out, whatever time it was set to then.
+    pub(crate) fn briefed_on_day_of(&self, firing_id: &str) -> Result<bool, String> {
+        // `morning:<bot>:<date>:<HH>:<MM>` without the time.
+        let Some(day) = firing_id.rsplitn(3, ':').nth(2) else {
+            return Ok(false);
+        };
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM proactive_briefings
+                 WHERE firing_id > ?1 || ':' AND firing_id < ?1 || ';')",
+                params![day],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("read the day's briefing failed: {e}"))
+    }
+
     /// When this store was first armed. Nothing older than a day before it is ever surfaced.
     pub(crate) fn baseline_ms(&self) -> Result<Option<i64>, String> {
         Ok(self

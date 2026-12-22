@@ -1762,10 +1762,10 @@ pub trait McpHost: Send + Sync + 'static {
         )
     }
     /// The main bot makes its proactive messages quieter because the person asked.
-    async fn bot_proactive_quiet(
+    async fn bot_proactive_update(
         &self,
         caller: &Caller,
-        args: BotProactiveQuietArgs,
+        args: BotProactiveUpdateArgs,
     ) -> SurfaceResult {
         let _ = (caller, args);
         SurfaceResult::err(

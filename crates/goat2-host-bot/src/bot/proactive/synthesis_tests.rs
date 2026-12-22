@@ -28,6 +28,7 @@ fn empty() -> Context {
         preferences: String::new(),
         recent: Vec::new(),
         earlier: Vec::new(),
+        first: false,
     }
 }
 
@@ -96,6 +97,7 @@ fn proactive_prompt_carries_preferences_and_earlier_advice_and_quotes_outside_te
                 created_at_ms: 1,
             }],
         }],
+        first: false,
     };
     let text = prompt(
         "GOAT",
@@ -120,14 +122,35 @@ fn proactive_plain_text_links_and_counts() {
     let items: Vec<_> = (0..7)
         .map(|n| item(&format!("PR {n}"), Some(RUN)))
         .collect();
-    let english = plain(ProactiveBriefingKind::MorningBriefing, &items, false).text;
+    let english = plain(ProactiveBriefingKind::MorningBriefing, &items, false, false).text;
     assert!(english.contains("7 new things") && english.contains("2 more on the briefing card"));
     assert_eq!(english.matches(RUN).count(), FALLBACK_LINES);
-    let korean = plain(ProactiveBriefingKind::ContextualNudge, &items[..1], true).text;
+    let korean = plain(
+        ProactiveBriefingKind::ContextualNudge,
+        &items[..1],
+        true,
+        false,
+    )
+    .text;
     assert!(korean.starts_with("지금 봐야 할 게 1건 생겼어요."));
     assert!(wrote_korean(&[
         brief::Said::Person("그만 보내".into()),
         brief::Said::Bot("ok".into())
     ]));
     assert!(!wrote_korean(&empty().recent));
+}
+
+/// There are no buttons under a message, so the first one says once how to stop them.
+#[test]
+fn proactive_first_message_says_once_how_to_stop_it() {
+    let items = [item("One", Some(RUN))];
+    let kind = ProactiveBriefingKind::MorningBriefing;
+    let ask = |first| {
+        let context = Context { first, ..empty() };
+        prompt("GOAT", kind, &items, &context).contains("they can just tell you to stop")
+    };
+    assert!(ask(true) && !ask(false));
+    let says = |korean, first, hint: &str| plain(kind, &items, korean, first).text.contains(hint);
+    assert!(says(false, true, "just tell me") && !says(false, false, "just tell me"));
+    assert!(says(true, true, "말씀만 해 주세요") && !says(true, false, "말씀만 해 주세요"));
 }

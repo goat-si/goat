@@ -1,5 +1,6 @@
 //! Proactive Bot Activity Memory, Morning Briefings, Contextual Nudges, and Draft Replies.
 
+pub mod chat_tool;
 pub mod checkpoint;
 pub(crate) mod continuity;
 pub mod drafts;
@@ -10,7 +11,6 @@ pub mod harvester;
 pub(crate) mod hub_copy;
 pub mod memory_sync;
 pub(crate) mod migrate;
-pub mod quiet_tool;
 pub mod scheduler;
 pub(crate) mod silence;
 pub mod store;

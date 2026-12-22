@@ -391,7 +391,7 @@ async fn proactive_stop_or_mute_while_the_model_writes_drops_the_message() {
 }
 
 #[tokio::test]
-async fn proactive_quiet_hours_stop_a_nudge_before_any_work() {
+async fn proactive_update_hours_stop_a_nudge_before_any_work() {
     let b = bench("pi").await;
     b.settings(|s| s.enabled = true);
     let store = b.store();
@@ -507,6 +507,74 @@ async fn proactive_idle_loop_keeps_one_connection() {
     let store = b.host.bot_services().proactive.opened().expect("armed");
     assert_eq!(store.connections_opened(), 1);
     assert!(b.said().is_empty());
+    b.host.shutdown().await;
+}
+
+/// "Make it 9" at 10 waits for tomorrow, and a day never gets two morning briefings.
+#[tokio::test]
+async fn proactive_moved_briefing_time_never_sends_a_second_one_that_day() {
+    let b = bench("codex").await;
+    b.end_own_loop();
+    let minute = 60_000;
+    // Tuesday 2026-12-22, 10:00 UTC. The briefing went out at 08:40.
+    let ten = 1_797_933_600_000;
+    b.settings(|s| {
+        s.enabled = true;
+        s.timezone = Some("UTC".into());
+        s.morning_briefing_weekdays = vec![0, 1, 2, 3, 4, 5, 6];
+        s.morning_briefing_time = "08:40".into();
+        s.contextual_nudges_enabled = false;
+    });
+    b.found(&[item(
+        "One",
+        Some("https://github.com/acme/web/actions/runs/1"),
+    )]);
+    let sent = "morning:goat:2026-12-22:08:40".to_owned();
+    let trigger = ProactiveTriggerKind::Schedule;
+    let at = ten - 80 * minute;
+    let (outcome, ..) = run_proactive_cycle_at(
+        &b.host,
+        &b.store(),
+        ProactiveBriefingKind::MorningBriefing,
+        trigger,
+        sent,
+        false,
+        false,
+        at,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ProactiveAuditOutcome::Surfaced);
+    let count = || b.store().list_briefings(20).unwrap().len();
+    assert_eq!(count(), 1);
+
+    let at = std::sync::atomic::AtomicI64::new(ten);
+    let clock = || at.load(std::sync::atomic::Ordering::Relaxed);
+    let pass = async |to: i64| {
+        at.store(to, std::sync::atomic::Ordering::Relaxed);
+        b.host.bot_services().proactive.wake.notify_one();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let person = async {
+        pass(ten).await;
+        for (time, now) in [("09:00", ten + minute), ("11:00", ten + 2 * minute)] {
+            b.found(&[item(
+                time,
+                Some("https://github.com/acme/web/actions/runs/2"),
+            )]);
+            b.settings(|s| s.morning_briefing_time = time.into());
+            pass(now).await;
+        }
+        pass(ten + 65 * minute).await;
+        assert_eq!(count(), 1, "one morning briefing a day");
+        // Tomorrow's comes at the new time.
+        pass(ten + 25 * 60 * minute + 3 * minute).await;
+        assert_eq!(count(), 2);
+    };
+    tokio::select! {
+        () = run_background_loop_with_clock(b.host.clone(), clock) => panic!("loop ended"),
+        () = person => {}
+    }
     b.host.shutdown().await;
 }
 

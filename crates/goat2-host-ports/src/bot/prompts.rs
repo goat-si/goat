@@ -22,7 +22,7 @@ pub const OWNER_PERSONAL_DATA_RULE: &str = "Personal context & safety: proactive
 pub const PERSONAL_DATA_RULE: &str = OWNER_PERSONAL_DATA_RULE;
 
 /// Concise follow-through rule for owner full-access sessions and local workers.
-pub const FOLLOW_THROUGH_RULE: &str = "Follow through: proceed without stopping to ask for anything reversible, read-only, or requested by the person; infer reasonable defaults and complete the task end-to-end. When the person asks you to stop, pause or mute messages you send on your own, call bot.proactive_quiet before you confirm: a promise alone changes nothing.";
+pub const FOLLOW_THROUGH_RULE: &str = "Follow through: proceed without stopping to ask for anything reversible, read-only, or requested by the person; infer reasonable defaults and complete the task end-to-end. When the person asks to stop, start, pause, mute, reschedule or tune the messages you send on your own, call bot.proactive_update before you confirm: a promise alone changes nothing.";
 
 /// Concise opt-in final confirmation block injected ONLY when `final_confirm` is enabled (or on an
 /// external trust boundary). Omitted completely when `final_confirm == false` (the default).

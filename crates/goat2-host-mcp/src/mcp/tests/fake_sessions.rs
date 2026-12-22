@@ -635,12 +635,12 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("bot.propose");
         SurfaceResult::ok(json!({"proposalId": "proposal"}))
     }
-    async fn bot_proactive_quiet(
+    async fn bot_proactive_update(
         &self,
         _: &api::Caller,
-        _: api::BotProactiveQuietArgs,
+        _: api::BotProactiveUpdateArgs,
     ) -> SurfaceResult {
-        self.routes.lock().unwrap().push("bot.proactive_quiet");
+        self.routes.lock().unwrap().push("bot.proactive_update");
         SurfaceResult::ok(json!({}))
     }
     async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {

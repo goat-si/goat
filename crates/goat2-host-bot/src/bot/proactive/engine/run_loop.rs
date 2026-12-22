@@ -49,6 +49,8 @@ struct Loop<'a> {
     /// Backoff for a slot that failed without finishing, so it never spins.
     slot_backoff: Option<(String, tokio::time::Instant, u32)>,
     missed_logged: HashSet<String>,
+    /// The briefing's time and days on the last pass.
+    schedule: Option<(String, Vec<u8>)>,
     ready: bool,
 }
 
@@ -123,6 +125,36 @@ impl Loop<'_> {
         }
     }
 
+    /// A briefing moved to a time that has passed today starts with the next day: nobody who says
+    /// "make it 9" at 10 wants one at once. A slot missed while the machine slept is still caught up.
+    fn follow_schedule(
+        &mut self,
+        store: &ProactiveStore,
+        id: &BotId,
+        settings: &ProactiveBotSettings,
+        now: i64,
+    ) {
+        let schedule = (
+            settings.morning_briefing_time.clone(),
+            settings.morning_briefing_weekdays.clone(),
+        );
+        let before = self.schedule.replace(schedule);
+        if before.is_none() || before == self.schedule {
+            return;
+        }
+        let fired = |_: &str| false;
+        let passed = missed_today_beyond_grace_firing_id(settings, id.as_str(), now, fired)
+            .or_else(|| {
+                next_morning_briefing_slot(settings, id.as_str(), now, fired)
+                    .filter(|slot| slot.late_catch_up)
+                    .map(|slot| slot.firing_id)
+            });
+        if let Some(passed) = passed {
+            let outcome = ProactiveAuditOutcome::NothingToDo;
+            let _ = store.record_completed_firing(&passed, outcome, now);
+        }
+    }
+
     async fn log_missed(
         &mut self,
         store: &ProactiveStore,
@@ -174,6 +206,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
         next_sweep_at: None,
         slot_backoff: None,
         missed_logged: HashSet::new(),
+        schedule: None,
         ready: false,
     };
 
@@ -234,6 +267,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             rebuild_deadlines = true;
             None
         };
+        lp.follow_schedule(&store, &id, &settings, now);
         lp.log_missed(&store, &id, &settings, now).await;
 
         let paused = settings.is_paused_at(now);
@@ -248,6 +282,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             .then(|| {
                 next_morning_briefing_slot(&settings, bot_id, now, |fid| {
                     store.has_firing_id(fid).unwrap_or(false)
+                        || store.briefed_on_day_of(fid).unwrap_or(false)
                 })
             })
             .flatten();

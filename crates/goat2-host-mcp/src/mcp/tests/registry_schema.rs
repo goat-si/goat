@@ -349,7 +349,7 @@ fn registry_schema_fields_match_structs() {
             "bot.cancel_wait" => fields::<api::BotCancelWaitArgs>(e),
             "bot.propose" => fields::<api::BotProposeArgs>(e),
             "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
-            "bot.proactive_quiet" => fields::<api::BotProactiveQuietArgs>(e),
+            "bot.proactive_update" => fields::<api::BotProactiveUpdateArgs>(e),
             "memory.search" => fields::<api::MemorySearchArgs>(e),
             "memory.read" => fields::<api::MemoryReadArgs>(e),
             "memory.edit" => fields::<api::MemoryEditArgs>(e),

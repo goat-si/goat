@@ -67,11 +67,11 @@ export const SETTINGS_ACCESS = {
   notifications: person(
     "A person controls cross-surface notification delivery, quiet hours, and preview redaction.",
   ),
-  // One dedicated writer besides Settings: `bot.proactive_quiet`, in the main bot's own chat and on
-  // the person's own message. It turns off, pauses, mutes or lowers, and the host refuses any other
-  // change (goat2-host-bot proactive/silence.rs), so turning on or widening stays with the person.
+  // One dedicated writer besides Settings: `bot.proactive_update`, in the main bot's own chat and only
+  // in a run the person's own messages started. It cannot add, turn on or unmute a Slack or Discord
+  // channel (goat2-host-bot proactive/chat_tool.rs), so reading a new place stays with the person.
   proactiveBot: person(
-    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot can only make them quieter, when the person asks.",
+    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot changes them only when the person asks in its own chat, and never opens a channel.",
   ),
   channelAutoPlacement: agent,
   responseStreamingMode: agent,
