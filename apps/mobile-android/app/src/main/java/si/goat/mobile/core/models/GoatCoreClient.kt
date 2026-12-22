@@ -1,5 +1,8 @@
 package si.goat.mobile.core.models
 
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.bots.chat.GoatBotFullService
@@ -374,3 +377,19 @@ interface GoatCoreClient :
             "Usage telemetry is not attached to this runtime yet."
     }
 }
+
+/** The usage window a scoped ledger request is for; it travels with the request through every client wrapper. */
+internal class ScopedUsageWindow(val window: UsageWindowRequest) : AbstractCoroutineContextElement(ScopedUsageWindow) {
+    companion object Key : CoroutineContext.Key<ScopedUsageWindow>
+}
+
+/**
+ * Loads the scoped usage ledger for [window]. An extension, so a client that delegates to another one still
+ * answers with its own [GoatCoreClient.loadScopedUsageLedger].
+ */
+suspend fun GoatCoreClient.loadScopedUsageLedger(
+    target: UsageScopedTarget,
+    window: UsageWindowRequest,
+    refresh: Boolean = false,
+): CoreValueResult<ScopedUsageLedgerData> =
+    withContext(ScopedUsageWindow(window)) { loadScopedUsageLedger(target, refresh) }

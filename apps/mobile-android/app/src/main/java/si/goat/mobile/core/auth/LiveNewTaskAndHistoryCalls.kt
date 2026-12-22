@@ -56,8 +56,11 @@ import si.goat.mobile.features.usage.UsageFleetThread
 import si.goat.mobile.features.usage.UsageFleetThreadState
 import si.goat.mobile.features.usage.UsageMachineLedgerReport
 import si.goat.mobile.features.usage.UsageMachineLedgerStatus
+import si.goat.mobile.features.usage.UsageResolution
 import si.goat.mobile.features.usage.UsageScopedTarget
 import si.goat.mobile.features.usage.UsageWindowRequest
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -509,7 +512,11 @@ internal class LiveNewTaskAndHistoryCalls(
         return CoreValueResult.Success(matches)
     }
 
-    suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> {
+    /** [window] is the range the person picked; without one the ledger covers all time. */
+    suspend fun loadScopedUsageLedger(
+        target: UsageScopedTarget, refresh: Boolean, window: UsageWindowRequest? = null,
+    ): CoreValueResult<ScopedUsageLedgerData> {
+        val requested = window ?: ALL_TIME_USAGE_WINDOW
         val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf(runtime::isConnected)
         val params = JSONObject().apply {
             if (refresh) put("refresh", true)
@@ -537,13 +544,13 @@ internal class LiveNewTaskAndHistoryCalls(
                     runtime.frames.usageAndCatalog.parseLedgerToEnvironmentSummary(
                         targetEnvId, targetLabel, targetEnvId,
                         directEnvId != null || runtime.workspaceFlow.value.hosts.any { h -> h.isOnline },
-                        it, UsageWindowRequest("1970-01-01", "2099-12-31", "UTC"),
+                        it, requested,
                     )
                 }
                 CoreValueResult.Success(
                     ScopedUsageLedgerData(
                         status = ScopedLedgerResultStatus.READY, viaHostLabel = viaHostLabel, summary = summary,
-                        machines = parseScopedMachineReports(reportObj?.optJSONArray("machines")),
+                        machines = parseScopedMachineReports(reportObj?.optJSONArray("machines"), usageTotalsKey(requested)),
                         omittedMachines = reportObj?.optInt("omittedMachines", 0)?.coerceAtLeast(0) ?: 0,
                     ),
                 )
@@ -551,7 +558,7 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
-    private fun parseScopedMachineReports(arr: JSONArray?): List<UsageMachineLedgerReport> = buildList(arr?.length() ?: 0) {
+    private fun parseScopedMachineReports(arr: JSONArray?, totalsKey: String = "all"): List<UsageMachineLedgerReport> = buildList(arr?.length() ?: 0) {
         for (i in 0 until (arr?.length() ?: 0)) {
             val obj = arr?.optJSONObject(i) ?: continue
             val machineObj = obj.optJSONObject("machine")
@@ -561,14 +568,14 @@ internal class LiveNewTaskAndHistoryCalls(
                 "unsupported" -> UsageMachineLedgerStatus.UNSUPPORTED
                 else -> UsageMachineLedgerStatus.UNREACHABLE
             }
-            val totalsAll = obj.optJSONObject("totals")?.optJSONObject("all")
+            val totals = obj.optJSONObject("totals")?.optJSONObject(totalsKey)
             add(
                 UsageMachineLedgerReport(
                     nodeId = nodeId,
                     name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId },
                     status = status,
-                    totalTokens = totalsAll?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens"),
-                    costUsd = totalsAll?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() },
+                    totalTokens = totals?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens"),
+                    costUsd = totals?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() },
                 ),
             )
         }
@@ -708,5 +715,21 @@ internal class LiveNewTaskAndHistoryCalls(
         } finally {
             inFlightOlderHistoryThreads.remove(scoped.compositeId)
         }
+    }
+}
+
+private val ALL_TIME_USAGE_WINDOW = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC")
+
+/** The ledger window (Rust UsageLedgerWindowTotals) that holds a machine's totals for [window]. */
+internal fun usageTotalsKey(window: UsageWindowRequest): String {
+    if (window.resolution == UsageResolution.HOUR) return "today"
+    val since = runCatching { LocalDate.parse(window.sinceDay.trim()) }.getOrNull() ?: return "all"
+    val until = runCatching { LocalDate.parse(window.untilDay.trim()) }.getOrNull() ?: return "all"
+    return when (ChronoUnit.DAYS.between(since, until) + 1) {
+        in Long.MIN_VALUE..1L -> "today"
+        in 2L..8L -> "week7d"
+        in 9L..35L -> "month30d"
+        in 36L..92L -> "quarter90d"
+        else -> "all"
     }
 }

@@ -22,6 +22,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.loadScopedUsageLedger
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 sealed interface UsageScope {
@@ -152,7 +153,7 @@ data class UsageScreenUiState(
             }
             UsageScope.Fleet, is UsageScope.Machine -> {
                 val summary = scopedLedger?.summary ?: return null
-                val window = snapshot?.window ?: usageRangeWindow(range, nowEpochMs, zoneId)
+                val window = usageRangeWindow(range, nowEpochMs, zoneId)
                 mergeUsageEnvironments(listOf(summary), null, range, window, metric, zoneId)
             }
         }
@@ -428,6 +429,16 @@ class UsageViewModel(
             )
         }
         if (!sameRangeAndWindow) load(refresh = false)
+        // A machine or fleet ledger is loaded for one range; a scoped refresh already running stays a refresh.
+        val target = when (val scope = current.scope) {
+            UsageScope.Connected -> null
+            UsageScope.Fleet -> UsageScopedTarget.Fleet
+            is UsageScope.Machine -> UsageScopedTarget.Machine(scope.nodeId, scope.name)
+        }
+        if (target != null && current.range != range) {
+            _uiState.update { it.copy(scopedLedger = null) }
+            loadScopedLedger(target, refresh = current.isScopedRefreshing)
+        }
     }
 
     fun selectMetric(metric: UsageMetric) = _uiState.update { it.copy(metric = metric) }
@@ -589,6 +600,7 @@ class UsageViewModel(
     private fun loadScopedLedger(target: UsageScopedTarget, refresh: Boolean) {
         activeScopedJob?.cancel()
         val gen = scopedGeneration.incrementAndGet()
+        val window = usageRangeWindow(_uiState.value.range, clock(), zoneId)
         _uiState.update {
             it.copy(
                 isLoading = !refresh && it.scopedLedger == null,
@@ -599,7 +611,7 @@ class UsageViewModel(
         activeScopedJob = viewModelScope.launch {
             try {
                 val result = runCancellableValue("Could not load scoped usage ledger.") {
-                    coreClient.loadScopedUsageLedger(target = target, refresh = refresh)
+                    coreClient.loadScopedUsageLedger(target = target, window = window, refresh = refresh)
                 }
                 if (gen != scopedGeneration.get()) return@launch
                 when (result) {
