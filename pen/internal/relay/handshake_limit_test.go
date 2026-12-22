@@ -2,11 +2,14 @@ package relay_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,24 +182,21 @@ func TestUplinksAndTunnelsConnectWhileEveryHandshakePlaceIsTaken(t *testing.T) {
 	eventually(t, "the tunnel probe to pass", func() bool { return tunnels.Supported(s.URL) })
 }
 
-// Go's transport finishes a TLS handshake whose dial was given up. Such a handshake still costs what the limit is
-// for, so it keeps its place until it has really ended.
-func TestAHandshakeThatOutlivesItsDialKeepsItsPlace(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+// tlsStall accepts TCP and never answers a TLS hello; conns gets each connection once its hello arrived.
+func tlsStall(t *testing.T) (url string, conns chan net.Conn) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	conns := make(chan net.Conn, 64)
+	t.Cleanup(func() { ln.Close() })
+	conns = make(chan net.Conn, 64)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			// The hello shows that the TLS handshake runs; it is never answered.
 			go func() {
 				if _, err := io.ReadFull(c, make([]byte, 1)); err == nil {
 					conns <- c
@@ -204,7 +204,15 @@ func TestAHandshakeThatOutlivesItsDialKeepsItsPlace(t *testing.T) {
 			}()
 		}
 	}()
-	url := "https://" + ln.Addr().String()
+	return "https://" + ln.Addr().String(), conns
+}
+
+// Dials stuck in the TLS handshake (the machine changed networks) that are given up end their connections, and so give
+// their places back, at once: Go's transport by itself would finish those handshakes first.
+func TestDialsCancelledInTheTLSHandshakeFreeTheirPlacesAtOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	url, conns := tlsStall(t)
 	fctx, giveUp := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	for range wantHandshakes {
@@ -227,14 +235,59 @@ func TestAHandshakeThatOutlivesItsDialKeepsItsPlace(t *testing.T) {
 	select {
 	case c := <-conns:
 		c.Close()
-		t.Fatalf("a dial started while %d given-up handshakes were still running", wantHandshakes)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("%d cancelled dials still hold every place", wantHandshakes)
+	}
+	for i, c := range held {
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.Copy(io.Discard, c); err != nil && errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("cancelled dial %d left its connection open", i+1)
+		}
+	}
+}
+
+// A certificate check holds a system thread and cannot be interrupted. A dial that is given up during one keeps its
+// place until the check has really ended: that is what the limit is for.
+func TestACertificateCheckThatOutlivesItsDialKeepsItsPlace(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	checking, finish := make(chan struct{}, 64), make(chan struct{})
+	relay.TLSConfig = &tls.Config{RootCAs: roots, VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+		checking <- struct{}{}
+		<-finish
+		return nil
+	}}
+	fctx, giveUp := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		giveUp()
+		cancel()
+		close(finish)
+		wg.Wait()
+		eventually(t, "the checks to end", func() bool { return relay.RelaysWithHandshakes() == 0 })
+		relay.TLSConfig = nil
+	}()
+	for range wantHandshakes {
+		wg.Go(func() { _, _ = relay.Dial(fctx, srv.URL, "held") })
+	}
+	for range wantHandshakes {
+		<-checking
+	}
+	giveUp()
+	wg.Go(func() { _, _ = relay.Dial(ctx, srv.URL, "next") })
+	select {
+	case <-checking:
+		t.Fatalf("a dial started while %d given-up certificate checks were still running", wantHandshakes)
 	case <-time.After(200 * time.Millisecond):
 	}
-	held[0].Close()
+	finish <- struct{}{}
 	select {
-	case c := <-conns:
-		c.Close()
+	case <-checking:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the ended handshake did not give its place to the waiting dial")
+		t.Fatal("the ended check did not give its place to the waiting dial")
 	}
 }

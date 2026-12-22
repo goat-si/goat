@@ -470,7 +470,7 @@ func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Clien
 		if hs, err = relayHandshakes.take(ctx, relayURL); err != nil {
 			return nil, err
 		}
-		ctx = context.WithValue(ctx, handshakeKey{}, hs)
+		ctx = hs.trace(ctx)
 	}
 	ws, err := dialWSWithHeaders(ctx, u, client, headers)
 	if hs != nil {

@@ -266,6 +266,28 @@ func TestAWallClockSetBackEndsTheOfflineWait(t *testing.T) {
 	}
 }
 
+// A small step back must not stretch a wait either: the wait also ends by the time the machine was awake.
+func TestASmallStepBackOfTheWallClockDoesNotStretchTheOfflineWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	am := startAbsentMesh(t, ctx, relayServers(t, 1), []string{""}, nil)
+	am.remember(t, 0)
+	n := am.upgrades(0)[0]
+	am.clk.advance(4 * time.Second)
+	// The wall clock goes back 4 s while the awake clock runs on.
+	am.asleep.Add(-int64(4 * time.Second))
+	am.clk.advance(-4 * time.Second)
+	am.offlineDial(t, 0, "goat2")
+	if got := am.upgrades(0)[0]; got != n {
+		t.Fatalf("4 s into a 5 s wait the dial opened %d sockets, want none", got-n)
+	}
+	am.clk.advance(time.Second)
+	am.offlineDial(t, 0, "goat2")
+	if got := am.upgrades(0)[0]; got != n+1 {
+		t.Fatalf("5 s after the last 4404 the dial opened %d sockets, want 1", got-n)
+	}
+}
+
 // Everything that can bring a member back, or change what a relay would answer, ends the memory at once. The node's
 // clock stands still throughout, so no wait ends by itself. Except where the uplink itself is the event, the uplinks
 // are stopped first, so that no uplink coming up does the work of the event under test.

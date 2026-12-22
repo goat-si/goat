@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"net"
+	"net/http/httptrace"
 	"sync"
 	"time"
 
@@ -66,8 +67,9 @@ func (p *handshakePlaces) take(ctx context.Context, relayURL string) (*handshake
 	})}, nil
 }
 
-// handshake is one place, held from before the name lookup until the upgrade ended. Go's transport finishes a
-// connection whose request was given up, so a dial that failed keeps its place until its connections are gone too.
+// handshake is one place, held from before the name lookup until the upgrade ended. Go's transport goes on with a
+// connection whose request was given up, so a dial that failed keeps its place until its connections are gone too: a
+// certificate check that runs then cannot be interrupted.
 type handshake struct {
 	// ctx is the dial's own context, which the transport hides from the connection it makes for the dial.
 	ctx     context.Context
@@ -76,6 +78,29 @@ type handshake struct {
 	mu    sync.Mutex
 	conns int
 	over  bool
+	// sent is set once the transport handed a connection to the request: the upgrade may be on its way to the node.
+	sent bool
+}
+
+// trace returns ctx for the dial's request, under which h learns when the request gets its connection.
+func (h *handshake) trace(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, handshakeKey{}, h)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+		h.mu.Lock()
+		h.sent = true
+		h.mu.Unlock()
+	}})
+}
+
+// cut closes c when the dial is given up before its request got a connection. No node has heard of the dial by then.
+// Later the transport itself ends the connection of a request that is given up, and an upgraded socket outlives its
+// dial's context.
+func (h *handshake) cut(c net.Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.sent {
+		_ = c.Close()
+	}
 }
 
 // done ends the dial: upgraded gives the place back at once, a failure once no connection of the dial is left.
@@ -132,7 +157,9 @@ func countHandshakes(dial func(ctx context.Context, network, addr string) (net.C
 			h.connEnded()
 			return nil, err
 		}
-		return &handshakeConn{Conn: c, ended: sync.OnceFunc(h.connEnded)}, nil
+		// cut closes c itself, not the handshakeConn: the place is free when the transport is done with it.
+		unwatch := context.AfterFunc(h.ctx, func() { h.cut(c) })
+		return &handshakeConn{Conn: c, ended: sync.OnceFunc(func() { unwatch(); h.connEnded() })}, nil
 	}
 }
 

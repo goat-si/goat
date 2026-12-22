@@ -28,7 +28,8 @@ const (
 //
 // Only a dial that carries an OfflineDial (WithOfflineDial) reads or writes it. All methods accept a nil receiver.
 type OfflineMemory struct {
-	now func() time.Time
+	now   func() time.Time
+	awake func() time.Duration
 
 	mu      sync.Mutex
 	entries map[offlineKey]*offlineEntry
@@ -45,17 +46,17 @@ type offlineEntry struct {
 	// streak is the number of 4404 in a row and last the number (OfflineMemory.counted) of the latest one.
 	streak int
 	last   uint64
-	// at is the wall clock time of the latest 4404 and wait how long it holds (0 while the streak is too short).
-	at   time.Time
-	wait time.Duration
+	// at and awake are the wall clock and the awake clock at the latest 4404, and wait is how long it holds (0 while
+	// the streak is too short).
+	at    time.Time
+	awake time.Duration
+	wait  time.Duration
 }
 
-// NewOfflineMemory returns an empty memory that reads the time from now (time.Now when nil).
-func NewOfflineMemory(now func() time.Time) *OfflineMemory {
-	if now == nil {
-		now = time.Now
-	}
-	return &OfflineMemory{now: now, entries: map[offlineKey]*offlineEntry{}, dials: map[*OfflineDial]struct{}{}}
+// NewOfflineMemory returns an empty memory that reads the wall clock from now and, from awake, a clock that nobody sets
+// and that may stand still while the machine sleeps.
+func NewOfflineMemory(now func() time.Time, awake func() time.Duration) *OfflineMemory {
+	return &OfflineMemory{now: now, awake: awake, entries: map[offlineKey]*offlineEntry{}, dials: map[*OfflineDial]struct{}{}}
 }
 
 // wall is the time without its monotonic reading, which can stop while the machine sleeps.
@@ -151,9 +152,11 @@ func (d *OfflineDial) offline(relayURL string) bool {
 	if e == nil {
 		return false
 	}
-	// A clock that was set back makes the 4404 lie in the future: its age is unknown then, so it no longer holds.
+	// Whichever clock shows the wait as over ends it: the wall clock counts time asleep, the awake clock runs on when
+	// the wall clock is set back. A 4404 in the future of the wall clock has no known age and no longer holds either.
+	wait := min(e.wait, d.maxWait)
 	age := d.mem.wall().Sub(e.at)
-	return age >= 0 && age < min(e.wait, d.maxWait)
+	return age >= 0 && age < wait && d.mem.awake()-e.awake < wait
 }
 
 // ended tells the memory how relayURL ended the dial's socket before the member's message 2 (err).
@@ -180,7 +183,7 @@ func (d *OfflineDial) ended(relayURL string, err error) {
 		d.mem.entries[k] = e
 	}
 	d.mem.counted++
-	e.last, e.at = d.mem.counted, d.mem.wall()
+	e.last, e.at, e.awake = d.mem.counted, d.mem.wall(), d.mem.awake()
 	if e.streak++; e.streak >= offlineAfter {
 		e.wait = min(max(2*e.wait, OfflineFirstWait), OfflineMaxWait)
 	}

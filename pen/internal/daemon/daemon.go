@@ -211,6 +211,10 @@ type Options struct {
 	// UplinkRenewTimeout bounds the wait for a relay to take a renewed uplink (uplink_renew.go); zero uses the
 	// defaults (tests shorten them).
 	UplinkRenewGap, UplinkRenewTimeout time.Duration
+	// UplinkInBandTimeout bounds the wait for a relay's answer to an in-band renewal; zero uses the default (tests).
+	UplinkInBandTimeout time.Duration
+	// HandoverAfter times the wait for the old uplink's 4409 in a renewal (time.After); tests drive it.
+	HandoverAfter func(time.Duration) <-chan time.Time
 	// HasHostPhones, when set, reports whether the host's <data_dir>/mesh/phones.json currently lists paired phones
 	// (fail-closed T2 guard for solo mesh transitions even before service.register).
 	HasHostPhones func() bool
@@ -590,7 +594,7 @@ func New(opt Options) (*Daemon, error) {
 		d.sshUser = opt.SSHUser
 	}
 	d.accept = make(chan relay.Conn, relay.MaxSessions)
-	d.offline = pathrace.NewOfflineMemory(d.now)
+	d.offline = pathrace.NewOfflineMemory(d.now, opt.Awake)
 	d.traffic = newTrafficWindow(d.now)
 	d.revocations = NewRevocationCache(opt.RevocationMaxEntries, opt.RevocationDefaultTTL, d.now)
 	d.ownerGuard = NewOwnerLineageGuard(d.now)
@@ -781,8 +785,11 @@ type uplinkSlot struct {
 	replacedDuringRenewal atomic.Bool
 	// lostDuringRenewal records that this slot's socket ended during its renewal for any other reason than a 4409.
 	lostDuringRenewal atomic.Bool
-	// takesOver is set on a renewal uplink until it first came up: it relieves an uplink that has been live until then.
+	// takesOver is set on a renewal uplink until it first came up: renewSlot decides whom that first up is news to.
 	takesOver atomic.Bool
+	// relieved closes on a renewal uplink once the slot it renews received its 4409.
+	relieved     chan struct{}
+	relievedOnce sync.Once
 	// taken closes once the relay took this renewal uplink: its first pong, or the 4409 the old socket got for it.
 	taken     chan struct{}
 	takenOnce sync.Once
@@ -822,6 +829,8 @@ func (sl *uplinkSlot) dialedDigest() [32]byte {
 }
 
 func (sl *uplinkSlot) markTaken() { sl.takenOnce.Do(func() { close(sl.taken) }) }
+
+func (sl *uplinkSlot) markRelieved() { sl.relievedOnce.Do(func() { close(sl.relieved) }) }
 
 func (sl *uplinkSlot) markDropped() { sl.droppedOnce.Do(func() { close(sl.dropped) }) }
 
@@ -885,13 +894,18 @@ func (d *Daemon) addSlotLocked(url, source string) {
 func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSlot {
 	ctx, cancel := context.WithCancel(d.runCtx)
 	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting", taken: make(chan struct{}),
-		dropped: make(chan struct{})}
+		dropped: make(chan struct{}), relieved: make(chan struct{})}
 	if renews != nil {
 		sl.renews.Store(renews)
 		sl.takesOver.Store(true)
 		renews.replacedDuringRenewal.Store(false)
-		renews.lostDuringRenewal.Store(!renews.connected.Load())
+		renews.lostDuringRenewal.Store(false)
+		// The mark first, then the look: a loss before the mark shows in connected, one after it reaches OnState's
+		// renewal branch.
 		renews.renewal.Store(sl)
+		if !renews.connected.Load() {
+			renews.lostDuringRenewal.Store(true)
+		}
 	}
 	sl.up = relay.NewUplinkInto(url, d.id, d.accept)
 	sl.up.Entitlement = func() string {
@@ -942,6 +956,7 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		}
 		if fresh := sl.renewal.Load(); fresh != nil {
 			sl.replacedDuringRenewal.Store(true)
+			fresh.markRelieved()
 			fresh.markTaken()
 			return
 		}
@@ -1124,13 +1139,9 @@ func (d *Daemon) onUplink(sl *uplinkSlot, up bool) {
 	if up {
 		d.offline.Reset()
 		d.setUplinkState(sl, "up")
-		push := d.pushAll
-		if sl.takesOver.Swap(false) {
-			// The node stays reachable through a renewal, so only members that missed an earlier push hear from it.
-			// renewSlot tells everyone after all when the old uplink was lost before the relay took this one.
-			push = d.pushBehind
+		if !sl.takesOver.Swap(false) {
+			d.spawn(func() { d.pushAll(d.runCtx) })
 		}
-		d.spawn(func() { push(d.runCtx) })
 	} else if sl.get() == "up" {
 		d.setUplinkState(sl, "connecting")
 	}

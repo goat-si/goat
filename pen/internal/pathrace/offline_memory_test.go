@@ -27,7 +27,7 @@ const offlineNode = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 func newOfflineRig(t *testing.T, relays int) *offlineRig {
 	t.Helper()
 	r := &offlineRig{now: time.UnixMilli(1_800_000_000_000)}
-	r.mem = NewOfflineMemory(func() time.Time { return r.now })
+	r.mem = NewOfflineMemory(func() time.Time { return r.now }, func() time.Duration { return time.Duration(r.now.UnixNano()) })
 	for range relays {
 		// The scripted end never uses the socket, so a relay that holds clients of any node is enough.
 		rs := relaytest.New()

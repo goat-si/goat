@@ -550,6 +550,9 @@ func (c *muxConn) Close(code uint16) error {
 // relay from before contract v1.21): the caller renews by replacing the socket instead.
 var ErrAuthRefreshUnsupported = errors.New("relay: no in-band entitlement renewal on this uplink")
 
+// ErrAuthRefreshRefused is RefreshAuth's answer when the relay itself refused the token: the socket is alive.
+var ErrAuthRefreshRefused = errors.New("relay refused the renewed entitlement")
+
 // authRefreshWriteTimeout bounds the write of an in-band renewal.
 const authRefreshWriteTimeout = 10 * time.Second
 
@@ -600,7 +603,7 @@ func (u *Uplink) RefreshAuth(ctx context.Context, token string) error {
 			return nil
 		}
 		_, reason, _ := strings.Cut(strings.TrimPrefix(text, wire.AuthRefreshNo), ":")
-		return fmt.Errorf("relay refused the renewed entitlement: %s", printableReason(reason))
+		return fmt.Errorf("%w: %s", ErrAuthRefreshRefused, printableReason(reason))
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-m.ctx.Done():
