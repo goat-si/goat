@@ -274,6 +274,7 @@ impl CuaDriver {
                 closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 eof_tx,
                 eof_rx,
+                reads: window_reads::WindowReads::new(&metadata.capabilities, &launch.state_dir),
             }),
             manifest: std::sync::Mutex::new(AppliedDriverManifest {
                 text: manifest_text.to_owned(),

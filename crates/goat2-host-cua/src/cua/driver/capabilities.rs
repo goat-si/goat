@@ -56,7 +56,16 @@ impl CuaDriver {
         else {
             return DriverCapabilities::default();
         };
-        DriverCapabilities::negotiate(&self.version, map)
+        let mut caps = DriverCapabilities::negotiate(&self.version, map);
+        // These also need the daemon's own word in its handshake.
+        let reads = match &self.backend {
+            DriverBackend::EmbeddedDaemon(daemon) => Some(&daemon.reads),
+            DriverBackend::McpStdio(_) => None,
+        };
+        caps.two_lane_daemon = reads.is_some_and(|r| r.two_lane);
+        caps.shm_frame_ring_8mib = reads.is_some_and(|r| r.shm());
+        caps.ax_dsl_diff &= reads.is_some_and(|r| r.dsl_diff);
+        caps
     }
 
     /// Lets this driver's manifest use the settle tool it advertises, so its own event listeners can
