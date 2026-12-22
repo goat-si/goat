@@ -289,7 +289,8 @@ public struct ThreadsTabView: View {
                     items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
                 )
                 let dividedRows = ThreadsListDisplayItems.dividedRowIDs(displayItems)
-                let botThreads = viewModel.botsFoldThreads(layout, threads: resolvedThreads)
+                let known = Self.knownThreads(live: workspace.threads, listed: resolvedThreads, isTabActive: isTabActive)
+                let botThreads = viewModel.botsFoldThreads(layout, threads: known)
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -303,9 +304,7 @@ public struct ThreadsTabView: View {
                     if !botThreads.isEmpty {
                         ThreadListBotsFoldView(
                             running: botThreads,
-                            allThreads: isTabActive
-                                ? (workspace.threads.isEmpty ? resolvedThreads : workspace.threads)
-                                : resolvedThreads,
+                            allThreads: known,
                             bots: resolvedBots,
                             showsMachineLabel: resolvedMachines.count > 1,
                             isExpanded: $viewModel.isBotsFoldExpanded,
@@ -378,6 +377,11 @@ public struct ThreadsTabView: View {
 
     /// The Decisions row heads the thread list in split view only (RN sidebar); it hides itself with nothing pending.
     static func showsDecisionsRow(usesColumns: Bool) -> Bool { usesColumns }
+
+    /// Every thread the phone knows, for the bots fold. A hidden tab keeps its frozen list.
+    static func knownThreads(live: [ThreadSummary], listed: [ThreadSummary], isTabActive: Bool) -> [ThreadSummary] {
+        isTabActive && !live.isEmpty ? live : listed
+    }
 
     /// Whether the list (and not the empty state) is drawn.
     static func showsList(hasThreads: Bool, hasPending: Bool, pendingError: String?) -> Bool {

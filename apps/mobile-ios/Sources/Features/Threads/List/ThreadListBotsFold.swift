@@ -114,19 +114,19 @@ extension ThreadsViewModel {
     }
 
     /// The bots fold's threads for a layout: those running, then those that ended just now. One that is gone, archived or
-    /// no longer a bot's coding work leaves at once (`threadListBotsFoldAtom.ts:33-37`).
+    /// no longer a bot's coding work leaves at once (`threadListBotsFoldAtom.ts:33-37`). `threads` is every thread the phone
+    /// knows: the drawn list leaves out a launched thread once its run ends.
     func botsFoldThreads(_ layout: ThreadListLayout, threads: [ThreadSummary]) -> [ThreadSummary] {
         let running = layout.runningBotThreads
         let runningIDs = Set(running.map(\.id))
-        let ended = botsFoldHold.ids.filter { !runningIDs.contains($0) }
+        var ended = Set(botsFoldHold.ids).subtracting(runningIDs)
         guard !ended.isEmpty, !isSearchingThreads else { return running }
         // With bot threads shown in Threads, one that ended is a row there already.
-        let listed = Set(layout.rows.map(\.id))
+        for row in layout.rows { ended.remove(row.id) }
         let machineID = selectedMachineID
-        return running + ended.compactMap { id in
-            guard !listed.contains(id), let thread = threads.first(where: { $0.id == id }) else { return nil }
-            guard !thread.isArchived, thread.botWorkKind == "coding", !ThreadGoatBotVisibility.isPromoted(thread) else { return nil }
-            return machineID == nil || machineID == thread.machineID ? thread : nil
+        return running + threads.filter { thread in
+            ended.remove(thread.id) != nil && !thread.isArchived && thread.botWorkKind == "coding"
+                && !ThreadGoatBotVisibility.isPromoted(thread) && (machineID == nil || machineID == thread.machineID)
         }
     }
 

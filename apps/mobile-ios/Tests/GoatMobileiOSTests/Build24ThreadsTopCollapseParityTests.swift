@@ -251,9 +251,22 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         return ThreadListPartition.build(input)
     }
 
-    private func botThread(_ id: String, title: String? = nil, archived: Bool = false, kind: String = "coding") -> ThreadSummary {
-        ThreadSummary(id: id, title: title ?? id, projectName: "goat", machineName: "mac-studio", previewText: "", runState: .running,
-                      unreadCount: 0, isPinned: false, isArchived: archived, machineID: "mac-studio", status: .working, botWorkKind: kind)
+    private func botThread(_ id: String, title: String? = nil, archived: Bool = false, kind: String = "coding",
+                           launchedBy: String? = nil, status: ThreadListStatus = .working) -> ThreadSummary {
+        ThreadSummary(id: id, title: title ?? id, projectName: "goat", machineName: "mac-studio", previewText: "",
+                      runState: status == .working ? .running : .idle, unreadCount: 0, isPinned: false, isArchived: archived,
+                      machineID: "mac-studio", status: status, botWorkKind: kind,
+                      launchOrigin: launchedBy.map { ThreadLaunchOrigin(kind: "launch", threadID: $0, environmentID: "mac-studio", via: "thread_launch") })
+    }
+
+    /// The host's first page, as the tab has it before live threads join.
+    private func viewModelWithAPage(_ threads: [ThreadSummary]) async -> ThreadsViewModel {
+        let viewModel = F.viewModel()
+        let host = ThreadsHostDouble { query in
+            ThreadPageResult(items: query.runStates == nil ? threads : [], nextCursor: nil, hasMore: false, totalCount: threads.count)
+        }
+        await viewModel.loadPage(fetch: host.fetch)
+        return viewModel
     }
 
     private func fold(_ viewModel: ThreadsViewModel, running: [ThreadSummary], all: [ThreadSummary]) -> [String] {
@@ -287,6 +300,34 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         viewModel.expireBotsFoldHold()
         XCTAssertTrue(fold(viewModel, running: [], all: [bot]).isEmpty)
         XCTAssertFalse(viewModel.isBotsFoldExpanded)
+    }
+
+    /// RN reads every thread for the fold (`threadListBotsFoldRows.ts:11-20`). A bot launches most of its coding work, and
+    /// the list draws launched threads only under their launcher.
+    func testCodingWorkABotLaunchedReachesTheFold() async {
+        let session = ThreadSummary(id: "session", title: "GOAT", projectName: "goat", machineName: "mac-studio", previewText: "", runState: .idle,
+                                    unreadCount: 0, isPinned: false, machineID: "mac-studio", botSession: true)
+        let launched = botThread("launched", launchedBy: "session")
+        let plain = F.thread("plain")
+        let viewModel = await viewModelWithAPage([plain])
+        let listed = viewModel.listedThreads(workspaceThreads: [session, launched, plain], selectedThreadID: nil)
+        let layout = viewModel.layout(threads: listed, selectedThreadID: nil)
+        XCTAssertEqual(layout.runningBotThreads.map(\.id), ["launched"])
+        XCTAssertFalse(layout.rows.contains { $0.id == "launched" }, "never in the fold and the list at once")
+        XCTAssertTrue(layout.rows.contains { $0.id == "plain" })
+    }
+
+    /// Once its run ends, a bot's thread is in no list the tab draws. The hold finds it among all the threads.
+    func testAnEndedThreadIsFoundOutsideTheDrawnList() async {
+        let viewModel = await viewModelWithAPage([F.thread("plain")])
+        let ended = botThread("bot", launchedBy: "session", status: .ready)
+        let live = [F.thread("plain"), ended]
+        viewModel.noteRunningBotThreads(["bot"])
+        viewModel.noteRunningBotThreads([])
+        let listed = viewModel.listedThreads(workspaceThreads: live, selectedThreadID: nil)
+        XCTAssertEqual(listed.map(\.id), ["plain"])
+        let known = ThreadsTabView.knownThreads(live: live, listed: listed, isTabActive: true)
+        XCTAssertEqual(viewModel.botsFoldThreads(viewModel.layout(threads: listed, selectedThreadID: nil), threads: known).map(\.id), ["bot"])
     }
 
     /// A project filter does not touch the fold, so changing it mid-run must not cost the ended thread its hold.
