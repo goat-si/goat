@@ -91,8 +91,94 @@ fun hasWave2AndWave3UniFfiExports(file: File?): Boolean {
     return hasSettings && hasMediaStudio && hasDiskCache &&
         hasDeviceStream && hasLiveVoiceV2 && hasRoutedRpc && hasRemoteCatalog && hasRouteHostFrame
 }
+
+// Every Wave 20-R UniFFI export (63), named by its generated scaffolding symbol
+// (`uniffi_goat2_client_ffi_fn_<marker>`): unique even for methods such as `snapshot` or `reset`.
+// Bindings that lack any of them compile `src/uniffiStub` and fail `verifyGoatNativeFfiArtifacts`.
+val wave20RequiredUniFfiExports = listOf(
+    // thread_control_ffi (R-20A/B, 20)
+    "constructor_modelswitchguardhandle_new",
+    "constructor_modelswitchguardhandle_with_timeouts",
+    "method_modelswitchguardhandle_begin_switch",
+    "method_modelswitchguardhandle_confirm_switch",
+    "method_modelswitchguardhandle_fail_switch",
+    "method_modelswitchguardhandle_reconcile_snapshot",
+    "method_modelswitchguardhandle_pending_switch",
+    "method_modelswitchguardhandle_effective_selection_json",
+    "method_modelswitchguardhandle_clear_thread",
+    "method_modelswitchguardhandle_clear_all",
+    "constructor_threadcontrolfoldprojectorhandle_new",
+    "method_threadcontrolfoldprojectorhandle_apply_checkpoint_fold_json",
+    "method_threadcontrolfoldprojectorhandle_apply_card_overlay_json",
+    "method_threadcontrolfoldprojectorhandle_apply_event_json",
+    "method_threadcontrolfoldprojectorhandle_apply_events_json",
+    "method_threadcontrolfoldprojectorhandle_snapshot",
+    "method_threadcontrolfoldprojectorhandle_reset",
+    "func_model_switch_plan",
+    "func_sanitize_model_options",
+    "func_project_thread_control_fold",
+    // composer_subagent_ffi (R-20C/D, 24)
+    "func_classify_thread_child",
+    "func_fold_nested_thread_tree",
+    "func_summarize_mixed_fold",
+    "func_summarize_mixed_fold_with_host_counts",
+    "func_collect_turn_thread_targets",
+    "func_kept_turn_thread_result_place",
+    "func_lookup_turn_thread_card_place",
+    "func_composer_detect_canonical_trigger",
+    "func_composer_is_cursor_in_markdown_code",
+    "func_composer_is_currency_amount",
+    "func_composer_parse_mention_query",
+    "func_composer_should_fetch_computer_use_targets",
+    "func_composer_bare_at_categories",
+    "func_composer_replace_canonical_trigger",
+    "func_composer_serialize_file_link",
+    "func_composer_score_trigger_text",
+    "func_composer_build_slash_menu",
+    "func_composer_route_slash_command",
+    "func_composer_canonical_capability_uri",
+    "func_composer_expand_capability_chips",
+    "func_composer_prepare_message_for_send",
+    "func_composer_extract_goat_context_for_display",
+    "func_composer_collapse_goat_context_for_draft",
+    "func_composer_strip_goat_context_envelope",
+    // usage_omitted_ffi (R-20E/F, 19)
+    "func_usage_collapse_limit_peers",
+    "func_usage_parse_omitted_machines_json",
+    "func_usage_format_omitted_machines_notice",
+    "func_usage_parse_scoped_fleet_payload",
+    "func_usage_parse_peer_scoped_payload",
+    "func_usage_aggregate_fleet_with_collapse",
+    "func_deferred_parse_folded_turn_ranges_json",
+    "func_deferred_resolve_turn_range",
+    "func_deferred_plan_read_page",
+    "func_deferred_plan_next_read_page",
+    "func_deferred_merge_paginated_turn_lines_json",
+    "func_omitted_is_summarized_input_json",
+    "func_omitted_parse_turn_item_summary_json",
+    "func_omitted_parse_get_turn_item_response_json",
+    "func_turn_diff_parse_stat_json",
+    "func_turn_diff_collect_stats_from_page_json",
+    "func_file_change_inline_diff_line_count",
+    "func_file_change_extract_file_patch",
+    "func_file_change_parse_inline_diff_json",
+)
+val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
+fun missingWave20UniFfiExports(file: File?): List<String> {
+    if (file == null || !file.isFile) return wave20RequiredUniFfiExports
+    val missing = wave20RequiredUniFfiExports.toMutableSet()
+    file.useLines { lines ->
+        for (line in lines) {
+            if (missing.isEmpty()) return@useLines
+            wave20UniFfiSymbolRegex.findAll(line).forEach { missing.remove(it.groupValues[1]) }
+        }
+    }
+    return missing.toList()
+}
+val missingWave20StandaloneExports = missingWave20UniFfiExports(standaloneBindingsFile)
 val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
-    hasWave2AndWave3UniFfiExports(standaloneBindingsFile)
+    hasWave2AndWave3UniFfiExports(standaloneBindingsFile) &&
+    missingWave20StandaloneExports.isEmpty()
 
 // Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
 // emulator alongside `arm64-v8a` for physical devices.
@@ -171,7 +257,8 @@ android {
     } else {
         null
     }
-    val hasWave2SharedUniFfiBindings = hasWave2AndWave3UniFfiExports(sharedPenCoreBindingsFile)
+    val hasWave2SharedUniFfiBindings = hasWave2AndWave3UniFfiExports(sharedPenCoreBindingsFile) &&
+        missingWave20UniFfiExports(sharedPenCoreBindingsFile).isEmpty()
     val useDirectUniFfiBindings = if (hasSharedPenCoreModule) {
         hasWave2SharedUniFfiBindings
     } else {
@@ -441,8 +528,11 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
         val missing = mutableListOf<String>()
         if (!hasStandaloneUniFfiBindings) {
             missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
-        } else if (!hasWave2StandaloneUniFfiBindings) {
+        } else if (!hasWave2AndWave3UniFfiExports(standaloneBindingsFile)) {
             missing += "Wave-2/3/19-R UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / MediaStudioStoreHandle / PenMediaDiskCache / DeviceStreamSessionHandle / LiveVoiceV2TransportHandle / wireBuildRoutedRpcEnvelope / remoteCatalogLookupCardMetadata / routeHostFrameJson missing)"
+        }
+        if (hasStandaloneUniFfiBindings && missingWave20StandaloneExports.isNotEmpty()) {
+            missing += "Wave 20-R UniFFI exports in goat_client_core.kt (${missingWave20StandaloneExports.joinToString(" / ")} missing)"
         }
         val jniDir = configuredJniLibsDir
         for (abi in requiredNativeAbis) {
