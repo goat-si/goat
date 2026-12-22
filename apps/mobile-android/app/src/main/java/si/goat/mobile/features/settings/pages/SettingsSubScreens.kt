@@ -92,7 +92,8 @@ fun SettingsSubScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
-    if (route == SettingsRoute.NOTIFICATIONS) {
+    // Both pages show something the person may just have changed outside the app: the permission or a browser sign-in.
+    if (route == SettingsRoute.NOTIFICATIONS || route == SettingsRoute.CONNECTORS) {
         DisposableEffect(lifecycleOwner, viewModel) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME && viewModel.uiState.value.loadState is SettingsSuiteLoadState.Loaded) {
