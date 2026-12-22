@@ -29,6 +29,7 @@ data class ThreadListV2Input(
     val nowEpochMs: Long = Long.MAX_VALUE / 2,
     val shelfPreferencesLoaded: Boolean = true,
     val workingShelfEnabled: Boolean = true,
+    val showGoatBotThreads: Boolean = false,
     val workingShelfExpanded: Boolean = false,
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
@@ -67,11 +68,6 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val searching = query.isNotEmpty()
     val metaMap = input.metadataByThreadId
     val knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(input.bots)
-    val hiddenBotIds = if (searching) {
-        emptySet()
-    } else {
-        ThreadsBotVisibility.computeHiddenBotThreadIds(input.threads, metaMap, knownBotSessions)
-    }
     val runningBotCoding = if (searching || input.isDisjointScope) {
         emptyList()
     } else {
@@ -85,13 +81,10 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             heldThreadIds = input.heldBotThreadIds,
         )
     }
-    val excludedIds = if (runningBotCoding.isEmpty()) {
-        hiddenBotIds
+    val excludedIds = if (searching) {
+        emptySet()
     } else {
-        HashSet<String>(hiddenBotIds.size + runningBotCoding.size).apply {
-            addAll(hiddenBotIds)
-            runningBotCoding.forEach { add(it.id) }
-        }
+        ThreadsBotVisibility.unlistedThreadIds(input.threads, metaMap, knownBotSessions, runningBotCoding, input.showGoatBotThreads)
     }
 
     val scopedAll = if (input.isDisjointScope) {
@@ -99,9 +92,9 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     } else {
         input.threads.filter { thread ->
             val meta = metaMap[thread.id]
-            (searching || thread.id !in excludedIds) &&
+            thread.id !in excludedIds &&
                 (!isSubagentExcludedFromThreadsList(meta) || meta?.isCodingBotWork == true || meta?.botWorkKind == "coding") &&
-                isListable(thread, meta, searching) &&
+                isListable(thread, meta, showBotObservation = searching || input.showGoatBotThreads) &&
                 threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
                 threadMatchesProject(thread, input.selectedProjectKey, input.projectGrouping, meta)
         }
@@ -422,7 +415,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             pinnedRow = pinnedRow,
             depth = depth,
             input = input,
-            searchExcerpt = null,
+            searchMatch = null,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
         )
@@ -667,16 +660,16 @@ private fun buildSearchPartition(
     val titleMatches = rankThreadsForSearch(scoped, query)
     val titleIds = titleMatches.mapTo(HashSet()) { it.id }
     val scopedById = scoped.associateBy { it.id }
-    val contentOnly = input.messageMatchesByThreadId.values
-        .mapNotNull { match -> scopedById[match.threadId]?.takeIf { it.id !in titleIds } }
-        .distinctBy { it.id }
+    // A row listed for its name or place opens where the person left off. The others open at the message that matched.
+    val matchByListedId = messageMatchesByListedId(input.messageMatchesByThreadId.values, scopedById.keys)
+        .filterKeys { !matchesNameOrPlace(scopedById.getValue(it), query.lowercase()) }
+    val contentOnly = matchByListedId.keys.filter { it !in titleIds }.mapNotNull(scopedById::get)
     val combined = titleMatches + contentOnly
 
     val entries = combined.map { thread ->
         val meta = metaMap[thread.id]
         val isSnoozed = isThreadSnoozed(meta, input.nowEpochMs)
         val isSlim = isSnoozed || isThreadSettled(meta)
-        val excerpt = if (thread.id !in titleIds) input.messageMatchesByThreadId[thread.id]?.snippet else null
         buildThreadRowEntry(
             thread = thread,
             meta = meta,
@@ -686,7 +679,7 @@ private fun buildSearchPartition(
             pinnedRow = thread.isPinned && !isSlim,
             depth = 0,
             input = input,
-            searchExcerpt = excerpt,
+            searchMatch = matchByListedId[thread.id],
         )
     }
 
@@ -721,7 +714,7 @@ private fun buildThreadRowEntry(
     pinnedRow: Boolean,
     depth: Int,
     input: ThreadListV2Input,
-    searchExcerpt: String?,
+    searchMatch: ThreadMessageSearchMatch?,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
 ): ThreadListV2Entry.ThreadRow {
@@ -741,7 +734,7 @@ private fun buildThreadRowEntry(
     val folderAndOrigin = listOfNotNull(folder, meta?.originLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
     val lastError = if (
         variant == ThreadListV2RowVariant.CARD &&
-        searchExcerpt == null &&
+        searchMatch == null &&
         (rawStatus == ThreadListStatus.FAILED || rawStatus == ThreadListStatus.LIMITED)
     ) {
         meta?.lastError?.takeIf { it.isNotBlank() }
@@ -771,7 +764,8 @@ private fun buildThreadRowEntry(
         historyArchive = if (variant == ThreadListV2RowVariant.SLIM) meta?.historyArchive else null,
         hasProject = folder != null,
         lastError = lastError,
-        searchExcerpt = searchExcerpt,
+        searchExcerpt = searchMatch?.snippet,
+        searchMessageId = searchMatch?.let(::matchedMessageId),
         showWorktreeGlyph = !meta?.worktreePath.isNullOrBlank(),
         prControl = resolveThreadPrControl(thread, meta),
         machineLabel = if (input.hostCount > 1 && thread.environmentName.isNotBlank()) thread.environmentName else null,

@@ -52,6 +52,7 @@ data class ThreadsUiState(
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
     val workingShelfEnabled: Boolean = true,
+    val showGoatBotThreads: Boolean = false,
     val hasPrioritySeam: Boolean = false,
     val availableActionCalls: Set<ThreadListActionCall> = emptySet(),
     val metadataByThreadId: Map<String, ThreadListItemMetadata> = emptyMap(),
