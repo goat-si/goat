@@ -14,17 +14,20 @@ async function open(page: Page, scene: string, scheme: "light" | "dark") {
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=" + scene);
+  // The first scene of a run waits for the dev server to compile the app.
+  await page.waitForFunction(() => "__goat2Fake" in window);
+  await expect(page.locator("[data-providers-main], [data-thread-sidebar-header]").first()).toBeVisible({ timeout: 30_000 });
 }
 
 const usage = (page: Page) => page.evaluate(() => {
   const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
-  const win = (session: number, weekly: number) => ({ checkedAt: at(0), windows: [
+  const win = (id: string, session: number, weekly: number) => ({ providerInstanceId: id, checkedAt: at(0), windows: [
     { id: "session", kind: "session", label: "5h", usedPercent: session, resetsAt: at(3) },
     { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: weekly, resetsAt: at(60) },
   ] });
   const fake = (window as unknown as Win).__goat2FakeProviders;
-  fake.setUsage("codex", win(88, 41));
-  fake.setUsage("codex-2", win(16, 9));
+  fake.setUsage("codex", win("codex", 88, 41));
+  fake.setUsage("codex-2", win("codex-2", 16, 9));
 });
 
 for (const scheme of ["light", "dark"] as const) {
@@ -32,7 +35,7 @@ for (const scheme of ["light", "dark"] as const) {
     await open(page, "1NEM-1", scheme);
     const chip = page.getByRole("button", { name: /model: gpt-6\.1-sol/ });
     await expect(chip.locator("[data-provider-account-index]")).toHaveCount(0);
-    await chip.click();
+    await chip.click({ timeout: 30_000 });
     const picker = page.getByRole("dialog", { name: "Choose a model" });
     const before = await picker.boundingBox();
     expect(before).toMatchObject({ width: 420, height: 360 });
@@ -114,4 +117,43 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(main.locator("[data-account-card]")).toHaveCount(2);
     expect(await sent(page, "delete_provider_instance")).toEqual([expect.objectContaining({ instanceId: "codex-3" })]);
   });
+
+  test("a thread at its limit offers the account with room, and moves only itself (" + scheme + ")", async ({ page }) => {
+    await open(page, "machine-picker", scheme);
+    await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click({ timeout: 30_000 });
+    const chip = page.getByRole("button", { name: /^New thread model:/ });
+    await chip.click();
+    const picker = page.locator("[data-model-chip-popup]");
+    await picker.locator('[data-rail-provider="codex"]').click();
+    await picker.getByRole("button", { name: "GPT-6.1 Sol", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+      const win = (id: string, used: number) => ({ providerInstanceId: id, checkedAt: at(0), windows: [{ id: "session", kind: "session", label: "5h", usedPercent: used, resetsAt: at(3) }] });
+      const fake = (window as unknown as Win).__goat2FakeProviders;
+      fake.setUsage("codex", win("codex", 100));
+      fake.setUsage("codex-2", win("codex-2", 16));
+    });
+    const bar = page.locator("[data-rate-limit-recovery]");
+    await expect(bar.locator("[data-limit-choice]")).toHaveText(["Use Work in this thread", "Choose another model", "Wait for the reset"]);
+    await bar.screenshot({ path: SHOTS + "/limit-" + scheme + ".png" });
+    await bar.getByRole("button", { name: "Use Work in this thread" }).click();
+    await expect(chip.locator("[data-provider-account-index]")).toHaveAttribute("data-provider-account-index", "2");
+    await expect(bar).toHaveCount(0);
+    expect(await sent(page, "update_settings")).toEqual([]);
+  });
 }
+
+test("the account cards and dialogs hold Korean text in a narrow window", async ({ page }) => {
+  await open(page, "1PBB-2", "light");
+  await page.evaluate(() => { document.documentElement.lang = "ko"; });
+  await page.setViewportSize({ width: 768, height: 900 });
+  const row = page.locator('[data-provider-row="codex"]');
+  if (await row.isVisible()) await row.click();
+  await expect(page.locator("[data-account-card]")).toHaveCount(2);
+  await usage(page);
+  await expect(page.locator('[data-account-card="codex-2"]')).toContainText("Work만 로그아웃");
+  const overflow = await page.locator("[data-account-cards]").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: SHOTS + "/korean-narrow.png" });
+});

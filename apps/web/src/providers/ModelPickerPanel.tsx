@@ -81,7 +81,8 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const providers = [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
   // Accounts: one rail icon per driver. The order saved here is this machine's, so another machine's accounts keep their
   // built-in order and offer no "Set default".
-  const accountOrder = remote ? [] : providerOrder;
+  const elsewhere = remote || machine !== null;
+  const accountOrder = elsewhere ? [] : providerOrder;
   const accountName = useAccountName();
   const now = useMinuteNow();
   // The account whose list shows in each group, once the person switched it here.
@@ -210,7 +211,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     const next = onAccount(entry);
     if (next) onPick(next);
   };
-  const saveOrder = remote ? null : savedOrder.save;
+  const saveOrder = elsewhere ? null : savedOrder.save;
   const [orderError, setOrderError] = useState<string | null>(null);
   const setDefault = saveOrder === null ? null : (entry: ServerProviderEntry) => {
     setOrderError(null);
@@ -339,7 +340,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         </div>
         {chosenAccount ? (
           <AccountOverrideBar name={accountName(chosenAccount, chosenAt + 1)} scope={accountScope}
-            onSaveDefault={setDefault && !usesApiKey(chosenAccount) ? () => setDefault(chosenAccount) : null}
+            onSaveDefault={setDefault && chosenAccount.enabled && !usesApiKey(chosenAccount) ? () => setDefault(chosenAccount) : null}
             onRevert={revertTo && chosenGroup ? () => { setViewed((v) => ({ ...v, [chosenGroup.key]: revertTo.instanceId })); onPick(revertTo); } : null} />
         ) : null}
         {accountMenu && activeGroup && activeGroup.accounts.length > 1 ? (

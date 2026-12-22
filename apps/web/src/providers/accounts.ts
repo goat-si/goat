@@ -11,14 +11,40 @@ import type { ServerProviderEntry } from "./wire.ts";
 export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "cursor", "grok"]);
 export const API_KEY_METHOD = "api-key";
 
-/** A change the person just made here, shown until the host's list carries it. */
+/** A change the person just made to an account. */
 export type AccountEdit = Partial<Pick<ServerProviderEntry, "enabled" | "displayName">>;
 
+/** Such a change while it shows ahead of the host's list. */
+export interface ShownEdit {
+  readonly edit: AccountEdit;
+  /** Requests for this account the host has not answered yet. */
+  readonly waiting: number;
+  /** The host's entry when the last answer came: the next newer one is the truth, whatever it says. */
+  readonly answered: ServerProviderEntry | null;
+}
+
+/** Whether the shown edit has done its job: the list carries it, a newer entry replaced it, or the account is gone. */
+export const editLanded = (e: ServerProviderEntry | undefined, shown: ShownEdit): boolean =>
+  e === undefined || (shown.waiting === 0 && (carriesEdit(e, shown.edit) || shown.answered !== e));
+
+/** The edit without the part the host refused; a later change to the same field stays. */
+export function withoutRefused(shown: ShownEdit, refused: AccountEdit, entry: ServerProviderEntry | null): ShownEdit {
+  const { enabled, displayName } = shown.edit;
+  return {
+    edit: {
+      ...(enabled === undefined || enabled === refused.enabled ? {} : { enabled }),
+      ...(displayName === undefined || displayName === refused.displayName ? {} : { displayName }),
+    },
+    waiting: shown.waiting - 1,
+    answered: entry,
+  };
+}
+
 /** The entries with those changes applied; an entry nobody changed keeps its object. */
-export function withAccountEdits(entries: ReadonlyArray<ServerProviderEntry>, edits: ReadonlyMap<string, AccountEdit>): ReadonlyArray<ServerProviderEntry> {
+export function withAccountEdits(entries: ReadonlyArray<ServerProviderEntry>, edits: ReadonlyMap<string, ShownEdit>): ReadonlyArray<ServerProviderEntry> {
   if (edits.size === 0) return entries;
   return entries.map((e) => {
-    const edit = edits.get(e.instanceId);
+    const edit = edits.get(e.instanceId)?.edit;
     return edit === undefined || carriesEdit(e, edit) ? e : { ...e, ...edit };
   });
 }
@@ -129,7 +155,8 @@ const heldBack = (e: ServerProviderEntry): boolean => { const s = healthOf(e)?.s
 
 export const usesApiKey = (e: ServerProviderEntry): boolean => resolveProviderLoginState(e) === "api_key";
 
-/** The next account a limited thread can move to: ready to run, not known to be out of room, and offering the model. */
+/** The next account a limited thread can move to: ready to run, not known to be out of room, not billed per use, and
+ * offering the model. */
 export function nextOpenAccount(
   accounts: ReadonlyArray<ServerProviderEntry>,
   current: string,
@@ -137,20 +164,23 @@ export function nextOpenAccount(
   now: number,
 ): ServerProviderEntry | null {
   return accounts.find((e) =>
-    e.instanceId !== current && isStartableProviderEntry(e) && !heldBack(e) && accountRemaining(e, now) !== 0 &&
+    e.instanceId !== current && isStartableProviderEntry(e) && !heldBack(e) && !usesApiKey(e) && accountRemaining(e, now) !== 0 &&
     e.probe.models.some((m) => m.slug === model || m.aliases?.includes(model) === true)) ?? null;
 }
 
-/** An account that already holds the sign-in `e` just finished. The same address on another plan or workspace is a
- * different account, so a report without an address never counts as a match. */
-export function duplicateAccountOf(entries: ReadonlyArray<ServerProviderEntry>, e: ServerProviderEntry): ServerProviderEntry | null {
+/**
+ * An account that already holds the sign-in "e" just finished. "certain" when the host says so. Otherwise the address, plan
+ * and kind match, which two workspaces of one person can also do, so the person decides. No address is never a match.
+ */
+export function duplicateAccountOf(entries: ReadonlyArray<ServerProviderEntry>, e: ServerProviderEntry): { readonly entry: ServerProviderEntry; readonly certain: boolean } | null {
   const stated = healthOf(e)?.duplicateOfInstanceId;
   const original = stated === undefined ? undefined : entries.find((x) => x.instanceId === stated);
-  if (original) return original;
+  if (original) return { entry: original, certain: true };
   const email = e.probe.auth.email?.trim().toLowerCase();
   if (!email) return null;
-  return entries.find((x) =>
+  const same = entries.find((x) =>
     x.instanceId !== e.instanceId && x.driver === e.driver && x.probe.auth.status === "authenticated" &&
     x.probe.auth.email?.trim().toLowerCase() === email &&
-    (x.probe.auth.label ?? "") === (e.probe.auth.label ?? "") && (x.probe.auth.type ?? "") === (e.probe.auth.type ?? "")) ?? null;
+    (x.probe.auth.label ?? "") === (e.probe.auth.label ?? "") && (x.probe.auth.type ?? "") === (e.probe.auth.type ?? ""));
+  return same ? { entry: same, certain: false } : null;
 }

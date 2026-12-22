@@ -44,20 +44,25 @@ export function RateLimitRecoveryBar({ label, detail, nextAccount, onOtherProvid
 }
 
 /** The bar for one thread: finds the next account with room and moves only this thread to it. */
-export function ThreadRateLimitRecovery({ label, detail, selection, entries, remote, onChange, onOtherProvider }: {
+export function ThreadRateLimitRecovery({ label, detail, selection, entries, remote, running, onChange, onDefer, onOtherProvider }: {
   readonly label: string;
   readonly detail: string;
   readonly selection: Selection | null;
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
   /** The thread runs on another machine, whose provider order this window does not read. */
   readonly remote: boolean;
+  /** A turn is running: the switch waits for the next one, as a pick in the model picker does. */
+  readonly running: boolean;
   readonly onChange: ((selection: Selection) => void) | null;
+  readonly onDefer: (selection: Selection) => void;
   readonly onOtherProvider: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
+  const t = useWebT();
   const order = useProviderOrder({ scoped: false }).order;
   const now = useMinuteNow();
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
-  const key = [selection?.instanceId, label, detail].join("/");
+  // The message names the limit that was hit, so it is done with once the person moved on, on whichever account.
+  const key = [label, detail].join("/");
   if (waitingFor === key) return null;
   const current = entries?.find((e) => e.instanceId === selection?.instanceId);
   const accounts = entries && current ? accountsOf(entries, current, remote ? [] : order) : [];
@@ -67,7 +72,10 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, rem
       label={label}
       detail={detail}
       nextAccount={accounts.length < 2 || !onChange ? null : next && selection
-        ? { name: titleParts(next).account ?? next.instanceId, onUse: () => onChange({ ...selection, instanceId: next.instanceId }) }
+        ? {
+            name: titleParts(next).account ?? t("providers.detail.accountN", { count: accounts.indexOf(next) + 1 }),
+            onUse: () => { setWaitingFor(key); (running ? onDefer : onChange)({ ...selection, instanceId: next.instanceId }); },
+          }
         : "none"}
       onOtherProvider={onChange ? onOtherProvider : null}
       onWait={() => setWaitingFor(key)}

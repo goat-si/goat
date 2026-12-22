@@ -60,6 +60,9 @@ function AccountCard({ e, position, current, now, busy, actions, canUp, canDown 
 }) {
   const t = useWebT();
   const [renaming, setRenaming] = useState(false);
+  // Closing the name field gives the focus back to the button that opened it.
+  const refocus = useRef(false);
+  const stopRenaming = () => { refocus.current = true; setRenaming(false); };
   const parts = titleParts(e);
   const account = parts.account ?? t("providers.detail.accountN", { count: position });
   const auth = e.probe.auth;
@@ -76,13 +79,14 @@ function AccountCard({ e, position, current, now, busy, actions, canUp, canDown 
         <Logo icon={iconOf(e)} size={20} accountIndex={position} />
         {renaming ? (
           <RenameForm name={parts.account ?? ""} label={t("providers.account.nameLabel")} save={t("providers.action.save")} busy={busy}
-            onSave={(name) => { setRenaming(false); if (name !== parts.account) actions.onRename(e.instanceId, name); }} onCancel={() => setRenaming(false)} />
+            onSave={(name) => { stopRenaming(); if (name !== parts.account) actions.onRename(e.instanceId, name); }} onCancel={stopRenaming} />
         ) : (
           <>
             <span data-account-number="" aria-hidden="true">#{position}</span>
             <button type="button" data-account-name="" aria-current={current ? "page" : undefined} onClick={() => actions.onOpen(e.instanceId)}>{account}</button>
             <HintTooltip label={t("providers.account.rename", { account })}>
-              <button type="button" data-account-icon="" aria-label={t("providers.account.rename", { account })} disabled={busy} onClick={() => setRenaming(true)}>
+              <button type="button" data-account-icon="" aria-label={t("providers.account.rename", { account })} disabled={busy} onClick={() => setRenaming(true)}
+                ref={(node) => { if (node && refocus.current) { refocus.current = false; node.focus(); } }}>
                 <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4ZM13 7l4 4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
               </button>
             </HintTooltip>

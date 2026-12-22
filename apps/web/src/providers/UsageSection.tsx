@@ -1,6 +1,6 @@
 // The limits a provider account reports: each window's room left, when it resets and when the host last saw it.
 import type { ProviderUsageWindow } from "@goat2/contracts-rs";
-import { useWebT, webT } from "../i18n/index.ts";
+import { useWebT } from "../i18n/index.ts";
 import { formatAuthClockTime } from "./ProviderRemoteAuthPanel.tsx";
 import { FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -9,22 +9,24 @@ function validIsoTime(value: string | undefined): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
-function formatResetCountdown(deltaMs: number): string {
-  if (deltaMs < 60_000) return webT("providers.usage.resetsSoon");
+type Translate = ReturnType<typeof useWebT>;
+
+function formatResetCountdown(tr: Translate, deltaMs: number): string {
+  if (deltaMs < 60_000) return tr("providers.usage.resetsSoon");
   const totalMins = Math.round(deltaMs / 60_000);
-  if (totalMins < 60) return webT("providers.usage.resetsMinutes", { minutes: totalMins });
+  if (totalMins < 60) return tr("providers.usage.resetsMinutes", { minutes: totalMins });
   const totalHours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
-  if (totalHours < 24) return mins > 0 ? webT("providers.usage.resetsHoursMinutes", { hours: totalHours, minutes: mins }) : webT("providers.usage.resetsHours", { hours: totalHours });
+  if (totalHours < 24) return mins > 0 ? tr("providers.usage.resetsHoursMinutes", { hours: totalHours, minutes: mins }) : tr("providers.usage.resetsHours", { hours: totalHours });
   const days = Math.floor(totalHours / 24);
   const hours = totalHours % 24;
-  return hours > 0 ? webT("providers.usage.resetsDaysHours", { days, hours }) : webT("providers.usage.resetsDays", { days });
+  return hours > 0 ? tr("providers.usage.resetsDaysHours", { days, hours }) : tr("providers.usage.resetsDays", { days });
 }
 
-function formatUsageResetNote(resetMs: number | null, now: number, stale: boolean): string | null {
-  if (resetMs === null) return stale ? webT("providers.usage.stale") : null;
-  const resetText = resetMs <= now ? webT("providers.usage.resetting") : formatResetCountdown(resetMs - now);
-  return stale ? webT("providers.usage.staleWith", { reset: resetText }) : resetText;
+function formatUsageResetNote(tr: Translate, resetMs: number | null, now: number, stale: boolean): string | null {
+  if (resetMs === null) return stale ? tr("providers.usage.stale") : null;
+  const resetText = resetMs <= now ? tr("providers.usage.resetting") : formatResetCountdown(tr, resetMs - now);
+  return stale ? tr("providers.usage.staleWith", { reset: resetText }) : resetText;
 }
 
 /** One limit: what is left as text and as a bar. "named" adds the limit's name, for a bar outside a labelled row. */
@@ -35,7 +37,7 @@ export function UsageWindowBar({ window: w, now, stale, named = false }: { windo
   const resetsAt = validIsoTime(w.resetsAt);
   const resetMs = resetsAt !== null ? Date.parse(resetsAt) : null;
   const dimmed = stale || (resetMs !== null && resetMs <= now);
-  const resetNote = formatUsageResetNote(resetMs, now, stale);
+  const resetNote = formatUsageResetNote(tr, resetMs, now, stale);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       {named ? <span style={text(12, MUTED)}>{w.label}</span> : null}

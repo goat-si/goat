@@ -14,9 +14,11 @@ are separate branches. This stage works on a host without them.
   waiting notice names the account.
 - **Settings > Providers:** account cards with rename, Pause, order, limits and a sign-out for that account only. Changes
   show at once and go back with the reason when the host refuses.
-- **Add account:** the host needs an instance before a sign-in can start, so one exists while the dialog is open. Cancel, a
-  repeated sign-in and Escape delete it again.
-- **Rate limit:** the thread banner offers the next account with room, another model, or waiting.
+- **Add account:** the host needs an instance before a sign-in can start, so one exists while the dialog is open. Cancel and
+  Escape delete it again. An account the host reports as a repeat is not kept. One that only has the same address and plan
+  can be another workspace, so the person decides.
+- **Rate limit:** the thread banner offers the next account with room, another model, or waiting. While a turn runs, the
+  switch waits for the next one. Accounts billed per use are never offered.
 - `ProviderDetail.tsx` went from 999 lines to about 300 by moving whole sections into their own files.
 
 ## Waiting for PR 1 and PR 2
@@ -31,11 +33,16 @@ are separate branches. This stage works on a host without them.
 
 ## Known limits
 
-- Closing the window during a sign-in leaves the unfinished account in the list, because the browser cannot delete it then.
+- Closing the window or leaving the page during a sign-in leaves the unfinished account in the list.
+- OpenAI and Anthropic restrict getting around usage limits (checked 2026-12-23). The owner decides whether the rate-limit bar
+  should offer another account of the same provider, and how the automatic switch is worded.
 - Another machine's accounts show in their built-in order in the model picker and have no Set default there. Settings has it.
 
 ## Proof
 
 - Component tests: `ProviderGlyph.accounts`, `accounts`, `ModelPicker.accounts`, `ProviderAccounts` in `apps/web/src/providers/`.
-- Browser: `apps/web/e2e/multi-account.spec.ts`, Light and Dark, 6 of 6 passed.
+- Browser: `apps/web/e2e/multi-account.spec.ts`, Light and Dark, plus Korean at 768px.
+- Independent review of `2341dd556c5`: no P0, three P1, all fixed with tests.
+- `providers`, `composer-effort`, `model-picker-signin-jump`, `no-provider-picker` and `settings-projects` specs: 34 of 60 fail on
+  the base commit, and the same 34 fail here.
 - NOT RUN: packaged desktop app, a live provider sign-in, a second real machine.

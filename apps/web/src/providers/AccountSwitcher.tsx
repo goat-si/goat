@@ -59,6 +59,13 @@ export function AccountMenu({ accounts, active, now, onPick, onSetDefault, onClo
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (isImeComposingEvent(e)) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(true); return; }
+    // Right goes from an account to its "Set default", Left goes back.
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const row = document.activeElement?.closest("[data-account-menu-row]");
+      const target = row?.querySelector<HTMLButtonElement>(e.key === "ArrowRight" ? "[data-account-set-default]" : "[data-choice-row]");
+      if (target) { e.preventDefault(); e.stopPropagation(); target.focus(); }
+      return;
+    }
     moveFocus(e);
   };
   return (
@@ -81,7 +88,7 @@ export function AccountMenu({ accounts, active, now, onPick, onSetDefault, onClo
             </button>
             {i === 0 ? <span data-account-default="">{t("providers.account.default")}</span>
               : onSetDefault && e.enabled && !usesApiKey(e) ? (
-                <button type="button" role="menuitem" data-account-set-default="" aria-label={t("providers.account.setDefaultAria", { account: name, provider })}
+                <button type="button" role="menuitem" data-account-set-default="" tabIndex={on ? 0 : -1} aria-label={t("providers.account.setDefaultAria", { account: name, provider })}
                   onClick={() => onSetDefault(e)}>{t("providers.account.setDefault")}</button>
               ) : null}
           </div>

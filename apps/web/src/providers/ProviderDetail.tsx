@@ -4,11 +4,12 @@
 import { useState } from "react";
 import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { headerLine, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
 import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
-import { accountsOf, carriesEdit, orderWithDefault, orderWithMove, withAccountEdits, type AccountEdit } from "./accounts.ts";
+import { accountsOf, editLanded, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accounts.ts";
 import { AccountCardList, type AccountCardActions } from "./AccountCardList.tsx";
 import { AccountLogoutConfirm } from "./AccountLogoutConfirm.tsx";
 import { AccountSection } from "./AccountSection.tsx";
@@ -67,12 +68,17 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const deleting = act.busy === "delete";
   const removing = act.busy === "delete" || act.busy === "remove";
   const checking = act.busy === "refresh";
-  const setEnabled = (on: boolean) => act.run("toggle", async () => {
-    await call("goat2.setProviderInstance", wireInstance(e, { enabled: on }));
-    onKeptOff(e.instanceId, !on);
-  });
+  // A settings write replaces the whole instance, so it starts from what the page shows, a rename on its way included.
+  const setEnabled = (on: boolean) => {
+    if (several) { accountActions.onPause(e.instanceId, !on); return; }
+    void act.run("toggle", async () => {
+      await call("goat2.setProviderInstance", wireInstance(e, { enabled: on }));
+      onKeptOff(e.instanceId, !on);
+    });
+  };
   const remove = () => act.run("remove", async () => {
-    if (e.enabled) await call("goat2.setProviderInstance", wireInstance(e, { enabled: false }));
+    const shown = account(e.instanceId) ?? e;
+    if (shown.enabled) await call("goat2.setProviderInstance", wireInstance(shown, { enabled: false }));
     onRemoved(e.instanceId);
   });
   const deleteInstance = () => act.run("delete", async () => {
@@ -95,10 +101,11 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const refresh = () => act.run("refresh", async () => { await call("server.refreshProviders", { instanceId: e.instanceId }); });
   const [adding, setAdding] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
-  // Rename and Pause show at once: an edit stays on screen until the host's list carries it, or goes when it is refused.
-  const [edits, setEdits] = useState<ReadonlyMap<string, AccountEdit>>(() => new Map());
-  const landed = [...edits].filter(([id, edit]) => { const x = entries.find((y) => y.instanceId === id); return x === undefined || carriesEdit(x, edit); });
-  if (landed.length > 0) setEdits(new Map([...edits].filter(([id]) => !landed.some(([gone]) => gone === id))));
+  // Rename and Pause show at once: an edit stays on screen until the host's list answers it, or goes when it is refused.
+  const [edits, setEdits] = useState<ReadonlyMap<string, ShownEdit>>(() => new Map());
+  const latestEntries = useLatestRef(entries);
+  const open = [...edits].filter(([id, shown]) => !editLanded(entries.find((x) => x.instanceId === id), shown));
+  if (open.length < edits.size) setEdits(new Map(open));
   const edited = withAccountEdits(entries, edits);
   const accounts = e.driver === "acpRegistry" ? [] : accountsOf(edited, e, providerOrder.order);
   const several = accounts.length > 1;
@@ -117,9 +124,14 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     const x = account(id);
     if (!x) return false;
     act.setError(null);
-    setEdits((m) => new Map(m).set(id, { ...m.get(id), ...edit }));
-    return await call("goat2.setProviderInstance", wireInstance(x, edit)).then(() => true, (error: unknown) => {
-      setEdits((m) => new Map([...m].filter(([other]) => other !== id)));
+    setEdits((m) => new Map(m).set(id, { edit: { ...m.get(id)?.edit, ...edit }, waiting: (m.get(id)?.waiting ?? 0) + 1, answered: null }));
+    return await call("goat2.setProviderInstance", wireInstance(x, edit)).then(() => {
+      const answered = latestEntries.current.find((y) => y.instanceId === id) ?? null;
+      setEdits((m) => { const shown = m.get(id); return shown ? new Map(m).set(id, { ...shown, waiting: shown.waiting - 1, answered }) : m; });
+      return true;
+    }, (error: unknown) => {
+      const now = latestEntries.current.find((y) => y.instanceId === id) ?? null;
+      setEdits((m) => { const shown = m.get(id); return shown ? new Map(m).set(id, withoutRefused(shown, edit, now)) : m; });
       act.setError(error instanceof Error ? error.message : String(error));
       return false;
     });
@@ -130,7 +142,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     onMove: saveOrder === null ? null : (id, step) => reorder(orderWithMove(edited, id, step, providerOrder.order)),
     onRename: (id, displayName) => { void editAccount(id, { displayName }); },
     onPause: (id, paused) => { void editAccount(id, { enabled: !paused }).then((took) => { if (took) onKeptOff(id, paused); }); },
-    onSignOut: setSigningOut,
+    onSignOut: (id) => { act.setError(null); setSigningOut(id); },
   };
   const leaveAccount = async (id: string, how: "logout" | "delete") => {
     const done = await act.run(how, async () => {
@@ -158,8 +170,8 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
           </div>
         </div>
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
-          <span style={text(12, MUTED)}>{e.enabled ? tr("providers.detail.on") : tr("providers.state.off")}</span>
-          <Toggle on={e.enabled} label={tr("providers.detail.toggleAria", { name: t.name })} disabled={act.busy === "toggle" || removing} onChange={(on) => void setEnabled(on)} />
+          <span style={text(12, MUTED)}>{(account(e.instanceId) ?? e).enabled ? tr("providers.detail.on") : tr("providers.state.off")}</span>
+          <Toggle on={(account(e.instanceId) ?? e).enabled} label={tr("providers.detail.toggleAria", { name: t.name })} disabled={act.busy === "toggle" || removing} onChange={setEnabled} />
           <Button actionId="check" disabled={act.busy !== null} onClick={() => void refresh()}>
             <RefreshIcon />
             {checking ? tr("providers.action.checking") : tr("providers.action.check")}
@@ -186,7 +198,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       {several ? <AccountCardList accounts={accounts} current={e.instanceId} now={now} busy={act.busy !== null} actions={accountActions} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : () => setAdding(true)} autoSignIn={signInAfterInstall}
-        onSignOut={several ? () => setSigningOut(e.instanceId) : undefined} />
+        onSignOut={several ? () => accountActions.onSignOut(e.instanceId) : undefined} />
       {/* With several accounts the cards already show each one's limits. */}
       {several && e.usage?.status !== "unavailable" ? null : <UsageSection e={e} now={now} />}
       <ModelsSection key={e.instanceId} e={e} />

@@ -144,7 +144,10 @@ function effortLabel(selection: Selection, m: ServerProviderModel | undefined): 
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
-export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence, accountScope = "here" }: {
+export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence, accountScope = "here", deferRequest = null }: {
+  /** A switch asked for outside the picker while a turn runs (the rate-limit bar): it waits here for the next turn, once per
+   * object. */
+  deferRequest?: Selection | null;
   /** "thread": the picker says an account other than the default applies to this thread only. */
   accountScope?: "thread" | "here";
   persistence?: PersistenceChoice | undefined;
@@ -216,6 +219,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       onChange(next);
     }
   }, [scopeKey, switchingStopsTurn, deferredSelection, onChange, disabled]);
+  const [seenDefer, setSeenDefer] = useState(deferRequest);
+  if (deferRequest !== seenDefer) {
+    setSeenDefer(deferRequest);
+    if (deferRequest && !off) setDeferredSelection(deferRequest);
+  }
   // A deferred provider switch is dropped once the chip turns off or the selection already shows that provider.
   if (deferredSelection && (off || selection.instanceId === deferredSelection.instanceId)) setDeferredSelection(null);
   const handlePick = (next: Selection) => {

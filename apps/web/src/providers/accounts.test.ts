@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
-import { accountCredits, accountIndexOf, accountRemaining, accountResetCredits, accountsOf, duplicateAccountOf, nextOpenAccount, orderWithDefault, orderWithMove, withAccountEdits } from "./accounts.ts";
+import { accountCredits, accountIndexOf, accountRemaining, accountResetCredits, accountsOf, duplicateAccountOf, editLanded, nextOpenAccount, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused } from "./accounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");
@@ -62,6 +62,8 @@ describe("accounts of a provider", () => {
     expect(nextOpenAccount(accounts, "codex", "only-here", NOW)).toBeNull();
     const change = (patch: object) => accounts.map((e) => (e.instanceId === "codex-2" ? { ...e, ...patch } : e));
     expect(nextOpenAccount(change({ usage: usage(100) }), "codex", "gpt-6.1-sol", NOW)).toBeNull();
+    const work = byId(entries, "codex-2");
+    expect(nextOpenAccount(change({ probe: { ...work.probe, auth: { ...work.probe.auth, type: "apiKey" } } }), "codex", "gpt-6.1-sol", NOW)).toBeNull();
     expect(nextOpenAccount(change({ enabled: false }), "codex", "gpt-6.1-sol", NOW)).toBeNull();
     expect(nextOpenAccount(change({ accountHealth: { status: "cooldown" } }), "codex", "gpt-6.1-sol", NOW)).toBeNull();
   });
@@ -71,8 +73,8 @@ describe("accounts of a provider", () => {
     const work = byId(entries, "codex-2");
     expect(duplicateAccountOf(entries, work)).toBeNull();
     const same = { ...work, probe: { ...work.probe, auth: { ...byId(entries, "codex").probe.auth, email: "YOU@example.com" } } };
-    expect(duplicateAccountOf(entries, same)?.instanceId).toBe("codex");
-    expect(duplicateAccountOf(entries, { ...work, accountHealth: { status: "open", duplicateOfInstanceId: "codex" } } as ServerProviderEntry)?.instanceId).toBe("codex");
+    expect(duplicateAccountOf(entries, same)).toMatchObject({ entry: { instanceId: "codex" }, certain: false });
+    expect(duplicateAccountOf(entries, { ...work, accountHealth: { status: "open", duplicateOfInstanceId: "codex" } } as ServerProviderEntry)).toMatchObject({ entry: { instanceId: "codex" }, certain: true });
   });
 
   it("reads credits only when the host reports them", () => {
@@ -86,9 +88,20 @@ describe("accounts of a provider", () => {
 
   it("shows an edit until the host's entry carries it", () => {
     const entries = demo();
-    const edited = withAccountEdits(entries, new Map([["codex-2", { displayName: "Team" }]]));
+    const edited = withAccountEdits(entries, new Map([["codex-2", { edit: { displayName: "Team" }, waiting: 1, answered: null }]]));
     expect(byId(edited, "codex-2").displayName).toBe("Team");
+    const work = byId(entries, "codex-2");
+    const shown = { edit: { displayName: "Team" }, waiting: 1, answered: null };
+    expect(editLanded(work, shown)).toBe(false);
+    expect(editLanded({ ...work, displayName: "Team" }, { ...shown, waiting: 0 })).toBe(true);
+    // Pause then Resume: the list still says "on" from before both, which answers neither.
+    expect(editLanded(work, { edit: { enabled: true }, waiting: 2, answered: null })).toBe(false);
+    // A refusal takes back only what was refused.
+    expect(withoutRefused({ edit: { displayName: "Team", enabled: false }, waiting: 2, answered: null }, { displayName: "Team" }, work)).toEqual({ edit: { enabled: false }, waiting: 1, answered: work });
+    // The host kept another name: once it answered, its next entry wins over the edit.
+    expect(editLanded(work, { ...shown, waiting: 0, answered: work })).toBe(false);
+    expect(editLanded({ ...work, displayName: "TEAM" }, { ...shown, waiting: 0, answered: work })).toBe(true);
     expect(byId(edited, "codex")).toBe(byId(entries, "codex"));
-    expect(byId(withAccountEdits(entries, new Map([["codex", { displayName: "Personal" }]])), "codex")).toBe(byId(entries, "codex"));
+    expect(byId(withAccountEdits(entries, new Map([["codex", { edit: { displayName: "Personal" }, waiting: 1, answered: null }]])), "codex")).toBe(byId(entries, "codex"));
   });
 });

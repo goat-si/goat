@@ -16,7 +16,7 @@ beforeEach(() => { host = accountsTestHost(); });
 afterEach(() => { host.unmount(); });
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
-function show(selection: Selection, entries: ServerProviderEntry[] = demoProviderEntries(AT), extra: { remote?: boolean } = {}) {
+function show(selection: Selection, entries: ServerProviderEntry[] = demoProviderEntries(AT), extra: { remote?: boolean; machine?: { nodeId: string; name: string } } = {}) {
   const onPick = vi.fn();
   host.render(<ModelPicker entries={entries} selection={selection} width={420} accountScope="thread" onPick={onPick} onClose={vi.fn()} {...extra} />);
   return onPick;
@@ -73,6 +73,13 @@ describe("model picker accounts", () => {
     await click($("[data-account-pill]"));
     expect($('[data-account-menu-row="codex-2"]')).not.toBeNull();
     expect($("[data-account-menu] [data-account-set-default]")).toBeNull();
+    // A page scoped to another machine passes that machine and no "remote": its accounts must never land in this one's order.
+    host.unmount();
+    host = accountsTestHost();
+    show(WORK, undefined, { machine: { nodeId: "studio-node", name: "Mac Studio" } });
+    expect($("[data-account-save-default]")).toBeNull();
+    await click($("[data-account-pill]"));
+    expect($("[data-account-menu] [data-account-set-default]")).toBeNull();
   });
 
   it("shows the bar under the footer only for an account other than the default, and keeps the panel's size", async () => {
@@ -89,6 +96,18 @@ describe("model picker accounts", () => {
     await click($("[data-account-save-default]"));
     expect(host.updateSettings.mock.calls[0]?.[0].providerOrder?.[0]).toBe("codex-2");
     expect($("[data-account-override-bar]")).toBeNull();
+  });
+
+  it("reaches Set default with the arrow keys", async () => {
+    show(PERSONAL);
+    await click($("[data-account-pill]"));
+    const { act } = await import("react");
+    const press = (key: string) => act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+    await press("ArrowDown");
+    await press("ArrowRight");
+    expect(document.activeElement).toBe($('[data-account-menu-row="codex-2"] [data-account-set-default]'));
+    await press("ArrowLeft");
+    expect(document.activeElement).toBe($('[data-account-menu-row="codex-2"] [data-choice-row]'));
   });
 
   it("closes the menu on Escape without closing the picker and returns focus to the switcher", async () => {
