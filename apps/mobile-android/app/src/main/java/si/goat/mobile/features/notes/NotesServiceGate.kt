@@ -8,16 +8,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.DomainEmptyState
 import si.goat.mobile.designsystem.components.DomainHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.library.GoatLibraryClient
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /** What a computer with a notes service announces in phone_hello. GOAT 2 has no such service yet, so none does. */
@@ -31,7 +34,10 @@ internal suspend fun GoatCoreClient.servesNotes(environmentId: String): Boolean 
 internal fun rememberNotesComputers(coreClient: GoatCoreClient): Set<String>? {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val computers = workspace.hosts.map { it.id to it.isOnline }
-    val serving by produceState<Set<String>?>(null, coreClient, computers) {
+    // A computer is online a moment before it says what it can do, and that message changes these.
+    val capabilities = remember(coreClient) { (coreClient as? GoatLibraryClient)?.libraryPhoneCapabilities ?: MutableStateFlow(emptyMap()) }
+    val announced by capabilities.collectAsStateWithLifecycle()
+    val serving by produceState<Set<String>?>(null, coreClient, computers, announced) {
         value = computers.map { it.first }.filterTo(HashSet()) { coreClient.servesNotes(it) }
     }
     return serving

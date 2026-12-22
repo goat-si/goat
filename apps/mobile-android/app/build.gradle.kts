@@ -67,7 +67,7 @@ val useDirectFirebaseMessaging = providers.gradleProperty("goatEnableFirebaseMes
     ?.takeIf { it.isNotEmpty() }?.toBoolean() ?: (googleServicesPath != null)
 val firebaseApps: Map<String, FirebaseAppConfig> = when {
     !useDirectFirebaseMessaging -> emptyMap()
-    googleServicesPath != null -> readFirebaseApps(File(googleServicesPath))
+    googleServicesPath != null -> readFirebaseApps(rootProject.file(googleServicesPath))
     else -> throw GradleException(
         "Push: goatEnableFirebaseMessaging=true needs our google-services.json. Set GOAT_ANDROID_GOOGLE_SERVICES_FILE to its path.",
     )
@@ -688,7 +688,7 @@ if (requireNativeFfi && rootProject.findProject(":goat-pen-core") == null) {
 }
 
 // A release without push looks fine until someone waits for an alert (Beta .22 shipped like that), so it stops here before
-// anything is compiled. -PgoatAllowReleaseWithoutPush=true is for a local release build that is not handed to anyone.
+// anything is compiled. -PgoatAllowReleaseWithoutPush=true builds one without push on purpose and prints a warning.
 val allowReleaseWithoutPush = providers.gradleProperty("goatAllowReleaseWithoutPush").map(String::toBoolean).orElse(false).get()
 android.productFlavors.forEach { flavor ->
     val variant = flavor.name.replaceFirstChar(Char::uppercase) + "Release"
@@ -699,7 +699,7 @@ android.productFlavors.forEach { flavor ->
         doLast {
             val problem = firebaseProblem(packageName) ?: return@doLast
             val message = "Push: the ${flavor.name} release ($packageName) could not receive notifications: $problem"
-            if (!allowReleaseWithoutPush) throw GradleException("$message For a local build only: -PgoatAllowReleaseWithoutPush=true.")
+            if (!allowReleaseWithoutPush) throw GradleException("$message To build it without push on purpose: -PgoatAllowReleaseWithoutPush=true.")
             logger.warn(message)
         }
     }

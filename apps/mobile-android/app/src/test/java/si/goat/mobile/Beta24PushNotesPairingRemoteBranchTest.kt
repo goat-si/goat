@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.Composable
@@ -14,6 +15,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.app.GoatNativeApplication
@@ -55,7 +58,9 @@ import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.adaptive.AdaptiveShortcutNavProjection
 import si.goat.mobile.features.adaptive.palette.CommandPalette
+import si.goat.mobile.features.adaptive.projectAdaptiveLauncherShortcutState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.LiveLibraryAndMemoryClients
 import si.goat.mobile.features.pairing.flow.PairingRouteParams
@@ -101,6 +106,8 @@ class Beta24PushNotesPairingRemoteBranchTest {
     @After
     fun tearDown() {
         while (screens.isNotEmpty()) screens.removeLast().close()
+        // Compose's shared dispatcher waits for work it queued here. Left behind, screens in the next class never update.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
         MobileWireFfi.resetTestAdapter()
         Locale.setDefault(previousLocale)
     }
@@ -141,6 +148,16 @@ class Beta24PushNotesPairingRemoteBranchTest {
         }
         assertTrue("Nothing asks the computer for notes", phone.bridge.sentRpcs.none { it.method.startsWith("notes.") })
         assertTrue(destination(PreviewGoatCoreClient(), GoatRoute.Notes).has("Create note"))
+    }
+
+    @Test
+    fun anOpenNotesPageAppearsWhenTheComputerAnnouncesNotesAfterwards() = phoneTest { phone ->
+        phone.openSocket()
+        val screen = destination(phone.client, GoatRoute.Notes)
+        assertFalse(screen.has("Create note"))
+        phone.hello(capabilities = listOf("launch_pages/2", "notes/1"))
+        repeat(3) { screen.settle() }
+        assertTrue("${screen.texts()}", screen.has("Create note"))
     }
 
     // ---- BO-06: live voice that needs WebRTC ----
@@ -200,6 +217,8 @@ class Beta24PushNotesPairingRemoteBranchTest {
         val row = phone.client.workspace.value.hosts.single { it.id == HUB }
         assertTrue("The row stays and says why", row.authExpired)
         assertTrue(phone.client.workspace.value.connectionState is CoreConnectionState.AuthExpired)
+        val launcher = projectAdaptiveLauncherShortcutState(AdaptiveShortcutNavProjection(null, true, true), phone.client.workspace.value)
+        assertEquals("The launcher drops its thread titles too", setOf(OTHER), launcher.knownEnvironmentIds)
     }
 
     @Test
@@ -278,6 +297,27 @@ class Beta24PushNotesPairingRemoteBranchTest {
         assertEquals(0f, fixed.fontScale)
     }
 
+    @Test
+    @Config(sdk = [32], application = GoatNativeApplication::class)
+    fun aConfigurationChangeKeepsTheChosenLanguageForDatesAndNumbers() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences(si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore.PREFS_NAME, 0).edit()
+            .putString(si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore.KEY_LOCALE, "ko").commit()
+        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(app, MainActivity::class.java).putExtra("si.goat.mobile.DEMO", true)).setup()
+        try {
+            assertEquals("ko", Locale.getDefault().language)
+            Locale.setDefault(Locale.US) // What Android does with every configuration change.
+            controller.configurationChange(Configuration(controller.get().resources.configuration).apply { fontScale = 1.3f })
+            assertEquals("ko", Locale.getDefault().language)
+
+            Locale.setDefault(Locale.US)
+            app.onConfigurationChanged(Configuration(app.resources.configuration))
+            assertEquals("Also while no activity is there", "ko", Locale.getDefault().language)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     // ---- PR #7061: rewinding a thread on another computer ----
 
     private fun prepare(method: String, params: JSONObject, announces: Boolean?, cid: String? = "crq-1"): RoutedRpcParamsOutcome {
@@ -347,7 +387,7 @@ class Beta24PushNotesPairingRemoteBranchTest {
         )))
         phone.bridge.rpcResponder = { true to """{"type":"checkpoint_restore","answer":{"status":"planned"}}""" }
         val penHttp = LivePenHttp(
-            channel = PenChannel.DEV, hostFor = { null }, identityFor = { null }, socketFor = { null },
+            channel = PenChannel.DEV, hostFor = { null }, identityFor = { error("No request goes over HTTP") }, socketFor = { null },
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), execute = { _, _ -> JSONObject() },
         )
         val library = LiveLibraryAndMemoryClients(phone.client.runtime, LiveRichContentHost(phone.client.runtime, penHttp))
@@ -468,9 +508,12 @@ class Beta24PushNotesPairingRemoteBranchTest {
         }
 
         fun connect() {
-            state(lastSocket(), connected = true)
+            openSocket()
             hello(listOf("launch_pages/2"))
         }
+
+        /** Connected, before the computer said what it can do. */
+        fun openSocket() = state(lastSocket(), connected = true)
 
         fun hello(capabilities: List<String>) =
             frame(JSONObject().put("type", "phone_hello").put("environmentId", ids.first()).put("label", "Mac").put("capabilities", JSONArray(capabilities)))
