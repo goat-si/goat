@@ -360,7 +360,7 @@ pub(super) async fn handle_remote_launch(
 
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
-pub(super) async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
+pub async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
     let fresh = host
         .inner
         .store

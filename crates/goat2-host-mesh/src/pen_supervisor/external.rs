@@ -18,13 +18,13 @@ pub(super) fn external_service_installed(config: &SupervisorConfig) -> bool {
 /// (~/.goat2/pen, ~/.goat2-dev/pen), the only one Pen gives a service.
 pub(super) fn service_file(
     config: &SupervisorConfig,
-) -> Option<(PathBuf, goat2_host_mesh::pen_node::ServiceFile)> {
-    let home = goat2_host_mesh::pen_node::default_home(
+) -> Option<(PathBuf, crate::pen_node::ServiceFile)> {
+    let home = crate::pen_node::default_home(
         config.channel,
         &config.pen_home,
         std::env::var_os("HOME").map(PathBuf::from),
     )?;
-    let file = goat2_host_mesh::pen_node::service_file(config.channel, &home)?;
+    let file = crate::pen_node::service_file(config.channel, &home)?;
     Some((home, file))
 }
 
@@ -38,7 +38,7 @@ pub(super) async fn catch_up_node(
     bundled: Option<&str>,
     tried: &mut bool,
 ) -> bool {
-    use goat2_host_mesh::pen_node::{self, Stale};
+    use crate::pen_node::{self, Stale};
     let report = |problem| {
         if let Some(r) = &config.node_report {
             (r.0)(problem);
@@ -114,7 +114,7 @@ pub(super) async fn catch_up_node(
 /// The supervisor's probe as goat2-host-mesh's switch and catch-up helpers ask it.
 pub(super) struct Adapter<'a>(pub(super) &'a dyn HealthProbe);
 
-impl goat2_host_mesh::pen_node::SwitchProbe for Adapter<'_> {
+impl crate::pen_node::SwitchProbe for Adapter<'_> {
     fn identify(&self) -> BoxFuture<'_, NodeAnswer> {
         self.0.identify()
     }
@@ -129,11 +129,11 @@ impl goat2_host_mesh::pen_node::SwitchProbe for Adapter<'_> {
 pub(super) async fn resolve_bundled_version(config: &SupervisorConfig) -> Option<String> {
     match &config.bundled_version {
         Some(v) => Some(v.clone()),
-        None => goat2_host_mesh::pen_node::bundled_version(&config.binary).await,
+        None => crate::pen_node::bundled_version(&config.binary).await,
     }
 }
 
-/// GOAT_PEN_IMPL's switch step for what answered (goat2_host_mesh::pen_node::switch_step).
+/// GOAT_PEN_IMPL's switch step for what answered (crate::pen_node::switch_step).
 pub(super) async fn switch_step(
     c: &SupervisorConfig,
     probe: &dyn HealthProbe,
@@ -141,7 +141,7 @@ pub(super) async fn switch_step(
     bundled: Option<&str>,
 ) -> SwitchStep {
     let report = |p| c.impl_report.as_ref().map_or((), |r| (r.0)(p));
-    let cx = goat2_host_mesh::pen_node::SwitchContext {
+    let cx = crate::pen_node::SwitchContext {
         implementation: c.pen_impl,
         pen_home: &c.pen_home,
         probe_timeout: c.health_probe_timeout,
@@ -149,17 +149,17 @@ pub(super) async fn switch_step(
         bundled,
         report: &report,
         binary: &c.binary,
-        commands: &goat2_host_mesh::pen_node::SystemCommands,
+        commands: &crate::pen_node::SystemCommands,
     };
     // whose service this node has (Phase 4a-1): the launchd job, systemd unit or Windows logon task, Go's or Rust's
-    let installed = goat2_host_mesh::pen_node::installed_service(
+    let installed = crate::pen_node::installed_service(
         c.channel,
         &c.pen_home,
         c.external_service_managed,
         goat2_engine_api::home::host_home(),
-        &goat2_host_mesh::pen_node::SystemCommands,
+        &crate::pen_node::SystemCommands,
     );
-    goat2_host_mesh::pen_node::switch_step(
+    crate::pen_node::switch_step(
         &cx,
         &Adapter(probe),
         answer,

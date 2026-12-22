@@ -17,7 +17,7 @@ pub async fn rpc_round_trip(
 
 /// [rpc_round_trip] with its request id. `fence` (a send fence) is dropped once the request is
 /// written or could not be: never held while the peer answers (Spot-Check P1 #15).
-pub(super) async fn rpc_round_trip_with_id(
+pub async fn rpc_round_trip_with_id(
     client: &mut PeerRpcClient,
     body: PeerRpcBody,
     deadline: tokio::time::Instant,
@@ -171,7 +171,7 @@ pub(super) fn old_peer_rejected_commits(commits_read: bool, response: &PeerRpcRe
 /// Phase 2 (send + wait): send one `PeerRpcBody` on an already-handshaked `PeerRpcClient` under its
 /// single overall deadline, then close the stream. Post-send failures return `host_unavailable`
 /// (uncertain outcome).
-pub(super) async fn send_peer_rpc(
+pub async fn send_peer_rpc(
     client: PeerRpcClient,
     body: PeerRpcBody,
 ) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
@@ -179,7 +179,7 @@ pub(super) async fn send_peer_rpc(
 }
 
 /// [send_peer_rpc] that drops `fence` once the request is written ([rpc_round_trip_with_id]).
-pub(super) async fn send_peer_rpc_releasing(
+pub async fn send_peer_rpc_releasing(
     mut client: PeerRpcClient,
     body: PeerRpcBody,
     fence: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
@@ -192,7 +192,7 @@ pub(super) async fn send_peer_rpc_releasing(
     Ok((response, client.peer_node_id, client.peer_name))
 }
 
-pub(super) async fn call_peer_rpc(
+pub async fn call_peer_rpc(
     svc: &RemoteDispatchService,
     host_name: &str,
     body: PeerRpcBody,

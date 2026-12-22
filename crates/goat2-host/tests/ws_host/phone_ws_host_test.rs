@@ -25,13 +25,13 @@
         .unwrap();
 
         let mut opts =
-            crate::core::HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into());
+            goat2_host::core::HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into());
         opts.memory_sample = Duration::from_secs(3600);
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data_dir).unwrap();
-        let fake = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
-        let stall = crate::stall::StallRecorder::open(&data_dir).unwrap();
+        let (store, _) = goat2_host::store::LaneAStore::open_unsynced(&data_dir).unwrap();
+        let fake = goat2_host::engine::fake::FakeEngine::new(goat2_host::engine::fake::FakeScript::default());
+        let stall = goat2_host::stall::StallRecorder::open(&data_dir).unwrap();
         let host = Arc::new(
-            crate::core::Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap(),
+            goat2_host::core::Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap(),
         );
         let machine: goat2_contracts::MachineRef = serde_json::from_value(json!({
             "nodeId": "host-env-1",
@@ -45,7 +45,7 @@
         let push_data = data_dir.clone();
         let services = PhoneServices {
             push_target: Some(Arc::new(move || {
-                crate::pen_service::push_target(&push_data)
+                goat2_host::pen_service::push_target(&push_data)
             })),
             ..PhoneServices::default()
         };
@@ -95,13 +95,13 @@
         // Credentials are created after the router so the connection reads their latest state.
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use goat2_host_core::push::sign::{PushSigner, SeedSigner, node_id};
-        assert!(crate::pen_service::push_target(&data_dir).is_none());
+        assert!(goat2_host::pen_service::push_target(&data_dir).is_none());
         std::fs::write(
             data_dir.join("push-relay.json"),
             r#"{"baseUrl":"https://push.example"}"#,
         )
         .unwrap();
-        let pen = crate::pen_service::pen_node(&data_dir).dir;
+        let pen = goat2_host::pen_service::pen_node(&data_dir).dir;
         std::fs::create_dir_all(&pen).unwrap();
         std::fs::write(
             pen.join("identity.json"),
@@ -155,7 +155,7 @@
             "first frame must be phone_hello"
         );
         // push/1 is advertised under the default options unless GOAT2_PUSH opts out
-        let push = crate::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref());
+        let push = goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref());
         assert_eq!(
             first["hello"]["capabilities"]
                 .as_array()

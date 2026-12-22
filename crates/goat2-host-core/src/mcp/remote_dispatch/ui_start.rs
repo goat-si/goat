@@ -367,13 +367,13 @@ pub(crate) async fn ui_start_remote(
     })
 }
 
-pub(super) fn normalized_launcher_title(raw: &str) -> Option<String> {
+pub fn normalized_launcher_title(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| clamp_chars(trimmed, CARD_TITLE_MAX_CHARS))
 }
 
 #[allow(clippy::too_many_arguments)] // reason: one operation's fields, as its callers hold them (moved unchanged)
-pub(super) fn emit_thread_created_item(
+pub fn emit_thread_created_item(
     host: &Host,
     caller: &Caller,
     target_thread_id: &ThreadId,
@@ -426,7 +426,7 @@ pub(super) fn emit_thread_created_item(
     }
 }
 
-pub(crate) fn resolve_outside_client_model_selection(
+pub fn resolve_outside_client_model_selection(
     host: &Host,
     project_id: Option<&ProjectId>,
 ) -> Option<ModelSelection> {
@@ -494,7 +494,7 @@ pub(crate) fn resolve_outside_client_model_selection(
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
-pub(super) fn requires_remote_session_capabilities(
+pub fn requires_remote_session_capabilities(
     host: &Host,
     caller: Option<&ThreadCard>,
     requested: Option<goat2_contracts::bot::BotSessionCapabilities>,

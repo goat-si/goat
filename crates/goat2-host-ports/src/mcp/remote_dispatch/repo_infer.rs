@@ -338,7 +338,7 @@ fn remote_worktree_repo_required_error(tool: &str) -> SurfaceResult {
 }
 
 /// Shapes a local `thread.start` response into `task.create`'s contract (moved out of
-/// `goat2-host-core/src/mcp/remote_dispatch/task_create.rs` unchanged).
+/// `goat2-host-mcp-dispatch/src/mcp/remote_dispatch/task_create.rs` unchanged).
 pub fn local_task_result(
     mut result: SurfaceResult,
     role: Option<goat2_contracts::ThreadStartMcpRole>,
@@ -392,7 +392,7 @@ pub fn local_task_result(
 }
 
 /// Converts `ThreadStartMcpOptions` into a flat list of `ProviderOptionSelection` (moved out of
-/// `goat2-host-core/src/mcp/remote_dispatch/task_create.rs` unchanged).
+/// `goat2-host-mcp-dispatch/src/mcp/remote_dispatch/task_create.rs` unchanged).
 pub fn options_to_vec(opts: &ThreadStartMcpOptions) -> Vec<ProviderOptionSelection> {
     match opts {
         ThreadStartMcpOptions::List(list) => list.clone(),

@@ -34,7 +34,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         },
         None => None,
     };
-    let dispatch = host.inner.mesh.remote_dispatch();
+    let dispatch = host.mesh_state().remote_dispatch();
     let (remote_origin_peer, reserved) = {
         let guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
         let remote = guard
@@ -154,7 +154,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         };
         let sent = match files_client {
             Some(mut client) => {
-                let Some(card) = host.inner.store.card(&caller.thread_id) else {
+                let Some(card) = host.store().card(&caller.thread_id) else {
                     return SurfaceResult::err(
                         ErrorCode::NotFound,
                         "thread_not_found",
@@ -432,7 +432,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                     client_request_id: req_key,
                     model_override: None,
                 };
-                host.inner.screen.record_pending_dispatched_input(
+                host.screen_state().record_pending_dispatched_input(
                     &binding.launcher_thread_id,
                     &wake.client_request_id,
                     &caller.thread_id,
@@ -520,11 +520,13 @@ pub(super) fn persist_report_step(
     args: &OriginReportArgs,
 ) -> Result<(), SurfaceResult> {
     if args.client_request_id.is_none() {
-        host.inner.mesh.remote_dispatch().persist_locked(persisted);
+        host.mesh_state()
+            .remote_dispatch()
+            .persist_locked(persisted);
         return Ok(());
     }
-    host.inner
-        .mesh.remote_dispatch()
+    host
+        .mesh_state().remote_dispatch()
         .persist_checked(persisted)
         .map_err(|error| {
             tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed origin report not recorded");

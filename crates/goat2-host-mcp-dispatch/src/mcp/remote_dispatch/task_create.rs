@@ -14,7 +14,7 @@ pub async fn task_create(
     args: TaskCreateArgs,
 ) -> SurfaceResult {
     if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
-        && !host.inner.opts.plan_mode_enabled
+        && !host.options().plan_mode_enabled
     {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -82,7 +82,7 @@ pub async fn task_create(
                 false,
             );
         }
-        let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
+        let Some(caller_card) = host.store().card(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -230,7 +230,7 @@ pub async fn task_create(
             ) && let Ok(caller_cwd) =
                 crate::worktree::wiring::resolve_thread_cwd(&caller_card).await
             {
-                infer_caller_remote_repo(&host.inner.opts.data_dir, Path::new(&caller_cwd)).await
+                infer_caller_remote_repo(&host.options().data_dir, Path::new(&caller_cwd)).await
             } else {
                 None
             };
@@ -364,7 +364,7 @@ pub async fn task_create(
             .and_then(Value::as_str)
             .map(ThreadId::new)
         && !host.runtime_of(&id).is_some_and(|rt| rt.busy)
-        && let Some(card) = host.inner.store.card(&id)
+        && let Some(card) = host.store().card(&id)
         && !matches!(card.status, ThreadStatus::Running | ThreadStatus::Queued)
         && let Some(outcome) = card.latest_run_outcome
     {
@@ -378,51 +378,4 @@ pub async fn task_create(
         out.remove("next");
     }
     result
-}
-
-#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
-pub(super) fn check_target_placement_admission(
-    host: &Host,
-    target_node_id: &str,
-    placer: &str,
-    correlation_id: &str,
-) -> Result<(), SurfaceResult> {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let key = goat2_fleet::admission::PlacementKey {
-        owner_key: format!("placement:{placer}:{correlation_id}"),
-        attempt: 1,
-        issued_at_ms: now_ms,
-        fence: 1,
-    };
-    let ctx = goat2_fleet::admission::AdmitContext {
-        now_ms,
-        watermark_ms: 0,
-        placer_rows: 0,
-        cordoned: false,
-        pending: 0,
-        live: 0,
-        max_threads: None,
-    };
-    if let goat2_fleet::admission::AdmitDecision::RefusedFenced(row) =
-        crate::control::machine::admit_placement_for_host(
-            host,
-            target_node_id,
-            None,
-            key,
-            placer,
-            correlation_id,
-            &ctx,
-        )
-        && let Some(refused) = row.refused
-    {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            refused.classification(),
-            refused.message(),
-            false,
-        ));
-    }
-    Ok(())
 }

@@ -21,7 +21,6 @@ use goat2_contracts::ThreadId;
 use goat2_contracts::ThreadKind;
 use goat2_host_peer::rpc::{AgentAttachmentManifestEntry, AgentAttachmentOp};
 use serde_json::json;
-use sha2::Digest as _;
 use sha2::Sha256;
 use std::sync::Arc;
 use std::time::Duration;

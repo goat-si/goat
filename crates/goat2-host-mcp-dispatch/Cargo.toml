@@ -26,6 +26,8 @@ goat2-fleet.workspace = true
 goat2-thread-store.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-channels.workspace = true
+# The peer RPC wire types of the caller side of remote dispatch.
+goat2-host-peer.workspace = true
 goat2-host-store.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-terminal.workspace = true
@@ -58,6 +60,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 url.workspace = true
 tempfile = { workspace = true, optional = true }

@@ -47,7 +47,7 @@ pub use goat2_host_core::memory;
 pub use goat2_host_mesh::pen_lan;
 pub mod pen_links;
 pub mod pen_service;
-pub mod pen_supervisor;
+pub use goat2_host_mesh::pen_supervisor;
 pub mod phone_pairing;
 pub use goat2_host_core::phones;
 pub use goat2_host_core::pressure;

@@ -1,14 +1,9 @@
-//! WebSocket tests that need the facade, split out of the router's tests when `ws/` moved to
-//! goat2-host-ws (PART_HOT Wave 2 W2-ws): the ones that open a whole `Host` (from `ws/mod.rs` and
-//! `ws/phone.rs`), the cards catch-up test that raises the open-file limit with
-//! `server::require_open_files`, and the two peer tests that bind the control plane's
-//! `MachineDrainRegistry` (from `ws/peer_tests.rs`). `ws.rs` declares this file as `ws::tests`, so the
-//! moved tests keep their names (`ws::tests::...`, `ws::tests::peer_router::...`); the phone ones are
-//! under `ws::tests::phone`.
-//!
-//! The helpers are copies of the ones in those test modules. `setup` opens its store and goes through
-//! `setup_on`, and `setup_served` serves `router_with`: the same as the originals' `setup_with_pause`
-//! and `router_paused` with no writer pause, which goat2-host-ws keeps to its own tests.
+//! WebSocket tests on a whole `Host` through the facade: the `/ws` cards, threads and inbox streams, the peer router with
+//! the control plane's `MachineDrainRegistry` (`peer_router`) and the phone socket (`phone`). They came from the router's
+//! unit tests, so the helpers are copies of the ones there.
+
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,12 +21,22 @@ use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage};
 
-use super::*;
-use crate::api::{
+use goat2_host::api::{
     BotProfile, CardUpdate, Command, CommandReply, CommandValue, Reason, StreamingItem, ThreadLive,
     WsHost, command_error,
 };
-use crate::store::{LaneAStore, ThreadStore};
+use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::ws::*;
+
+/// Raises the soft open-file limit like a host start and fails the test, naming the limits, when it stays below `need`.
+fn require_open_files(need: u64) {
+    let (before, after) = goat2_host::server::raise_open_file_limit();
+    assert!(
+        after >= need,
+        "this test needs {need} open files: the soft limit (RLIMIT_NOFILE) is {after} after raising it from {before}; \
+         raise the hard limit (ulimit -Hn) to run it"
+    );
+}
 
 fn test_selection() -> goat2_contracts::ModelSelection {
     goat2_contracts::ModelSelection {
@@ -51,13 +56,13 @@ struct Fake {
     lines: broadcast::Sender<ThreadLive>,
     inject_line: std::sync::atomic::AtomicBool,
     stalled_ms: std::sync::atomic::AtomicU64,
-    terminals: Option<Arc<crate::terminal::TerminalService>>,
-    cursor: Arc<crate::cursor::CursorHub>,
+    terminals: Option<Arc<goat2_host::terminal::TerminalService>>,
+    cursor: Arc<goat2_host::cursor::CursorHub>,
     /// Calls of [WsHost::cards_caught_up].
     caught_up: std::sync::atomic::AtomicUsize,
     caught_up_signal: tokio::sync::Notify,
     /// The providers list; refresh_providers publishes on it and answers at once.
-    providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
+    providers: tokio::sync::watch::Sender<goat2_host::providers::ProviderList>,
     /// What [WsHost::running_items] answers, in order; [WsHost::item_is_running] checks it.
     running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
     /// Streams [WsHost::live_streams] answers as ended (every other one is live).
@@ -67,7 +72,7 @@ struct Fake {
     /// What [WsHost::remote_cards] answers (R-D).
     remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
     /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
-    inbox: tokio::sync::watch::Sender<crate::core::inbox_feed::InboxState>,
+    inbox: tokio::sync::watch::Sender<goat2_host::core::inbox_feed::InboxState>,
     serves_inbox: std::sync::atomic::AtomicBool,
     /// This fake host's own overflow trigger (never shared with another test's host).
     overflow: Arc<OverflowTrigger>,
@@ -88,9 +93,9 @@ struct Fake {
     /// What [WsHost::store] answers instead of `store` while set.
     store_override: std::sync::Mutex<Option<Arc<dyn ThreadStore>>>,
     /// The desktop tab relay (P3-S).
-    screen_relay: Arc<crate::screen::relay::TabRelay>,
+    screen_relay: Arc<goat2_host::screen::relay::TabRelay>,
     /// What [WsHost::search_index] answers (P5-S `search_threads`).
-    search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
+    search: std::sync::Mutex<Option<Arc<goat2_host::search::SearchIndex>>>,
     /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
     fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
     host_status_tick: tokio::sync::watch::Sender<u64>,
@@ -125,7 +130,7 @@ impl WsHost for Fake {
             .map(|(id, _)| id.clone())
             .collect()
     }
-    fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
+    fn search_index(&self) -> Option<Arc<goat2_host::search::SearchIndex>> {
         self.search.lock().unwrap().clone()
     }
     fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
@@ -134,14 +139,14 @@ impl WsHost for Fake {
     fn overflow_trigger(&self) -> Option<Arc<OverflowTrigger>> {
         Some(self.overflow.clone())
     }
-    fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
+    fn screen_relay(&self) -> Option<Arc<goat2_host::screen::relay::TabRelay>> {
         Some(self.screen_relay.clone())
     }
     fn this_machine(&self) -> Option<MachineRef> {
         serde_json::from_value(json!({"nodeId": "this-host", "name": "This host"})).ok()
     }
     async fn query_usage(&self, _: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
-        Some(crate::providers::usage_ledger::empty_wire_snapshot())
+        Some(goat2_host::providers::usage_ledger::empty_wire_snapshot())
     }
     fn cards_caught_up(&self) {
         self.caught_up
@@ -218,10 +223,10 @@ impl WsHost for Fake {
     fn stalled_ms_since(&self, _: Instant) -> u64 {
         self.stalled_ms.load(std::sync::atomic::Ordering::SeqCst)
     }
-    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+    fn terminals(&self) -> Option<Arc<goat2_host::terminal::TerminalService>> {
         self.terminals.clone()
     }
-    fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
+    fn watch_providers(&self) -> tokio::sync::watch::Receiver<goat2_host::providers::ProviderList> {
         self.providers.subscribe()
     }
     fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -232,7 +237,7 @@ impl WsHost for Fake {
     }
     fn watch_inbox(
         &self,
-    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
+    ) -> Option<tokio::sync::watch::Receiver<goat2_host::core::inbox_feed::InboxState>> {
         self.serves_inbox
             .load(std::sync::atomic::Ordering::SeqCst)
             .then(|| self.inbox.subscribe())
@@ -243,12 +248,12 @@ impl WsHost for Fake {
     fn attention_after(
         &self,
         sequence: u64,
-    ) -> Result<crate::api::AttentionPage, crate::bot::alerts::AlertsError> {
+    ) -> Result<goat2_host::api::AttentionPage, goat2_host::bot::alerts::AlertsError> {
         if self
             .attention_fails
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(crate::bot::alerts::AlertsError::Read);
+            return Err(goat2_host::bot::alerts::AlertsError::Read);
         }
         // As P2-E's store builds a page (alerts::page_of): the next lost range is the gap when
         // nothing deliverable lies before it; then the kept events after it, up to the
@@ -282,14 +287,14 @@ impl WsHost for Fake {
         let page: Vec<_> = events
             .iter()
             .filter(|e| e.sequence > from && until.is_none_or(|u| e.sequence < u))
-            .take(crate::bot::alerts::PAGE_SIZE)
+            .take(goat2_host::bot::alerts::PAGE_SIZE)
             .cloned()
             .collect();
         if let Some(last) = page.last() {
             self.attention_served
                 .fetch_max(last.sequence, std::sync::atomic::Ordering::SeqCst);
         }
-        Ok(crate::api::AttentionPage { gap, events: page })
+        Ok(goat2_host::api::AttentionPage { gap, events: page })
     }
     async fn command(&self, command: Command) -> CommandReply {
         if matches!(command, Command::RenameThread { .. }) {
@@ -383,7 +388,7 @@ async fn write(ws: &mut Socket, value: Value) {
 }
 
 /// The next frame other than the host's heartbeat, which is answered and skipped
-/// ([super::test_ping]).
+/// ([test_ping]).
 async fn read(ws: &mut Socket) -> Value {
     loop {
         let frame = read_with_pings(ws).await;
@@ -464,7 +469,7 @@ async fn setup_served(
         inject_line: std::sync::atomic::AtomicBool::new(false),
         stalled_ms: std::sync::atomic::AtomicU64::new(0),
         terminals: None,
-        cursor: crate::cursor::CursorHub::new(),
+        cursor: goat2_host::cursor::CursorHub::new(),
         caught_up: std::sync::atomic::AtomicUsize::new(0),
         caught_up_signal: tokio::sync::Notify::new(),
         providers: tokio::sync::watch::channel(None).0,
@@ -487,12 +492,12 @@ async fn setup_served(
         search: Default::default(),
         fleet_snapshot: std::sync::Mutex::new(None),
         host_status_tick: tokio::sync::watch::channel(0).0,
-        screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
-            crate::screen::relay::new_credential(),
+        screen_relay: Arc::new(goat2_host::screen::relay::TabRelay::with_credential(
+            goat2_host::screen::relay::new_credential(),
         )),
     });
     tokio::spawn(host.cursor.clone().run());
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router_with(host.clone(), options);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -532,7 +537,7 @@ async fn an_overflowed_cards_client_catches_up_with_exactly_the_changed_cards() 
     // sqlite files: this store's parallel fixture writers next to the parallel ws:: suite's
     // stores ran past a 256 soft limit (ssh and login shells on macOS) with EMFILE. The test
     // raises it like a host start does.
-    crate::server::require_open_files(4096);
+    require_open_files(4096);
     // The fixture store skips fsync (10,000 synced creates take minutes on macOS).
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
@@ -724,9 +729,9 @@ async fn an_overflowed_cards_client_catches_up_with_exactly_the_changed_cards() 
 #[tokio::test]
 async fn w4_3_skills_mcp_and_agent_tools_over_ws() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
-    let mut opts = crate::core::HostOptions::new(
+    let (lane_store, _) = goat2_host::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store: Arc<dyn goat2_host::store::ThreadStore> = Arc::new(lane_store);
+    let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
@@ -735,15 +740,15 @@ async fn w4_3_skills_mcp_and_agent_tools_over_ws() {
     // Isolate from the developer machine's real `$HOME` skills directories.
     opts.skills_home_dir = Some(dir.path().join("fake-home"));
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -948,11 +953,11 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
         calls: AtomicUsize,
         screen_recording: std::sync::atomic::AtomicBool,
     }
-    impl crate::cua::desktop_apps::DesktopAppsProvider for FakeDesktopProvider {
+    impl goat2_host::cua::desktop_apps::DesktopAppsProvider for FakeDesktopProvider {
         fn snapshot(
             &self,
             _home_dir: Option<&std::path::Path>,
-        ) -> crate::cua::desktop_apps::DesktopAppsSnapshot {
+        ) -> goat2_host::cua::desktop_apps::DesktopAppsSnapshot {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let granted = self.screen_recording.load(Ordering::SeqCst);
             let mut windows_by_pid = std::collections::HashMap::new();
@@ -963,16 +968,16 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
                     title: "Design Notes".into(),
                 }],
             );
-            crate::cua::desktop_apps::DesktopAppsSnapshot {
+            goat2_host::cua::desktop_apps::DesktopAppsSnapshot {
                 running: vec![
-                    crate::cua::desktop_apps::RunningAppInfo {
+                    goat2_host::cua::desktop_apps::RunningAppInfo {
                         name: "GOAT 2 (Dev)".into(),
                         bundle_id: Some("si.goat.goat2.dev".into()),
                         path: Some("/Applications/GOAT 2 (Dev).app".into()),
                         pid: Some(101),
                         frontmost: false,
                     },
-                    crate::cua::desktop_apps::RunningAppInfo {
+                    goat2_host::cua::desktop_apps::RunningAppInfo {
                         name: "Notes".into(),
                         bundle_id: Some("com.apple.Notes".into()),
                         path: Some("/System/Applications/Notes.app".into()),
@@ -980,7 +985,7 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
                         frontmost: true,
                     },
                 ],
-                installed: vec![crate::cua::desktop_apps::InstalledAppInfo {
+                installed: vec![goat2_host::cua::desktop_apps::InstalledAppInfo {
                     name: "메모".into(),
                     bundle_id: Some("com.apple.Notes".into()),
                     path: "/System/Applications/Notes.app".into(),
@@ -1039,9 +1044,9 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
         calls: AtomicUsize::new(0),
         screen_recording: std::sync::atomic::AtomicBool::new(false),
     });
-    let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
-    let mut opts = crate::core::HostOptions::new(
+    let (lane_store, _) = goat2_host::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store: Arc<dyn goat2_host::store::ThreadStore> = Arc::new(lane_store);
+    let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
@@ -1051,15 +1056,15 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
     opts.desktop_apps_provider = Some(provider.clone());
     opts.serves_desktop_apps = Some(true);
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1183,8 +1188,8 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
 
 #[tokio::test]
 async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
-    use crate::api::{Caller, EnvironmentUsageArgs, McpHost};
-    use crate::providers::usage_ledger::UsageLedgerConfig;
+    use goat2_host::api::{Caller, EnvironmentUsageArgs, McpHost};
+    use goat2_host::providers::usage_ledger::UsageLedgerConfig;
 
     let dir = tempfile::tempdir().unwrap();
     let fake_home = dir.path().join("home");
@@ -1204,9 +1209,9 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     )
     .unwrap();
 
-    let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
-    let mut opts = crate::core::HostOptions::new(
+    let (lane_store, _) = goat2_host::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store: Arc<dyn goat2_host::store::ThreadStore> = Arc::new(lane_store);
+    let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
@@ -1217,18 +1222,18 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
         Some(dir.path().to_path_buf()),
     ));
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
     host.start(&[]).await.unwrap();
 
     let app = router(host.clone());
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let url = format!("ws://{addr}/ws");
@@ -1387,7 +1392,7 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     let mcp_diag = mcp
         .mcp_host_diagnostics(
             &caller,
-            crate::api::HostDiagnosticsArgs {
+            goat2_host::api::HostDiagnosticsArgs {
                 include_logs: Some(true),
                 log_limit: Some(25),
                 rescan_storage: Some(true),
@@ -1439,23 +1444,23 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
 async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
-    let opts = crate::core::HostOptions::new(
+        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
         dir.path().display().to_string(),
     );
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1523,26 +1528,26 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
 async fn live_host_status_advertises_secrets_capability() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
-    let opts = crate::core::HostOptions::new(
+        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
         dir.path().display().to_string(),
     );
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
     assert!(host.serves_secrets());
     assert!(WsHost::serves_secrets(host.as_ref()));
 
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1579,33 +1584,33 @@ async fn live_host_status_advertises_secrets_capability() {
 async fn ws_host_status_push_follows_the_switch() {
     for switch in [Some(false), Some(true), None] {
         let push = switch.unwrap_or_else(|| {
-            crate::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref())
+            goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref())
         });
         let dir = tempfile::tempdir().unwrap();
         let store: Arc<dyn ThreadStore> =
-            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
-        let opts = crate::core::HostOptions::new(
+            Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = goat2_host::core::HostOptions::new(
             dir.path().to_path_buf(),
             1,
             "secret".into(),
             dir.path().display().to_string(),
         );
         let host = Arc::new(
-            crate::core::Host::open_with_factories(
+            goat2_host::core::Host::open_with_factories(
                 opts,
                 store,
                 std::collections::BTreeMap::new(),
-                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+                goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
             )
             .unwrap(),
         );
-        let listener = super::test_listener();
+        let listener = test_listener();
         let addr = listener.local_addr().unwrap();
-        let mut options = crate::ws::WsOptions::default();
+        let mut options = goat2_host::ws::WsOptions::default();
         if let Some(push) = switch {
             options.push = push;
         }
-        let router = crate::ws::router_with(host.clone(), options);
+        let router = goat2_host::ws::router_with(host.clone(), options);
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let mut ws = connect(&format!("ws://{addr}/ws")).await;
         assert_eq!(read(&mut ws).await["type"], "computer_use_state");
@@ -1640,17 +1645,17 @@ async fn ws_host_status_push_follows_the_switch() {
 async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
     let emergency_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let private_mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let signal = crate::cua::live_frames::LiveStateSignal::new();
-    let hub = crate::cua::live_frames::FakeE2eFrameSource::build_hub(
+    let signal = goat2_host::cua::live_frames::LiveStateSignal::new();
+    let hub = goat2_host::cua::live_frames::FakeE2eFrameSource::build_hub(
         emergency_stopped.clone(),
         private_mode.clone(),
         signal.clone(),
     );
 
-    let mut opts = crate::core::HostOptions::new(
+    let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
@@ -1658,16 +1663,16 @@ async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
     );
     opts.preview_frames = Some(hub.clone());
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
 
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1739,24 +1744,24 @@ async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
 async fn ws_subscribe_preview_frames_without_hub_answers_unsupported() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
-    let opts = crate::core::HostOptions::new(
+        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
         dir.path().display().to_string(),
     );
     let host = Arc::new(
-        crate::core::Host::open_with_factories(
+        goat2_host::core::Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
     );
 
-    let listener = super::test_listener();
+    let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1789,7 +1794,7 @@ mod peer_router {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::ws::peer::{
+    use goat2_host::ws::peer::{
         PEER_THREAD_PATH, Peer, PeerAccess, PeerCapability, peer_io, peer_router, serve_peers,
     };
 
@@ -1803,7 +1808,7 @@ mod peer_router {
     fn serve(
         host: &Arc<Fake>,
         access: &Arc<PeerAccess>,
-    ) -> mpsc::Sender<(crate::ws::peer::PeerIo, Peer)> {
+    ) -> mpsc::Sender<(goat2_host::ws::peer::PeerIo, Peer)> {
         let (tx, rx) = mpsc::channel(8);
         let router = peer_router(host.clone(), access.clone(), WsOptions::default());
         tokio::spawn(serve_peers(rx, router));
@@ -1812,7 +1817,7 @@ mod peer_router {
 
     /// Connect as `node` over an in-memory stream to `path`.
     async fn dial(
-        streams: &mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
+        streams: &mpsc::Sender<(goat2_host::ws::peer::PeerIo, Peer)>,
         node: &str,
         path: &str,
     ) -> Result<PeerSocket, tokio_tungstenite::tungstenite::Error> {
@@ -1835,7 +1840,7 @@ mod peer_router {
         assert_eq!(hello["machine"]["nodeId"], "this-host");
         assert_eq!(
             hello["hello"]["protocolVersion"],
-            crate::ws::peer::MESH_PROTOCOL
+            goat2_host::ws::peer::MESH_PROTOCOL
         );
         if path == PEER_THREAD_PATH {
             assert!(
@@ -1850,7 +1855,7 @@ mod peer_router {
     }
 
     /// The next text frame (None once the stream ends); the peer stream's pings are answered and
-    /// skipped ([crate::ws::test_ping]).
+    /// skipped ([goat2_host::ws::test_ping]).
     async fn next_frame(ws: &mut PeerSocket) -> Option<Value> {
         loop {
             let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
@@ -1868,9 +1873,9 @@ mod peer_router {
 
     #[tokio::test]
     async fn bound_drain_registry_is_single_source_of_truth_and_preserves_running_rpc_streams() {
-        use crate::control::machine::MachineDrainRegistry;
-        use crate::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
         use goat2_fleet::admission::DrainState;
+        use goat2_host::control::machine::MachineDrainRegistry;
+        use goat2_host::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
 
         let (dir, host, _url) = setup().await;
         let registry = Arc::new(MachineDrainRegistry::load(dir.path()));
@@ -1942,11 +1947,11 @@ mod peer_router {
     #[tokio::test]
     async fn corrupt_bound_drain_registry_fails_closed_to_cordoned_status_while_preserving_rpc_stream()
      {
-        use crate::control::machine::MachineDrainRegistry;
-        use crate::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
         use goat2_fleet::admission::{
             AdmitContext, AdmitDecision, DrainState, FencedRefusal, PlacementKey,
         };
+        use goat2_host::control::machine::MachineDrainRegistry;
+        use goat2_host::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
 
         let (dir, host, _url) = setup().await;
         let mesh_dir = dir.path().join("mesh");
@@ -2033,11 +2038,11 @@ mod phone {
     use goat2_mesh::pen::ServiceClient;
     use tokio::sync::mpsc;
 
-    use crate::assets::AssetService;
-    use crate::phones::Phones;
-    use crate::speech::SpeechService;
-    use crate::ws::WsOptions;
-    use crate::ws::peer::{PeerIo, peer_io};
+    use goat2_host::assets::AssetService;
+    use goat2_host::phones::Phones;
+    use goat2_host::speech::SpeechService;
+    use goat2_host::ws::WsOptions;
+    use goat2_host::ws::peer::{PeerIo, peer_io};
 
     use async_trait::async_trait;
     use futures_util::StreamExt as _;
@@ -2046,16 +2051,16 @@ mod phone {
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    use crate::assets::AssetSource;
-    use crate::assets::uploads::AttachmentUploads;
-    use crate::speech::{
+    use goat2_host::assets::AssetSource;
+    use goat2_host::assets::uploads::AttachmentUploads;
+    use goat2_host::speech::{
         AccelerationPreference, AccelerationStateMachine, ActiveAccelerator, SpeechBackend,
         SpeechBackendError, SpeechServerEvent, SpeechSessionConfig,
     };
-    use crate::store::{LaneAStore, ThreadStore as _};
-    use crate::ws::phone::*;
+    use goat2_host::store::{LaneAStore, ThreadStore as _};
+    use goat2_host::ws::phone::*;
 
-    include!("../../tests/support/phone_ws_host_test.rs");
+    include!("ws_host/phone_ws_host_test.rs");
 
     struct EchoSpeechBackend;
 
@@ -2157,7 +2162,7 @@ mod phone {
         (status, head, body_bytes)
     }
 
-    include!("../../tests/support/phone_owner_harness.rs");
+    include!("ws_host/phone_owner_harness.rs");
 
     #[tokio::test]
     async fn phone_router_serves_assets_uploads_voice_and_speech_and_enforces_auth_and_gate() {
@@ -2580,7 +2585,7 @@ mod phone {
         let attached_speech = SpeechService::with_components(
             h_unattached._dir.path().to_path_buf(),
             "t".into(),
-            Arc::new(crate::speech::LocalRelaySpeechBackend),
+            Arc::new(goat2_host::speech::LocalRelaySpeechBackend),
             AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
         );
         let hello_attached = phone_mesh_hello_for(&PhoneServices {

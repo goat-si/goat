@@ -849,6 +849,7 @@ mod turn_prep;
 mod writes;
 pub use msg::*;
 pub(super) use redaction::*;
+pub use refusals::unknown_send_mode;
 pub(crate) use refusals::*;
 pub(crate) use spawn::*;
 pub use support::*;
