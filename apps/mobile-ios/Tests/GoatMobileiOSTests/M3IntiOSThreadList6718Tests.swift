@@ -171,7 +171,7 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
             payloadJSON: #"{"text":"still queued"}"#,
             attachmentPaths: []
         )
-        // The store reports its own writes; without this the client keeps its "outbox is empty" answer.
+        // This write goes straight to the bridge, so the test drops the cached "outbox is empty" answer that app code clears itself.
         bridge.triggerWake(with: NativeChangeBatch(changes: [.outboxChanged(environmentID: "env-mbp", scopeID: "")], hasMore: false))
         await client.waitForDrainIdle()
 

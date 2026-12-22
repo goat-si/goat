@@ -12,7 +12,7 @@ struct LiveProviderAccountsTests: Sendable {
       "interaction":{"type":"credentials","id":"i","fields":[{"name":"key","label":"Key","secret":true}]}}}]}
     """
 
-    /// Hosts refuse provider sign-in from phones unless they advertise `provider_auth` in the hello capabilities.
+    /// Provider sign-in from a phone needs the `provider_auth` hello capability. No current host sends it, so `true` models a future one.
     fileprivate func connected(manage: Bool = true, hostAllowsAuth: Bool = true) -> (LiveGoatCoreClient, FakeNativeClientBridge) {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: "test.group")

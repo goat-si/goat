@@ -200,7 +200,7 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
         XCTAssertEqual(afterRefusal.homeID, "env-home", "A refused change must not fabricate a new home")
         XCTAssertEqual(client.botSettingsMachineSnapshot().activeID, "env-active", "changeBotSettingsHome must NEVER mutate activeMachineID")
 
-        // A change made on desktop arrives in the hosts' settings frames and is shown as reported.
+        // If hosts report a new home in a settings frame, it is shown as reported. GOAT 2 hosts do not send goatBotHome today.
         let movedOnDesktop = encode([
             "type": "settings",
             "subId": "s",
