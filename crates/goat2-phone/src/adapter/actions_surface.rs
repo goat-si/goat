@@ -195,6 +195,12 @@ impl Goat2PhoneAdapter {
         if curtain_before.active {
             return sidecar_refused(method, "privacy_curtain_active");
         }
+        if target_bundle_id
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty() && !crate::guards::is_exact_bundle_id(b))
+        {
+            return sidecar_refused(method, "invalid_argument");
+        }
         if let Some(bundle) = target_bundle_id
             .as_deref()
             .map(str::trim)

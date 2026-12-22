@@ -737,6 +737,7 @@ mod gestures;
 mod home_escape;
 mod idempotency;
 mod input;
+mod live_evidence;
 mod open_app;
 mod resume;
 mod state;
