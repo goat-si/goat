@@ -227,6 +227,9 @@ internal object DirectNativeClientUniFfi {
             }
         }
 
+        override fun clearHostRevocation(environmentId: String): Boolean =
+            runCatching { rpc.clearRevocation(environmentId) }.getOrDefault(false)
+
         override fun sendRpcRequest(
             environmentId: String,
             method: String,

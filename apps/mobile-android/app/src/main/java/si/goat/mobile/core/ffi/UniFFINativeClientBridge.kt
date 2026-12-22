@@ -196,6 +196,8 @@ class UniFFINativeClientBridge internal constructor(
         session.closePenSocket(socketId, code, reason)
     }
 
+    override fun clearHostRevocation(environmentId: String): Boolean = session.clearHostRevocation(environmentId)
+
     private fun clearOfferedSocketState(socketId: String) {
         synchronized(zstdOfferLock) {
             offeredZstdSockets.remove(socketId)

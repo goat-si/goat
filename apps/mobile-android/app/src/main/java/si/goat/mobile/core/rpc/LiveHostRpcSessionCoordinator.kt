@@ -110,6 +110,7 @@ internal class LiveHostRpcSessionCoordinator(
         socketId: String,
         attachmentEpoch: Long? = null,
         closeCode: Int?,
+        refusalReason: String? = null,
     ) = synchronized(lock) {
         if (environmentId.isBlank()) return@synchronized
         val activeSocket = socketByEnv[environmentId]
@@ -117,10 +118,13 @@ internal class LiveHostRpcSessionCoordinator(
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 0L
         socketByEnv.remove(environmentId)
         pendingQuotaByEnv.remove(environmentId)
+        // Only "unlisted" removes this phone. Any other 4401 is GOAT quitting, updating or restarting on the host.
+        val revoked = closeCode == WS_CLOSE_REVOKED && refusalReason == REFUSAL_UNLISTED
+        val rustCloseCode = if (closeCode == WS_CLOSE_REVOKED && !revoked) WS_CLOSE_ABNORMAL else closeCode
         val rustRevoked = runCatching {
-            ffi?.onSocketClosed(environmentId, socketId, ownEpoch, closeCode) ?: false
+            ffi?.onSocketClosed(environmentId, socketId, ownEpoch, rustCloseCode) ?: false
         }.getOrDefault(false)
-        if (closeCode == WS_CLOSE_REVOKED || rustRevoked) {
+        if (revoked || rustRevoked) {
             revokedEnvs.add(environmentId)
             desiredByEnv.remove(environmentId)
         }
@@ -304,5 +308,7 @@ internal class LiveHostRpcSessionCoordinator(
         const val DEFAULT_MAX_PENDING_PER_ENV: Int = 128
         const val MAX_RETAINED_THREAD_SUBSCRIPTIONS_PER_ENV: Int = 8
         private const val WS_CLOSE_REVOKED: Int = 4401
+        private const val WS_CLOSE_ABNORMAL: Int = 1006
+        const val REFUSAL_UNLISTED: String = "unlisted"
     }
 }

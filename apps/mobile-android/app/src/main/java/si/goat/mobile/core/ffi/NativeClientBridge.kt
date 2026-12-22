@@ -222,6 +222,12 @@ interface NativeClientBridge {
     fun closePenSocket(socketId: String, code: Int = 1000, reason: String = "client_close")
 
     /**
+     * Clears the "revoked" mark the native client sets on a host after any 4401 close; while it is set, no new
+     * socket of that host attaches. Call it before a permitted dial. Returns true when a mark was cleared.
+     */
+    fun clearHostRevocation(environmentId: String): Boolean = false
+
+    /**
      * Negotiates `client_ws.zstd/1` (+ pinned dictionary) compression on an open machine Pen socket
      * via Rust `PenTransportManager.offerClientWsZstd`. Returns `true` when queued.
      */

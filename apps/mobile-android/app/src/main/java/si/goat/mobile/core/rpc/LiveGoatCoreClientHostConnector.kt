@@ -160,13 +160,9 @@ internal class LiveGoatCoreClientHostConnector(
         message
     }
 
-    suspend fun refreshWorkspace(): CoreActionResult {
-        val attached = runtime.resolveAttachedSocket(null)
-            ?: return CoreActionResult.Unavailable("No paired host is connected.")
-        runtime.onHostConnected(attached)
-        runtime.paintHotShellFromCache()
-        return CoreActionResult.Accepted
-    }
+    /** Pull to refresh: checks the links, replaces dead ones and subscribes to the lists again. */
+    suspend fun refreshWorkspace(): CoreActionResult =
+        runtime.linkCheck.forceReconnectAndRefresh("refresh").also { runtime.paintHotShellFromCache() }
 
     suspend fun switchActiveHost(hostId: String): CoreActionResult {
         val pairing = pairingControllerProvider()

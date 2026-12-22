@@ -26,6 +26,8 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
+import si.goat.mobile.core.transport.LiveHostLinkCheck
+import si.goat.mobile.core.transport.LiveRemoteThreadRecovery
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -105,11 +107,12 @@ internal class LiveGoatCoreClientRuntime(
         scope = scope,
         hostLookup = hostLookup,
         allHostsProvider = allHostsProvider,
-        isConnected = ::isConnected,
+        // The phone's own socket only: a machine another hub still lists as online has no socket of its own.
+        isConnected = ::isDirectlyConnected,
         hasPendingSocket = { pendingSockets.containsKey(it) },
         reconnectHost = { host ->
             reconnectHostCallback?.invoke(host)
-            if (!isConnected(host.environmentId) && !pendingSockets.containsKey(host.environmentId)) {
+            if (!isDirectlyConnected(host.environmentId) && !pendingSockets.containsKey(host.environmentId)) {
                 reconnect.ensureRecoveryArmed(host.environmentId, clockMs())
             }
         },
@@ -120,15 +123,19 @@ internal class LiveGoatCoreClientRuntime(
         pendingSocketOpenedAtMs = { pendingSocketOpenedAtMs[it] },
         onStalledPendingSocket = { envId, nowMs -> LiveGoatCoreClientRuntimeSocketLifecycle.evictStalledPendingSocket(this, envId, nowMs) },
         onHubFailoverChanged = { state -> LiveGoatCoreClientRuntimeSocketLifecycle.onHubFailoverChanged(this, state) },
+        isRelayed = ::isConnected,
     )
 
+    internal val linkCheck = LiveHostLinkCheck(this)
+    private val remoteThreads = LiveRemoteThreadRecovery(this)
     internal val rpc = LiveGoatCoreClientRpc(bridge, ::resolveAttachedSocket, clockMs)
     internal val rpcCoordinator = LiveHostRpcSessionCoordinator(LiveHostRpcSessionCoordinator.DEFAULT_MAX_PENDING_PER_ENV)
 
     val frames = LiveGoatCoreClientFrames(
         workspaceFlow = workspaceFlow, threadFlows = threadFlows, streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread, defaultThreadSnapshot = ::defaultThreadSnapshot, isConnected = ::isConnected,
-        onPhoneHelloConnected = ::handlePhoneHelloConnected, onFleetUpdated = ::rebuildHostList,
+        onPhoneHelloConnected = ::handlePhoneHelloConnected,
+        onFleetUpdated = { rebuildHostList(); remoteThreads.onFleetUpdated() },
         onThreadReset = { oldestLoadedSeqByThread.remove(it) }, pairedHostsProvider = allHostsProvider,
         clockMs = clockMs, coalesceScope = scope, coalesceYieldOnly = isTestDispatcher(ioDispatcher),
     )
@@ -154,7 +161,9 @@ internal class LiveGoatCoreClientRuntime(
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
                 lastInboundFrameMsByEnv[envId] = clockMs()
+                linkCheck.onInboundText(rawJson)
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
+                if (frameType != null) remoteThreads.onFrame(envId, frameType, rawJson)
                 if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {
                     onAlertFrame?.invoke(envId, rawJson)
                 }
