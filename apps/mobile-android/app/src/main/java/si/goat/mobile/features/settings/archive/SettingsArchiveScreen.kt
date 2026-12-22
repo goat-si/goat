@@ -33,10 +33,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.pages.SettingsArchiveLogic
 import si.goat.mobile.features.settings.SettingsArchivedThread
@@ -85,6 +91,8 @@ internal fun SettingsArchiveScreen(
     snapshot: SettingsSuiteSnapshot,
     state: SettingsSuiteUiState,
     viewModel: SettingsSuiteViewModel,
+    recoveryRpc: LiveViewHostRpc? = LiveSettingsSuiteRuntimeBindings.liveViewHttp,
+    recoveryController: DeletedThreadRecoveryController? = null,
 ) {
     val colors = GoatTheme.colors
     var optionsOpen by remember { mutableStateOf(false) }
@@ -94,6 +102,29 @@ internal fun SettingsArchiveScreen(
     val archivedFallbackGroup = stringResource(R.string.threads_archived)
     val groups = filtered.groupBy { thread ->
         thread.projectTitle.ifBlank { thread.machine.ifBlank { archivedFallbackGroup } }
+    }
+    val recoveryScope = rememberCoroutineScope()
+    val targetRecoveryEnv = state.archivedEnvironmentId
+        ?: snapshot.environments.firstOrNull { it.connected }?.id
+        ?: snapshot.environments.firstOrNull()?.id
+    val activeRecoveryController = recoveryController ?: remember(recoveryRpc, targetRecoveryEnv) {
+        DeletedThreadRecoveryController(
+            rpc = recoveryRpc,
+            environmentId = targetRecoveryEnv,
+            scope = recoveryScope,
+            onRestored = { _, _ -> viewModel.refreshArchivedThreads() },
+        )
+    }
+    val recoveryState by activeRecoveryController.state.collectAsState()
+    DisposableEffect(activeRecoveryController, recoveryController) {
+        onDispose {
+            if (recoveryController == null) activeRecoveryController.cancel()
+        }
+    }
+    LaunchedEffect(activeRecoveryController, targetRecoveryEnv) {
+        if (recoveryController == null && recoveryRpc != null) {
+            activeRecoveryController.load()
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -174,6 +205,7 @@ internal fun SettingsArchiveScreen(
                         onClick = {
                             optionsOpen = false
                             viewModel.refreshArchivedThreads()
+                            activeRecoveryController.load()
                         },
                     )
                 }
@@ -182,7 +214,10 @@ internal fun SettingsArchiveScreen(
 
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
-            onRefresh = viewModel::refreshArchivedThreads,
+            onRefresh = {
+                viewModel.refreshArchivedThreads()
+                activeRecoveryController.load()
+            },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(
@@ -213,7 +248,6 @@ internal fun SettingsArchiveScreen(
                             )
                         }
                     }
-                    return@LazyColumn
                 }
 
                 groups.forEach { (groupTitle, threads) ->
@@ -246,6 +280,17 @@ internal fun SettingsArchiveScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (recoveryRpc != null || recoveryController != null || recoveryState.receipts.isNotEmpty()) {
+                    item(key = "recently-deleted-recovery-shelf") {
+                        DeletedThreadRecoverySection(
+                            state = recoveryState,
+                            onRetry = activeRecoveryController::load,
+                            onRestore = activeRecoveryController::restore,
+                            onPurge = activeRecoveryController::purge,
+                        )
                     }
                 }
             }
