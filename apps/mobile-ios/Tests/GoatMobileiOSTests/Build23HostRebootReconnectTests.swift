@@ -337,6 +337,66 @@ final class Build23HostRebootReconnectTests: XCTestCase {
     }
 }
 
+/// A saved computer list the phone could not read at startup must survive the next pairing (SL-04).
+final class Build23UnreadMachineListTests: XCTestCase {
+    private final class LockableKeychain: KeychainStorageBackend, @unchecked Sendable {
+        let inner = InMemoryKeychainForRealHub()
+        let locked = LockedValue(false)
+        func copyMatching(_ query: LegacyKeychainLookupQuery) -> KeychainLookupOutcome {
+            locked.withValue { $0 } ? .interactionNotAllowed : inner.copyMatching(query)
+        }
+        func upsert(_ item: NativeKeychainWriteItem) -> OSStatus { inner.upsert(item) }
+        func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus { inner.addIfAbsent(item) }
+        func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus { inner.delete(query) }
+    }
+
+    private func record(_ id: String) -> PersistedPairedMachineRecord {
+        PersistedPairedMachineRecord(
+            environmentID: id, nodeID: "node-\(id)", displayName: id, remoteNoisePubB64: "bm9pc2U", relays: [], direct: ["127.0.0.1:1"],
+            hostAddress: "127.0.0.1:1", routeKindRaw: ConnectionRouteKind.directLAN.rawValue
+        )
+    }
+
+    /// A store whose startup read failed over a saved list of A and B.
+    private func storeWithUnreadList() -> (NativePairedMachineStore, LockableKeychain) {
+        let keychain = LockableKeychain()
+        NativePairedMachineStore(backend: keychain).savePairedMachines([record("A"), record("B")])
+        keychain.locked.withValue { $0 = true }
+        let store = NativePairedMachineStore(backend: keychain)
+        XCTAssertEqual(store.persistedMachinesKeyLookup(), .interactionNotAllowed)
+        return (store, keychain)
+    }
+
+    private func saved(_ keychain: LockableKeychain) -> Set<String> {
+        keychain.locked.withValue { $0 = false }
+        return Set(NativePairedMachineStore(backend: keychain).loadPairedMachines().map(\.environmentID))
+    }
+
+    func testPairingAfterAFailedStartupReadKeepsTheSavedComputers() {
+        let (store, keychain) = storeWithUnreadList()
+        keychain.locked.withValue { $0 = false }
+        store.savePairedMachines([record("C")])
+        XCTAssertEqual(saved(keychain), ["A", "B", "C"])
+        store.savePairedMachines([])
+        XCTAssertEqual(saved(keychain), ["A", "B"], "Removing the new computer still removes it")
+    }
+
+    func testNothingIsWrittenWhileTheSavedListStaysUnreadable() {
+        let (store, keychain) = storeWithUnreadList()
+        store.savePairedMachines([record("C")])
+        XCTAssertNotEqual(store.lastWriteStatus, errSecSuccess)
+        XCTAssertEqual(saved(keychain), ["A", "B"])
+    }
+
+    func testASuccessfulRetryHandsTheListBackToTheClient() {
+        let (store, keychain) = storeWithUnreadList()
+        keychain.locked.withValue { $0 = false }
+        guard case .found = store.persistedMachinesKeyLookup() else { return XCTFail("The retry reads the list") }
+        store.savePairedMachines([record("A")])
+        XCTAssertEqual(saved(keychain), ["A"], "A computer the person removed stays removed")
+    }
+}
+
 private final class LockedValue<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Value
