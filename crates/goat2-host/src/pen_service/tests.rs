@@ -576,8 +576,8 @@ async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
     assert!(peer_rx.try_recv().is_err());
 }
 
-/// A machine that ran no GOAT is probed once a minute. A stream it opens to us resets that, and a stream from a node
-/// that is no member changes nothing.
+/// A machine that ran no GOAT is probed once a minute. A stream it opens to us resets that, unless the stream is
+/// refused.
 #[tokio::test]
 async fn a_member_s_stream_makes_the_host_probe_that_machine_again() {
     use crate::pen_links::{Bindings, PeerTransport, PenLinks, TransportFuture};
@@ -605,9 +605,9 @@ async fn a_member_s_stream_makes_the_host_probe_that_machine_again() {
     let mut listener = listen_deliveries(pin).await.unwrap();
     let mut streams = Vec::new();
     let mut deliveries = Vec::new();
-    for node in ["dddddddddddddddddddddddddd", member] {
+    for _ in 0..2 {
         let caller = serde_json::json!({
-            "nodeId": node, "signPub": noise_pub, "noisePub": noise_pub, "name": "peer",
+            "nodeId": member, "signPub": noise_pub, "noisePub": noise_pub, "name": "peer",
         });
         let line = format!(
             r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","caller":{caller},"stream":"{SERVICE}"}}"#
@@ -647,13 +647,16 @@ async fn a_member_s_stream_makes_the_host_probe_that_machine_again() {
     during(600).await;
 
     let access = PeerAccess::new(self_id);
-    access.set_members([self_id.to_owned(), member.to_owned()].into());
     let phones = crate::phones::Phones::in_memory();
     let temp_web = goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::in_memory();
     let (pairings, _pairing_rx) = mpsc::channel(4);
     let (phone_streams, _phone_rx) = mpsc::channel(4);
     let (peers, mut peer_rx) = mpsc::channel(4);
+    let admitted = [self_id.to_owned(), member.to_owned()];
     for (delivery, expected) in deliveries.into_iter().zip([0, 1]) {
+        if expected == 1 {
+            access.set_members(admitted.clone().into());
+        }
         dispatch_delivery(
             delivery,
             &access,

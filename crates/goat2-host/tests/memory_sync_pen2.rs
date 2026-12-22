@@ -426,12 +426,15 @@ async fn only_an_authorized_machine_s_session_ends_our_wait_for_it() {
                 goat2_host::memory::commands::sync_now(host.memory(), marker)
                     .await
                     .unwrap();
-                let deadline = std::time::Instant::now() + Duration::from_secs(30);
-                while dials(MARKER) == seen {
-                    assert!(std::time::Instant::now() < deadline, "no round ran");
-                    // discipline-allow: test-fixed-sleep paused virtual clock, polling with a deadline
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
+                let answered = async {
+                    while dials(MARKER) == seen {
+                        // discipline-allow: test-fixed-sleep paused virtual clock, polling with a deadline
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(4), answered)
+                    .await
+                    .expect("a round ran");
             }
         };
         let start = tokio::time::Instant::now();
