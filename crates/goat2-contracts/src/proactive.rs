@@ -41,6 +41,23 @@ pub enum ProactiveLevel {
     Proactive,
 }
 
+/// Where a proactive briefing appears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveDeliveryMode {
+    /// A message in the main bot chat, with the structured card for its sources.
+    #[default]
+    ChatAndCard,
+    /// The structured card alone.
+    CardOnly,
+}
+
+impl ProactiveDeliveryMode {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Supported incremental activity sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -95,9 +112,13 @@ impl Default for ProactiveSourcesSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProactiveBotSettings {
-    /// Master opt-in switch (default false: zero background work until the person opts in).
-    #[serde(default)]
+    /// Master switch (default true). Off means no background work, no database and no model call.
+    #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Where a briefing appears. Left off the wire at its default.
+    #[serde(default, skip_serializing_if = "ProactiveDeliveryMode::is_default")]
+    #[ts(optional, as = "Option<ProactiveDeliveryMode>")]
+    pub delivery_mode: ProactiveDeliveryMode,
     /// Proactivity dial (`off` | `briefings_only` | `balanced` | `proactive`).
     #[serde(default)]
     pub proactivity_level: ProactiveLevel,
@@ -151,7 +172,8 @@ pub struct ProactiveBotSettings {
 impl Default for ProactiveBotSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
+            delivery_mode: ProactiveDeliveryMode::ChatAndCard,
             proactivity_level: ProactiveLevel::Balanced,
             morning_briefing_enabled: true,
             morning_briefing_time: default_morning_briefing_time(),
@@ -717,9 +739,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_settings_are_quiet_and_opt_in() {
+    fn default_settings_are_on_with_channels_opt_in() {
         let cfg = ProactiveBotSettings::default();
-        assert!(!cfg.enabled);
+        assert!(cfg.enabled);
+        assert_eq!(cfg.proactivity_level, ProactiveLevel::Balanced);
+        let wire = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(wire["enabled"], true);
+        assert!(wire.get("deliveryMode").is_none());
+        let absent: ProactiveBotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent, cfg);
+        let off: ProactiveBotSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!off.enabled);
         assert!(!cfg.sources.slack_enabled);
         assert!(!cfg.sources.discord_enabled);
         assert!(cfg.sources.slack_channel_ids.is_empty());

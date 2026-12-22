@@ -986,6 +986,7 @@ export type * from "./ProactiveBriefing.ts";
 export type * from "./ProactiveBriefingItem.ts";
 export type * from "./ProactiveBriefingKind.ts";
 export type * from "./ProactiveBriefingStatus.ts";
+export type * from "./ProactiveDeliveryMode.ts";
 export type * from "./ProactiveDraft.ts";
 export type * from "./ProactiveDraftApprovalChallenge.ts";
 export type * from "./ProactiveDraftPlatform.ts";
