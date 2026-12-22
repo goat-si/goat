@@ -144,6 +144,23 @@ the square of the input after an unfinished `-----BEGIN` block.
 Round 2 (same reviewer, `4ee957289c`): PASS, no P0 or P1. Its P2 and P3 points are in the known limits and are not fixed here, so
 the reviewed code is the delivered code.
 
+PR CI (#7056, a non-root Ubuntu 24.04 runner whose AppArmor blocks user namespaces) then failed three `goat2-sandbox` tests. Neither the
+reviews nor the runs here had covered such a host, because `/root` is readable and user namespaces work on this machine.
+
+- `landlock_write_paths_reject_forbidden_roots_and_symlinks` found a real mistake. The resolver looked for `.git` in a write root before
+  the forbidden roots were refused. An ordinary user cannot look into `/root`, so the plan failed with an inspection error in place of
+  the `write_paths` refusal. Nothing was allowed that should not be. The resolver now refuses forbidden roots first, on every planner.
+- `write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused` and
+  `rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env` expected a workspace to be usable there. The refusal is D3
+  and stays, also for a folder without `.git`, because a program could create a repository in it. The tests now require exactly that
+  refusal where a separate probe finds no user namespaces, and a normal run elsewhere. The first one also runs its allowed folders
+  as scratch, which must work on every host.
+
+The macOS job then failed `seatbelt_denies_control_files_after_every_allow_even_when_they_do_not_exist`. The plain deny rules named every
+alias of a path, but the rule that ignores letter case named only the resolved one, which for `/tmp/ws` on a Mac is `/private/tmp/ws`. Both
+now use the same list of names. One regex holds all names of a path, so the number of rules is unchanged. A test with a linked
+workspace shows the same difference on Linux.
+
 ## File change map
 
 | File | Change |
@@ -214,7 +231,7 @@ NOT RUN here: any macOS or Windows kernel enforcement.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/p1-03-sandbox-git-policy` | Wave 2 lane P1-03 | all of the above | reviewed code `4ee957289c`, delivered as a git bundle, not merged (2026-12-22) |
+| `feat/p1-03-sandbox-git-policy` | Wave 2 lane P1-03 | all of the above | reviewed code `4ee957289c`, PR #7056, CI fixes on top of `dc50caf192`, not merged (2026-12-22) |
 
 ## Verification Proofs
 
@@ -223,7 +240,7 @@ All on Linux 6.12 x86_64, git 2.43, 2026-12-22.
 | Check | Result |
 |---|---|
 | Baseline `cargo test -p goat2-sandbox` on `0d6a765007` | 102 passed |
-| `cargo test -p goat2-sandbox` | 139 passed |
+| `cargo test -p goat2-sandbox` | 140 passed |
 | `tests/workspace_protect.rs` with the protection call removed | 8 of the 11 tests at that time fail, so the attacks work without it |
 | Real bubblewrap 0.9.0 through `goat2-sandbox-exec --use-bwrap`, twice on one repository | 11 attacks refused, `git add` and `commit` work |
 | The four git calls of D11 before and after the change | 4 fail, then 4 pass |
@@ -235,13 +252,18 @@ All on Linux 6.12 x86_64, git 2.43, 2026-12-22.
 | `check-layers.py --manifests`, `check-regex-linear.ts`, `check-ratchets.ts` | pass, no cap raised |
 | `cargo clippy --all-targets -- -D warnings` for every changed crate, `cargo fmt --all -- --check` | pass |
 
+The same `goat2-sandbox` suite was also run as a hardened host shows it to an ordinary user: no user namespaces, no capabilities and an
+unreadable `/root`, made with `unshare`, `setpriv` and a private mount. Before the fix exactly the three CI failures appeared. Afterwards
+140 tests pass, as they do on the ordinary host.
+
 NOT RUN:
 
-- Seatbelt enforcement on macOS. The profile text is tested, including the case-insensitive regex and `file-write-unlink` rules,
-  but no macOS kernel has loaded it. A profile that macOS cannot parse would refuse every sandboxed launch, so run
-  `cargo test -p goat2-sandbox` on a Mac before merging.
+- Seatbelt enforcement on macOS from this machine. The profile text is tested, including the case-insensitive regex and
+  `file-write-unlink` rules. The macOS job of PR CI ran 93 library tests before the last fix. Its launcher tests load the profile into
+  the kernel and must pass before merging, because a profile that macOS cannot parse would refuse every sandboxed launch.
 - Any test on Windows or aarch64 Linux. Only the types of this crate were checked there, and no host crate was.
-- The refusal path of the write tests on a host whose AppArmor blocks user namespaces. A seccomp filter stands in for it.
+- A host whose AppArmor blocks user namespaces, outside of PR CI. There the namespace is made and then refused its id maps. In the
+  imitation above it is refused at once.
 - `cxc` loop state and receipts: the command is not installed on this machine.
 
 ## Open Gaps
