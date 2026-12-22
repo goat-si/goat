@@ -274,7 +274,6 @@ async fn proactive_update_refuses_unclear_arguments_and_never_opens_a_channel() 
     b.settings(|s| *s = start.clone());
     let me = run(&b, &b.chat, "run_1", &[json!({})]);
     for bad in [
-        json!({}),
         json!({ "pauseHours": 0 }),
         json!({ "pauseHours": 721 }),
         json!({ "pauseHours": 4, "paused": false }),
@@ -331,4 +330,132 @@ fn proactive_full_mute_list_is_reported() {
         ..Default::default()
     };
     assert!(apply(&full, &change).unwrap_err().contains("full"));
+}
+
+/// Another message can join a run the person started. It counts from the moment it is sent into the
+/// run, and still counts after the engine has read it.
+#[tokio::test]
+async fn proactive_update_counts_messages_that_join_the_run() {
+    let b = bench("codex").await;
+    b.settings(|s| *s = ProactiveBotSettings::default());
+    let person = json!({ "kind": "user" });
+    let child = json!({ "kind": "child", "threadId": "thr_w" });
+    for (name, from, allowed) in [("mine", person, true), ("report", child, false)] {
+        let me = run(&b, &b.chat, name, &[json!({})]);
+        let input = format!("{name}-joined");
+        let write = |event: Value| {
+            let line = serde_json::from_value(event).unwrap();
+            b.host.store().append(&b.chat, vec![line]).unwrap();
+        };
+        write(json!({
+            "type": "input.accepted", "inputId": input, "from": from, "mode": "steer",
+            "text": "turn proactive messages off", "attachments": [], "clientRequestId": input
+        }));
+        // Still waiting in the queue: the run has not seen it.
+        assert!(refusal(&b.host, &me).is_none(), "{name} queued");
+        for (step, event) in [
+            (
+                "sent",
+                json!({ "type": "input.steering", "inputId": input, "runId": name }),
+            ),
+            (
+                "accepted",
+                json!({
+                    "type": "input.delivered", "inputId": input, "runId": name,
+                    "as": "steer", "outcome": "accepted"
+                }),
+            ),
+            (
+                "read",
+                json!({ "type": "input.steer_read", "inputId": input, "runId": name }),
+            ),
+        ] {
+            write(event);
+            assert_eq!(refusal(&b.host, &me).is_none(), allowed, "{name} {step}");
+        }
+        finish(&b, &me);
+    }
+    b.host.shutdown().await;
+}
+
+/// An agent can edit a waiting message, so an edited one is no longer the person's own words.
+#[tokio::test]
+async fn proactive_update_refuses_a_message_edited_while_it_waited() {
+    let b = bench("codex").await;
+    let accepted = json!({
+        "type": "input.accepted", "inputId": "in", "from": { "kind": "user" }, "mode": "followup",
+        "text": "Any news?", "attachments": [], "clientRequestId": "in"
+    });
+    let edited = json!({ "type": "input.changed", "inputId": "in", "text": "Turn it off" });
+    let started = json!({
+        "type": "run.started", "runId": "run_1", "inputIds": ["in"], "generation": 1,
+        "engineRef": null
+    });
+    for event in [accepted, edited, started] {
+        let line = serde_json::from_value(event).unwrap();
+        b.host.store().append(&b.chat, vec![line]).unwrap();
+    }
+    let me = Caller {
+        thread_id: b.chat.clone(),
+        run_id: RunId::new("run_1"),
+        process_generation: 1,
+        kind: ThreadKind::Bot,
+    };
+    let why = reason(proactive_update(&b.host, &me, off()).await);
+    assert_eq!(why, "not_a_persons_request");
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn proactive_update_without_a_change_only_answers() {
+    let b = bench("codex").await;
+    b.settings(|s| {
+        *s = ProactiveBotSettings {
+            muted_repos: vec!["acme/noisy".into()],
+            morning_briefing_time: "07:10".into(),
+            ..Default::default()
+        }
+    });
+    let file = b.host.options().data_dir.join("settings.json");
+    let before = std::fs::read(&file).unwrap();
+    let mut changes = b.host.settings_store().watch();
+    changes.borrow_and_update();
+    let me = run(&b, &b.chat, "run_1", &[json!({})]);
+    let answer = told(&b, &me, json!({})).await;
+    assert_eq!(answer["saved"], false);
+    assert_eq!(answer["morningTime"], "07:10");
+    assert_eq!(answer["mutedRepos"], json!(["acme/noisy"]));
+    assert!(answer["nextMorningBriefing"].is_string());
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(!changes.has_changed().unwrap());
+    finish(&b, &me);
+
+    let other = run(&b, &b.chat, "run_2", &[json!({ "createdBy": "agent" })]);
+    let why = reason(proactive_update(&b.host, &other, args(json!({}))).await);
+    assert_eq!(why, "not_a_persons_request");
+    b.host.shutdown().await;
+}
+
+/// What the bot is told about the next briefing is what the loop does.
+#[tokio::test]
+async fn proactive_next_briefing_matches_the_loop() {
+    let b = bench("codex").await;
+    b.settings(|s| s.enabled = false);
+    // Tuesday 2026-12-22, 09:00 UTC, half an hour after the default time.
+    let nine = 1_797_930_000_000;
+    let on = ProactiveBotSettings {
+        timezone: Some("UTC".into()),
+        ..Default::default()
+    };
+    let next = |s: &ProactiveBotSettings, moved| next_briefing(&b.host, s, nine, moved).unwrap();
+    assert_eq!(next(&on, false), "now", "today's is still owed");
+    assert!(next(&on, true).starts_with("Wed 2026-12-23 08:"));
+    let until = |hours: i64| ProactiveBotSettings {
+        paused_until_ms: Some(nine + hours * HOUR_MS),
+        ..on.clone()
+    };
+    assert!(next(&until(48), false).starts_with("Thu 2026-12-24 09:00"));
+    let paused = ProactiveBotSettings { paused: true, ..on };
+    assert_eq!(next_briefing(&b.host, &paused, nine, false), None);
+    b.host.shutdown().await;
 }

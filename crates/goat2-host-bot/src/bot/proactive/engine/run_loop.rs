@@ -49,7 +49,7 @@ struct Loop<'a> {
     /// Backoff for a slot that failed without finishing, so it never spins.
     slot_backoff: Option<(String, tokio::time::Instant, u32)>,
     missed_logged: HashSet<String>,
-    /// The briefing's time and days on the last pass.
+    /// The briefing's time and days on the last pass; empty while turned off.
     schedule: Option<(String, Vec<u8>)>,
     ready: bool,
 }
@@ -125,8 +125,8 @@ impl Loop<'_> {
         }
     }
 
-    /// A briefing moved to a time that has passed today starts with the next day: nobody who says
-    /// "make it 9" at 10 wants one at once. A slot missed while the machine slept is still caught up.
+    /// A briefing turned on, or moved to a time that has passed today, starts with the next one:
+    /// nobody who says "make it 9" at 10 wants one at once. A slot missed while the machine slept is still caught up.
     fn follow_schedule(
         &mut self,
         store: &ProactiveStore,
@@ -221,6 +221,9 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
         if !settings.enabled || settings.proactivity_level == ProactiveLevel::Off || settings.paused
         {
             lp.park();
+            if !settings.enabled || settings.proactivity_level == ProactiveLevel::Off {
+                lp.schedule = Some(Default::default());
+            }
             rebuild_deadlines = true;
             tokio::select! {
                 _ = wake.notified() => {}

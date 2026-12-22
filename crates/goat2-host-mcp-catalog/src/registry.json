@@ -2372,8 +2372,8 @@
   {
     "path": "bot.proactive_update",
     "name": "goat_bot_proactive_update",
-    "summary": "Change your proactive messages when the person asks",
-    "description": "From the main bot's own chat, change your briefings and nudges in the host's saved settings when the person asks: off, on, pause, resume, time, days, level, mute. A field left out stays as it is.",
+    "summary": "Change or report your proactive messages when the person asks",
+    "description": "From the main bot's own chat, change your briefings and nudges when the person asks: off, on, pause, resume, time, days, level, mute. A field left out stays as it is. With no fields it only reports the current state.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Changes only the calling bot's own proactive messages, on the person's own message. It cannot open a Slack or Discord channel.",

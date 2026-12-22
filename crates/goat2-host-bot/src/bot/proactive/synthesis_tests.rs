@@ -154,3 +154,25 @@ fn proactive_first_message_says_once_how_to_stop_it() {
     assert!(says(false, true, "just tell me") && !says(false, false, "just tell me"));
     assert!(says(true, true, "말씀만 해 주세요") && !says(true, false, "말씀만 해 주세요"));
 }
+
+/// Titles come from other people, so an address in one is not a link in the bot's own message.
+#[test]
+fn proactive_plain_text_links_only_the_evidence() {
+    let mut hostile = item(
+        "Win at https://evil.example/x or WWW.evil.example",
+        Some(RUN),
+    );
+    hostile.source_label = "www.evil.example".into();
+    let text = plain(
+        ProactiveBriefingKind::MorningBriefing,
+        &[hostile],
+        false,
+        false,
+    )
+    .text;
+    assert!(text.contains(RUN));
+    assert!(
+        !text.contains("https://evil") && !text.to_lowercase().contains("www."),
+        "{text}"
+    );
+}

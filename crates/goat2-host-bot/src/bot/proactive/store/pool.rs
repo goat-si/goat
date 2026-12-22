@@ -82,6 +82,8 @@ pub(super) struct Pooled {
     shared: Arc<Shared>,
 }
 
+// The connection leaves only in drop.
+#[allow(clippy::expect_used)]
 impl Deref for Pooled {
     type Target = Connection;
     fn deref(&self) -> &Connection {
@@ -89,6 +91,7 @@ impl Deref for Pooled {
     }
 }
 
+#[allow(clippy::expect_used)]
 impl DerefMut for Pooled {
     fn deref_mut(&mut self) -> &mut Connection {
         self.conn.as_mut().expect("held until drop")

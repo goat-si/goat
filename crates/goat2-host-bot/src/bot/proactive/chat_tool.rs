@@ -25,7 +25,7 @@ use crate::api::{
 use crate::bot::HostBots;
 use crate::bot::guards::{self, reply_sink};
 
-const INPUT_PAGES: usize = 8;
+const INPUT_PAGES: usize = 20;
 const PAGE: usize = 500;
 const HOUR_MS: i64 = 3_600_000;
 /// The longest pause with an end. A longer stop is "turn off".
@@ -45,7 +45,10 @@ fn main_bot(host: &Host) -> Option<BotProfile> {
         .filter(|bot| bot.archived_at.is_none())
 }
 
-/// Every message this run carries, steered ones included, was written by the person.
+/// Every message this run carries was written by the person: those it started with, and those that
+/// joined it since, whether the engine has read them yet or not. Read from the log, because the
+/// thread's state forgets a joined message once it is read. A message whose text was changed while
+/// it waited does not count: an agent can do that too.
 fn only_the_person_spoke(host: &Host, caller: &Caller) -> bool {
     let Some(fold) = host.store().fold(&caller.thread_id) else {
         return false;
@@ -53,18 +56,10 @@ fn only_the_person_spoke(host: &Host, caller: &Caller) -> bool {
     if fold.active_run_id.as_ref() != Some(&caller.run_id) || fold.active_run_input_ids.is_empty() {
         return false;
     }
-    let steers_ok = fold.steered_inputs.iter().all(|q| {
-        is_person_composed_input(
-            &q.source,
-            q.created_by.as_ref(),
-            q.sender_thread_id.as_ref(),
-            q.creation_source.as_ref(),
-        )
-    });
-    if !steers_ok {
-        return false;
-    }
     let mut wanted: BTreeSet<InputId> = fold.active_run_input_ids.iter().cloned().collect();
+    let joined = fold.steered_inputs.iter().chain(&fold.pending_steers);
+    wanted.extend(joined.map(|q| q.input_id.clone()));
+    let mut started = false;
     let mut before = match host.store().last_seq(&caller.thread_id) {
         Some(last) => last + 1,
         None => return false,
@@ -76,35 +71,48 @@ fn only_the_person_spoke(host: &Host, caller: &Caller) -> bool {
         let Some(first) = lines.first().map(|l| l.seq) else {
             return false;
         };
-        for line in &lines {
-            if let LogEvent::InputAccepted(input) = &line.event
-                && wanted.contains(&input.input_id)
-            {
-                if !is_person_composed_input(
-                    &input.from,
-                    input.created_by.as_ref(),
-                    input.sender_thread_id.as_ref(),
-                    input.creation_source.as_ref(),
-                ) {
+        // Newest first, so a message is known to belong to the run before its own line is read.
+        for line in lines.iter().rev() {
+            match &line.event {
+                LogEvent::InputSteering(e) if e.run_id == caller.run_id => {
+                    wanted.insert(e.input_id.clone());
+                }
+                LogEvent::InputDelivered(e) if e.run_id == caller.run_id => {
+                    wanted.insert(e.input_id.clone());
+                }
+                LogEvent::RunStarted(e) if e.run_id == caller.run_id => started = true,
+                LogEvent::InputChanged(e) if e.text.is_some() && wanted.contains(&e.input_id) => {
                     return false;
                 }
-                wanted.remove(&input.input_id);
+                LogEvent::InputAccepted(input) if wanted.contains(&input.input_id) => {
+                    if !is_person_composed_input(
+                        &input.from,
+                        input.created_by.as_ref(),
+                        input.sender_thread_id.as_ref(),
+                        input.creation_source.as_ref(),
+                    ) {
+                        return false;
+                    }
+                    wanted.remove(&input.input_id);
+                }
+                _ => {}
             }
-        }
-        if wanted.is_empty() {
-            return true;
+            if started && wanted.is_empty() {
+                return true;
+            }
         }
         before = first;
     }
     false
 }
 
-fn may_call(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
+/// Why this caller may not see or change the settings.
+fn refusal(host: &Host, caller: &Caller) -> Option<SurfaceResult> {
     let main = main_bot(host);
     if caller.kind != ThreadKind::Bot
         || main.is_none_or(|bot| bot.session_thread_id != caller.thread_id)
     {
-        return Err(refused(
+        return Some(refused(
             "not_main_bot",
             "only the main bot, in its own chat with the person, can change proactive messages",
         ));
@@ -116,12 +124,12 @@ fn may_call(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
     ) || guards::is_firing(host, &caller.run_id)
         || !only_the_person_spoke(host, caller)
     {
-        return Err(refused(
+        return Some(refused(
             "not_a_persons_request",
-            "this run was not started by the person's own message alone; ask them to say it in this chat, or to use Settings > Proactive",
+            "this run holds more than the person's own unchanged messages; ask them to say it again in this chat, or to use Settings > Proactive",
         ));
     }
-    Ok(())
+    None
 }
 
 fn repo_slug(raw: &str) -> Option<String> {
@@ -234,9 +242,6 @@ struct Change {
 }
 
 fn change_of(host: &Host, args: BotProactiveUpdateArgs, now: i64) -> Result<Change, String> {
-    if args == BotProactiveUpdateArgs::default() {
-        return Err("name at least one thing to change".into());
-    }
     let pauses = [
         args.paused.is_some(),
         args.pause_hours.is_some(),
@@ -349,8 +354,13 @@ pub async fn proactive_update(
     caller: &Caller,
     args: BotProactiveUpdateArgs,
 ) -> SurfaceResult {
-    if let Err(denied) = may_call(host, caller) {
+    if let Some(denied) = refusal(host, caller) {
         return denied;
+    }
+    // Nothing to change is a question: what is watched, and when the next briefing comes.
+    if args == BotProactiveUpdateArgs::default() {
+        let current = host.settings_store().get().proactive_bot;
+        return SurfaceResult::ok(answer(host, &current, None));
     }
     let change = match change_of(host, args, now_ms()) {
         Ok(change) => change,
@@ -388,29 +398,54 @@ pub async fn proactive_update(
     if let Some(store) = &store {
         publish_status_change(host, store);
     }
-    SurfaceResult::ok(answer(host, &saved, hub_copied))
+    let mut value = answer(host, &saved, Some(&change));
+    if !hub_copied {
+        value["warning"] = json!(
+            "Saved on this machine, but the Hub copy was not updated. If the bot moves to another machine, check there again."
+        );
+    }
+    SurfaceResult::ok(value)
 }
 
-/// The whole state after the change, so the bot confirms what is true now.
-fn answer(host: &Host, saved: &ProactiveBotSettings, hub_copied: bool) -> serde_json::Value {
+/// The next morning briefing as the loop will send it: "now" when today's is still owed. `moved`:
+/// just turned on or moved, so a time that has passed today is skipped, as the loop does.
+fn next_briefing(host: &Host, s: &ProactiveBotSettings, now: i64, moved: bool) -> Option<String> {
+    let bot = main_bot(host).filter(|_| sends(s).0 && !s.paused)?;
+    let store = host.bot_services().proactive.opened();
+    let done = |firing: &str| {
+        store.as_ref().is_some_and(|store| {
+            store.has_firing_id(firing).unwrap_or(false)
+                || store.briefed_on_day_of(firing).unwrap_or(false)
+        })
+    };
+    // Nothing goes out before a pause ends.
+    let from = s.paused_until_ms.unwrap_or(now).max(now);
+    let id = bot.bot_id.as_str();
+    let slot = next_morning_briefing_slot(s, id, from, done)?;
+    let slot = if slot.late_catch_up && moved {
+        next_morning_briefing_slot(s, id, from, |f| done(f) || f == slot.firing_id)?
+    } else {
+        slot
+    };
+    if slot.due_at_ms <= now {
+        return Some("now".into());
+    }
+    local_time(slot.due_at_ms, s.timezone.as_deref())
+}
+
+/// The whole state, so the bot says what is true now.
+fn answer(host: &Host, saved: &ProactiveBotSettings, change: Option<&Change>) -> serde_json::Value {
+    let changed = change.is_some();
+    let moved = change.is_some_and(|c| {
+        c.args.enabled == Some(true)
+            || c.args.morning_time.is_some()
+            || c.args.morning_weekdays.is_some()
+    });
     let now = now_ms();
     let timezone = saved.timezone.as_deref();
     let (morning, during_the_day) = sends(saved);
-    let next_briefing = main_bot(host)
-        .filter(|_| morning)
-        .and_then(|bot| {
-            let id = bot.bot_id.as_str();
-            // A time that has already passed today starts with the next day.
-            next_morning_briefing_slot(saved, id, now, |_| false)
-                .filter(|slot| !slot.late_catch_up)
-                .or_else(|| {
-                    let today = next_morning_briefing_slot(saved, id, now, |_| false)?.firing_id;
-                    next_morning_briefing_slot(saved, id, now, |fired| fired == today)
-                })
-        })
-        .and_then(|slot| local_time(slot.due_at_ms, timezone));
-    let mut value = json!({
-        "saved": true,
+    json!({
+        "saved": changed,
         "enabled": saved.enabled,
         "level": saved.proactivity_level,
         "paused": saved.is_paused_at(now),
@@ -418,20 +453,21 @@ fn answer(host: &Host, saved: &ProactiveBotSettings, hub_copied: bool) -> serde_
         "morningBriefings": morning,
         "morningTime": saved.morning_briefing_time,
         "morningWeekdays": saved.morning_briefing_weekdays,
-        "nextMorningBriefing": next_briefing,
+        "nextMorningBriefing": next_briefing(host, saved, now, moved),
         "messagesDuringTheDay": during_the_day,
         "threads": saved.sources.threads_enabled,
         "github": saved.sources.github_enabled,
         "mutedRepos": saved.muted_repos,
         "mutedProjects": saved.muted_projects,
-        "next": "Confirm in one short, natural line what is true now. If it is still off or paused although the person expects messages, say so and offer to turn it on.",
-    });
-    if !hub_copied {
-        value["warning"] = json!(
-            "Saved on this machine, but the Hub copy was not updated. If the bot moves to another machine, check there again."
-        );
-    }
-    value
+        "slackChannels": if saved.sources.slack_enabled { saved.sources.slack_channel_ids.len() } else { 0 },
+        "discordChannels": if saved.sources.discord_enabled { saved.sources.discord_channel_ids.len() } else { 0 },
+        "mutedChannels": saved.muted_channels,
+        "next": if changed {
+            "Confirm in one short, natural line what is true now. If it is still off or paused although the person expects messages, say so and offer to turn it on."
+        } else {
+            "Nothing was changed. Answer the person's question from this in one or two short lines."
+        },
+    })
 }
 
 #[cfg(test)]
