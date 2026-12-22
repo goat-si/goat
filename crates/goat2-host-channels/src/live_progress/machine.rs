@@ -180,6 +180,10 @@ impl Machine {
         self.answer = Some(seq);
     }
 
+    pub(crate) fn forget_answer(&mut self) {
+        self.answer = None;
+    }
+
     pub(crate) fn outbox_read(&mut self, seq: u64) {
         self.read = self.read.max(seq);
     }

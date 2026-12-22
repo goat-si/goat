@@ -131,7 +131,7 @@ fn assistant_status(
     })
 }
 
-/// Sets an Assistant status again before Slack drops it. False when it is not one, or Slack refused.
+/// Sets an Assistant status again before Slack drops it. False when it is not one, or Slack refused it for good.
 pub async fn refresh_busy(
     slot: &TransportSlot,
     manager: &SlackChannelManager,
@@ -152,10 +152,12 @@ pub async fn refresh_busy(
         Ok(_) => true,
         Err(err) => {
             debug_failure("assistant status refresh", manager, connection_id, &err);
-            !matches!(
-                err,
-                SlackTransportError::Slack { .. } | SlackTransportError::Refused(_)
-            )
+            let limited = err.slack_error() == Some("ratelimited");
+            limited
+                || !matches!(
+                    err,
+                    SlackTransportError::Slack { .. } | SlackTransportError::Refused(_)
+                )
         }
     }
 }

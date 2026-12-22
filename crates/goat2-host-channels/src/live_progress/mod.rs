@@ -616,7 +616,11 @@ impl Run {
 
     fn signal(&mut self, signal: Signal) {
         match signal {
-            Signal::RunEdge => self.stale = true,
+            Signal::RunEdge => {
+                // A run's answer comes after its finish line: an earlier position is another run's.
+                self.machine.forget_answer();
+                self.stale = true;
+            }
             Signal::Answer(seq) => {
                 self.machine.answered(seq);
                 self.stale = true;

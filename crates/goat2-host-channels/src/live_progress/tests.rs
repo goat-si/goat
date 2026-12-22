@@ -229,6 +229,27 @@ async fn a_run_shows_its_phases_and_leaves_after_its_answer() {
     assert!(!format!("{:?}", chat.writes()).contains("CANARY"));
 }
 
+/// The first of two queued messages is answered: its position says nothing about the second answer.
+#[tokio::test(start_paused = true)]
+async fn an_earlier_runs_answer_does_not_end_the_wait_for_the_next_one() {
+    let (live, host, chat) = (live(), Host::new(true), Arc::new(Chat::default()));
+    follow(&live, "thr_1", &host, &chat);
+    pass(1100).await;
+    host.emit(finished(5));
+    host.emit(answer(6, "result"));
+    live.outbox_read(&ThreadId::new("thr_1"), 6);
+    host.set_reply(ReplyState::Delivered);
+    pass(3000).await;
+    host.set_busy(false);
+    host.emit(finished(9));
+    pass(1000).await;
+    assert_eq!(chat.writes(), ["post Working…"]);
+    host.emit(answer(10, "result"));
+    live.outbox_read(&ThreadId::new("thr_1"), 10);
+    pass(500).await;
+    assert_eq!(chat.writes()[1..], ["delete 7"]);
+}
+
 /// The message joins a run that already goes on, or waits behind one: no start line arrives.
 #[tokio::test(start_paused = true)]
 async fn a_message_joining_or_queued_behind_a_run_follows_the_thread() {

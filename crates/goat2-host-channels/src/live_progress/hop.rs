@@ -132,6 +132,7 @@ fn bridge_error(err: BridgeError, platform_code: &str) -> HopError {
     match status {
         429 => HopError::NotSent(retry_after),
         401 => HopError::NotSent(None),
+        408 => HopError::Unknown,
         400..=499 => HopError::Forbidden,
         _ => HopError::Unknown,
     }

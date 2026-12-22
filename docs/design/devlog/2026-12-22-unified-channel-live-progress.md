@@ -192,17 +192,20 @@ Tests under a paused clock for each rule, a scenario table that runs once per mo
 
 ## Verification proofs
 
-PR 1, run on macOS against the working tree that became its first commit:
+PR 1, on macOS:
 
 | Check | Result |
 |---|---|
-| `cargo test -p goat2-host-channels --lib` | 416 passed, then the two end-to-end tests below were added and pass |
+| `cargo test -p goat2-host-channels --lib` | 419 passed |
+| F7 with the old behavior put back (message leaves when the run ends) | 6 tests fail, among them the end-to-end turn |
 | `unified_live_progress_tests.rs` | One turn and one Stop through the real runtime, each in both modes with equal visible calls. The answer arrives before the progress message leaves |
 | `cargo test -p goat2-host-slack --lib` | 45 passed, including the 90 s status refresh |
 | `cargo test -p goat2-host-core --lib -- bot_channel_sink_tests` | 7 passed, including the live feed and the Hub freeze |
 | Clippy with `-D warnings`, all targets, for the three crates | clean |
 | `cargo fmt --all -- --check`, `check-layers.py --manifests`, `check-discipline.ts origin/goat2`, `check-ratchets.ts` | clean |
 
+- Independent diff review of `b1754d7bb0b`: PASS, no P0 or P1. Three of its smaller notes were fixed after it: an earlier run's answer position, a Slack rate limit that ended the status refresh, and a bridge timeout read as a refusal.
+- NOT RUN: F1, F2, F3 and F8 against the base commit. Their tests use the new interfaces.
 - NOT RUN: calls to the real Telegram, Slack or the deployed bridge.
 - NOT RUN: the workspace test suite and Linux builds. CI covers the changed crates.
 
@@ -212,3 +215,6 @@ PR 1, run on macOS against the working tree that became its first commit:
 2. Slack plans to deprecate the text status. The successor would be task and plan chunks in a stream.
 3. Slack DMs outside a thread cannot show a status line or stream. They get the progress message.
 4. Load on the shared Telegram and Discord bots is not measured.
+5. After Stop, a message that was queued behind the run starts without a progress message or Stop button, as before this change.
+6. Input that cannot start yet (a signed-out provider, a usage limit) counts as busy, so "Working…" and Stop stay up while it waits.
+7. A progress message whose deletion fails five times stays until the next reconnect or restart.
