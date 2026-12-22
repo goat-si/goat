@@ -524,10 +524,11 @@ pub fn scrub_dream_staging_for_tombstone(
     // 1. Scrub `.dream/pending_l1_approval.json` (both envelope and legacy single-object form).
     let pending_rel = ".dream/pending_l1_approval.json";
     let pending_abs = resolve_no_symlinks(root, Path::new(pending_rel))?;
-    if pending_abs.is_file()
-        && let Ok(raw) = fs::read_to_string(&pending_abs)
-        && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
-    {
+    if pending_abs.exists() {
+        let raw = fs::read_to_string(&pending_abs)?;
+        let mut val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            MemoryError::InvalidRequest(format!("corrupt {pending_rel} during forget scrub: {e}"))
+        })?;
         let item_matches = |item: &serde_json::Value| -> bool {
             let logical = item
                 .get("path")
@@ -556,18 +557,35 @@ pub fn scrub_dream_staging_for_tombstone(
             if removed > 0 {
                 scrubbed = scrubbed.saturating_add(u32::try_from(removed).unwrap_or(u32::MAX));
                 if items.is_empty() {
-                    let _ = atomic_remove(root, Path::new(pending_rel));
-                } else if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
+                    let _ = atomic_remove(root, Path::new(pending_rel))?;
+                } else {
+                    let bytes = serde_json::to_vec_pretty(&val)?;
                     atomic_write(root, Path::new(pending_rel), &bytes)?;
                 }
             }
         } else if item_matches(&val) {
             scrubbed = scrubbed.saturating_add(1);
-            let _ = atomic_remove(root, Path::new(pending_rel));
+            let _ = atomic_remove(root, Path::new(pending_rel))?;
         }
     }
 
-    // 2. Scrub `.dream/dream-*/` transactional staging directories.
+    // 2. Scrub `.dream/dream-*/` transactional staging directories (fail-closed on I/O or parse
+    // errors, and sweep any unreferenced orphan `files/*.md` left behind by an interrupted scrub).
+    let remove_file_fail_closed = |abs: &Path| -> Result<(), MemoryError> {
+        match fs::remove_file(abs) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(MemoryError::Io(e)),
+        }
+    };
+    let remove_dir_fail_closed = |abs: &Path| -> Result<(), MemoryError> {
+        match fs::remove_dir_all(abs) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(MemoryError::Io(e)),
+        }
+    };
+
     for entry in fs::read_dir(&dream_dir)? {
         let entry = entry?;
         let meta = fs::symlink_metadata(entry.path())?;
@@ -582,116 +600,183 @@ pub fn scrub_dream_staging_for_tombstone(
         }
         let run_dir = entry.path();
         let manifest_rel = format!(".dream/{run_name}/manifest.json");
-        let Ok(manifest_abs) = resolve_no_symlinks(root, Path::new(&manifest_rel)) else {
-            continue;
-        };
-        let Ok(raw) = fs::read_to_string(&manifest_abs) else {
-            continue;
-        };
-        let Ok(mut manifest) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        let state = manifest
-            .get("state")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let Some(entries_arr) = manifest.get_mut("entries").and_then(|v| v.as_array_mut()) else {
-            continue;
-        };
+        let manifest_abs = resolve_no_symlinks(root, Path::new(&manifest_rel))?;
+        let mut referenced_files: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let mut dir_removed = false;
 
-        let mut drop_indices = std::collections::BTreeSet::new();
-        let mut dropped_families = std::collections::BTreeSet::new();
-
-        for (idx, item) in entries_arr.iter().enumerate() {
-            let logical = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if logical.is_empty() || !path_allowed_by_scopes(logical, thread_scope, bot_scope) {
-                continue;
+        match fs::read_to_string(&manifest_abs) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Manifest missing (e.g., crash mid-materialization): fall through to orphan sweep.
             }
-            let mut matched =
-                tombstone.is_whole_path_tombstone() && tombstone.path.as_deref() == Some(logical);
-            if !matched {
-                for key in ["stagedRel", "beforeRel"] {
-                    if let Some(rel) = item.get(key).and_then(|v| v.as_str())
-                        && let Ok(abs) = resolve_no_symlinks(&run_dir, Path::new(rel))
-                        && let Ok(text) = fs::read_to_string(&abs)
-                        && tombstone_matches_logical_and_text(tombstone, logical, &text)
+            Err(e) => return Err(MemoryError::Io(e)),
+            Ok(raw) => {
+                let mut manifest: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                    MemoryError::InvalidRequest(format!(
+                        "corrupt {manifest_rel} during forget scrub: {e}"
+                    ))
+                })?;
+                let state = manifest
+                    .get("state")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let entries_arr = manifest
+                    .get_mut("entries")
+                    .and_then(|v| v.as_array_mut())
+                    .ok_or_else(|| {
+                        MemoryError::InvalidRequest(format!(
+                            "corrupt {manifest_rel}: missing entries array"
+                        ))
+                    })?;
+
+                let mut drop_indices = std::collections::BTreeSet::new();
+                let mut dropped_families = std::collections::BTreeSet::new();
+
+                for (idx, item) in entries_arr.iter().enumerate() {
+                    let logical = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    if logical.is_empty()
+                        || !path_allowed_by_scopes(logical, thread_scope, bot_scope)
                     {
-                        matched = true;
-                        break;
+                        continue;
+                    }
+                    let mut matched = tombstone.is_whole_path_tombstone()
+                        && tombstone.path.as_deref() == Some(logical);
+                    if !matched {
+                        for key in ["stagedRel", "beforeRel"] {
+                            if let Some(rel) = item.get(key).and_then(|v| v.as_str()) {
+                                let abs = resolve_no_symlinks(&run_dir, Path::new(rel))?;
+                                match fs::read_to_string(&abs) {
+                                    Ok(text) => {
+                                        if tombstone_matches_logical_and_text(
+                                            tombstone, logical, &text,
+                                        ) {
+                                            matched = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                    Err(e) => return Err(MemoryError::Io(e)),
+                                }
+                            }
+                        }
+                    }
+                    if !matched
+                        && let Some(arch) = item.get("archiveEntries").and_then(|v| v.as_array())
+                    {
+                        for group in arch {
+                            if let Some(lines) = group.as_array() {
+                                let joined = lines
+                                    .iter()
+                                    .filter_map(|v| v.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                if tombstone_matches_logical_and_text(tombstone, logical, &joined) {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if matched {
+                        drop_indices.insert(idx);
+                        if let Some(fam) = item.get("family").and_then(|v| v.as_str()) {
+                            dropped_families.insert(fam.to_owned());
+                        }
                     }
                 }
-            }
-            if !matched && let Some(arch) = item.get("archiveEntries").and_then(|v| v.as_array()) {
-                for group in arch {
-                    if let Some(lines) = group.as_array() {
-                        let joined = lines
-                            .iter()
-                            .filter_map(|v| v.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if tombstone_matches_logical_and_text(tombstone, logical, &joined) {
-                            matched = true;
-                            break;
+
+                if !drop_indices.is_empty() {
+                    if !dropped_families.is_empty() {
+                        for (idx, item) in entries_arr.iter().enumerate() {
+                            let retire = item
+                                .get("retire")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let fam = item.get("family").and_then(|v| v.as_str());
+                            if retire && fam.is_some_and(|f| dropped_families.contains(f)) {
+                                drop_indices.insert(idx);
+                            }
+                        }
+                    }
+
+                    scrubbed = scrubbed
+                        .saturating_add(u32::try_from(drop_indices.len()).unwrap_or(u32::MAX));
+
+                    // Remove staged proposal & base pre-image files BEFORE updating manifest.json
+                    // (fail-closed on any delete error other than NotFound).
+                    for &idx in &drop_indices {
+                        if let Some(item) = entries_arr.get(idx) {
+                            for key in ["stagedRel", "beforeRel"] {
+                                if let Some(rel) = item.get(key).and_then(|v| v.as_str()) {
+                                    let abs = resolve_no_symlinks(&run_dir, Path::new(rel))?;
+                                    remove_file_fail_closed(&abs)?;
+                                }
+                            }
+                        }
+                    }
+
+                    let surviving: Vec<serde_json::Value> = entries_arr
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, _)| !drop_indices.contains(idx))
+                        .map(|(_, v)| v.clone())
+                        .collect();
+
+                    if state == "staged" || surviving.is_empty() {
+                        remove_dir_fail_closed(&run_dir)?;
+                        dir_removed = true;
+                    } else {
+                        for item in &surviving {
+                            for key in ["stagedRel", "beforeRel"] {
+                                if let Some(rel) = item.get(key).and_then(|v| v.as_str()) {
+                                    referenced_files.insert(rel.to_owned());
+                                }
+                            }
+                        }
+                        *entries_arr = surviving;
+                        let bytes = serde_json::to_vec_pretty(&manifest)?;
+                        atomic_write(root, Path::new(&manifest_rel), &bytes)?;
+                    }
+                } else {
+                    for item in entries_arr.iter() {
+                        for key in ["stagedRel", "beforeRel"] {
+                            if let Some(rel) = item.get(key).and_then(|v| v.as_str()) {
+                                referenced_files.insert(rel.to_owned());
+                            }
                         }
                     }
                 }
             }
-            if matched {
-                drop_indices.insert(idx);
-                if let Some(fam) = item.get("family").and_then(|v| v.as_str()) {
-                    dropped_families.insert(fam.to_owned());
-                }
-            }
         }
 
-        if drop_indices.is_empty() {
-            continue;
-        }
-
-        // If a family receiver was dropped, also drop any retiring parts in that family so
-        // recovery never retires a part whose receiver was scrubbed by forget.
-        if !dropped_families.is_empty() {
-            for (idx, item) in entries_arr.iter().enumerate() {
-                let retire = item
-                    .get("retire")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let fam = item.get("family").and_then(|v| v.as_str());
-                if retire && fam.is_some_and(|f| dropped_families.contains(f)) {
-                    drop_indices.insert(idx);
-                }
-            }
-        }
-
-        scrubbed = scrubbed.saturating_add(u32::try_from(drop_indices.len()).unwrap_or(u32::MAX));
-
-        // Remove staged proposal & base pre-image files for every dropped entry.
-        for &idx in &drop_indices {
-            if let Some(item) = entries_arr.get(idx) {
-                for key in ["stagedRel", "beforeRel"] {
-                    if let Some(rel) = item.get(key).and_then(|v| v.as_str())
-                        && let Ok(abs) = resolve_no_symlinks(&run_dir, Path::new(rel))
+        // Sweep any orphan files in `<run_dir>/files/` not referenced by a surviving manifest entry.
+        if !dir_removed {
+            let files_dir = resolve_no_symlinks(&run_dir, Path::new("files"))?;
+            if files_dir.is_dir() {
+                for f_entry in fs::read_dir(&files_dir)? {
+                    let f_entry = f_entry?;
+                    let f_meta = fs::symlink_metadata(f_entry.path())?;
+                    if f_meta.file_type().is_symlink() || !f_meta.is_file() {
+                        continue;
+                    }
+                    let Some(fname) = f_entry.file_name().to_str().map(str::to_owned) else {
+                        continue;
+                    };
+                    let rel = format!("files/{fname}");
+                    if referenced_files.contains(&rel) {
+                        continue;
+                    }
+                    let text = fs::read_to_string(f_entry.path())?;
+                    if text
+                        .lines()
+                        .any(|line| tombstone.matches_item(None, None, None, line))
+                        || tombstone.matches_item(None, None, None, &text)
                     {
-                        let _ = fs::remove_file(&abs);
+                        remove_file_fail_closed(&f_entry.path())?;
+                        scrubbed = scrubbed.saturating_add(1);
                     }
                 }
-            }
-        }
-
-        let surviving: Vec<serde_json::Value> = entries_arr
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| !drop_indices.contains(idx))
-            .map(|(_, v)| v.clone())
-            .collect();
-
-        if state == "staged" || surviving.is_empty() {
-            let _ = fs::remove_dir_all(&run_dir);
-        } else {
-            *entries_arr = surviving;
-            if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
-                atomic_write(root, Path::new(&manifest_rel), &bytes)?;
             }
         }
     }

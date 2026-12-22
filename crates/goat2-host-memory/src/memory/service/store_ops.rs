@@ -404,6 +404,16 @@ impl MemoryService {
         Ok(out)
     }
 
+    /// Runs `f` off the async runtime while holding the store mutex, serializing callers (such as
+    /// dream staging materialization and pending L1 publication) against local and remote `forget`.
+    pub(crate) async fn run_under_store_lock<F, T>(&self, f: F) -> Result<T, MemoryError>
+    where
+        F: FnOnce(&mut MemoryStore) -> Result<T, MemoryError> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.run_blocking(f).await
+    }
+
     /// Runs `f` against the store synchronously (for callbacks already off the async runtime).
     pub(super) fn with_store<R>(
         &self,

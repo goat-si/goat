@@ -309,6 +309,108 @@ impl DiskStagingSession {
     }
 }
 
+/// Filters candidate plans against the latest on-disk `forgotten.jsonl` tombstones (called while
+/// holding the store mutex right before `DiskStagingSession::materialize_to_disk`) so a racing
+/// local or remote `forget` never allows forgotten text to be staged on disk. Returns
+/// `(surviving_plans, dropped_paths)`.
+pub(super) fn filter_plans_against_live_tombstones(
+    memory_root: &Path,
+    plans: Vec<CandidateFilePlan>,
+) -> Result<(Vec<CandidateFilePlan>, Vec<String>), MemoryError> {
+    let tombstones = read_tombstones(memory_root)?;
+    if tombstones.is_empty() {
+        return Ok((plans, Vec::new()));
+    }
+    let matches_any = |path: &str, text: &str| -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        tombstones.iter().any(|ts| {
+            if let Some(ref tp) = ts.path
+                && !goat2_memory::parts::same_page_family(path, tp)
+            {
+                return false;
+            }
+            if ts.is_whole_path_tombstone() {
+                return ts.path.as_deref() == Some(path);
+            }
+            text.lines().any(|l| ts.matches_item(None, None, None, l))
+                || ts.matches_item(None, None, None, text)
+        })
+    };
+    let mut dropped_families = BTreeSet::new();
+    let mut dropped_paths = Vec::new();
+    let mut first_pass = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let hit = matches_any(&plan.path, &plan.new_content)
+            || matches_any(&plan.path, &plan.base_content)
+            || plan
+                .archive_entries
+                .iter()
+                .any(|g| matches_any(&plan.path, &g.join("\n")));
+        if hit {
+            if let Some(ref fam) = plan.family {
+                dropped_families.insert(fam.clone());
+            }
+            dropped_paths.push(plan.path);
+        } else {
+            first_pass.push(plan);
+        }
+    }
+    if dropped_families.is_empty() {
+        return Ok((first_pass, dropped_paths));
+    }
+    let mut surviving = Vec::with_capacity(first_pass.len());
+    for plan in first_pass {
+        if plan.retire
+            && plan
+                .family
+                .as_ref()
+                .is_some_and(|f| dropped_families.contains(f))
+        {
+            dropped_paths.push(plan.path);
+        } else {
+            surviving.push(plan);
+        }
+    }
+    Ok((surviving, dropped_paths))
+}
+
+/// Filters pending L1 approval items against the latest `forgotten.jsonl` tombstones (called while
+/// holding the store mutex right before persisting `.dream/pending_l1_approval.json`).
+pub(super) fn filter_pending_l1_against_live_tombstones(
+    memory_root: &Path,
+    items: Vec<PendingL1Approval>,
+) -> Result<Vec<PendingL1Approval>, MemoryError> {
+    let tombstones = read_tombstones(memory_root)?;
+    if tombstones.is_empty() {
+        return Ok(items);
+    }
+    Ok(items
+        .into_iter()
+        .filter(|item| {
+            let path = item.path.as_deref().unwrap_or("MEMORY.md");
+            !tombstones.iter().any(|ts| {
+                if let Some(ref tp) = ts.path
+                    && !goat2_memory::parts::same_page_family(path, tp)
+                {
+                    return false;
+                }
+                if ts.is_whole_path_tombstone() {
+                    return ts.path.as_deref() == Some(path);
+                }
+                item.proposed_content
+                    .lines()
+                    .any(|l| ts.matches_item(None, None, None, l))
+                    || item
+                        .unified_diff
+                        .lines()
+                        .any(|l| ts.matches_item(None, None, None, l))
+            })
+        })
+        .collect())
+}
+
 impl Drop for DiskStagingSession {
     fn drop(&mut self) {
         if self.cleanup_on_drop && self.manifest.state == StagingState::Staged {

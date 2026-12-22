@@ -512,20 +512,35 @@ pub(crate) async fn run_compaction_and_archive_sweep(
         return Ok(outcome);
     }
 
-    // Stage all sweep mutations through DiskStagingSession so crashes mid-sweep roll forward
-    // cleanly AND publish a complete revertible `Dreaming` run before manifest cleanup.
+    // Stage all sweep mutations through DiskStagingSession UNDER the store lock (re-checking live
+    // tombstones against racing `forget`) so crashes mid-sweep roll forward cleanly AND publish a
+    // complete revertible `Dreaming` run before manifest cleanup.
     let sweep_run_id = format!(
         "dream-sweep-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
     let now_str = format_rfc3339(Utc::now());
-    let mut disk_staging = DiskStagingSession::materialize_to_disk(
-        service.memory_root(),
-        &sweep_run_id,
-        0,
-        &now_str,
-        &staged_plans,
-    )?;
+    let stage_root = service.memory_root().to_path_buf();
+    let stage_run_id = sweep_run_id.clone();
+    let stage_ts = now_str.clone();
+    let (staged_plans, mut disk_staging) = service
+        .run_under_store_lock(move |_store| {
+            let (clean_plans, _) =
+                staging_overlay::filter_plans_against_live_tombstones(&stage_root, staged_plans)?;
+            let session = DiskStagingSession::materialize_to_disk(
+                &stage_root,
+                &stage_run_id,
+                0,
+                &stage_ts,
+                &clean_plans,
+            )?;
+            Ok((clean_plans, session))
+        })
+        .await?;
+    if staged_plans.is_empty() {
+        disk_staging.abort();
+        return Ok(outcome);
+    }
     disk_staging.mark_committing()?;
 
     let mut idx = 0;

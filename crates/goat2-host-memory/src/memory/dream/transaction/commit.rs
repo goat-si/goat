@@ -107,15 +107,31 @@ impl MemoryDreamEngine {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
-        // Layer 1: DiskStagingSession materializes all gated files into `.dream/<runId>/` with
-        // atomic symlink-free writes and RAII rollback if cancelled before `mark_committing()`.
-        let mut disk_staging = DiskStagingSession::materialize_to_disk(
-            &self.memory_root,
-            &run_id,
-            run_epoch,
-            &ts_str,
-            &gated_plans,
-        )?;
+        // Layer 1: Materialize all gated files into `.dream/<runId>/` UNDER the store lock after
+        // re-checking live `forgotten.jsonl` tombstones, serializing staging creation against
+        // concurrent local and remote `forget` so forgotten text can never be written to staging.
+        let stage_root = self.memory_root.clone();
+        let stage_run_id = run_id.clone();
+        let stage_ts = ts_str.clone();
+        let (gated_plans, tombstone_dropped, mut disk_staging) = service
+            .run_under_store_lock(move |_store| {
+                let (clean_plans, dropped) = staging_overlay::filter_plans_against_live_tombstones(
+                    &stage_root,
+                    gated_plans,
+                )?;
+                let session = DiskStagingSession::materialize_to_disk(
+                    &stage_root,
+                    &stage_run_id,
+                    run_epoch,
+                    &stage_ts,
+                    &clean_plans,
+                )?;
+                Ok((clean_plans, dropped, session))
+            })
+            .await?;
+        for path in tombstone_dropped {
+            skipped_paths.insert(path);
+        }
 
         if self.cancel_flag.load(Ordering::SeqCst) {
             disk_staging.abort();
@@ -705,10 +721,23 @@ impl MemoryDreamEngine {
                         merged.push(existing);
                     }
                 }
-                self.write_pending_l1_approvals(
-                    &merged,
-                    needs_cleanup_migration || existing_cleanup_flag,
-                )?;
+                // Serialize pending L1 publication against `forget` under the store lock and
+                // re-verify live tombstones immediately before writing.
+                let engine = Arc::clone(service.dream_engine());
+                let mem_root = self.memory_root.clone();
+                let cleanup_flag = needs_cleanup_migration || existing_cleanup_flag;
+                let filtered = service
+                    .run_under_store_lock(move |_store| {
+                        let clean = staging_overlay::filter_pending_l1_against_live_tombstones(
+                            &mem_root, merged,
+                        )?;
+                        engine.write_pending_l1_approvals(&clean, cleanup_flag)?;
+                        Ok(clean)
+                    })
+                    .await?;
+                let kept_ids: BTreeSet<String> =
+                    filtered.iter().map(|p| p.run_id.clone()).collect();
+                surviving.retain(|p| kept_ids.contains(&p.run_id));
             }
             pending_l1_list = surviving;
         } else if prior_memory_pending_pruned

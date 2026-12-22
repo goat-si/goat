@@ -75,9 +75,11 @@ impl MemoryDreamEngine {
                             .cmp(&(b.is_l1, b_fam, b.retire, &b.path))
                     });
                     // Track failed paths, rolled-forward diffs for crash-durable run publication,
-                    // and whether any transient I/O error requires retaining the manifest.
+                    // and whether any transient I/O or unresolved group requires retaining the
+                    // manifest.
                     let mut failed_paths: BTreeSet<String> = BTreeSet::new();
                     let mut transient_io_failure = false;
+                    let mut unresolved_groups = false;
                     let mut recovered_diffs: Vec<goat2_contracts::MemoryHistoryRunFileDiff> =
                         Vec::new();
                     let mut i = 0;
@@ -145,15 +147,32 @@ impl MemoryDreamEngine {
                                     break;
                                 }
                             }
-                            let Ok(staged_abs) =
-                                resolve_no_symlinks(&dir_path, Path::new(&entry.staged_rel))
-                            else {
-                                group_invalid = true;
-                                break;
+                            let staged_abs = match resolve_no_symlinks(
+                                &dir_path,
+                                Path::new(&entry.staged_rel),
+                            ) {
+                                Ok(p) => p,
+                                Err(MemoryError::Io(_)) => {
+                                    transient_io_failure = true;
+                                    group_invalid = true;
+                                    break;
+                                }
+                                Err(_) => {
+                                    group_invalid = true;
+                                    break;
+                                }
                             };
-                            let Ok(staged_content) = fs::read_to_string(&staged_abs) else {
-                                group_invalid = true;
-                                break;
+                            let staged_content = match fs::read_to_string(&staged_abs) {
+                                Ok(s) => s,
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                    group_invalid = true;
+                                    break;
+                                }
+                                Err(_) => {
+                                    transient_io_failure = true;
+                                    group_invalid = true;
+                                    break;
+                                }
                             };
                             let expected_staged_sha = if entry.retire {
                                 sha256_str_hex("")
@@ -234,15 +253,27 @@ impl MemoryDreamEngine {
                             }
                             let staged_before_content = match &entry.before_rel {
                                 Some(rel) => {
-                                    let Ok(before_abs) =
-                                        resolve_no_symlinks(&dir_path, Path::new(rel))
-                                    else {
-                                        group_invalid = true;
-                                        break;
-                                    };
+                                    let before_abs =
+                                        match resolve_no_symlinks(&dir_path, Path::new(rel)) {
+                                            Ok(p) => p,
+                                            Err(MemoryError::Io(_)) => {
+                                                transient_io_failure = true;
+                                                group_invalid = true;
+                                                break;
+                                            }
+                                            Err(_) => {
+                                                group_invalid = true;
+                                                break;
+                                            }
+                                        };
                                     match fs::read_to_string(&before_abs) {
                                         Ok(s) => Some(s),
+                                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                            group_invalid = true;
+                                            break;
+                                        }
                                         Err(_) => {
+                                            transient_io_failure = true;
                                             group_invalid = true;
                                             break;
                                         }
@@ -273,6 +304,7 @@ impl MemoryDreamEngine {
                             });
                         }
                         if group_invalid {
+                            unresolved_groups = true;
                             for entry in group {
                                 failed_paths.insert(entry.path.clone());
                             }
@@ -411,9 +443,10 @@ impl MemoryDreamEngine {
                     }
 
                     // Idempotently publish a revertible Dreaming run in `.history/runs.jsonl` ONLY
-                    // once no transient I/O failures remain, so a partial recovery pass never
-                    // locks out remaining entries on a subsequent retry.
-                    if !transient_io_failure && !recovered_diffs.is_empty() {
+                    // once no transient I/O failures or unresolved groups remain, so a partial
+                    // recovery pass never publishes an incomplete run or discards an unresolved
+                    // manifest.
+                    if !transient_io_failure && !unresolved_groups && !recovered_diffs.is_empty() {
                         let already_recorded =
                             goat2_memory::history::read_history_runs(&self.memory_root)
                                 .unwrap_or_default()
@@ -456,10 +489,10 @@ impl MemoryDreamEngine {
                         }
                     }
 
-                    if !transient_io_failure {
+                    if !transient_io_failure && !unresolved_groups {
                         let _ = fs::remove_dir_all(&dir_path);
+                        summary.rolled_forward_runs.push(manifest.run_id);
                     }
-                    summary.rolled_forward_runs.push(manifest.run_id);
                 }
                 StagingState::Committed => {
                     let _ = fs::remove_dir_all(&dir_path);

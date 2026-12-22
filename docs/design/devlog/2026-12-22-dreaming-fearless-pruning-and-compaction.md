@@ -140,6 +140,11 @@ Phase A Round 1 (`codex / gpt-6.1-terra`, `high`) returned `FAIL` with 5 concret
 3. **Permanent `forget` scrubs `.dream/` staging pre-images, proposals, manifests & pending L1 approvals + commit-time tombstone re-check (`archive.rs`, `forget/purge.rs`, `service.rs`):** `purge_files_and_history_with_bot_scope` now invokes `scrub_dream_staging_for_tombstone` under the `self.store` mutex (covering local `forget`, remote incremental `MemoryOpKind::Forget`, and remote snapshot `forget`), removing matching `files/*-base-*.md`, `files/*.md`, manifest entries (and any retiring parts whose receiver was scrubbed), and matching `pending_l1_approval.json` items. `apply_family_writes` also fail-closed re-checks live `forgotten.jsonl` tombstones under `self.store` mutex before writing.
 4. **Cross-session family binding (`transaction/agentic.rs`, `transaction.rs`):** Added `AgenticBatch::bind_retiring_families()` called across all accepted sessions in the batch so receiving edits and retiring parts produced in separate sessions still bind into one atomic family group.
 
+### C-Gate Round 3 P1 Resolutions (2026-12-22)
+1. **Store-lock serialization of staging materialization & pending L1 publication (`store_ops.rs`, `staging_overlay.rs`, `transaction/commit.rs`, `compaction_sweep.rs`):** Both `DiskStagingSession::materialize_to_disk` and `write_pending_l1_approvals` now execute inside `service.run_under_store_lock(...)` (holding the exact same `self.store` mutex as `forget`) and filter plans / pending approvals against fresh live `forgotten.jsonl` tombstones immediately before writing any staged bytes.
+2. **Fail-closed staging scrub + orphan sweep (`crates/goat2-memory/src/archive.rs`):** `scrub_dream_staging_for_tombstone` propagates read, parse, and file/dir deletion errors fail-closed (never ignoring remove errors or corrupt manifests) and sweeps unreferenced orphan files under `<run_dir>/files/`.
+3. **No partial run publication or manifest deletion on unresolved recovery groups (`recovery.rs`):** `recover_incomplete_dreams_inner` tracks `unresolved_groups` alongside `transient_io_failure` (propagating non-`NotFound` staged/before read errors as transient), retaining the manifest and deferring run publication whenever any group fails validation or hits transient I/O.
+
 ---
 
 ## 5. Verification (Phase C)
