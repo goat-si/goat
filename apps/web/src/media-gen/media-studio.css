@@ -1557,6 +1557,8 @@ html.dark .ms-capsule {
 @media (max-width: 900px) {
   .ms-lb-stage { padding: 56px 12px 16px; }
   .ms-lb-side { border-left: 0; border-top: 1px solid var(--media-lightbox-border); max-height: 42vh; }
+  /* The previous/next buttons sit over the stage edges; keep the too-large explanation clear of them. */
+  .ms-lb-too-large { padding: 20px 52px; }
 }
 
 .ms-lb-top {
