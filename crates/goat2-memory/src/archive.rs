@@ -556,14 +556,14 @@ pub fn scrub_dream_staging_for_tombstone(
             if removed > 0 {
                 scrubbed = scrubbed.saturating_add(u32::try_from(removed).unwrap_or(u32::MAX));
                 if items.is_empty() {
-                    let _ = atomic_remove(root, pending_rel);
+                    let _ = atomic_remove(root, Path::new(pending_rel));
                 } else if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-                    atomic_write(root, pending_rel, &bytes)?;
+                    atomic_write(root, Path::new(pending_rel), &bytes)?;
                 }
             }
         } else if item_matches(&val) {
             scrubbed = scrubbed.saturating_add(1);
-            let _ = atomic_remove(root, pending_rel);
+            let _ = atomic_remove(root, Path::new(pending_rel));
         }
     }
 
@@ -691,7 +691,7 @@ pub fn scrub_dream_staging_for_tombstone(
         } else {
             *entries_arr = surviving;
             if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
-                atomic_write(root, &manifest_rel, &bytes)?;
+                atomic_write(root, Path::new(&manifest_rel), &bytes)?;
             }
         }
     }
