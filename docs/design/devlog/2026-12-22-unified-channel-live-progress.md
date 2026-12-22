@@ -337,7 +337,7 @@ The audit also asked to drop the click without an id altogether. It stays, becau
 | Branch | Scope | Tip |
 |---|---|---|
 | `feat/unified-channel-live-progress` | This design and PR 1 | merged as `041eafec55` |
-| `feat/slack-live-progress` | PR 2 | based on `041eafec55` |
+| `feat/slack-live-progress` | PR 2 | based on `e90f030138` |
 
 ## Verification proofs
 
@@ -362,7 +362,7 @@ PR 2, on Linux:
 
 | Check | Result |
 |---|---|
-| `cargo test --locked -p goat2-host-channels -p goat2-host-slack -p goat2-host-bot` | 445, 46 and 453 unit tests and 4 integration tests passed |
+| `cargo test --locked -p goat2-host-channels -p goat2-host-slack -p goat2-host-bot` | 445, 46 and 501 unit tests and 4 integration tests passed, on base `e90f030138` |
 | `cargo test -p goat2-host-core --lib -- bot_channel_sink_tests` | 7 passed |
 | `slack_tests.rs` | One turn with status, plan, stream, answer and clean-up, and one Stop, each in both modes with equal visible calls |
 | `managed_slack_live_tests.rs` | One-click through the real runtime and a local Slack Web API: streamed answer never posted again, rest of a broken stream posted once, Stop by the new and the deployed bridge frame, clean-up after a restart and on disabling |
@@ -373,6 +373,8 @@ PR 2, on Linux:
 
 - Independent diff review, round 1: one P1 (an unclear click on the button of a run that just ended could stop another run) and six P2. All are fixed, or listed under open gaps.
 - Round 2 on `d9b3b22059`: PASS, no P0 or P1. Of its three P2, two were fixed after it (a click that arrives when its message is already gone, a mark whose call never answers) with tests, and one is open gap 10.
+- After the last rebase one existing test failed once: `bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resent`. The outbox marks a row and then records the connection error, and the test read between the two. This PR does not change that code. The test now waits for the error. With a 300 ms gap put between the two writes the old test fails and the new one passes, and it passed 50 of 50 runs without the gap (no added CPU load).
+- The review round 2 did not cover the two fixes after it, that test change, or the rebase.
 - NOT RUN: calls to the real Slack or the deployed bridge.
 - NOT RUN: macOS and Windows builds, and the workspace test suite. CI covers the changed crates.
 

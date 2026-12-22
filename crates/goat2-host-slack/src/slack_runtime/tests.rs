@@ -891,15 +891,16 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
         1,
         "the ambiguous reply was attempted exactly once"
     );
-    let config = rt
-        .manager()
-        .get_connection(DEFAULT_CONNECTION_ID, super::now_ms())
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        config.last_delivery_error.map(|e| e.code).as_deref(),
-        Some("ambiguous")
-    );
+    // The connection's error is recorded just after the row settles, maybe by the flush loop.
+    let error = wait_for(|| {
+        rt.manager()
+            .get_connection(DEFAULT_CONNECTION_ID, super::now_ms())
+            .unwrap()
+            .unwrap()
+            .last_delivery_error
+    })
+    .await;
+    assert_eq!(error.code, "ambiguous");
 
     // A later notification goes out normally.
     h.host
