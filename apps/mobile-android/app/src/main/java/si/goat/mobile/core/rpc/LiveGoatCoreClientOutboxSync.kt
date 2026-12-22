@@ -46,6 +46,8 @@ internal class LiveGoatCoreClientOutboxSync(
     private val baselineOnlyThreads = ConcurrentHashMap.newKeySet<String>()
 
     internal val notices = LiveGoatCoreClientOutboxNotices()
+    /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
+    internal val triedRequestIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val readPageFullParseCount = AtomicLong(0L)
     @Volatile internal var onEnsureRemoteProviders: ((String, JSONObject) -> Unit)? = null
     @Volatile internal var attachmentUploader: ((String) -> si.goat.mobile.core.media.LiveAttachmentUpload)? = null
@@ -571,6 +573,7 @@ internal class LiveGoatCoreClientOutboxSync(
             val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
             if (targetEntryId != null && ready.any { it.entryId == targetEntryId }) targetOutcome = CoreActionResult.Accepted
             for (entry in ready) {
+                triedRequestIds += entry.clientRequestId
                 val parsed = runCatching { JSONObject(entry.payloadJson) }.getOrNull() ?: JSONObject()
                 val method = parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT)
                 val params = parsed.optJSONObject("params") ?: parsed
@@ -609,7 +612,10 @@ internal class LiveGoatCoreClientOutboxSync(
                     else -> performCanonicalRpc(attached.environmentId, method, (preparedSend as CoreValueResult.Success).value, entry.clientRequestId)
                 }
                 when (val res = result) {
-                    is CoreValueResult.Success -> bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
+                    is CoreValueResult.Success -> {
+                        bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
+                        triedRequestIds -= entry.clientRequestId
+                    }
                     is CoreValueResult.Failure -> {
                         if (!res.isUnavailable) refusalReasons[entry.entryId] = res.message
                         bridge.recordOutboxFailure(

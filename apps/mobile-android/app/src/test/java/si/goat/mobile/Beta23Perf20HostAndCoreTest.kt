@@ -553,7 +553,7 @@ class Beta23Perf20HostAndCoreTest {
     fun removingAComputerForgetsWhatWaitedForItUnderAHub() = runTest {
         val bridge = QueueBridge()
         val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
-        bridge.fake.outbox += listOf(relayed("studio", studioNode), relayed("third", "thirdnode"), relayed("own", studioNode).copy(entryId = "outbox-own", payloadJson = "{}"))
+        bridge.fake.outbox += listOf(relayed("studio", studio), relayed("third", "thirdnode"), relayed("own", studio).copy(entryId = "outbox-own", payloadJson = "{}"))
 
         assertEquals(CoreActionResult.Accepted, client.removeHost(studio))
 
@@ -564,16 +564,16 @@ class Beta23Perf20HostAndCoreTest {
     fun removingAHubKeepsMessagesForComputersThatAreStillPaired() = runTest {
         val bridge = QueueBridge()
         val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
-        val tried = relayed("tried", studioNode).copy(lastError = "The host is busy")
-        val unsure = relayed("unsure", studioNode).copy(lastError = "socket reconnected before delivery ack")
+        val tried = relayed("tried", studio).copy(lastError = "Request 'send_input' timed out.")
+        val unsure = relayed("unsure", studio).copy(lastError = "socket reconnected before delivery ack")
         bridge.attempted += listOf(tried.clientRequestId, unsure.clientRequestId)
-        bridge.fake.outbox += listOf(relayed("studio", studioNode), tried, unsure, relayed("third", "thirdnode"))
+        bridge.fake.outbox += listOf(relayed("studio", studio), tried, unsure, relayed("third", "thirdnode"))
 
         assertEquals(CoreActionResult.Accepted, client.removeHost(hub))
 
-        assertEquals("It may have arrived, so the person decides", listOf(unsure), bridge.fake.outbox.filter { it.environmentId == hub })
+        assertEquals("They may have arrived, so they are not sent with a new id", listOf(tried, unsure), bridge.fake.outbox.filter { it.environmentId == hub })
         val moved = bridge.fake.outbox.filter { it.environmentId == studio }
-        assertEquals(listOf("thr-studio", "thr-tried"), moved.map { it.threadId })
+        assertEquals(listOf("thr-studio"), moved.map { it.threadId })
         for (message in moved) {
             val params = JSONObject(message.payloadJson).getJSONObject("params")
             assertEquals("Hi", params.getString("text"))
@@ -586,10 +586,26 @@ class Beta23Perf20HostAndCoreTest {
     fun aMessageThatCannotBeSavedAgainIsNotLostWithItsHub() = runTest {
         val bridge = QueueBridge()
         val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
-        bridge.fake.outbox += relayed("studio", studioNode)
+        bridge.fake.outbox += relayed("studio", studio)
         bridge.canSave = false
         client.removeHost(hub)
         assertEquals(listOf("outbox-studio"), bridge.fake.outbox.map { it.entryId })
+    }
+
+    @Test
+    fun aMessageTheHubTriedKeepsItsIdAlsoAfterResend() = runTest {
+        val bridge = QueueBridge()
+        val client = client(bridge, UnconfinedTestDispatcher(testScheduler), others = mapOf(studio to studioNode))
+        bridge.fake.outbox += relayed("studio", studio)
+        connect(bridge, 1)
+        val sending = launch { client.retryOutboxItem(HostScopedThreadId.format(studio, "thr-studio"), "outbox-studio") }
+        runCurrent()
+        assertEquals(1, bridge.fake.sentRpcs.count { it.method == "send_input" })
+        sending.cancelAndJoin()
+        // No answer came. The person picked Resend while the Hub was away, which clears the error.
+        bridge.fake.outbox[0] = bridge.fake.outbox[0].copy(status = OutboxStatus.QUEUED, lastError = null)
+        client.removeHost(hub)
+        assertEquals("crq-studio", bridge.fake.outbox.single().clientRequestId)
     }
 
     /** Like the Rust outbox: one entry of a thread at a time, a failed one holds the rest, one on its way cannot be cancelled, and the id of one that was tried is not taken again. */

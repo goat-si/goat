@@ -11,7 +11,6 @@ import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.NewTaskRuntime
 
@@ -53,8 +52,8 @@ internal class LiveGoatCoreClientMachineCleanup(
             val route = if (owner == environmentId) null else runtime.resolveRouteTarget(owner)?.takeIf { it.transportEnvironmentId != environmentId }
             if (route == null) {
                 if (!bridge.cancelOutboxEntry(entry.entryId, runtime.clockMs())) left += 1
-            } else if (entry.status != OutboxStatus.QUEUED || isDeliveryUnconfirmed(entry.lastError)) {
-                // It failed or may have arrived. Its thread stays, and there the person sends it again or removes it.
+            } else if (entry.status != OutboxStatus.QUEUED || entry.lastError != null || entry.clientRequestId in runtime.outboxSync.triedRequestIds) {
+                // It was tried and may have arrived. With a new id its computer would take it twice, so it stays in its thread.
             } else if (move(entry, HostScopedThreadId.format(owner, entry.threadId), route)) {
                 moved += route.transportEnvironmentId
             } else {
@@ -71,8 +70,8 @@ internal class LiveGoatCoreClientMachineCleanup(
     }
 
     /**
-     * Saves a message that did not arrive for the way that is left to its computer, then removes the old one. It gets new
-     * ids: the outbox does not take the id of a message again that it tried to send.
+     * Saves a message that was never sent for the way that is left to its computer, then removes the old one. It gets new
+     * ids, because the outbox holds the old one until then.
      */
     private fun move(entry: NativeOutboxEntryRecord, scopedThreadId: String, route: LiveGoatCoreClientRuntime.ResolvedRouteTarget): Boolean {
         val bridge = runtime.bridge
