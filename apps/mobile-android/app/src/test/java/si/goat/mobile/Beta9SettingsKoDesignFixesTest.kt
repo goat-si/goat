@@ -520,8 +520,8 @@ class Beta9SettingsKoDesignFixesTest {
         val appContext = RuntimeEnvironment.getApplication()
         val tempCacheRoot = File(appContext.cacheDir, "b9-cache-io-test-${System.nanoTime()}").apply {
             mkdirs()
-            File(this, "goat-blob").apply { mkdirs(); File(this, "a.bin").writeBytes(ByteArray(2048)) }
-            File(this, "env-hub-1-cache").apply { mkdirs(); File(this, "b.bin").writeBytes(ByteArray(1024)) }
+            File(this, "rich-content-shares").apply { mkdirs(); File(this, "a.bin").writeBytes(ByteArray(2048)) }
+            File(this, "goat-bot-paste").apply { mkdirs(); File(this, "b.bin").writeBytes(ByteArray(1024)) }
         }
         val cacheDirAccessThreads = CopyOnWriteArrayList<String>()
         val trackingContext = object : ContextWrapper(appContext) {
@@ -550,8 +550,8 @@ class Beta9SettingsKoDesignFixesTest {
                 "Recursive cacheDir walk/delete must run on Dispatchers.IO, never caller thread! Observed threads: $cacheDirAccessThreads",
                 cacheDirAccessThreads.none { it == "b9-fake-main-thread" },
             )
-            assertFalse("env-hub-1-cache should be deleted", File(tempCacheRoot, "env-hub-1-cache").exists())
-            assertFalse("goat-blob should be deleted", File(tempCacheRoot, "goat-blob").exists())
+            assertFalse("Shared copies should be deleted", File(tempCacheRoot, "rich-content-shares/a.bin").exists())
+            assertTrue("Images pasted into an unsent draft must survive", File(tempCacheRoot, "goat-bot-paste/b.bin").exists())
         } finally {
             callerExecutor.shutdownNow()
             tempCacheRoot.deleteRecursively()

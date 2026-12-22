@@ -13,7 +13,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.SettingsChannelPlatform
 
 /** Why a channel operation did not succeed; [text] is shown when the computer gave no message of its own. */
-internal enum class BotChannelFailure(@StringRes val text: Int) {
+internal enum class BotChannelFailure(@param:StringRes val text: Int) {
     UNREACHABLE(R.string.b21_channels_error_unreachable),
     REFUSED(R.string.b21_channels_error_refused),
     UNEXPECTED_ANSWER(R.string.b21_channels_error_unexpected),

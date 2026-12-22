@@ -71,7 +71,8 @@ internal fun LiveSettingsSuiteService.openBrowserUrl(url: String): Boolean =
 /** Reads the channel list from the bot's own computer, whichever computer the page shows. */
 internal suspend fun LiveSettingsSuiteService.refreshChannelsImpl() {
     val home = channelsHomeComputer()?.takeIf { it.direct } ?: return
-    if (channels.supportOf(home.environmentId) != ChannelSupport.UNIFIED) return
+    // Any other computer is asked, and one without the command just refuses it.
+    if (channels.supportOf(home.environmentId) == ChannelSupport.SLACK_ONLY) return
     val request = JSONObject().put("request", JSONObject().put("op", "list_connections"))
     val answer = performScopedRpc(home.environmentId, "bot_channel", request) as? CoreValueResult.Success ?: return
     LiveSettingsSuiteParsers.parseChannelsResponse(answer.value)?.let { cachedChannelsByEnv[home.environmentId] = it }

@@ -73,7 +73,7 @@ import si.goat.mobile.features.settings.provideraccounts.ChannelPlatformBrandIco
 
 /** One line of feedback. [host] is the computer's own words and wins over [text]. */
 internal data class ChannelNote(
-    @StringRes val text: Int,
+    @param:StringRes val text: Int,
     val args: List<Any> = emptyList(),
     val error: Boolean = false,
     val host: String? = null,
