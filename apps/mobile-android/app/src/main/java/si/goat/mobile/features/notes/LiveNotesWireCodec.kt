@@ -33,8 +33,11 @@ internal object LiveNotesWireCodec {
     ): Pair<String, String>? {
         val target = targetEnvironmentId.trim()
         val transport = transportEnvironmentId.trim()
-        if (target.isEmpty() || MobileWireFfi.isValidPenNodeId(target)) {
+        if (!MobileWireFfi.isValidWireMachineId(target)) {
             return "Invalid Notes target environment." to "invalid_request"
+        }
+        if (transport.isNotEmpty() && !MobileWireFfi.isValidWireMachineId(transport)) {
+            return "Invalid Notes transport environment." to "invalid_request"
         }
         val isLocalOnly = method.startsWith("notes.") || MobileWireFfi.classifyClientFrameMachineSupport(method) == "local_only"
         if (isLocalOnly && transport.isNotEmpty() && target != transport) {

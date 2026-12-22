@@ -376,6 +376,7 @@ class Beta20FfiWire2RpcCatalogTest {
     @Test
     fun r19bLiveGoatCoreClientEnsureRemoteProvidersUsesPeerSubscriptionPlanner() = runTest {
         var plannerCalled = false
+        var seenRemoteSettingsCap: Boolean? = null
         MobileWireFfi.setTestAdapter(
             object : MobileWireFfi.Adapter {
                 override fun remoteCatalogPlanPeerSubscriptions(
@@ -387,7 +388,21 @@ class Beta20FfiWire2RpcCatalogTest {
                     transportMode: RustRemoteSubscriptionTransportMode,
                 ): RustRemoteSubscriptionPlan {
                     plannerCalled = true
+                    seenRemoteSettingsCap = capabilities.remoteSettings
                     val p = peers.first()
+                    if (!capabilities.remoteSettings) {
+                        return RustRemoteSubscriptionPlan(
+                            subscribe = emptyList(),
+                            unsubscribe = emptyList(),
+                            skipped = listOf(
+                                RustSkippedRemoteSubscription(
+                                    p.nodeId,
+                                    RustRemoteSubscriptionTopic.PROVIDERS,
+                                    RustRemoteSubscriptionSkipReason.CAPABILITY_UNSUPPORTED,
+                                ),
+                            ),
+                        )
+                    }
                     return if (p.nodeId == PEN_NODE_ID) {
                         RustRemoteSubscriptionPlan(
                             subscribe = emptyList(),
@@ -462,9 +477,10 @@ class Beta20FfiWire2RpcCatalogTest {
         )
         runCurrent()
 
-        // 1. Pen node ID is skipped by R-19B planner
+        // 1. Lowercase canonical Pen node ID is skipped by R-19B planner; remoteSettings defaults true before host_status
         client.ensureRemoteProvidersSubscribed(HUB_UUID, JSONObject().put("nodeId", PEN_NODE_ID).put("name", "Bad"))
         assertTrue("Expected R-19B planner to be invoked", plannerCalled)
+        assertEquals(true, seenRemoteSettingsCap)
         assertTrue(
             "Pen node ID must not emit subscribe_providers",
             bridge.sentSubscriptions.none { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS && it.paramsJson?.contains(PEN_NODE_ID) == true },
@@ -477,6 +493,16 @@ class Beta20FfiWire2RpcCatalogTest {
             it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS && it.paramsJson?.contains(PEER_UUID) == true
         }
         assertEquals(1, provSubs.size)
+
+        // 3. Explicit host_status remoteSettings=false propagates into capabilities and skips peer subscribe
+        client.runtime.rpc.setHostGateFlags(HUB_UUID, RustRemoteCommandGateFlags(remoteSettings = false))
+        val peer2 = "770e8400-e29b-41d4-a716-446655440002"
+        client.ensureRemoteProvidersSubscribed(HUB_UUID, JSONObject().put("nodeId", peer2).put("name", "Peer 2"))
+        assertEquals(false, seenRemoteSettingsCap)
+        assertTrue(
+            "remoteSettings=false must not emit subscribe_providers",
+            bridge.sentSubscriptions.none { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS && it.paramsJson?.contains(peer2) == true },
+        )
     }
 
     @Test
@@ -634,10 +660,27 @@ class Beta20FfiWire2RpcCatalogTest {
         assertTrue(synthCalled)
         assertEquals(THREAD_ID, synthetic?.threadId)
 
-        // R-19B hydrated metadata flows cleanly into LiveGoatCoreClientUsageAndCatalog ComposerSelection
-        val selection = catalog.selectionFromHydratedMetadata(PEER_UUID, hydratedResult)
+        // R-19B hydrated metadata flows cleanly into LiveGoatCoreClientUsageAndCatalog ComposerSelection (including fallbackEnvId)
+        catalog.handleProvidersFrame(
+            HUB_UUID,
+            JSONObject().put(
+                "providers",
+                JSONArray().put(
+                    JSONObject().put("instanceId", "codex-work").put("driver", "codex").put("displayName", "Codex").put(
+                        "models",
+                        JSONArray().put(JSONObject().put("slug", "gpt-6.1-terra").put("name", "GPT-6.1 Terra")),
+                    ),
+                ),
+            ),
+        )
+        val selection = catalog.selectionFromHydratedMetadata(
+            PEER_UUID,
+            hydratedResult.copy(providerInstanceId = null),
+            fallbackEnvId = HUB_UUID,
+        )
         assertNotNull(selection)
         assertEquals("gpt-6.1-terra", selection!!.modelId)
+        assertEquals("GPT-6.1 Terra", selection.modelLabel)
         assertEquals("codex-work", selection.providerInstanceId)
         assertEquals("Plan", selection.mode)
         assertEquals("full-access", selection.runtimeMode)
@@ -650,10 +693,12 @@ class Beta20FfiWire2RpcCatalogTest {
         val localOk = LiveNotesWireCodec.validateNotesRpcTarget("notes.write", HUB_UUID, HUB_UUID)
         assertNull(localOk)
 
-        // Remote peer target rejected fail-closed for notes.write
+        // Remote peer target and Pen-conflated transport rejected fail-closed for notes.write
         val remoteErr = LiveNotesWireCodec.validateNotesRpcTarget("notes.write", PEER_UUID, HUB_UUID)
         assertNotNull(remoteErr)
         assertEquals("local_only", remoteErr!!.second)
+        val penTransportErr = LiveNotesWireCodec.validateNotesRpcTarget("notes.write", HUB_UUID, PEN_NODE_ID)
+        assertEquals("invalid_request", penTransportErr?.second)
 
         // Parity check: feed & document parsing share canonical metadata parser
         val feedJson = JSONObject().put(
@@ -687,7 +732,7 @@ class Beta20FfiWire2RpcCatalogTest {
         val attached = LiveGoatCoreClientRuntime.AttachedSocket(HUB_UUID, "sock-2", 1L)
         val rpc = LiveGoatCoreClientRpc(bridge, { attached }, { 1_000L })
 
-        // Empty machine.nodeId must fail closed instead of defaulting to transportEnvId
+        // Empty machine.nodeId and JSONObject.NULL nodeId must fail closed (no "null" string coercion!)
         val emptyNode = rpc.performCanonicalRpc(
             HUB_UUID, "git_status",
             JSONObject().put("cwd", "/repo").put("machine", JSONObject().put("nodeId", "").put("name", "Bad")),
@@ -695,16 +740,34 @@ class Beta20FfiWire2RpcCatalogTest {
         )
         assertTrue(emptyNode is CoreValueResult.Failure)
         assertEquals("invalid_request", (emptyNode as CoreValueResult.Failure).errorCode)
-        assertTrue(bridge.sentRpcs.isEmpty())
 
-        // Non-object machine field must fail closed
-        val nonObjMachine = rpc.performCanonicalRpc(
+        val nullNode = rpc.performCanonicalRpc(
             HUB_UUID, "git_status",
-            JSONObject().put("cwd", "/repo").put("machine", "not-an-object"),
-            "crq-nonobj",
+            JSONObject().put("cwd", "/repo").put("machine", JSONObject().put("nodeId", JSONObject.NULL).put("name", "Bad")),
+            "crq-null-node",
+        )
+        assertTrue(nullNode is CoreValueResult.Failure)
+        assertEquals("invalid_request", (nullNode as CoreValueResult.Failure).errorCode)
+
+        // Explicit {"machine": null} and non-object machine must fail closed
+        val nullMachine = rpc.performCanonicalRpc(
+            HUB_UUID, "git_status", JSONObject().put("cwd", "/repo").put("machine", JSONObject.NULL), "crq-null-m",
+        )
+        assertTrue(nullMachine is CoreValueResult.Failure)
+        assertEquals("invalid_request", (nullMachine as CoreValueResult.Failure).errorCode)
+
+        val nonObjMachine = rpc.performCanonicalRpc(
+            HUB_UUID, "git_status", JSONObject().put("cwd", "/repo").put("machine", "not-an-object"), "crq-nonobj",
         )
         assertTrue(nonObjMachine is CoreValueResult.Failure)
         assertEquals("invalid_request", (nonObjMachine as CoreValueResult.Failure).errorCode)
+
+        // Local RPC without "machine" still rejects unparsed goat2-remote: threadId and reserved keys
+        val localUnparsed = rpc.performCanonicalRpc(
+            HUB_UUID, "goal_control", JSONObject().put("threadId", "goat2-remote:$PEER_UUID:thr-7"), "crq-local-bad",
+        )
+        assertTrue(localUnparsed is CoreValueResult.Failure)
+        assertEquals("invalid_request", (localUnparsed as CoreValueResult.Failure).errorCode)
         assertTrue(bridge.sentRpcs.isEmpty())
 
         // performRoutedRpc auto-injects machine when remote and enforces gates
@@ -716,10 +779,66 @@ class Beta20FfiWire2RpcCatalogTest {
         assertTrue(blockedMem is CoreValueResult.Failure)
         assertEquals("failed_precondition", (blockedMem as CoreValueResult.Failure).errorCode)
         assertTrue(bridge.sentRpcs.isEmpty())
+
+        // Usage quota errors must never be masked as transport backpressure
+        assertEquals(
+            "Quota exhausted",
+            LiveGoatCoreClientRpc.formatUserFacingHostRejection("send_input", "usage_limit", "Quota exhausted"),
+        )
     }
 
     @Test
-    fun r19bCardsStoreStubFallbackLookupAndMergeHydratedWorkWithoutAdapter() {
+    fun r19aErrorCodeNormalizationUnknownMethodsAndMalformedEnvelopeFailClosed() {
+        // Unknown remote method fails closed in stub mode (never defaults to optional_machine_ref)
+        val unknown = MobileWireFfi.prepareRoutedRpcParams(
+            "totally_unknown_rpc_xyz", JSONObject(), PEER_UUID, "Peer", HUB_UUID, "crq-u", null,
+        )
+        assertTrue(unknown is RoutedRpcParamsOutcome.Rejected)
+        assertEquals("unknown_remote_method", (unknown as RoutedRpcParamsOutcome.Rejected).code)
+
+        // Expanded local-only table rejects create_scheduled_task / fleet_update_check on remote peer
+        val schedRemote = MobileWireFfi.prepareRoutedRpcParams(
+            "create_scheduled_task", JSONObject(), PEER_UUID, "Peer", HUB_UUID, "crq-s", null,
+        )
+        assertTrue(schedRemote is RoutedRpcParamsOutcome.Rejected)
+        assertEquals("local_ui_only", (schedRemote as RoutedRpcParamsOutcome.Rejected).code)
+
+        // Both lowercase canonical Pen 2 node IDs and uppercase Pen IDs are rejected
+        assertTrue(MobileWireFfi.isValidPenNodeId(PEN_NODE_ID))
+        assertTrue(MobileWireFfi.isValidPenNodeId(PEN_NODE_ID.uppercase()))
+
+        // Rust FfiRoutedRpcException variant codes normalize to canonical snake_case & malformed JSON fails closed
+        val cases = listOf(
+            "LocalOnlyRemoteAttempt" to "local_ui_only",
+            "RemoteUnsupported" to "remote_unsupported",
+            "UnknownRemoteMethod" to "unknown_remote_method",
+            "PayloadTooLarge" to "payload_too_large",
+            "ConflatedPenNodeId" to "invalid_request",
+        )
+        for ((rustCode, expected) in cases) {
+            MobileWireFfi.setTestAdapter(object : MobileWireFfi.Adapter {
+                override fun buildRoutedRpcEnvelopeWithGates(
+                    method: String, paramsJson: String, targetNodeId: String, targetMachineName: String?,
+                    transportEnvId: String, reqId: String, clientRequestId: String?, gateFlags: RustRemoteCommandGateFlags?,
+                ) = RustRoutedRpcResult.Rejected(rustCode, "rejected")
+            })
+            val res = MobileWireFfi.prepareRoutedRpcParams("git_status", JSONObject(), PEER_UUID, "Peer", HUB_UUID, "crq-c", null)
+            assertEquals(expected, (res as RoutedRpcParamsOutcome.Rejected).code)
+        }
+
+        MobileWireFfi.setTestAdapter(object : MobileWireFfi.Adapter {
+            override fun buildRoutedRpcEnvelopeWithGates(
+                method: String, paramsJson: String, targetNodeId: String, targetMachineName: String?,
+                transportEnvId: String, reqId: String, clientRequestId: String?, gateFlags: RustRemoteCommandGateFlags?,
+            ) = RustRoutedRpcResult.Ok(RustRoutedRpcEnvelope(method, targetNodeId, transportEnvId, true, null, "command", "{not-json"))
+        })
+        val badEnv = MobileWireFfi.prepareRoutedRpcParams("git_status", JSONObject(), PEER_UUID, "Peer", HUB_UUID, "crq-m", null)
+        assertTrue(badEnv is RoutedRpcParamsOutcome.Rejected)
+        assertEquals("invalid_request", (badEnv as RoutedRpcParamsOutcome.Rejected).code)
+    }
+
+    @Test
+    fun r19bCardsStoreDirectBucketPrecedenceAndMergeHydratedWork() {
         val workspaceFlow = MutableStateFlow(
             WorkspaceSnapshot(
                 connectionState = CoreConnectionState.Disconnected, activeEnvironmentName = "Hub", accountInitial = "G",
@@ -735,30 +854,48 @@ class Beta20FfiWire2RpcCatalogTest {
             onFleetUpdated = {}, onCardsCaughtUpProvider = { null }, onCardsCursorUpdatedProvider = { null },
             clockMs = { 5_000L }, coalesceScope = null, cardsPublishDebounceMs = 0L, coalesceYieldOnly = true,
         )
+        // Insert relayed card under HUB_UUID first, then direct card under PEER_UUID
         store.upsertCards(
             HUB_UUID,
             listOf(
-                JSONObject()
-                    .put("id", THREAD_ID)
-                    .put("title", "Remote Card Fallback")
-                    .put("status", "idle")
-                    .put("appliedSeq", 17)
+                JSONObject().put("id", THREAD_ID).put("title", "Relayed Stale").put("status", "idle").put("appliedSeq", 10)
                     .put("machine", JSONObject().put("nodeId", PEER_UUID).put("name", "Peer Studio")),
             ),
         )
+        store.upsertCards(
+            PEER_UUID,
+            listOf(JSONObject().put("id", THREAD_ID).put("title", "Direct Fresh").put("status", "idle").put("appliedSeq", 25)),
+        )
         val resolved = store.lookupCardMetadata(PEER_UUID, THREAD_ID, HUB_UUID)
         assertNotNull(resolved)
-        assertEquals(PEER_UUID, resolved!!.nodeId)
-        assertEquals(THREAD_ID, resolved.rawThreadId)
-        assertEquals("Remote Card Fallback", resolved.title)
-        assertTrue(resolved.isRelayed)
-        assertEquals(17L, resolved.appliedSeq)
+        assertEquals("Direct Fresh", resolved!!.title)
+        assertFalse("Direct bucket must take precedence over relayed copy", resolved.isRelayed)
+        assertEquals(PEER_UUID, resolved.transportEnvironmentId)
+        assertEquals(25L, resolved.appliedSeq)
+
+        // Verify mergeHydratedMetadata delegates to MobileWireFfi.remoteCatalogMergeHydratedMetadata
+        var mergeCalled = false
+        MobileWireFfi.setTestAdapter(object : MobileWireFfi.Adapter {
+            override fun remoteCatalogMergeHydratedMetadata(
+                current: RustHydratedThreadMetadata, incoming: RustHydratedThreadMetadata,
+            ): RustHydratedThreadMetadata {
+                mergeCalled = true
+                return current.copy(title = incoming.title ?: current.title)
+            }
+        })
+        val cur = RustHydratedThreadMetadata(
+            PEER_UUID, "Peer", THREAD_ID, "Old", null, null, null, null, null, null, null, null,
+            emptyList(), null, null, 1L, null, null, null, 1L, true, false,
+        )
+        val inc = cur.copy(title = "New", titleSeq = 5L)
+        assertEquals("New", store.mergeHydratedMetadata(cur, inc)?.title)
+        assertTrue(mergeCalled)
     }
 
     companion object {
         private const val HUB_UUID = "550e8400-e29b-41d4-a716-446655440000"
         private const val PEER_UUID = "660e8400-e29b-41d4-a716-446655440001"
-        private const val PEN_NODE_ID = "GR2Q7GF5LH6PZFDNURNKVPUTHM"
+        private const val PEN_NODE_ID = "gr2q7gf5lh6pzfdnurnkvputhm"
         private const val THREAD_ID = "thr-beta20-wire2"
     }
 }

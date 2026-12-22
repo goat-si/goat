@@ -120,8 +120,7 @@ internal class LiveGoatCoreClientRpc(
         val attached = resolveAttachedSocket(explicitEnvironmentId)
             ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
         val canonicalMethod = bridge.canonicalHostWsMethod(method)
-        val wireParams = validateMachineBearingParams(attached.environmentId, canonicalMethod, params, clientRequestId)
-            ?: return dispatchValidated(attached, method, canonicalMethod, params, clientRequestId, timeoutMs)
+        val wireParams = validateWireParams(attached.environmentId, canonicalMethod, params, clientRequestId)
         return when (wireParams) {
             is RoutedRpcParamsOutcome.Allowed -> dispatchValidated(attached, method, canonicalMethod, wireParams.wireParams, clientRequestId, timeoutMs)
             is RoutedRpcParamsOutcome.Rejected -> CoreValueResult.Failure(
@@ -132,18 +131,29 @@ internal class LiveGoatCoreClientRpc(
         }
     }
 
-    private fun validateMachineBearingParams(
+    private fun validateWireParams(
         transportEnvId: String, canonicalMethod: String, params: JSONObject, clientRequestId: String?,
-    ): RoutedRpcParamsOutcome? {
-        if (!params.has("machine") || params.isNull("machine")) return null
-        if (canonicalMethod == "desktop_screen_attach") return null
+    ): RoutedRpcParamsOutcome {
+        if (!params.has("machine")) {
+            return MobileWireFfi.validateCommonParams(params) ?: RoutedRpcParamsOutcome.Allowed(params)
+        }
+        if (canonicalMethod == "desktop_screen_attach") {
+            return MobileWireFfi.validateCommonParams(params) ?: RoutedRpcParamsOutcome.Allowed(params)
+        }
+        if (params.isNull("machine")) {
+            return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine must be a { nodeId, name } object.")
+        }
         val machine = params.optJSONObject("machine")
             ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine must be a { nodeId, name } object.")
-        val targetNodeId = machine.optString("nodeId", "").trim()
-        val targetName = machine.optString("name", "").trim().ifEmpty { null }
+        val rawNodeId = machine.opt("nodeId") as? String
+            ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.nodeId must be a string.")
+        val rawName = if (machine.has("name")) {
+            machine.opt("name") as? String
+                ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.name must be a string.")
+        } else null
         return MobileWireFfi.prepareRoutedRpcParams(
-            method = canonicalMethod, params = params, targetNodeId = targetNodeId,
-            targetMachineName = targetName, transportEnvId = transportEnvId,
+            method = canonicalMethod, params = params, targetNodeId = rawNodeId.trim(),
+            targetMachineName = rawName?.trim()?.ifEmpty { null }, transportEnvId = transportEnvId,
             clientRequestId = clientRequestId, gateFlags = hostGateFlagsByEnv[transportEnvId],
         )
     }
@@ -323,8 +333,9 @@ internal class LiveGoatCoreClientRpc(
             val raw = Wave2DirectCorePlatformUniFfi.wireClassifyRpcErrorJson(
                 JSONObject().put("rawMessage", message.orEmpty()).apply { if (!code.isNullOrBlank()) put("code", code) }.toString(),
             ) ?: return false
-            val kind = runCatching { JSONObject(raw).optJSONObject("data")?.optString("kind", "") }.getOrNull().orEmpty().lowercase(Locale.US)
-            return kind == "rate_limited" || kind == "backpressure" || kind == "queue_full"
+            val kind = runCatching { JSONObject(raw).optJSONObject("data")?.opt("kind") as? String }.getOrNull().orEmpty().lowercase(Locale.US)
+            // Only match Rust `RpcErrorKind::OutboundQueueFull`; never mask host `usage_limit`/`quota_exceeded` (`rate_limited`).
+            return kind == "outbound_queue_full"
         }
 
         internal fun formatUserFacingRpcTransportError(

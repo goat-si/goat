@@ -551,7 +551,7 @@ class LiveGoatCoreClient private constructor(
     )
 
     internal fun ensureRemoteProvidersSubscribed(transportEnvId: String, machineRef: JSONObject) {
-        val remoteNodeId = machineRef.optString("nodeId", "").trim()
+        val remoteNodeId = (machineRef.opt("nodeId") as? String)?.trim().orEmpty()
         if (transportEnvId.isBlank() || remoteNodeId.isEmpty() || remoteNodeId == transportEnvId) return
         val attached = runtime.resolveAttachedSocket(transportEnvId) ?: return
         val scopeId = "ws:providers:remote:$transportEnvId:$remoteNodeId"
@@ -562,12 +562,20 @@ class LiveGoatCoreClient private constructor(
             remoteProvidersSentSocketByKey[dedupKey] = attached.socketId
             return
         }
-        val displayName = MobileWireFfi.sanitizeDisplayName(machineRef.optString("name", "")) ?: remoteNodeId
+        val displayName = MobileWireFfi.sanitizeDisplayName(machineRef.opt("name") as? String) ?: remoteNodeId
+        val gateFlags = runtime.rpc.hostGateFlagsFor(transportEnvId)
+        val caps = RustRemoteSubscriptionCapabilities(
+            // Rust `remote_subs.rs` gates `Providers` on `remote_settings == true`; default to true
+            // until explicit `host_status` gate flags arrive for this transport environment.
+            remoteSettings = gateFlags?.remoteSettings ?: true,
+            remoteMemory = gateFlags?.remoteMemory ?: false,
+        )
         val plan = planRemotePeerSubscriptions(
             transportEnvId = transportEnvId,
             peers = listOf(RustRemoteFleetPeerInput(remoteNodeId, displayName, enabled = true, reachability = RustRemotePeerReachability.REACHABLE)),
             requestedTopics = listOf(RustRemoteSubscriptionTopic.PROVIDERS),
             activeSubscriptions = emptyList(),
+            capabilities = caps,
         )
         val wireParams = if (plan != null) {
             val planned = plan.subscribe.firstOrNull { it.topic == RustRemoteSubscriptionTopic.PROVIDERS } ?: return
@@ -575,7 +583,7 @@ class LiveGoatCoreClient private constructor(
                 ?: JSONObject().put("nodeId", planned.nodeId).put("name", planned.displayName)
             JSONObject().put("machine", plannedMachine)
         } else {
-            if (MobileWireFfi.isValidPenNodeId(remoteNodeId)) return
+            if (!MobileWireFfi.isValidWireMachineId(remoteNodeId)) return
             JSONObject().put("machine", JSONObject().put("nodeId", remoteNodeId).put("name", displayName))
         }
         if (remoteProvidersSentSocketByKey.put(dedupKey, attached.socketId) == attached.socketId) return

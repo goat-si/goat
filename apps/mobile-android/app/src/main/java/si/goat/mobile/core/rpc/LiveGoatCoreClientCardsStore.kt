@@ -125,19 +125,42 @@ internal class LiveGoatCoreClientCardsStore(
         MobileWireFfi.remoteCatalogLookupCardMetadata(rawCardIndexes, nodeId, cleanTid, transportEnvironmentId, namesJson)
             ?.let { return it }
         val targetNode = nodeId?.trim()?.ifEmpty { null }
+        val cleanTransport = transportEnvironmentId?.trim()?.ifEmpty { null }
         val scopedId = targetNode?.let { HostScopedThreadId.format(it, cleanTid) }
-        val cachedRaw = synchronized(cardsLock) {
-            if (transportEnvironmentId != null && scopedId != null) rawCardsByEnv[transportEnvironmentId]?.get(scopedId)
-            else rawCardsByEnv.values.firstNotNullOfOrNull { m -> scopedId?.let(m::get) ?: m.entries.firstOrNull { it.key.endsWith("::$cleanTid") }?.value }
+        val rawMatch = synchronized(cardsLock) {
+            val preferredBuckets = LinkedHashSet<String>().apply {
+                targetNode?.let(::add)
+                cleanTransport?.let(::add)
+                addAll(rawCardsByEnv.keys)
+            }
+            preferredBuckets.firstNotNullOfOrNull { bucketEnv ->
+                val map = rawCardsByEnv[bucketEnv] ?: return@firstNotNullOfOrNull null
+                val hitKey = if (scopedId != null && map.containsKey(scopedId)) scopedId
+                else map.keys.firstOrNull { HostScopedThreadId.parse(it).threadId == cleanTid && (targetNode == null || HostScopedThreadId.parse(it).environmentId == targetNode) }
+                hitKey?.let { key ->
+                    val raw = map[key] ?: return@let null
+                    val card = cardsByEnv[bucketEnv]?.get(key)
+                    Triple(bucketEnv, raw, (latestSeqByThread[key] ?: 0L) to (card?.updatedEpochMs ?: clockMs()))
+                }
+            }
         }
-        if (cachedRaw != null) {
+        if (rawMatch != null) {
+            val (bucketEnv, rawJson, seqAndUpdated) = rawMatch
             MobileWireFfi.remoteCatalogParseCardMetadataJson(
-                cachedRaw, targetNode, transportEnvironmentId, 0L, clockMs(), namesJson,
+                rawJson, targetNode, bucketEnv, seqAndUpdated.first, seqAndUpdated.second, namesJson,
             )?.let { return it }
         }
         return synchronized(cardsLock) {
-            val match = cardsByEnv.entries.firstNotNullOfOrNull { (bucketEnv, map) ->
-                val hit = scopedId?.let { map[it] } ?: map.values.firstOrNull { HostScopedThreadId.parse(it.id).threadId == cleanTid }
+            val preferredBuckets = LinkedHashSet<String>().apply {
+                targetNode?.let(::add)
+                cleanTransport?.let(::add)
+                addAll(cardsByEnv.keys)
+            }
+            val match = preferredBuckets.firstNotNullOfOrNull { bucketEnv ->
+                val map = cardsByEnv[bucketEnv] ?: return@firstNotNullOfOrNull null
+                val hit = scopedId?.let(map::get) ?: map.values.firstOrNull {
+                    HostScopedThreadId.parse(it.id).threadId == cleanTid && (targetNode == null || it.environmentId == targetNode)
+                }
                 hit?.let { Triple(bucketEnv, it, metadataByEnv[bucketEnv]?.get(it.id)) }
             } ?: return@synchronized null
             val (bucketEnv, card, meta) = match
@@ -149,7 +172,7 @@ internal class LiveGoatCoreClientCardsStore(
                 branch = meta?.branchName, providerInstanceId = meta?.providerId, modelId = null,
                 modelOptions = emptyList(), interactionMode = null, runtimeMode = null,
                 isRelayed = card.environmentId != bucketEnv, isSynthetic = false,
-                transportEnvironmentId = transportEnvironmentId ?: bucketEnv,
+                transportEnvironmentId = bucketEnv,
                 appliedSeq = latestSeqByThread[card.id], cardSeq = latestSeqByThread[card.id] ?: 0L, updatedAtMs = card.updatedEpochMs,
             )
         }

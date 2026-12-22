@@ -141,7 +141,9 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val modelId = hydrated.modelId?.trim().orEmpty()
         if (modelId.isEmpty()) return null
         val env = hydrated.machineNodeId?.trim()?.ifEmpty { null } ?: environmentId
-        val instanceId = hydrated.providerInstanceId?.trim()?.ifEmpty { null } ?: providerInstanceId(env, modelId)
+        val instanceId = hydrated.providerInstanceId?.trim()?.ifEmpty { null }
+            ?: providerInstanceId(env, modelId)
+            ?: fallbackEnvId?.takeIf { it.isNotBlank() && it != env }?.let { providerInstanceId(it, modelId) }
         val desc = instanceId?.let { descriptorsFor(env, it, modelId, fallbackEnvId) }
         val optionMap = LinkedHashMap<String, ComposerOptionValue>(hydrated.modelOptions.size)
         val wireOpts = JSONArray()
@@ -151,7 +153,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             wireOpts.put(JSONObject().put("id", opt.id).put("value", value))
         }
         val effort = ModelSwitchOptionsSanitizer.extractReasoningEffortLabel(wireOpts, desc)
-        val label = availableModels(env).firstOrNull { it.id == modelId && (instanceId == null || it.providerInstanceId == instanceId) }?.label ?: modelId
+        val label = (availableModels(env) + fallbackEnvId?.takeIf { it.isNotBlank() && it != env }?.let(::availableModels).orEmpty())
+            .firstOrNull { it.id == modelId && (instanceId == null || it.providerInstanceId == instanceId) }?.label ?: modelId
         val mode = when (hydrated.interactionMode?.trim()?.lowercase(Locale.US)) {
             "plan" -> "Plan"; else -> "Code"
         }

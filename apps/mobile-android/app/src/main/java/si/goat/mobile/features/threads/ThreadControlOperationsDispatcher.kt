@@ -309,7 +309,15 @@ private class LiveViewRpcThreadControlAdapter(
                     prep.reason, isUnavailable = prep.code == "local_ui_only" || prep.code == "unavailable", errorCode = prep.code,
                 )
             }
-        } else params
+        } else {
+            MobileWireFfi.validateCommonParams(params)?.let {
+                return CoreValueResult.Failure(it.reason, errorCode = it.code)
+            }
+            if (params.has("machine") && params.isNull("machine")) {
+                return CoreValueResult.Failure("params.machine must be a { nodeId, name } object.", errorCode = "invalid_request")
+            }
+            params
+        }
         return when (val res = rpc.performLiveViewRpc(route.transportEnv, method, wireParams, cid)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {

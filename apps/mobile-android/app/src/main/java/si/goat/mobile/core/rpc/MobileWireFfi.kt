@@ -115,7 +115,8 @@ internal object MobileWireFfi {
 
     private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val WIRE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
-    private val PEN_NODE_ID_REGEX = Regex("^[A-Z2-7]{26}$")
+    // Matches both canonical lowercase Pen 2 node IDs (`id_space.rs`) and uppercase base32 fixtures.
+    private val PEN_NODE_ID_REGEX = Regex("^([a-z2-7]{26}|[A-Z2-7]{26})$")
     private val EXACT_SILENT_MARKERS = setOf("nothing_to_do", "[nothing_to_do]", "no_report", "no_reply")
     private val NO_REPLY_PHRASES = setOf(
         "no response", "no reply", "no final message", "no further response",
@@ -124,25 +125,36 @@ internal object MobileWireFfi {
     private const val NO_REPLY_WRAPPING = "()[]<>\"'*_.!…-—–。`~“”‘’"
     private val RESERVED_ENVELOPE_KEYS = arrayOf("type", "reqId", "clientRequestId", "subId")
     private val THREAD_ID_FIELDS = arrayOf("threadId", "targetThreadId", "parentThreadId", "sideChatOf")
-    private val LOCAL_ONLY_METHODS = setOf(
-        "cancel_project_clone", "checkpoint_redo", "checkpoint_restore", "list_app_event_attempts",
-        "list_app_event_catalog", "list_bot_notes", "list_webhook_deliveries", "locate_thread",
-        "proactive_action", "read_appearance", "replay_webhook_delivery", "test_app_event_task",
-        "test_webhook_task", "write_bot_notes", "subscribe_fleet_usage", "subscribe_project_clones",
-        "subscribe_pull_request_refreshes",
+
+    private fun csvSet(vararg chunks: String): HashSet<String> =
+        HashSet<String>().apply { chunks.forEach { c -> c.split(',').forEach { s -> if (s.isNotEmpty()) add(s) } } }
+
+    // 1:1 stub tables mirroring `crates/goat2-client-core/src/rpc/remote_gates_tables.rs`.
+    private val LOCAL_ONLY_METHODS = csvSet(
+        "account_join_answer,answer_phone_pairing,bot_api,cancel_bot_wait,cancel_phone_invite,cancel_project_clone,checkpoint_redo,checkpoint_restore,clean_worktree_build_artifacts,client_settings_get,client_settings_update,clone_project,code_join_answer,code_join_finish,code_join_start,compact_storage,create_attachment_upload_url,create_phone_invite,create_scheduled_task,delete_attachment_upload,delete_project,delete_scheduled_task,dismiss_dev_import_offer,fleet_update_apply,fleet_update_check,forget_machine,identity_read,identity_set,import_from_dev,import_goat1_threads,keybindings_get,keybindings_save,lan_lease,list_app_event_attempts,list_app_event_catalog,list_bot_notes,list_bot_proposals,list_bot_waits,list_bot_work,list_delete_receipts,list_desktop_apps,list_scheduled_tasks,list_team_routines,list_webhook_deliveries,list_worktrees,live_view_remote_guard,locate_thread,machine_invite_create,machine_join_invite,measure_storage,memory_approve_pending_l1,memory_reject_pending_l1,native_app_icon_url,opencodex_sync,orchestration_change,permission_guide_reply,pong,pool_primary_set,proactive_action,purge_delete_receipt,read_appearance,remove_phones,replay_webhook_delivery,resolve_bot_proposal,respond_worktree_cleanup_preview,restore_deleted_thread,resync_item,rotate_scheduled_task_webhook_token,rotate_webhook_token,run_scheduled_task,screen_tab_event,screen_tab_favicon,screen_tab_reply,search_threads,send_chat_approval,set_client_presence,set_push,ssh_connect,ssh_forget,ssh_host_prepare,ssh_hosts_list,subscribe_attention,subscribe_cards,subscribe_fleet,subscribe_fleet_summary,subscribe_fleet_usage,subscribe_host_status,subscribe_inbox,subscribe_phones,subscribe_project_clones,subscribe_pull_request_refreshes,subscribe_thread_groups,subscribe_usage,surface_icon_url,tailnet_peers_list,test_app_event_task,test_webhook_task,trust_machine,unsubscribe,update_appearance,update_project,update_scheduled_task,work_stall_stop,work_stall_wait,write_bot_notes",
     )
-    private val REQUIRED_MACHINE_METHODS = setOf(
-        "get_machine_new_thread_options", "open_machine", "retry_machine", "set_machine_enabled", "set_machine_interest",
+    private val OPTIONAL_MACHINE_METHODS = csvSet(
+        "accept_acp_registry_url_auth,answer_secret_request,approve_worktree_script,archive_bot,archive_thread,artifact_create,artifact_delete,artifact_get,artifact_list,artifact_promote,artifact_read_text,artifact_rename,artifact_render_open,artifact_restore,artifact_save_to_workspace,artifact_set_pinned,artifact_set_starred,artifact_update,board_action,bot_channel,bot_chat_tab,browse_directory,cancel_queued,change_thread,change_thread_workspace,clear_session,codex_hooks,computer_use_install_driver,computer_use_permissions,create_asset_url,create_bot,create_directory,create_project,create_secret,create_side_chat,delete_bot,delete_provider_instance,delete_thread,device_settings,edit_queued,find_in_thread,fleet_routing,forge_github_app,forge_providers,fork_thread,get_thread_workspace_status,get_turn_item,git_apply_patch,git_checkout_branch,git_create_branch,git_delete_branch,git_init,git_prepare_pull_request_thread,git_pull,git_run_action,git_status,goal_control,handoff_take_over,handoff_worktree,history_backfill,hold_queue,issue_comments,issue_get,issue_search,issue_write,link_thread_pull_request,list_acp_registry_sessions,list_bots,list_computer_use_apps,list_queued,list_refs,list_secrets,live_view_close_tab,live_view_input,live_view_navigate,live_view_release_control,live_view_take_control,mark_read,mcp_app_request,memory_cancel_dream,memory_compact,memory_dream_now,memory_dream_pending,memory_dream_resolve,memory_effective_prompt,memory_external_source_add,memory_external_source_refresh,memory_external_source_remove,memory_external_sources,memory_forget,memory_list_files,memory_list_history_runs,memory_read_file,memory_rebuild_index,memory_remove_file,memory_revert_run,memory_search,memory_semantic_action,memory_sync_now,memory_turn_receipt,memory_write_file,merge_back,open_project_folder,patch_mcp_server,persistence_control,pin_thread,pre_compact_fork,prepare_acp_registry_agent,promote_to_steer,provider_auth_cancel,provider_auth_complete,provider_auth_logout,provider_auth_respond,provider_auth_start,provider_install_cancel,provider_install_remove,provider_install_start,publish_repository,pull_request_assignee_candidates,pull_request_base_candidates,pull_request_capabilities,pull_request_check_log,pull_request_comment,pull_request_deployments,pull_request_diff,pull_request_diff_file_contents,pull_request_get,pull_request_label_candidates,pull_request_linked_threads,pull_request_list,pull_request_milestone_candidates,pull_request_reply_thread,pull_request_request_reviewers,pull_request_reviewer_candidates,pull_request_run_action,pull_request_search,pull_request_set_assignees,pull_request_set_file_viewed,pull_request_set_labels,pull_request_set_milestone,pull_request_set_reaction,pull_request_set_thread_resolution,pull_request_submit_review,pull_request_timeline,pull_request_update,pull_request_update_comment,pull_request_viewed_files,pull_request_workflow_runs,query_usage,read_page,refresh_providers,regenerate_thread_title,remove_global_skill,remove_mcp_server,remove_worktree,rename_thread,reorder_pinned_thread,reorder_queued,rescan_global_skills,reset_bot_memory,resolve_request,restore_bot,restore_thread_workspace,resume_computer_use,resume_queue,retry_thread,revert_checkpoint,revoke_computer_use_app,revoke_secret,rotate_secret,run_storage_cleanup,search_acp_registry,send_input,set_auto_settle,set_provider_instance,set_thread_parent,settle_thread,slack_channel,snooze_thread,start_thread,stop_agents,stop_computer_use,stop_held_turn,stop_thread,subscribe_artifacts,subscribe_board,subscribe_memory,subscribe_preview_frames,subscribe_projects,subscribe_providers,subscribe_pull_request,subscribe_settings,subscribe_storage_cleanup,subscribe_terminal,subscribe_thread,subscribe_vcs_branch,subscribe_vcs_status,subscribe_workspace,terminal_clear,terminal_close,terminal_input,terminal_list,terminal_open,terminal_open_tui,terminal_resize,terminal_restart,thread_pull_request,uninstall_acp_registry_managed_binary,unlink_thread_pull_request,unpin_thread,unsettle_thread,unsnooze_thread,unsubscribe_board,update_bot,update_provider,update_settings,upsert_mcp_server,vcs_commits,vcs_diff,vcs_diff_file_contents,vcs_patch,vcs_refresh_upstream,watch_thread_pull_request,workspace_asset_url,workspace_create_directory,workspace_git_status,workspace_list_entries,workspace_read_file,workspace_search_contents,workspace_search_entries,workspace_write_file",
     )
-    private val REFUSED_REMOTE_METHODS = setOf("rewind_branch", "switch_branch")
-    private val PANEL_METHODS = setOf(
-        "forge_providers", "git_apply_patch", "git_checkout_branch", "git_create_branch", "git_delete_branch",
-        "git_init", "git_prepare_pull_request_thread", "git_run_action", "git_status", "publish_repository",
-        "pull_request_diff", "pull_request_diff_file_contents", "pull_request_get", "pull_request_linked_threads",
-        "pull_request_list", "terminal_clear", "terminal_close", "terminal_list", "terminal_open", "terminal_restart",
-        "workspace_asset_url", "workspace_git_status", "workspace_list_entries", "workspace_read_file",
-        "workspace_search_contents", "workspace_search_entries", "workspace_write_file",
+    private val REQUIRED_MACHINE_METHODS = csvSet("get_machine_new_thread_options,open_machine,retry_machine,set_machine_enabled,set_machine_interest")
+    private val REFUSED_REMOTE_METHODS = csvSet("rewind_branch,switch_branch")
+    private val PANEL_METHODS = csvSet(
+        "forge_providers,git_apply_patch,git_checkout_branch,git_create_branch,git_delete_branch,git_init,git_prepare_pull_request_thread,git_run_action,git_status,issue_comments,issue_get,issue_search,issue_write,link_thread_pull_request,publish_repository,pull_request_assignee_candidates,pull_request_base_candidates,pull_request_capabilities,pull_request_check_log,pull_request_comment,pull_request_deployments,pull_request_diff,pull_request_diff_file_contents,pull_request_get,pull_request_label_candidates,pull_request_linked_threads,pull_request_list,pull_request_milestone_candidates,pull_request_reply_thread,pull_request_request_reviewers,pull_request_reviewer_candidates,pull_request_run_action,pull_request_set_assignees,pull_request_set_file_viewed,pull_request_set_labels,pull_request_set_milestone,pull_request_set_reaction,pull_request_set_thread_resolution,pull_request_submit_review,pull_request_timeline,pull_request_update,pull_request_update_comment,pull_request_viewed_files,pull_request_workflow_runs,terminal_clear,terminal_close,terminal_list,terminal_open,terminal_open_tui,terminal_restart,thread_pull_request,unlink_thread_pull_request,watch_thread_pull_request,workspace_asset_url,workspace_git_status,workspace_list_entries,workspace_read_file,workspace_search_contents,workspace_search_entries,workspace_write_file",
     )
+    private val PROVIDER_SETUP_METHODS = csvSet("provider_auth_logout,provider_install_cancel,provider_install_start")
+    private val PROVIDER_FLOW_METHODS = csvSet(
+        "accept_acp_registry_url_auth,list_acp_registry_sessions,prepare_acp_registry_agent,provider_auth_cancel,provider_auth_complete,provider_auth_respond,provider_auth_start,provider_install_remove,search_acp_registry,uninstall_acp_registry_managed_binary,update_provider",
+    )
+    private val BOT_METHODS = csvSet("archive_bot,bot_channel,create_bot,delete_bot,list_bots,reset_bot_memory,restore_bot,slack_channel,update_bot")
+    private val SKILLS_MCP_METHODS = csvSet("patch_mcp_server,remove_global_skill,remove_mcp_server,rescan_global_skills")
+    private val SETTINGS_METHODS = csvSet("delete_provider_instance,refresh_providers,set_provider_instance,update_settings")
+    private val COMPUTER_USE_GATE_METHODS = csvSet("computer_use_permissions,computer_use_install_driver,list_computer_use_apps,revoke_computer_use_app")
+    private val SECRETS_GATE_METHODS = csvSet("list_secrets,create_secret,rotate_secret,revoke_secret")
+
+    fun isValidWireMachineId(raw: String): Boolean {
+        val t = raw.trim()
+        return t.isNotEmpty() && WIRE_ID_REGEX.matches(t) && !isValidPenNodeId(t)
+    }
 
     fun isValidHostEnvironmentId(raw: String): Boolean {
         testAdapter?.isValidHostEnvironmentId(raw)?.let { return it }
@@ -286,7 +298,7 @@ internal object MobileWireFfi {
         testAdapter?.parseRemoteGateFlagsJson(hostStatusJson)?.let { return it }
         DirectMobileWireUniFfi.parseRemoteGateFlagsJson(hostStatusJson)?.let { return it }
         val obj = runCatching { JSONObject(hostStatusJson) }.getOrNull() ?: return null
-        if (obj.optString("type", "") != "host_status") return null
+        if (obj.opt("type") != "host_status") return null
         fun flag(k: String) = obj.opt(k) == true
         return RustRemoteCommandGateFlags(
             remotePanels = flag("remotePanels"), remoteSettings = flag("remoteSettings"),
@@ -302,12 +314,17 @@ internal object MobileWireFfi {
     fun classifyClientFrameMachineSupport(method: String): String? {
         testAdapter?.classifyClientFrameMachineSupport(method)?.let { return it }
         DirectMobileWireUniFfi.classifyClientFrameMachineSupport(method)?.let { return it }
+        // Distinguish authoritative Rust `None` (unknown method while `.so` is loaded) from LinkageError/stub.
+        if (DirectMobileWireUniFfi.methodSupportsRemoteMachine(method) != null) {
+            return if (method.startsWith("notes.")) "local_only" else null
+        }
         return when {
             method in LOCAL_ONLY_METHODS || method.startsWith("notes.") -> "local_only"
             method in REQUIRED_MACHINE_METHODS -> "required_machine_ref"
             method in REFUSED_REMOTE_METHODS -> "machine_scoped_but_refused"
             method == "desktop_screen_attach" -> "screen_relay_machine"
-            else -> "optional_machine_ref"
+            method in OPTIONAL_MACHINE_METHODS -> "optional_machine_ref"
+            else -> null
         }
     }
 
@@ -318,6 +335,34 @@ internal object MobileWireFfi {
         DirectMobileWireUniFfi.methodSupportsRemoteMachine(method)?.let { return it }
         val kind = classifyClientFrameMachineSupport(method)
         return kind == "optional_machine_ref" || kind == "required_machine_ref"
+    }
+
+    private fun normalizeRoutedRpcErrorCode(rawCode: String): String = when (rawCode) {
+        "LocalOnlyRemoteAttempt" -> "local_ui_only"
+        "RemoteUnsupported" -> "remote_unsupported"
+        "UnknownRemoteMethod" -> "unknown_remote_method"
+        "PayloadTooLarge" -> "payload_too_large"
+        "InvalidIdentifier", "InvalidHostEnvironmentId", "ConflatedPenNodeId", "InvalidParamsJson",
+        "ReservedEnvelopeKey", "UnparsedRemoteThreadId", "InvalidMachineRef", "ConflictingMachineTarget",
+        "MissingClientRequestId" -> "invalid_request"
+        else -> rawCode
+    }
+
+    /** Validates reserved envelope keys and unparsed `goat2-remote:` thread IDs on any local/routed params. */
+    fun validateCommonParams(params: JSONObject): RoutedRpcParamsOutcome.Rejected? {
+        for (key in RESERVED_ENVELOPE_KEYS) {
+            if (params.has(key)) return RoutedRpcParamsOutcome.Rejected("invalid_request", "params must not override reserved key '$key'.")
+        }
+        for (field in THREAD_ID_FIELDS) {
+            if (!params.has(field) || params.isNull(field)) continue
+            val raw = params.opt(field) as? String
+                ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.$field must be a string.")
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("goat2-remote:") || parseRemoteThreadId(trimmed) != null) {
+                return RoutedRpcParamsOutcome.Rejected("invalid_request", "$field must not carry unparsed goat2-remote: prefix.")
+            }
+        }
+        return null
     }
 
     /**
@@ -344,49 +389,48 @@ internal object MobileWireFfi {
             )
         ) {
             is RustRoutedRpcResult.Ok -> {
-                val out = runCatching { JSONObject(rust.envelope.payloadJson) }.getOrElse { JSONObject(params.toString()) }
+                val out = runCatching { JSONObject(rust.envelope.payloadJson) }.getOrNull()
+                    ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "Malformed routed RPC envelope from Rust FFI.")
                 RESERVED_ENVELOPE_KEYS.forEach(out::remove)
                 return RoutedRpcParamsOutcome.Allowed(out, rust.envelope.injectedMachine, rust.envelope)
             }
-            is RustRoutedRpcResult.Rejected -> {
-                val code = if (rust.code.equals("LocalOnlyRemoteAttempt", ignoreCase = true)) "local_ui_only" else rust.code
-                return RoutedRpcParamsOutcome.Rejected(code, rust.reason)
-            }
+            is RustRoutedRpcResult.Rejected ->
+                return RoutedRpcParamsOutcome.Rejected(normalizeRoutedRpcErrorCode(rust.code), rust.reason)
             RustRoutedRpcResult.Unavailable -> Unit
         }
-        if (cleanTarget.isEmpty() || !WIRE_ID_REGEX.matches(cleanTarget) || isValidPenNodeId(cleanTarget)) {
+        if (!isValidWireMachineId(cleanTarget)) {
             return RoutedRpcParamsOutcome.Rejected("invalid_request", "Invalid or Pen-conflated target machine id.")
         }
-        if (cleanTransport.isEmpty() || !WIRE_ID_REGEX.matches(cleanTransport) || isValidPenNodeId(cleanTransport)) {
+        if (!isValidWireMachineId(cleanTransport)) {
             return RoutedRpcParamsOutcome.Rejected("invalid_request", "Invalid or Pen-conflated transport environment id.")
         }
-        for (key in RESERVED_ENVELOPE_KEYS) {
-            if (params.has(key)) return RoutedRpcParamsOutcome.Rejected("invalid_request", "params must not override reserved key '$key'.")
-        }
-        for (field in THREAD_ID_FIELDS) {
-            val v = if (params.has(field) && !params.isNull(field)) params.optString(field, "").trim() else ""
-            if (v.startsWith("goat2-remote:") || parseRemoteThreadId(v) != null) {
-                return RoutedRpcParamsOutcome.Rejected("invalid_request", "$field must not carry unparsed goat2-remote: prefix.")
-            }
-        }
+        validateCommonParams(params)?.let { return it }
+
         val support = classifyClientFrameMachineSupport(method)
         val isRemote = cleanTarget != cleanTransport
         val out = JSONObject(params.toString())
-        val hasRawMachine = out.has("machine") && !out.isNull("machine")
-        val existingMachine = if (hasRawMachine && !(support == "screen_relay_machine" && !isRemote)) {
-            out.optJSONObject("machine")
+        val existingMachine = if (out.has("machine") && !(support == "screen_relay_machine" && !isRemote)) {
+            if (out.isNull("machine")) return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine must be a { nodeId, name } object.")
+            val obj = out.optJSONObject("machine")
                 ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine must be a { nodeId, name } object.")
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k != "nodeId" && k != "name") return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine must contain only nodeId and name.")
+            }
+            val rawNode = obj.opt("nodeId") as? String
+                ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.nodeId must be a string.")
+            val trimmedNode = rawNode.trim()
+            if (!isValidWireMachineId(trimmedNode)) return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.nodeId is invalid or Pen-conflated.")
+            if (trimmedNode != cleanTarget) return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.nodeId conflicts with targetNodeId.")
+            val rawName = obj.opt("name") as? String
+                ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.name must be a string.")
+            val validName = validateStrictDisplayName(rawName)
+                ?: return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.name must be non-empty and free of control characters.")
+            WireMachineRef(trimmedNode, validName)
         } else null
-        if (existingMachine != null) {
-            val existingNode = existingMachine.optString("nodeId", "").trim()
-            if (existingNode.isEmpty() || isValidPenNodeId(existingNode)) {
-                return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.nodeId is invalid or Pen-conflated.")
-            }
-            if (existingNode != cleanTarget) {
-                return RoutedRpcParamsOutcome.Rejected("invalid_request", "params.machine.nodeId conflicts with targetNodeId.")
-            }
-        }
-        val resolvedName = sanitizeDisplayName(existingMachine?.optString("name", "")) ?: cleanName ?: cleanTarget
+
+        val resolvedName = existingMachine?.name ?: cleanName ?: cleanTarget
         if (isRemote) {
             when (support) {
                 "local_only", "screen_relay_machine" ->
@@ -416,7 +460,7 @@ internal object MobileWireFfi {
                 out.remove("machine")
                 RoutedRpcParamsOutcome.Allowed(out, null)
             }
-            "local_only" -> {
+            "local_only", null -> {
                 if (existingMachine != null) RoutedRpcParamsOutcome.Rejected("local_ui_only", "$method does not accept machine.")
                 else RoutedRpcParamsOutcome.Allowed(out, null)
             }
@@ -495,46 +539,47 @@ internal object MobileWireFfi {
         method: String, paramsJson: String, machine: WireMachineRef?, flags: RustRemoteCommandGateFlags,
     ): RustRemoteGateCheckResult {
         val target = machine ?: return RustRemoteGateCheckResult.Allowed
-        if (isValidPenNodeId(target.nodeId) || !WIRE_ID_REGEX.matches(target.nodeId.trim())) {
-            return RustRemoteGateCheckResult.Rejected("Invalid target machine nodeId.")
-        }
+        if (!isValidWireMachineId(target.nodeId)) return RustRemoteGateCheckResult.Rejected("Invalid target machine nodeId.")
         val obj = runCatching { JSONObject(paramsJson) }.getOrNull() ?: return RustRemoteGateCheckResult.Rejected("Invalid JSON.")
-        val hasTid = obj.optString("threadId", "").isNotEmpty() && !obj.isNull("threadId")
+        if (obj.has("threadId") && !obj.isNull("threadId") && obj.opt("threadId") !is String) {
+            return RustRemoteGateCheckResult.Rejected("params.threadId must be a string.")
+        }
+        val hasTid = (obj.opt("threadId") as? String)?.isNotEmpty() == true
         val label = target.name.trim().ifEmpty { target.nodeId }
         fun block(cat: String, code: String, msg: String) = RustRemoteGateCheckResult.Blocked(
             RustRemoteCommandBlock(cat, code, "remote_outdated", msg, false),
         )
         if (!flags.remotePanels && ((method in PANEL_METHODS && !(method == "forge_providers" && !hasTid)) || (method == "list_refs" && hasTid))) {
-            return block("panels", "unavailable", "Update host to use remote Files, terminal and Git on $label.")
+            return block("panels", "unavailable", "This host runs an older GOAT 2; update it to use remote Files, terminal and Git on $label.")
         }
-        if ((method == "run_storage_cleanup" || method == "subscribe_storage_cleanup") && flags.remoteStorageSupported != true) {
-            return block("storage", "failed_precondition", "Update host to manage storage on $label.")
+        if (method == "run_storage_cleanup" || method == "subscribe_storage_cleanup") {
+            return if (flags.remoteStorageSupported != true) block("storage", "failed_precondition", "This host runs an older GOAT 2; update it to manage storage on $label.") else RustRemoteGateCheckResult.Allowed
         }
-        if (method == "forge_providers" && !hasTid && !flags.remoteSourceControl) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
+        val settingsBlocked = when {
+            method in PROVIDER_SETUP_METHODS -> !flags.remoteProviderSetup
+            method == "upsert_mcp_server" -> !flags.remoteMcpEdit
+            method == "forge_github_app" || (method == "forge_providers" && !hasTid) -> !flags.remoteSourceControl
+            method in COMPUTER_USE_GATE_METHODS -> !flags.remoteComputerUse
+            method == "device_settings" -> !flags.remoteDevices
+            method in SECRETS_GATE_METHODS -> !flags.remoteSecrets
+            method.startsWith("memory_") && method != "memory_turn_receipt" -> !flags.remoteMemory
+            method == "fleet_routing" -> !flags.remoteFleetRouting
+            method in BOT_METHODS -> !flags.remoteBots
+            method in SKILLS_MCP_METHODS && !hasTid -> !flags.remoteSkillsMcp
+            method in PROVIDER_FLOW_METHODS -> return if (flags.remoteProviderFlowsSupported != true) {
+                block("provider_flows", "failed_precondition", "Update GOAT 2 on this machine to install or sign in to providers on $label from here.")
+            } else RustRemoteGateCheckResult.Allowed
+            method in SETTINGS_METHODS -> !flags.remoteSettings
+            else -> false
         }
-        if (method in setOf("computer_use_permissions", "computer_use_install_driver", "list_computer_use_apps", "revoke_computer_use_app") && !flags.remoteComputerUse) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        }
-        if (method == "device_settings" && !flags.remoteDevices) return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        if (method in setOf("list_secrets", "create_secret", "rotate_secret", "revoke_secret") && !flags.remoteSecrets) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        }
-        if (method.startsWith("memory_") && method != "memory_turn_receipt" && !flags.remoteMemory) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        }
-        if (method == "fleet_routing" && !flags.remoteFleetRouting) return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        if (method == "upsert_mcp_server" && !flags.remoteMcpEdit) return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        if (method in setOf("archive_bot", "bot_channel", "create_bot", "delete_bot", "list_bots", "reset_bot_memory", "restore_bot", "slack_channel", "update_bot") && !flags.remoteBots) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        }
-        if (method in setOf("patch_mcp_server", "remove_global_skill", "remove_mcp_server", "rescan_global_skills") && !hasTid && !flags.remoteSkillsMcp) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        }
-        if (method in setOf("delete_provider_instance", "refresh_providers", "set_provider_instance", "update_settings") && !flags.remoteSettings) {
-            return block("settings", "failed_precondition", "Update host to manage settings on $label.")
-        }
-        return RustRemoteGateCheckResult.Allowed
+        return if (settingsBlocked) block("settings", "failed_precondition", "This host runs an older GOAT 2; update it to manage settings on $label.")
+        else RustRemoteGateCheckResult.Allowed
+    }
+
+    private fun validateStrictDisplayName(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 256 || trimmed.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }) return null
+        return trimmed
     }
 
     internal fun sanitizeDisplayName(raw: String?): String? =
