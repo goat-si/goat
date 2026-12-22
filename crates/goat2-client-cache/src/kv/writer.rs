@@ -265,6 +265,9 @@ fn run_writer(
                 let res = if cancel.is_cancelled() {
                     Err(CacheError::Interrupted)
                 } else {
+                    // Before the checkpoint, which then cuts the file to its new length. Busy or
+                    // interrupted leaves the free pages for the next trim.
+                    let _ = incremental_vacuum(conn.conn());
                     let _ = truncate_checkpoint(&conn, shared);
                     conn.conn()
                         .execute_batch("PRAGMA shrink_memory;")
@@ -283,6 +286,15 @@ fn run_writer(
             }
         }
     }
+}
+
+/// Hands free pages back to the file system, one page per step. Does nothing for a file made before
+/// `auto_vacuum = INCREMENTAL` was set.
+fn incremental_vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
+    let mut rows = stmt.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
 }
 
 /// RAII guard restoring `PRAGMA synchronous = NORMAL` after a `FULL`-synced durable commit.

@@ -429,6 +429,32 @@ pub struct BotApprovalCard {
     pub full_access_override: Option<FullAccessOverride>,
 }
 
+/// Where a person's message to a bot stands on the bot's computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotMessageDeliveryState {
+    /// The computer has the message and keeps it waiting behind the bot's current turn.
+    Queued,
+    /// The message went into a turn, or starts one right away.
+    Sent,
+    /// It may not have reached the bot. An open resend request asks the person.
+    Unconfirmed,
+    /// The bot's engine refused it. It is never sent again by itself.
+    Refused,
+}
+
+/// The delivery state of one message a person sent to a bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMessageDelivery {
+    pub input_id: String,
+    /// The sender's own key of the message, to match it with an outbox entry. Unknown for a message
+    /// first seen in a checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+    pub state: BotMessageDeliveryState,
+}
+
 /// Complete GoatBotFull session projection for a bot (tabs, active thread, routines, approvals).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -448,4 +474,8 @@ pub struct BotSessionProjection {
     pub approvals: Vec<BotApprovalCard>,
     pub pending_approval_count: i32,
     pub is_bots_syncing: bool,
+    /// Messages of the active chat a person sent, oldest first, as far as its lines are loaded. A
+    /// message that is not listed was not seen yet, or left the queue in lines still missing here.
+    #[serde(default)]
+    pub message_deliveries: Vec<BotMessageDelivery>,
 }

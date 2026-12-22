@@ -100,3 +100,59 @@ pub(crate) async fn chosen_machine(hosts: &BTreeMap<String, Host>) {
         "copied to a machine nobody chose"
     );
 }
+
+async fn next_copy(owner: &Host) -> Vec<String> {
+    let before = state(owner).await.unwrap().revision;
+    drop(transfer::begin(owner).await.unwrap());
+    let receipt = clean(owner).await;
+    assert!(receipt.revision > before);
+    holders(owner).await
+}
+
+/// Three voters and a learner. The person's list is followed whole, whoever leads the record.
+pub(crate) async fn chosen_list(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    let choose = |ids: &[&str]| {
+        let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        owner
+            .settings_store()
+            .update(|s| s.hub_standby_machines = ids)
+            .unwrap();
+    };
+    reach_all_but(hosts, &[]).await;
+    choose(&["alpha", "third"]);
+    assert_eq!(next_copy(owner).await, ["alpha", "third"]);
+
+    // A write next to a sealed copy for the only listed machine still gets its own revision.
+    choose(&["alpha"]);
+    assert_eq!(next_copy(owner).await, ["alpha"]);
+    drop(transfer::begin(owner).await.unwrap());
+    transfer::interrupt_seal(owner).await;
+    let sealed = state(owner).await.unwrap().revision;
+    drop(
+        transfer::begin(owner)
+            .await
+            .expect("a write next to a sealed copy"),
+    );
+    assert!(state(owner).await.unwrap().revision > sealed);
+    assert_eq!(next_copy(owner).await, ["alpha"]);
+
+    // The leader does not know the list. It may not move the copy to a voter it would prefer.
+    lead_from_second(hosts).await;
+    assert_eq!(next_copy(owner).await, ["alpha"]);
+    let copied = state(owner).await.unwrap().revision;
+    transfer::tick(&hosts["second"]).await.unwrap();
+    transfer::tick(owner).await.unwrap();
+    assert_eq!(state(owner).await.unwrap().revision, copied);
+    assert_eq!(holders(owner).await, ["alpha"]);
+
+    // One listed machine answers but refuses every copy. The other one still certifies.
+    choose(&["alpha", "third"]);
+    refuse_copies(&hosts["third"], true);
+    assert_eq!(next_copy(owner).await, ["alpha"]);
+    assert!(
+        transfer::no_copies(&hosts["second"]),
+        "copied to a machine nobody chose"
+    );
+}

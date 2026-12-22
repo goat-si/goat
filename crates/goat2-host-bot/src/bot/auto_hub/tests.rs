@@ -1,4 +1,5 @@
 use super::*;
+pub(in crate::bot) use transfer::tests::write_during_copy;
 
 #[test]
 fn rolling_upgrade_order_never_decides_the_owner() {
@@ -430,7 +431,7 @@ pub(crate) async fn mixed_learners(hosts: &BTreeMap<String, Host>) {
     assert_eq!(hub.clean.unwrap().receipts, [receipt]);
 }
 
-/// Three voters that all reach each other, the first owning the Hub (review rounds 1 and 2).
+/// The first three hosts vote and reach each other, the first owning the Hub. Others stay learners.
 pub(crate) async fn hub_state(host: &Host) -> Result<HubState> {
     state(host).await
 }
@@ -453,7 +454,10 @@ pub(crate) async fn full_mesh_voters_default(
     Vec<tokio::sync::MutexGuard<'_, ()>>,
     Arc<BTreeMap<String, Host>>,
 ) {
-    let (locks, voters) = join_learners_default(hosts).await;
+    let (locks, _) = join_learners_default(hosts).await;
+    let voters = ["first", "second", "third"]
+        .map(|name| node(&hosts[name]).unwrap().id())
+        .into();
     let peers = Arc::new(hosts.clone());
     for (name, host) in hosts {
         host.bot_services()
@@ -501,7 +505,7 @@ pub(crate) async fn full_mesh_voters_default(
 }
 
 /// Raft leadership moves to the second voter, which confirms its quorum and hears the third.
-async fn lead_from_second(hosts: &BTreeMap<String, Host>) {
+pub(super) async fn lead_from_second(hosts: &BTreeMap<String, Host>) {
     let n = node(&hosts["first"]).unwrap();
     let second = node(&hosts["second"]).unwrap();
     n.raft()
@@ -632,7 +636,7 @@ pub(crate) async fn with_unavailable_replicas(
         exercise("follower owner turn").await;
         let current = state(owner).await.unwrap();
         assert!(current.dirty.is_some() && current.clean.is_none());
-        let dirty = current.dirty.unwrap();
+        let dirty = current.dirty.clone().unwrap();
         let stale = goat2_control::state::HubDirty {
             fence: dirty.fence + 1,
             ..dirty.clone()
@@ -679,9 +683,32 @@ pub(crate) async fn with_unavailable_replicas(
                 .unwrap();
         }
         let coordinator = &owner.bot_services().auto_hub;
-        // B can certify itself but C is offline. Lose the response that
-        // carries the committed replacement, before B can certify it.
-        assert_eq!(state(owner).await.unwrap().dirty.unwrap().replicas.len(), 2);
+        // B can certify itself but C, the standby of this revision, is offline. Lose the
+        // response that carries the committed replacement, before B can certify it.
+        let pending = current.dirty.unwrap();
+        assert_eq!(pending.replicas, ["second".to_owned()].into());
+        let dirty = goat2_control::state::HubDirty {
+            previous_revision: current.revision,
+            replicas: ["third".to_owned()].into(),
+            ..pending
+        };
+        let (index, response) = n
+            .propose_or_forward(HubCommand::Dirty { dirty }.into())
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, Response::HubApplied { .. }),
+            "{response:?}"
+        );
+        n.raft()
+            .wait(Some(Duration::from_secs(10)))
+            .metrics(
+                |m| m.last_applied.is_some_and(|l| l.index() >= index),
+                "owner applied the offline standby",
+            )
+            .await
+            .unwrap();
+        let current = state(owner).await.unwrap();
         *coordinator.lose_reply.lock().unwrap() = Some("Complete");
         transfer::tick(owner).await.unwrap();
         assert!(coordinator.lose_reply.lock().unwrap().is_none());
@@ -802,6 +829,86 @@ pub(crate) async fn expire_during_seal(
 pub(crate) async fn slow_replica(hosts: &BTreeMap<String, Host>) {
     let (_locks, _peers) = full_mesh_voters(hosts).await;
     transfer::tests::blocked_receiver(&hosts["first"], &[&hosts["second"], &hosts["third"]]).await;
+}
+
+pub(crate) async fn flush_admits_writes(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    transfer::tests::flush_admits_writes(&hosts["first"], &[&hosts["second"], &hosts["third"]])
+        .await;
+}
+
+pub(crate) async fn stalled_receiver(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    transfer::tests::stalled_receiver(owner, &hosts["second"], &hosts["third"]).await;
+    transfer::tests::move_waits_for_claim(owner, "second").await;
+    for name in ["second", "third"] {
+        refuse_copies(&hosts[name], true);
+    }
+    transfer::tests::refused_copies_back_off(owner).await;
+}
+
+/// The owner reaches every host except those named, and has noticed.
+pub(super) async fn reach_all_but(hosts: &BTreeMap<String, Host>, away: &[&str]) {
+    let owner = &hosts["first"];
+    let here = hosts.keys().filter(|h| !away.contains(&h.as_str()));
+    let expected: BTreeSet<String> = here.cloned().collect();
+    owner.control_plane().attach_transport(
+        Arc::new(Route {
+            sender: "first".into(),
+            remotes: expected
+                .iter()
+                .map(|h| Arc::downgrade(&hosts[h].control_plane()))
+                .collect(),
+        }),
+        None,
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while transfer::online(owner).await != expected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("owner sees who is online");
+}
+
+pub(super) async fn holders(owner: &Host) -> Vec<String> {
+    let clean = state(owner).await.unwrap().clean.expect("a clean copy");
+    clean.receipts.into_iter().map(|r| r.replica).collect()
+}
+
+/// A Hub copy goes to the voter majority, not to the whole fleet, and stays where it is while
+/// that majority holds it.
+pub(crate) async fn copies_only_to_the_quorum(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    reach_all_but(hosts, &[]).await;
+    clean(owner).await;
+    assert_eq!(holders(owner).await, ["second"]);
+    drop(transfer::begin(owner).await.unwrap());
+    clean(owner).await;
+    assert_eq!(holders(owner).await, ["second"]);
+
+    // A learner that leaves and returns needs no copy.
+    let before = state(owner).await.unwrap().revision;
+    reach_all_but(hosts, &["alpha"]).await;
+    transfer::tick(owner).await.unwrap();
+    reach_all_but(hosts, &[]).await;
+    transfer::tick(owner).await.unwrap();
+    let after = state(owner).await.unwrap();
+    assert_eq!((after.revision, after.dirty), (before, None));
+
+    // Losing the voter that holds the copy moves it to the other voter, where it stays.
+    reach_all_but(hosts, &["second"]).await;
+    transfer::tick(owner).await.unwrap();
+    clean(owner).await;
+    assert_eq!(holders(owner).await, ["third"]);
+    let moved = state(owner).await.unwrap().revision;
+    reach_all_but(hosts, &[]).await;
+    transfer::tick(owner).await.unwrap();
+    let after = state(owner).await.unwrap();
+    assert_eq!((after.revision, after.dirty), (moved, None));
+    assert_eq!(holders(owner).await, ["third"]);
 }
 
 pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {

@@ -12,7 +12,7 @@ use ts_rs::TS;
 use crate::card::RequestKind;
 use crate::ids::{BotId, RequestId, ThreadId};
 use crate::log::DecisionOption;
-use crate::turn_item::{ProviderRequestKind, UserInputQuestion};
+use crate::turn_item::{ApprovalOption, ProviderRequestKind, UserInputQuestion};
 
 /// v1 `DecisionStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -94,6 +94,12 @@ pub struct DecisionPendingApproval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub prompt: Option<String>,
+    /// The choices this request offers, as on its `approval_request` item: when present, a card
+    /// shows only these (an "Allow session" button only for `acceptForSession`). Absent when the
+    /// request names none, where the standard choices apply, and from hosts that predate the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub options: Option<Vec<ApprovalOption>>,
 }
 
 /// v1 `DecisionItem.pending`: the engine request a `pending_request` item projects.
@@ -199,8 +205,9 @@ impl DecisionItem {
     /// Shortens this item to the wire bounds in [crate::limits] (C5-21) and returns whether anything
     /// changed; every producer of a `DecisionItem` for the inbox feed or an agent tool calls it
     /// last. Text fields are cut to their character bounds. Ids and answer values are never cut:
-    /// an option or question whose id is too long, or a question option whose answer value (its
-    /// `value`, or its `label` when it has none) is too long, is left out instead, and so are
+    /// an option or question whose id is too long, a question option whose answer value (its
+    /// `value`, or its `label` when it has none) is too long, or an approval option whose
+    /// `decision` is too long, is left out instead, and so are
     /// options and questions past the count bounds; `recommended` is dropped whenever it names no
     /// kept option. Anything changed sets `truncated`. Ids and timestamps the host makes itself
     /// (the item `id`, thread and request ids, `botId`, `kind`, the timestamps) are not
@@ -256,8 +263,16 @@ impl DecisionItem {
             text(&mut option.consequence, DECISION_DETAIL_MAX_CHARS);
         }
         if let Some(pending) = &mut self.pending {
-            if let Some(prompt) = pending.approval.as_mut().and_then(|a| a.prompt.as_mut()) {
-                text(prompt, DECISION_PROMPT_MAX_CHARS);
+            if let Some(approval) = &mut pending.approval {
+                if let Some(prompt) = &mut approval.prompt {
+                    text(prompt, DECISION_PROMPT_MAX_CHARS);
+                }
+                for option in approval.options.iter_mut().flatten() {
+                    text(&mut option.label, DECISION_LABEL_MAX_CHARS);
+                    if let Some(warning) = &mut option.warning {
+                        text(warning, DECISION_DETAIL_MAX_CHARS);
+                    }
+                }
             }
             for question in &mut pending.questions {
                 text(&mut question.header, DECISION_LABEL_MAX_CHARS);
@@ -294,6 +309,15 @@ impl DecisionItem {
             pending.questions.retain(|q| !long_id(&q.id));
             pending.questions.truncate(DECISION_QUESTIONS_MAX);
             cut |= pending.questions.len() != before;
+            if let Some(options) = pending.approval.as_mut().and_then(|a| a.options.as_mut()) {
+                let before = options.len();
+                options.retain(|o| {
+                    let decision = o.decision.as_str();
+                    decision.chars().nth(DECISION_VALUE_MAX_CHARS).is_none()
+                });
+                options.truncate(DECISION_QUESTION_OPTIONS_MAX);
+                cut |= options.len() != before;
+            }
             for question in &mut pending.questions {
                 let before = question.options.len();
                 question.options.retain(|o| {

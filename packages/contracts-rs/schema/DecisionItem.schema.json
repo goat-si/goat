@@ -1,5 +1,44 @@
 {
   "$defs": {
+    "ApprovalDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "accept",
+            "acceptForSession",
+            "acceptAlways",
+            "decline",
+            "cancel"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ApprovalOption": {
+      "description": "v1 `ProviderApprovalOption`.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ApprovalDecision"
+        },
+        "label": {
+          "type": "string"
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "decision",
+        "label"
+      ],
+      "type": "object"
+    },
     "ApprovalOrigin": {
       "description": "Subagent / child-thread attribution attached to connector and external-send approval cards.",
       "properties": {
@@ -179,6 +218,16 @@
       "properties": {
         "kind": {
           "$ref": "#/$defs/ProviderRequestKind"
+        },
+        "options": {
+          "description": "The choices this request offers, as on its `approval_request` item: when present, a card\nshows only these (an \"Allow session\" button only for `acceptForSession`). Absent when the\nrequest names none, where the standard choices apply, and from hosts that predate the field.",
+          "items": {
+            "$ref": "#/$defs/ApprovalOption"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "prompt": {
           "type": [
