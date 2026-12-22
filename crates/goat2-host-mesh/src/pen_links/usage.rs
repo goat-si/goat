@@ -649,7 +649,7 @@ impl PenLinks {
                 .unwrap_or_else(|p| p.into_inner())
         };
         for pen_node_id in round.opened_to_us() {
-            backoff().end(pen_node_id, "it opened a session to us");
+            backoff().opened_to_us(pen_node_id, Now::read());
         }
         let mut peers: Vec<(String, String, String)> = self
             .bound_members()

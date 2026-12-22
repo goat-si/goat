@@ -725,6 +725,49 @@ async fn a_short_offline_time_without_a_round_still_dials_at_once_on_return() {
     assert_eq!(net.last_dial(ME, A), returned);
 }
 
+/// It reaches us and keeps opening sessions, and nothing answers when we dial it.
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_only_reaches_us_gets_a_bounded_number_of_dials() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A], true);
+    me.serve(A, false);
+    let other = Host::start(&net, A, &[ME], true);
+    for n in 0..60 {
+        other.write(&format!("theirs-{n}")).await;
+        run_for(Duration::from_secs(5)).await;
+        assert!(me.has(&format!("theirs-{n}")).await, "its session {n}");
+        me.write(&format!("mine-{n}")).await;
+        run_for(Duration::from_secs(5)).await;
+    }
+    let dials = me.dials(A);
+    println!("machine that only reaches us, 10 minutes, 60 sessions: {dials} dials");
+    assert!((4..=12).contains(&dials), "{dials} dials in 10 minutes");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_goes_offline_during_our_dial_is_dialed_at_once_on_return() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A], true);
+    // Five failures in a row, then a try that hangs for its whole 30 s.
+    for wait in [0, 5, 10, 20, 40] {
+        run_for(Duration::from_secs(wait)).await;
+        me.write("first").await;
+        run_for(Duration::from_secs(1)).await;
+    }
+    run_for(Duration::from_secs(80)).await;
+    net.put(A, Far::Hangs);
+    me.write("hangs").await;
+    run_for(Duration::from_secs(5)).await;
+    assert_eq!(me.dials(A), 6);
+    me.set_online(A, false);
+    run_for(Duration::from_secs(30)).await;
+    let returned = Instant::now();
+    me.set_online(A, true);
+    run_for(SOON).await;
+    assert_eq!(me.dials(A), 7);
+    assert_eq!(net.last_dial(ME, A), returned);
+}
+
 /// Half an hour with a machine that is up, one with sync off, one offline and one that flaps without answering.
 #[tokio::test(start_paused = true)]
 async fn half_an_hour_in_a_mixed_mesh_keeps_the_healthy_machine_in_sync() {

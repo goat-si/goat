@@ -12,7 +12,10 @@
 //!   dials us, which does. The hourly try is for a peer that cannot reach us. A try that does not reach the peer is
 //!   repeated after 5 minutes, and one that it accepts ends the park, whatever becomes of the round.
 //!
-//! An authorized memory session the peer opens to us, joining the mesh again and a person asking end both.
+//! Joining the mesh again and a person asking end both. An authorized memory session the peer opens to us ends a park.
+//! It also cuts an ordinary wait short, at most once per 5 minutes, because a peer that reaches us may still be out of
+//! our reach. This allowance is separate from the one above: Pen often returns before GOAT does, and the dial at that
+//! moment has already used the other one.
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
@@ -64,12 +67,15 @@ pub(super) type Shown = (MemorySyncPeerState, String);
 struct Wait {
     at: Incarnation,
     failures: u32,
-    /// Over as soon as either clock reaches it, so sleep counts and a wall clock set back cannot make it longer.
+    /// The wall clock counts only for a park, which is long enough for sleep to matter: it is over as soon as either
+    /// clock gets there, so a wall clock set back cannot make it longer.
     until: Now,
     /// The peer was seen offline since its last dial.
     was_offline: bool,
     /// When a new connection or a return last cut the wait short.
     cut_short: Option<Instant>,
+    /// When a session the peer opened to us last did.
+    cut_by_session: Option<Instant>,
     parked: bool,
     /// The refusal of a parked peer, or the last failure.
     row: Shown,
@@ -95,22 +101,30 @@ pub(super) fn delay(failures: u32) -> Duration {
         .min(CAP)
 }
 
+/// Whether a wait may be cut short again after `last`.
+fn may_cut(last: Option<Instant>, now: Now) -> bool {
+    last.is_none_or(|last| now.awake >= last + CAP)
+}
+
 impl MemorySyncBackoff {
     pub(super) fn turn(&mut self, node: &str, at: Incarnation, now: Now) -> Turn {
         self.forget_older(node, at);
         let Some(wait) = self.0.get_mut(node) else {
             return Turn::Dial;
         };
-        let awake_left = wait.until.awake.saturating_duration_since(now.awake);
-        let wall_left = wait.until.wall.duration_since(now.wall);
-        let left = awake_left.min(wall_left.unwrap_or_default());
-        if left.is_zero() {
-            return Turn::Dial;
+        let mut left = wait.until.awake.saturating_duration_since(now.awake);
+        if wait.parked {
+            let wall_left = wait.until.wall.duration_since(now.wall);
+            left = left.min(wall_left.unwrap_or_default());
         }
         let new_contact = wait.was_offline || wait.at.conn_gen != at.conn_gen;
-        let may_cut = wait.cut_short.is_none_or(|last| now.awake >= last + CAP);
-        if new_contact && may_cut && !wait.parked {
+        let cut = !left.is_zero() && new_contact && !wait.parked && may_cut(wait.cut_short, now);
+        if cut {
             wait.cut_short = Some(now.awake);
+        }
+        if cut || left.is_zero() {
+            // Cleared before the dial, so going offline while it runs still counts.
+            wait.was_offline = false;
             return Turn::Dial;
         }
         let row_lost = std::mem::take(&mut wait.row_lost);
@@ -161,6 +175,18 @@ impl MemorySyncBackoff {
         }
     }
 
+    /// The peer opened an authorized memory session to us.
+    pub(super) fn opened_to_us(&mut self, node: &str, now: Now) {
+        self.end_park(node, "it opened a session to us");
+        if let Some(wait) = self.0.get_mut(node)
+            && now.awake < wait.until.awake
+            && may_cut(wait.cut_by_session, now)
+        {
+            wait.cut_by_session = Some(now.awake);
+            wait.until = now;
+        }
+    }
+
     /// Ends the peer's wait or park.
     pub(super) fn end(&mut self, node: &str, why: &str) {
         if self.0.remove(node).is_some_and(|wait| wait.parked) {
@@ -191,12 +217,12 @@ impl MemorySyncBackoff {
             until: now,
             was_offline: false,
             cut_short: None,
+            cut_by_session: None,
             parked: false,
             row,
             row_lost: false,
         });
         wait.at = at;
-        wait.was_offline = false;
         wait.row_lost = false;
         wait
     }
@@ -333,5 +359,16 @@ mod tests {
         let left = backoff.turn("peer", AT, set_back(minute));
         assert_eq!(left, waits(PARKED - minute));
         assert_eq!(backoff.turn("peer", AT, set_back(PARKED)), Turn::Dial);
+    }
+
+    #[test]
+    fn an_ordinary_wait_ignores_the_wall_clock() {
+        let start = Now::read();
+        let mut backoff = MemorySyncBackoff::default();
+        fail(&mut backoff, AT, start);
+        for wall in [start.wall + PARKED, start.wall - PARKED] {
+            let now = Now { wall, ..start };
+            assert_eq!(backoff.turn("peer", AT, now), waits(FIRST));
+        }
     }
 }
