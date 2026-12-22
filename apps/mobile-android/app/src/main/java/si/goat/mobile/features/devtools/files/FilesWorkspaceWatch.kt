@@ -34,6 +34,8 @@ internal class FilesWorkspaceWatch(
     private val rpc: LiveViewHostRpc,
     /** The id a scope has now: a reconnect replays the watch under a new one. */
     private val currentSubId: (environmentId: String, scopeId: String) -> String?,
+    /** Drops a watch that was noted for replay but never sent. It has no id of the host yet, so only its scope names it. */
+    private val forget: (environmentId: String, scopeId: String) -> Unit,
 ) {
     private data class Watch(val environmentId: String, val scopeId: String, val firstSubId: String, val directories: Set<String>)
 
@@ -56,8 +58,8 @@ internal class FilesWorkspaceWatch(
         }
         val subId = rpc.subscribeLiveViewTopicWithId(scopeId, environment, GitLiveSubscriptionController.TOPIC_SUBSCRIBE_WORKSPACE, params)
         if (subId == null) {
-            // Asked for but not sent: it would be replayed after a reconnect with nobody to end it.
-            currentSubId(environment, scopeId)?.let { runCatching { rpc.unsubscribeLiveViewTopic(environment, it) } }
+            // It would be replayed after a reconnect with nobody to end it.
+            forget(environment, scopeId)
             return false
         }
         watch = Watch(environment, scopeId, subId, wanted)
@@ -107,9 +109,12 @@ internal fun FilesWorkspaceWatchEffect(viewModel: FilesBrowserViewModel, coreCli
     LaunchedEffect(viewModel, coreClient, lifecycle, visible) {
         if (!visible) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val watch = FilesWorkspaceWatch(rpc) { environmentId, scopeId ->
-                LiveHostRuntimeRegistry.resolve(coreClient)?.rpcCoordinator?.subscriptionIdForScope(environmentId, scopeId)
-            }
+            fun coordinator() = LiveHostRuntimeRegistry.resolve(coreClient)?.rpcCoordinator
+            val watch = FilesWorkspaceWatch(
+                rpc,
+                currentSubId = { environmentId, scopeId -> coordinator()?.subscriptionIdForScope(environmentId, scopeId) },
+                forget = { environmentId, scopeId -> coordinator()?.removeScope(environmentId, scopeId) },
+            )
             try {
                 runFilesWorkspaceWatch(viewModel, watch, GitLiveSubscriptionStore.workspaceFrames)
             } finally {

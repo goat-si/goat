@@ -470,12 +470,15 @@ class Beta22DevToolsNewTaskBoardTest {
         val client = HostClient { _, params -> if (params.optString("directoryPath") == "src") listing("src/App.kt") else listing(*root) }
         val viewModel = FilesBrowserViewModel(coreClient = client, scope = backgroundScope, environmentId = "mac", explicitCwd = "/work/goat")
         val frames = MutableSharedFlow<WorkspaceFrame>(extraBufferCapacity = 8)
-        val watch = FilesWorkspaceWatch(client) { _, _ -> null }
+        val forgotten = mutableListOf<String>()
+        val watch = FilesWorkspaceWatch(client, currentSubId = { _, _ -> null }, forget = { _, scopeId -> forgotten += scopeId })
         client.reachable = false
         val running = backgroundScope.launch { runFilesWorkspaceWatch(viewModel, watch, frames) }
         viewModel.load()
         advanceTimeBy(5_000)
         assertTrue("the machine is not back yet", client.watched.isEmpty())
+        assertEquals("no watch that was not sent is replayed later", client.refused, forgotten)
+        assertEquals("ids of other streams are left alone", emptyList<String>(), client.ended)
         client.reachable = true
         advanceTimeBy(2_500)
         assertEquals(listOf(""), client.watched.values.single())
@@ -555,6 +558,33 @@ class Beta22DevToolsNewTaskBoardTest {
                 """<p style="background:url(${picture})">url(i.png)</p><img src="${picture}">""",
             page,
         )
+    }
+
+    private fun inlined(html: String, files: Map<String, String>) = runBlocking {
+        WorkspaceHtmlAssets.inline(html, "index.html") { path ->
+            files[path]?.let { CoreValueResult.Success(HostMediaPayload(path, "image/png", it.toByteArray())) } ?: CoreValueResult.Failure("missing")
+        }
+    }
+
+    @Test
+    fun aWebPageThatRepeatsItsFilesStaysSmall() {
+        val again = "@import 'a.css';".repeat(100) + "p{color:red}"
+        val page = inlined("<style>@import 'a.css';</style>", mapOf("a.css" to again))
+        assertEquals("a stylesheet that imports itself is put in once", "<style>$again</style>", page)
+
+        val sprites = inlined("<style>" + "i{background:url(s.png)}".repeat(200) + "</style>", mapOf("s.png" to "x".repeat(200_000)))
+        assertTrue("${sprites.length}", sprites.length < WorkspaceHtmlAssets.MAX_ADDED_CHARS + 20_000)
+        assertTrue("the rest stays as written", "url(data:" in sprites && sprites.endsWith("url(s.png)}</style>"))
+    }
+
+    @Test
+    fun aWebPageKeepsImportConditionsAndPicturesThatOnlyHaveASrcset() {
+        val files = mapOf("x.css" to "p{}", "a.png" to "I")
+        fun imported(conditions: String) = inlined("<style>@import url(x.css) $conditions;</style>", files).removeSurrounding("<style>", "</style>")
+        assertEquals("@layer base{p{}}", imported("layer(base)"))
+        assertEquals("@media print{@supports (not (gap:1px)){@layer {p{}}}}", imported("layer supports(not (gap:1px)) print"))
+        val picture = "data:image/png;base64,SQ=="
+        assertEquals("""<picture><source srcset="$picture 2x"><img srcset="$picture"></picture>""", inlined("""<picture><source srcset="a.png 2x, b.png 3x"><img srcset='a.png, b.png 2x'></picture>""", files))
     }
 
     // ---- Worktrees and git ----
@@ -658,6 +688,8 @@ class Beta22DevToolsNewTaskBoardTest {
         val watched = LinkedHashMap<String, List<String>>()
         var maxUploadBytes = 1_000L
         var takesFiles = true
+        val refused = mutableListOf<String>()
+        val ended = mutableListOf<String>()
         var reachable = true
         private var nextId = 1
         override val newTaskCatalog = MutableStateFlow(
@@ -681,13 +713,14 @@ class Beta22DevToolsNewTaskBoardTest {
         }
 
         override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? {
-            if (!reachable) return null
+            if (!reachable) return null.also { refused += scopeId }
             val id = "sub-${nextId++}"
             if (topic == "subscribe_workspace") watched[id] = params!!.getJSONArray("directories").let { list -> List(list.length(), list::getString) }
             return id
         }
 
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
+            ended += subId
             watched -= subId
         }
     }
