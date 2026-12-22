@@ -164,3 +164,24 @@ tests that assumed the old markup.
     3ed4dc47e0 names the option rules the package exports instead of `export *`. Now 216/219.
   - Full `pnpm check:ratchets` exits 0 on PR2 3ed4dc47e0 and on the merged PR3 head. Client 2744 tests, mobile media
     40, web media unit 28 and browser 7, web and mobile typecheck, i18n 9 locales with 0 missing.
+## Round 2 of the lane C comparison (stack head 2b6d3d7247)
+
+- Menu next to its chip: a real regression, not a harness difference. `placeMenu` read the opener from the chip ref map,
+  and React can detach and attach a chip's ref in the same commit that attaches the menu's ref, so the map was empty
+  and the menu fell back to the bar's left edge. A menu opened before the model loaded also stayed where the chips
+  were before the model chip pushed them right. Now the opener is found in the bar's DOM, the menu re-places itself
+  when the row scrolls, resizes or gains a chip, and it focuses only when focus is not already inside
+  (`el.contains(document.activeElement)`). Fails on the old code with and without the React Compiler, passes on both
+  (new `apps/web/src/MediaStudioMenuPlacement.browser.test.tsx`).
+- Edge fade at 390 px: the ref callback now also follows the chips (a chip added or resized), and a browser test checks
+  both sides of the fade.
+- N1: the switch notice is whole sentences in all nine locales ("Codex CLI Image에 맞췄어요. 해상도는 모델이 정해요"),
+  floats above the bar so the bar keeps its height, and steps aside while a menu is open.
+- N2: 44 px touch targets for chips, Generate and the sheet's Close at 420 px and narrower or with a coarse pointer
+  (chips keep their drawn size). N4: the sheet is titled Options and its scroll rests on a section start.
+  N5: the sidebar keeps two rows of shape slots. N9: Korean uses 비율 and 프로바이더 and 해요체 throughout, and lengths
+  are localized ("4초"). N10: dimmed Auto uses the faint ink at 0.75 opacity, at least 3:1 (browser test).
+  Row 3: Low, Medium and High carry Faster, Balanced and Finest as a tooltip and in the accessible name.
+  Generate no longer shows the sparkle icon (removed from `icons.tsx`). N6 and N11 left as agreed.
+- Full `pnpm check:ratchets` exits 0 on the committed head (manual-memo-hooks 25/25, raw-resize-observer 0/0,
+  react-effect-hooks-justified 395/395).
