@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "이 아카이브에는 2,048개 이상의 항목이 포함되어 있습니다.",
   "files.audioUnavailable": "오디오를 사용할 수 없어요",
   "files.countOne": "파일 {count}개",
+  "files.gitStatusPartial": "여기서는 Git이 느려서 새 파일이 표시되지 않았어요.",
   "files.hideTree": "파일 트리 숨기기",
   "files.keyboardHelp": "↑↓ 이동 · ↵ 열기 · Esc 닫기",
   "files.listFolderFailed": "폴더 목록을 불러오지 못했어요.",

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "checking",
+        "stopping",
+        "transferring",
+        "starting",
+        "moved",
+        "failed",
+        "abandoned"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "ThreadOffloadPhase"
+}

@@ -79,6 +79,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadCounters>(&cfg)?;
         export::<FleetMachine>(&cfg)?;
         export::<FleetSnapshot>(&cfg)?;
+        export::<HostAgentLoad>(&cfg)?;
+        export::<HostOffloadDecision>(&cfg)?;
+        export::<HostOffloadRecommendation>(&cfg)?;
+        export::<ThreadOffloadPhase>(&cfg)?;
+        export::<ThreadOffloadResult>(&cfg)?;
         export::<FleetRelayUsage>(&cfg)?;
         export::<FleetAlert>(&cfg)?;
         export::<FleetSummary>(&cfg)?;

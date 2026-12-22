@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "此归档包含超过 2,048 个条目。",
   "files.audioUnavailable": "音频不可用",
   "files.countOne": "{count} 个文件",
+  "files.gitStatusPartial": "Git 在此处响应较慢，因此新文件未标记。",
   "files.hideTree": "隐藏文件树",
   "files.keyboardHelp": "↑↓ 导航 · ↵ 打开 · Esc 关闭",
   "files.listFolderFailed": "无法列出文件夹内容。",

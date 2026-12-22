@@ -336,6 +336,14 @@ impl Git {
                 None,
             ));
         }
+        // A WSL share or drive-mount path that is malformed never reaches git.
+        if let Err(error) = goat2_host_kit::wsl::classify_path_locality(cwd) {
+            return Err(fail(
+                GitFailureReason::Spawn,
+                format!("The folder is not a valid WSL path: {error}."),
+                None,
+            ));
+        }
         let mut cmd = Command::new(&self.program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();

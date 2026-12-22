@@ -627,6 +627,46 @@
       ],
       "type": "object"
     },
+    "HostAgentLoad": {
+      "description": "What one agent's processes use on its machine.",
+      "properties": {
+        "cpuPercent": {
+          "description": "Share of one processor core, so several busy cores read above 100.",
+          "format": "float",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "memoryRssBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "movable": {
+          "description": "The thread can continue on another machine. The owner checks again before it moves one.",
+          "type": "boolean"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "maxLength": 240,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "providerId",
+        "cpuPercent",
+        "memoryRssBytes",
+        "movable"
+      ],
+      "type": "object"
+    },
     "HostAvailability": {
       "anyOf": [
         {
@@ -700,6 +740,57 @@
         "path",
         "since",
         "hint"
+      ],
+      "type": "object"
+    },
+    "HostOffloadDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "offload",
+            "stay_local"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostOffloadRecommendation": {
+      "description": "The offload planner's answer for one machine under pressure.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/HostOffloadDecision"
+        },
+        "eligiblePeerCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "healthMargin": {
+          "format": "double",
+          "type": "number"
+        },
+        "reason": {
+          "description": "The planner's stable code: `recommended`, or why the work stays (`no_candidates`, ...).",
+          "type": "string"
+        },
+        "targetName": {
+          "type": "string"
+        },
+        "targetNodeId": {
+          "type": "string"
+        },
+        "targetRelayed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "decision",
+        "reason",
+        "eligiblePeerCount"
       ],
       "type": "object"
     },
@@ -883,8 +974,20 @@
           "minimum": 0,
           "type": "integer"
         },
+        "offloadPlan": {
+          "$ref": "#/$defs/HostOffloadRecommendation",
+          "description": "Where an agent could move while this machine is under pressure; set by the host that sends\nthe fleet feed, from the machines it sees."
+        },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "topAgents": {
+          "description": "The agents using most here, by memory then CPU, at most [HOST_TOP_AGENTS_MAX]; absent when\nnone is measured (and from hosts before it).",
+          "items": {
+            "$ref": "#/$defs/HostAgentLoad"
+          },
+          "maxItems": 8,
+          "type": "array"
         }
       },
       "required": [

@@ -759,6 +759,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BoardWsActionResult")]
             pub board_action: Option<Box<crate::BoardWsActionResult>>,
+            /// Result of `offload_thread`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadOffloadResult")]
+            pub thread_offload: Option<Box<crate::ThreadOffloadResult>>,
         }
     };
 }

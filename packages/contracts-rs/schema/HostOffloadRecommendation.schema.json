@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "HostOffloadDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "offload",
+            "stay_local"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The offload planner's answer for one machine under pressure.",
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/HostOffloadDecision"
+    },
+    "eligiblePeerCount": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "healthMargin": {
+      "format": "double",
+      "type": "number"
+    },
+    "reason": {
+      "description": "The planner's stable code: `recommended`, or why the work stays (`no_candidates`, ...).",
+      "type": "string"
+    },
+    "targetName": {
+      "type": "string"
+    },
+    "targetNodeId": {
+      "type": "string"
+    },
+    "targetRelayed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "decision",
+    "reason",
+    "eligiblePeerCount"
+  ],
+  "title": "HostOffloadRecommendation",
+  "type": "object"
+}

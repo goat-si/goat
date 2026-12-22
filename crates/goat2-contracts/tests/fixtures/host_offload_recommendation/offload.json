@@ -1,0 +1,9 @@
+{
+  "decision": "offload",
+  "targetNodeId": "node-2",
+  "targetName": "Mini",
+  "healthMargin": 42.5,
+  "targetRelayed": false,
+  "reason": "recommended",
+  "eligiblePeerCount": 1
+}

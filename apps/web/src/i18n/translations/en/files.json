@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "This archive contains more than 2,048 entries.",
   "files.audioUnavailable": "Audio unavailable",
   "files.countOne": "{count} file",
+  "files.gitStatusPartial": "Git was slow here, so new files are not marked.",
   "files.hideTree": "Hide file tree",
   "files.keyboardHelp": "↑↓ Navigate · ↵ Open · Esc Close",
   "files.listFolderFailed": "The folder could not be listed.",

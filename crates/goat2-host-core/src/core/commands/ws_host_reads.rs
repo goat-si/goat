@@ -126,6 +126,80 @@ impl Host {
         }))
     }
 
+    /// Drain state and whether a provider is ready there, from this host or the peer's last status.
+    pub(super) fn offload_facts(
+        &self,
+        node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        let here = self.fleet_machine()?.ok()?.node_id == node_id;
+        let ready = if here {
+            self.inner.providers.current()?.iter().any(|entry| {
+                entry.enabled
+                    && entry.probe.installed
+                    && entry.probe.status == goat2_contracts::ServerProviderState::Ready
+            })
+        } else {
+            let status = self
+                .inner
+                .mesh
+                .pen_links_expect()?
+                .cached_host_status(node_id)?;
+            status.providers.iter().any(|entry| {
+                entry.enabled
+                    && entry.installed
+                    && entry.needs.is_none()
+                    && entry.status == goat2_contracts::ServerProviderState::Ready
+            })
+        };
+        Some(goat2_host_service::offload_fleet::OffloadTargetFacts {
+            drain_state: crate::control::machine::machine_drain_state(self, node_id),
+            provider_ready: ready,
+        })
+    }
+
+    /// The live engine sessions as the load sampler reads them. Only live threads are compared for a
+    /// shared folder here; a move compares every thread.
+    fn agent_processes(&self) -> Vec<crate::diagnostics::agent_load::AgentProcess> {
+        use goat2_host_service::offload_fleet::movable;
+        let live: Vec<_> = {
+            let sessions = self
+                .sessions_table()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let named = |(id, (_, s)): (&ThreadId, &crate::core::LiveSession)| {
+                Some((id.clone(), s.root_process_id()?))
+            };
+            sessions.iter().filter_map(named).collect()
+        };
+        let store = &self.inner.store;
+        let live: Vec<_> = live
+            .into_iter()
+            .filter_map(|(id, root_pid)| Some((store.card(&id)?, root_pid)))
+            .collect();
+        let folder = |card: &goat2_contracts::ThreadCard| {
+            card.workspace
+                .as_ref()
+                .and_then(|w| w.worktree_path.clone())
+        };
+        live.iter()
+            .map(
+                |(card, root_pid)| crate::diagnostics::agent_load::AgentProcess {
+                    movable: movable(card, |id, path| {
+                        live.iter().any(|(other, _)| {
+                            &other.id != id && folder(other).as_deref() == Some(path)
+                        })
+                    })
+                    .is_ok(),
+                    running: card.active_run_id.is_some(),
+                    provider_id: card.engine.provider_instance_id.as_str().to_owned(),
+                    title: card.title.clone(),
+                    thread_id: card.id.clone(),
+                    root_pid: *root_pid,
+                },
+            )
+            .collect()
+    }
+
     pub(super) fn fleet_snapshot(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         let machine = match self.fleet_machine()? {
             Ok(machine) => machine,
@@ -148,6 +222,14 @@ impl Host {
             .map(|mut sample| {
                 sample.folders_not_responding = folders_not_responding;
                 sample.availability = goat2_fleet::availability::class(&self.inner.opts.data_dir);
+                // Measured from the first sign of pressure, so the list is there when the warning is.
+                let strained = goat2_host_service::offload_fleet::strained(&sample);
+                let pressed =
+                    strained || sample.pressure.level != goat2_contracts::HostPressureLevel::Ok;
+                if let Some(diagnostics) = self.diagnostics().filter(|_| pressed) {
+                    let rows = diagnostics.agent_loads().rows(|| self.agent_processes());
+                    sample.top_agents = if strained { rows } else { Vec::new() };
+                }
                 sample
             });
         let mut snapshot = goat2_fleet::this_device(

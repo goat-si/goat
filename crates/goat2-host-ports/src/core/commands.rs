@@ -91,6 +91,7 @@ pub fn require_local_thread_for_command(
         | Command::CheckpointRedo { thread_id, .. }
         | Command::ChangeThreadWorkspace { thread_id, .. }
         | Command::HandoffWorktree { thread_id, .. }
+        | Command::OffloadThread { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }
         | Command::LinkThreadPullRequest { thread_id, .. }
         | Command::UnlinkThreadPullRequest { thread_id, .. }
@@ -244,6 +245,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
+        | Command::OffloadThread { .. }
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }

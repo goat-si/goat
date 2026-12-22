@@ -27,7 +27,7 @@ pub enum FilesError {
     PermissionDenied,
     #[error("Access to this directory is restricted.")]
     DirectoryRestricted,
-    /// `workspace_git_status`: git could not start, failed, or ran past its bounds (10 s, 16 MiB).
+    /// `workspace_git_status`: git could not start, failed, or ran past its bounds (10 s, longer across the WSL bridge; 16 MiB).
     #[error("git could not report the workspace's status")]
     GitStatus,
 }
@@ -148,6 +148,10 @@ pub fn normalize_root(cwd: &str) -> Result<PathBuf, FilesError> {
     let root =
         lexical_root(cwd).ok_or_else(|| FilesError::RootNotAbsolute(cwd.trim().to_owned()))?;
     let shown = root.display().to_string();
+    // A WSL share or drive-mount path that is malformed is refused before the disk sees it.
+    if goat2_host_kit::wsl::classify_path_locality(&root).is_err() {
+        return Err(FilesError::RootNotFound(shown));
+    }
     match std::fs::metadata(&root) {
         Ok(meta) if meta.is_dir() => Ok(root),
         Ok(_) => Err(FilesError::RootNotDirectory(shown)),

@@ -11,6 +11,17 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod locality;
+mod registry;
+
+pub use locality::{
+    ADAPTIVE_GIT_TIMEOUT_ENV, CROSS_MOUNT_GIT_TIMEOUT, PathHost, WslPathLocality,
+    classify_path_locality, classify_path_locality_on, slow_git_path,
+};
+pub use registry::{
+    LxssRegistryEntry, MAX_LXSS_ENTRIES, discover_wsl_distros_passive, parse_lxss_registry_entries,
+};
+
 /// Default WSL automount root for Windows drive letters (`/mnt/c`, `/mnt/d`, ...).
 pub const DEFAULT_WSL_MOUNT_ROOT: &str = "/mnt";
 
@@ -894,6 +905,45 @@ pub async fn probe_wsl_distros(timeout: Duration) -> Result<Vec<WslDistro>, WslE
             })
         }
     }
+}
+
+/// How long one answer of the active probe is reused.
+const ACTIVE_PROBE_TTL: Duration = Duration::from_secs(30);
+
+/// The distributions with their state, from `wsl.exe` (which may start the WSL service). Only for a
+/// refresh the person asked for: everything else reads [`discover_wsl_distros_passive`]. Callers at
+/// the same time share one run, and its answer is kept for 30 s. Empty off Windows.
+pub async fn refresh_wsl_distros(timeout: Duration) -> Result<Vec<WslDistro>, WslError> {
+    static CACHE: tokio::sync::Mutex<ProbeCache> = tokio::sync::Mutex::const_new(None);
+    #[cfg(windows)]
+    let probe = || probe_wsl_distros(timeout);
+    #[cfg(not(windows))]
+    let probe = || {
+        let _ = timeout;
+        std::future::ready(Ok(Vec::new()))
+    };
+    cached_probe(&CACHE, probe).await
+}
+
+type ProbeCache = Option<(std::time::Instant, Vec<WslDistro>)>;
+
+/// The lock is held through the probe, so a second caller waits for the first one's answer.
+async fn cached_probe<F>(
+    cache: &tokio::sync::Mutex<ProbeCache>,
+    probe: impl FnOnce() -> F,
+) -> Result<Vec<WslDistro>, WslError>
+where
+    F: Future<Output = Result<Vec<WslDistro>, WslError>>,
+{
+    let mut cache = cache.lock().await;
+    if let Some((at, distros)) = cache.as_ref()
+        && at.elapsed() < ACTIVE_PROBE_TTL
+    {
+        return Ok(distros.clone());
+    }
+    let distros = probe().await?;
+    *cache = Some((std::time::Instant::now(), distros.clone()));
+    Ok(distros)
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 // The rail's machine warning (upstream t3code 70709c4d4d #44713 SidebarHostPressureWarning.tsx, MIT, adapted: GOAT 2
-// shows it in the rail footer beside ProviderUpdatesAction, reads the fleet feed (hostLoad.ts), and lists no agents:
-// the host does not send per-agent memory or CPU, so the upstream "heaviest agents" list and its Force stop are not
-// here). One notice however many machines are strained, so the rail never fills with warnings.
+// shows it in the rail footer beside ProviderUpdatesAction and reads the fleet feed (hostLoad.ts)). Each machine lists
+// its heaviest agents with Stop and Move (HostPressureAgents.tsx). One notice however many machines are strained, so the
+// rail never fills with warnings.
 import { memo } from "react";
 
 import { useWebT } from "./i18n/index.ts";
@@ -9,6 +9,7 @@ import { TriangleAlertIcon } from "./components/solar";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./components/ui/popover";
 import { formatBytes } from "./lib/formatBytes";
 import { HintTooltip } from "./HintTooltip.tsx";
+import { HostPressureAgents } from "./HostPressureAgents.tsx";
 import { railFooterButton, railFooterIconSize } from "./shell/railFooter.ts";
 import { type StrainKind, type StrainedMachine, strainedMachines, useFleetLoad } from "./hostLoad";
 
@@ -42,11 +43,14 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
           <span aria-hidden className="absolute top-0.5 right-0.5 size-1/5 rounded-full bg-[var(--goat2-status-warn)]" />
         </PopoverTrigger>
       </HintTooltip>
-      <PopoverPopup side="right" align="end">
+      <PopoverPopup side="right" align="end" width="md">
         {only === null ? (
           <MachinesDetails strained={strained} />
         ) : (
-          <KindExplanations kinds={only.kinds} machine={only} machineName={several ? only.name : null} />
+          <>
+            <KindExplanations kinds={only.kinds} machine={only} machineName={several ? only.name : null} />
+            <HostPressureAgents machine={only} />
+          </>
         )}
       </PopoverPopup>
     </Popover>
@@ -112,7 +116,7 @@ function KindExplanations(props: {
   return props.kinds.map((kind, index) => (
     <div key={kind} className={index === 0 ? undefined : "mt-3"}>
       <PopoverTitle>{kindTitle(t, kind, props.machineName)}</PopoverTitle>
-      <p className="mt-1 max-w-64 text-xs text-muted-foreground">{kindExplanation(t, kind, props.machine)}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{kindExplanation(t, kind, props.machine)}</p>
       {kind === "folders" && props.machine !== null ? <FolderList folders={props.machine.folders} /> : null}
     </div>
   ));
@@ -122,7 +126,7 @@ function KindExplanations(props: {
  * grant, naming the host binary). The hint comes from the host as written. */
 function FolderList(props: { readonly folders: StrainedMachine["folders"] }) {
   return (
-    <ul className="mt-2 max-w-72 space-y-2" data-folders-not-responding="">
+    <ul className="mt-2 space-y-2" data-folders-not-responding="">
       {props.folders.map((folder) => (
         <li key={folder.path} className="text-xs">
           <p className="break-all font-mono">{folder.path}</p>
@@ -149,6 +153,7 @@ function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachi
             {entry.kinds.map((kind) => kindTitle(t, kind, null)).join(" · ")}
           </p>
           {entry.folders.length > 0 ? <FolderList folders={entry.folders} /> : null}
+          <HostPressureAgents machine={entry} />
         </section>
       ))}
     </>

@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "このアーカイブには 2,048 件を超える項目が含まれています。",
   "files.audioUnavailable": "音声が利用できません",
   "files.countOne": "{count} ファイル",
+  "files.gitStatusPartial": "ここでは Git の応答が遅いため、新しいファイルに印が付いていません。",
   "files.hideTree": "ファイルツリーを非表示",
   "files.keyboardHelp": "↑↓ 移動 · ↵ 開く · Esc 閉じる",
   "files.listFolderFailed": "フォルダーを一覧表示できませんでした。",

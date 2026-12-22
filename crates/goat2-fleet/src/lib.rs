@@ -143,6 +143,8 @@ pub fn host_sample(
         folders_not_responding: Vec::new(),
         // Filled by the host from its own availability log (availability.rs).
         availability: None,
+        top_agents: Vec::new(),
+        offload_plan: None,
     })
 }
 

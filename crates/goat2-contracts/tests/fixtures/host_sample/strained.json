@@ -1,0 +1,54 @@
+{
+  "cpuPercent": 10,
+  "memoryUsedBytes": 100,
+  "memoryTotalBytes": 200,
+  "loadPerCore": 1.0,
+  "disk": {
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "availableBytes": 100,
+    "totalBytes": 200
+  },
+  "maxThreads": null,
+  "heavySlots": 2,
+  "pressure": {
+    "level": "elevated",
+    "since": "2026-11-29T00:00:00Z",
+    "reasons": [
+      {
+        "signal": "cpu",
+        "level": "elevated",
+        "message": "CPU busy"
+      }
+    ],
+    "loadPerCore": 1.5,
+    "eventLoopDelayMs": null
+  },
+  "admission": {
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ],
+    "maxRuns": null
+  },
+  "topAgents": [
+    {
+      "threadId": "t",
+      "title": "Fix the parser",
+      "providerId": "codex",
+      "cpuPercent": 182.5,
+      "memoryRssBytes": 3221225472,
+      "movable": true
+    }
+  ],
+  "offloadPlan": {
+    "decision": "offload",
+    "targetNodeId": "node-2",
+    "targetName": "Mini",
+    "healthMargin": 42.5,
+    "targetRelayed": false,
+    "reason": "recommended",
+    "eligiblePeerCount": 1
+  }
+}

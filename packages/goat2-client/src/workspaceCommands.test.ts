@@ -60,7 +60,7 @@ describe("workspace file commands", () => {
     await ws.workspaceReadFile({ cwd: "/r", relativePath: "a.ts", machine: remote } as never);
     expect(calls).toEqual([
       { body: { type: "workspace_list_entries", cwd: "/r", directoryPath: "src", threadId: "t", machine: remote }, id: undefined, options: undefined },
-      { body: { type: "workspace_git_status", cwd: "/r" }, id: undefined, options: { readOnly: true, timeoutMs: 30_000 } },
+      { body: { type: "workspace_git_status", cwd: "/r" }, id: undefined, options: { readOnly: true, timeoutMs: 60_000 } },
       { body: { type: "workspace_asset_url", cwd: "/r", relativePath: "a.png" }, id: undefined, options: undefined },
       { body: { type: "workspace_read_file", cwd: "/r", relativePath: "a.ts", machine: remote }, id: undefined, options: undefined },
     ]);

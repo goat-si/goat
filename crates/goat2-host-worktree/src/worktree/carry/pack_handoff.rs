@@ -310,6 +310,23 @@ impl PackOffer {
         &self.manifest
     }
 
+    /// The whole pack, for a caller that keeps it to send the same handoff again.
+    pub fn pack(&self) -> &[u8] {
+        &self.pack
+    }
+
+    /// A kept offer read back: refused when the pack is not the one its manifest names.
+    pub fn from_saved(manifest: HandoffManifest, pack: Vec<u8>) -> Result<Self, HandoffError> {
+        manifest.validate()?;
+        if pack.len() as u64 != manifest.pack_bytes || sha256_hex(&pack) != manifest.pack_sha256 {
+            return Err(HandoffError::new(
+                HandoffRefusal::ChecksumMismatch,
+                "The saved pack does not match its manifest.",
+            ));
+        }
+        Ok(Self { manifest, pack })
+    }
+
     /// Chunk `index`, or `None` past the last one.
     pub fn chunk(&self, index: u32) -> Option<HandoffChunk> {
         let i = index as usize;
@@ -397,6 +414,24 @@ pub async fn capture_pack(
     git: &Git,
     request: CaptureRequest<'_>,
 ) -> Result<PackOffer, HandoffError> {
+    capture_pack_with(git, request, None).await
+}
+
+/// [capture_pack] while the caller holds the source's exclusive lease, so nothing else can write
+/// there between its own check and the capture.
+pub async fn capture_pack_leased(
+    git: &Git,
+    request: CaptureRequest<'_>,
+    lease: &crate::worktree::lease::WorkspaceLease,
+) -> Result<PackOffer, HandoffError> {
+    capture_pack_with(git, request, Some(lease)).await
+}
+
+async fn capture_pack_with(
+    git: &Git,
+    request: CaptureRequest<'_>,
+    lease: Option<&crate::worktree::lease::WorkspaceLease>,
+) -> Result<PackOffer, HandoffError> {
     let haves = request.destination_haves;
     if haves.is_empty() || haves.len() > MAX_DESTINATION_HAVES {
         return Err(invalid(format!(
@@ -416,7 +451,10 @@ pub async fn capture_pack(
         return Err(invalid("A destination commit id is malformed."));
     }
     validate::refuse_filtered_paths(&hardened, source).await?;
-    let mut snapshot = capture::capture_snapshot(&hardened.run, source).await?;
+    let mut snapshot = match lease {
+        Some(lease) => capture::capture_snapshot_leased(&hardened.run, source, lease).await?,
+        None => capture::capture_snapshot(&hardened.run, source).await?,
+    };
     let packed = pack_snapshot(
         &hardened,
         source,

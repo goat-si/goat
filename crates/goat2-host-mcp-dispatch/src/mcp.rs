@@ -10,6 +10,7 @@ pub(crate) mod environment;
 pub mod extra_dispatch;
 pub mod host_status;
 pub(crate) mod host_status_labels;
+pub(crate) mod offload;
 pub mod part5_ops;
 pub(crate) mod project_secrets;
 pub(crate) mod provider_lifecycle;

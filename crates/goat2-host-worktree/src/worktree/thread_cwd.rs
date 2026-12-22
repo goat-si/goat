@@ -71,6 +71,12 @@ fn plan(card: &ThreadCard) -> Plan {
 
 /// The disk half: the worktree folder must exist, be a folder and be listable.
 fn check_worktree_dir(wt: &str) -> Result<String, WorktreeCwdError> {
+    if let Err(error) = goat2_host_kit::wsl::classify_path_locality(std::path::Path::new(wt)) {
+        return Err(WorktreeCwdError::WorktreeUnreadable {
+            path: wt.to_owned(),
+            detail: format!("not a valid WSL path: {error}"),
+        });
+    }
     match std::fs::metadata(wt) {
         Ok(meta) if meta.is_dir() => match std::fs::read_dir(wt) {
             Ok(_) => Ok(wt.to_owned()),

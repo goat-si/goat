@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "Cette archive contient plus de 2 048 entrées.",
   "files.audioUnavailable": "Audio indisponible",
   "files.countOne": "{count} fichier",
+  "files.gitStatusPartial": "Git a été lent ici : les nouveaux fichiers ne sont pas signalés.",
   "files.hideTree": "Masquer l’arborescence",
   "files.keyboardHelp": "↑↓ Parcourir · ↵ Ouvrir · Esc Fermer",
   "files.listFolderFailed": "Impossible de lister le dossier.",
