@@ -1,0 +1,656 @@
+//! Automatic and requested removal of what agents leave behind in GOAT's data folder: their temp
+//! folders, build caches in their scratch folders, the provider's own logs, and provider conversations
+//! nothing names.
+//!
+//! **What may go.** An entry goes when nothing in it was written, changed or read for its area's
+//! limit, or earlier (oldest first, never within a day) while the area is above its high mark or the
+//! disk is low, down to the low mark. An entry that is in use, holds a Git checkout, a socket or
+//! another file system, or cannot be read completely, stays. Each is moved aside and checked again
+//! before it is deleted ([tree]).
+//!
+//! **It always gets there.** What a pass did is kept in `storage-reclaim.json`, so a restart goes on
+//! where the last host stopped. Load holds a pass back at most [MAX_HELD] times in a row, and not at
+//! all above the high mark or on a low disk. An area with work left and no progress for
+//! [STALLED_AFTER] passes is a warning in the host diagnostics.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+mod areas;
+mod in_use;
+mod refs;
+mod schedule;
+mod tree;
+
+pub use schedule::{Gate, spawn};
+
+use tree::{NotRemoved, Reads, Tree};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const MIB: u64 = 1024 * 1024;
+const STATE_FILE: &str = "storage-reclaim.json";
+/// Passes in a row that load may hold back.
+pub const MAX_HELD: u32 = 4;
+/// Passes in a row with work left and nothing removed before the diagnostics warn.
+pub const STALLED_AFTER: u32 = 3;
+/// Reading everything that could name a conversation is a scan of many gigabytes: at most this
+/// often, and only for this many bytes, unless a person asked.
+const REFERENCE_SCAN_EVERY: Duration = Duration::from_secs(6 * 24 * 60 * 60);
+const REFERENCE_SCAN_MIN_BYTES: u64 = 64 * MIB;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    AgentTemp,
+    AgentCaches,
+    AgentLogs,
+    AgentConversations,
+}
+
+/// When entries of an area go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    pub max_idle: Duration,
+    /// Never within this time, whatever the sizes.
+    pub min_idle: Duration,
+    pub high_bytes: u64,
+    pub low_bytes: u64,
+}
+
+impl Area {
+    pub const ALL: [Self; 4] = [
+        Self::AgentTemp,
+        Self::AgentCaches,
+        Self::AgentLogs,
+        Self::AgentConversations,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentTemp => "agent_temp",
+            Self::AgentCaches => "agent_caches",
+            Self::AgentLogs => "agent_logs",
+            Self::AgentConversations => "agent_conversations",
+        }
+    }
+
+    /// The reference scan reads every conversation; its database and write-ahead log show its use.
+    fn reads(self) -> Reads {
+        if self == Self::AgentConversations {
+            Reads::Ignore
+        } else {
+            Reads::Count
+        }
+    }
+
+    pub fn rules(self) -> Rules {
+        let (high, low) = match self {
+            Self::AgentTemp => (4096 * MIB, 2048 * MIB),
+            Self::AgentCaches => (8192 * MIB, 4096 * MIB),
+            Self::AgentLogs => (100 * MIB, 50 * MIB),
+            // Its size alone is no reason: an unnamed conversation always gets its full week.
+            Self::AgentConversations => (u64::MAX, u64::MAX),
+        };
+        // Nothing says which thread a temp entry belongs to, so it gets longer than the rest, whose
+        // conversation shows when it is in use.
+        let min_idle = if self == Self::AgentTemp { 3 } else { 1 };
+        Rules {
+            max_idle: 7 * DAY,
+            min_idle: min_idle * DAY,
+            high_bytes: high,
+            low_bytes: low,
+        }
+    }
+}
+
+/// How a thread uses the provider conversation it runs in.
+#[derive(Debug, Clone, Copy)]
+pub struct ThreadUse {
+    /// A run is active or an engine session is live.
+    pub active: bool,
+    pub updated: SystemTime,
+}
+
+/// What only the host knows. `conversations` must hold the conversation of every thread card.
+#[derive(Debug, Clone, Default)]
+pub struct Context {
+    pub conversations: HashMap<String, ThreadUse>,
+}
+
+/// What the passes over one area did, kept on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AreaReport {
+    /// Unix seconds.
+    pub last_pass_at: Option<u64>,
+    pub last_progress_at: Option<u64>,
+    /// Bytes of the entries that may be removed at some time, before and after the last pass.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    pub bytes_reclaimed: u64,
+    pub removed: u64,
+    /// Entries that should have gone in the last pass and are still there.
+    pub remaining: u64,
+    /// Why entries stayed, with how many each.
+    pub skipped: BTreeMap<String, u64>,
+    /// Passes in a row that host pressure held back.
+    pub consecutive_skips: u32,
+    /// Passes in a row that left work and removed nothing.
+    pub consecutive_stalls: u32,
+    /// The area was above its high mark after the last pass.
+    pub over_high_mark: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_reference_scan_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+impl AreaReport {
+    fn warn(&mut self, area: &str) {
+        self.warning = if self.consecutive_stalls >= STALLED_AFTER {
+            let why: Vec<String> = self
+                .skipped
+                .iter()
+                .map(|(k, n)| format!("{k}: {n}"))
+                .collect();
+            Some(format!(
+                "{area}: {} bytes and {} entries past their limit{}, but {} passes in a row removed \
+                 nothing ({}).",
+                self.bytes_after,
+                self.remaining,
+                if self.over_high_mark {
+                    ", above the high mark"
+                } else {
+                    ""
+                },
+                self.consecutive_stalls,
+                why.join(", ")
+            ))
+        } else if self.consecutive_skips > 4 * MAX_HELD {
+            Some(format!(
+                "{area}: host pressure held back {} passes in a row.",
+                self.consecutive_skips
+            ))
+        } else {
+            None
+        };
+    }
+}
+
+/// Every area by name; `threads` is the compaction of idle threads.
+pub type ReclaimReport = BTreeMap<String, AreaReport>;
+
+type InUseFn = Arc<dyn Fn() -> in_use::OpenPaths + Send + Sync>;
+type ContextFn = Arc<dyn Fn() -> Option<Context> + Send + Sync>;
+
+/// What a person can have removed now.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Offer {
+    pub bytes: u64,
+    pub files: u64,
+    pub entries: u64,
+    /// The exact entries, their identity and size; the same for as long as they are unused.
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Pass {
+    /// The disk is low: reclaim down to the low mark as above the high mark.
+    disk_low: bool,
+    /// A person asked for this now.
+    asked: bool,
+}
+
+pub struct Reclaimer {
+    data_dir: PathBuf,
+    report: Mutex<ReclaimReport>,
+    /// One pass or request at a time.
+    running: Mutex<()>,
+    context: std::sync::OnceLock<ContextFn>,
+    in_use: InUseFn,
+    rules: fn(Area) -> Rules,
+}
+
+impl std::fmt::Debug for Reclaimer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reclaimer").finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn unix(at: SystemTime) -> u64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+struct Found {
+    candidate: areas::Candidate,
+    trees: Vec<Tree>,
+    bytes: u64,
+    last_used: SystemTime,
+}
+
+impl Reclaimer {
+    pub fn open(data_dir: PathBuf) -> Self {
+        Self::with(data_dir, Arc::new(in_use::open_paths), Area::rules)
+    }
+
+    fn with(data_dir: PathBuf, in_use: InUseFn, rules: fn(Area) -> Rules) -> Self {
+        // A missing or unreadable file only loses counters; nothing is removed because of it.
+        let report = std::fs::read(data_dir.join(STATE_FILE))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            data_dir,
+            report: Mutex::new(report),
+            running: Mutex::new(()),
+            context: std::sync::OnceLock::new(),
+            in_use,
+            rules,
+        }
+    }
+
+    /// Where requests read what the threads use; without it only temp folders and logs are offered.
+    pub fn set_context(&self, context: impl Fn() -> Option<Context> + Send + Sync + 'static) {
+        let _ = self.context.set(Arc::new(context));
+    }
+
+    pub fn report(&self) -> ReclaimReport {
+        lock(&self.report).clone()
+    }
+
+    fn update(&self, area: &str, change: impl FnOnce(&mut AreaReport)) {
+        let mut report = lock(&self.report);
+        let entry = report.entry(area.to_owned()).or_default();
+        change(entry);
+        entry.warn(area);
+        if let Some(warning) = &entry.warning {
+            tracing::warn!(area, %warning, "storage cleanup makes no progress");
+        }
+        let saved = serde_json::to_vec_pretty(&*report)
+            .map_err(std::io::Error::other)
+            .and_then(|raw| {
+                goat2_host_kit::durable_fs::write_file_atomic(&self.data_dir.join(STATE_FILE), &raw)
+            });
+        if let Err(error) = saved {
+            tracing::warn!(%error, "storage cleanup progress not saved");
+        }
+    }
+
+    /// Records a pass of the thread compaction, so the diagnostics show and warn about it as well.
+    pub fn record_threads(&self, change: impl FnOnce(&mut AreaReport)) {
+        self.update("threads", |report| {
+            report.last_pass_at = Some(unix(SystemTime::now()));
+            change(report);
+        });
+    }
+
+    /// Every entry of `area` that may be removed, oldest first, and whether the list is complete. It
+    /// has no time limit: a list cut short at the same place each time would never reach the rest.
+    fn find(
+        &self,
+        area: Area,
+        ctx: &Context,
+        skipped: &mut BTreeMap<String, u64>,
+        stop: &dyn Fn() -> bool,
+    ) -> (Vec<Found>, bool) {
+        let mut found = Vec::new();
+        for candidate in areas::candidates(area, &self.data_dir, ctx) {
+            if stop() {
+                return (found, false);
+            }
+            let mut skip = |why: &str| *skipped.entry(why.to_owned()).or_default() += 1;
+            if candidate.active {
+                skip("active_session");
+                continue;
+            }
+            let trees: std::io::Result<Vec<Tree>> = candidate
+                .parts
+                .iter()
+                .map(|(path, _)| tree::inspect(path, false, area.reads()))
+                .collect();
+            let Ok(trees) = trees else {
+                // Gone since it was listed.
+                continue;
+            };
+            if let Some(keep) = trees.iter().find_map(|tree| tree.keep) {
+                skip(keep.as_str());
+                continue;
+            }
+            found.push(Found {
+                bytes: trees.iter().map(|tree| tree.bytes).sum(),
+                last_used: trees
+                    .iter()
+                    .map(|tree| tree.last_used)
+                    .fold(candidate.used, SystemTime::max),
+                candidate,
+                trees,
+            });
+        }
+        // Oldest first.
+        found.sort_by(|a, b| {
+            (a.last_used, &a.candidate.parts).cmp(&(b.last_used, &b.candidate.parts))
+        });
+        (found, true)
+    }
+
+    /// One pass over `area` at `now`. Deleting takes at most `budget` (an entry begun is finished).
+    fn pass(
+        &self,
+        area: Area,
+        ctx: &Context,
+        how: Pass,
+        budget: Duration,
+        now: SystemTime,
+        stop: &dyn Fn() -> bool,
+    ) -> AreaReport {
+        let _one = lock(&self.running);
+        let rules = (self.rules)(area);
+        let mut skipped = BTreeMap::new();
+        for (aside, root) in areas::left_aside(area, &self.data_dir) {
+            if let Err(error) = tree::delete_aside(&aside, &root) {
+                tracing::warn!(%error, area = area.as_str(), "an entry left aside was not deleted");
+            }
+        }
+        let (found, complete) = self.find(area, ctx, &mut skipped, stop);
+        let before: u64 = found.iter().map(|f| f.bytes).sum();
+        // A person approved exactly what is past its limit, nothing younger.
+        let forced = !how.asked && (how.disk_low || before > rules.high_bytes);
+        let mut left = before;
+        let mut due = Vec::new();
+        for entry in found {
+            let idle = now.duration_since(entry.last_used).unwrap_or_default();
+            let own = !how.asked
+                && area == Area::AgentConversations
+                && entry.candidate.conversation.is_none();
+            let early = (forced && left > rules.low_bytes) || own;
+            if idle > rules.max_idle || (early && idle > rules.min_idle) {
+                left -= entry.bytes;
+                due.push(entry);
+            }
+        }
+        let mut scanned = None;
+        if area == Area::AgentConversations {
+            due = self.unnamed(due, how.asked, &mut skipped, &mut scanned, now, stop);
+        }
+        let open = if due.is_empty() {
+            Some(BTreeSet::new())
+        } else {
+            (self.in_use)()
+        };
+        let started = Instant::now();
+        let (mut remaining, mut removed, mut reclaimed) = (0u64, 0u64, 0u64);
+        for entry in due {
+            let late = started.elapsed() >= budget || stop();
+            let why = match &open {
+                None => Some("cannot_tell_what_is_in_use"),
+                Some(_) if late => Some("out_of_time"),
+                Some(open)
+                    if entry
+                        .candidate
+                        .parts
+                        .iter()
+                        .any(|(p, _)| in_use::holds(open, p)) =>
+                {
+                    Some("in_use")
+                }
+                Some(_) => remove_all(&entry, area.reads()).err(),
+            };
+            match why {
+                None => {
+                    removed += 1;
+                    reclaimed += entry.bytes;
+                }
+                Some(why) => {
+                    remaining += 1;
+                    *skipped.entry(why.to_owned()).or_default() += 1;
+                }
+            }
+        }
+        let after = before - reclaimed;
+        self.update(area.as_str(), |report| {
+            report.last_pass_at = Some(unix(now));
+            report.bytes_before = before;
+            report.bytes_after = after;
+            report.bytes_reclaimed = reclaimed;
+            report.removed = removed;
+            report.remaining = remaining;
+            report.skipped = skipped;
+            report.consecutive_skips = 0;
+            report.over_high_mark = after > rules.high_bytes;
+            if removed > 0 {
+                report.last_progress_at = Some(unix(now));
+            }
+            let work = remaining > 0 || !complete || after > rules.high_bytes;
+            report.consecutive_stalls = if removed == 0 && work {
+                report.consecutive_stalls.saturating_add(1)
+            } else {
+                0
+            };
+            if scanned.is_some() {
+                report.last_reference_scan_at = scanned;
+            }
+        });
+        if removed > 0 {
+            tracing::info!(
+                area = area.as_str(),
+                bytes_before = before,
+                bytes_after = after,
+                bytes_reclaimed = reclaimed,
+                removed,
+                remaining,
+                "storage cleanup pass"
+            );
+        }
+        lock(&self.report)
+            .get(area.as_str())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Leaves out conversations something names, or that could not be checked.
+    fn unnamed(
+        &self,
+        due: Vec<Found>,
+        asked: bool,
+        skipped: &mut BTreeMap<String, u64>,
+        scanned: &mut Option<u64>,
+        now: SystemTime,
+        stop: &dyn Fn() -> bool,
+    ) -> Vec<Found> {
+        let ids: HashSet<String> = due
+            .iter()
+            .filter_map(|entry| entry.candidate.conversation.clone())
+            .collect();
+        if ids.is_empty() {
+            return due;
+        }
+        let bytes: u64 = due
+            .iter()
+            .filter(|entry| entry.candidate.conversation.is_some())
+            .map(|entry| entry.bytes)
+            .sum();
+        let last = lock(&self.report)
+            .get(Area::AgentConversations.as_str())
+            .and_then(|report| report.last_reference_scan_at);
+        let soon =
+            last.is_some_and(|at| unix(now).saturating_sub(at) < REFERENCE_SCAN_EVERY.as_secs());
+        let named = if !asked && (soon || bytes < REFERENCE_SCAN_MIN_BYTES) {
+            Err("reference_scan_not_due")
+        } else {
+            let profiles = areas::profiles(&self.data_dir);
+            refs::mentioned(&self.data_dir, &profiles, &ids, stop)
+                .inspect(|_| *scanned = Some(unix(now)))
+                .map_err(|error| {
+                    tracing::warn!(%error, "provider conversations not checked; all are kept");
+                    "references_unreadable"
+                })
+        };
+        due.into_iter()
+            .filter(|entry| {
+                let Some(id) = &entry.candidate.conversation else {
+                    return true;
+                };
+                let why = match &named {
+                    Ok(named) if !named.contains(id) => return true,
+                    Ok(_) => "named_by_another_conversation",
+                    Err(why) => why,
+                };
+                *skipped.entry(why.to_owned()).or_default() += 1;
+                false
+            })
+            .collect()
+    }
+
+    /// What of `area` has been unused for its limit, to the day, so that the answer stays the same
+    /// while a person looks at it. None when nothing is, or when the host cannot say what is in use.
+    pub(crate) fn offer(&self, area: Area, now: SystemTime) -> Option<Offer> {
+        let ctx = self.request_context(area)?;
+        let (found, complete) = self.find(area, &ctx, &mut BTreeMap::new(), &|| false);
+        let cutoff = cutoff(now, (self.rules)(area).max_idle);
+        let mut offer = Offer::default();
+        let mut hash = Sha256::new();
+        hash.update(b"storage-reclaim:v1\0");
+        let mut entries: Vec<&Found> = found.iter().filter(|f| f.last_used < cutoff).collect();
+        entries.sort_by(|a, b| a.candidate.parts.cmp(&b.candidate.parts));
+        if !complete || entries.is_empty() {
+            return None;
+        }
+        for entry in entries {
+            offer.entries += 1;
+            offer.bytes += entry.bytes;
+            for ((path, _), tree) in entry.candidate.parts.iter().zip(&entry.trees) {
+                offer.files += tree.files;
+                let path = path.as_os_str().as_encoded_bytes();
+                hash.update((path.len() as u64).to_le_bytes());
+                hash.update(path);
+                for part in [tree.id.0, tree.id.1, tree.bytes, tree.files] {
+                    hash.update(part.to_le_bytes());
+                }
+            }
+        }
+        offer.token = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Some(offer)
+    }
+
+    fn request_context(&self, area: Area) -> Option<Context> {
+        match (self.context.get(), area) {
+            (Some(context), _) => context(),
+            (None, Area::AgentTemp | Area::AgentLogs) => Some(Context::default()),
+            (None, _) => None,
+        }
+    }
+
+    /// Removes what [Reclaimer::offer] listed, when `token` still names exactly that.
+    pub(crate) fn remove_offered(
+        &self,
+        area: Area,
+        token: &str,
+        now: SystemTime,
+    ) -> Option<AreaReport> {
+        if self.offer(area, now)?.token != token {
+            return None;
+        }
+        let ctx = self.request_context(area)?;
+        let how = Pass {
+            asked: true,
+            ..Pass::default()
+        };
+        // The same day-exact limit as the offer: entries that got old enough since are left.
+        let at = cutoff(now, Duration::ZERO);
+        Some(self.pass(area, &ctx, how, Duration::from_secs(30 * 60), at, &|| false))
+    }
+}
+
+/// The start of `now`'s day (UTC), `idle` earlier.
+fn cutoff(now: SystemTime, idle: Duration) -> SystemTime {
+    let day = unix(now) / DAY.as_secs() * DAY.as_secs();
+    (SystemTime::UNIX_EPOCH + Duration::from_secs(day))
+        .checked_sub(idle)
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// All parts of one entry, or why it stays. Every part is moved aside and checked before the first is
+/// deleted: a conversation used meanwhile gets all of its files back.
+fn remove_all(entry: &Found, reads: Reads) -> Result<(), &'static str> {
+    let mut aside: Vec<(PathBuf, &Path, &Path)> = Vec::new();
+    for ((path, root), tree) in entry.candidate.parts.iter().zip(&entry.trees) {
+        let why = match tree::set_aside(path, root, tree, reads) {
+            Ok(moved) => {
+                aside.push((moved, path, root));
+                continue;
+            }
+            Err(NotRemoved::Changed) => "used_meanwhile",
+            Err(NotRemoved::Failed(error)) => {
+                tracing::warn!(%error, "a storage cleanup entry could not be moved aside");
+                "failed"
+            }
+        };
+        for (moved, path, _) in aside {
+            tree::put_back(&moved, path);
+        }
+        return Err(why);
+    }
+    let mut result = Ok(());
+    for (moved, _, root) in aside {
+        // What is left keeps its private name, and the next pass deletes it.
+        if let Err(error) = tree::delete_aside(&moved, root) {
+            tracing::warn!(%error, "a storage cleanup entry was not deleted completely");
+            result = Err("failed");
+        }
+    }
+    result
+}
+
+/// Removes one entry of worktree trash a person chose, whatever its age. `same` says whether the entry
+/// is still the one they saw; it is asked again once nothing can reach the entry by its name.
+pub(crate) fn remove_chosen(
+    path: &Path,
+    root: &Path,
+    same: impl Fn(&Path) -> bool,
+) -> Result<(u64, u64), String> {
+    const CHANGED: &str = "changed";
+    if !same(path) {
+        return Err(CHANGED.to_owned());
+    }
+    let tree = tree::inspect_chosen(path).map_err(|e| e.to_string())?;
+    if let Some(keep) = tree.keep {
+        return Err(format!("not deleted: {}", keep.as_str()));
+    }
+    let aside = root.join(format!(
+        "{}{}",
+        tree::ASIDE_PREFIX,
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::rename(path, &aside).map_err(|e| e.to_string())?;
+    if !same(&aside) {
+        tree::put_back(&aside, path);
+        return Err(CHANGED.to_owned());
+    }
+    tree::delete_aside(&aside, root).map_err(|e| e.to_string())?;
+    Ok((tree.bytes, tree.files))
+}
+
+/// Raises its flag when dropped, so an aborted task stops the blocking pass it waits for.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

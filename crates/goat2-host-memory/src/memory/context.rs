@@ -33,7 +33,7 @@ pub use goat2_contracts::limits::{
     MEMORY_BOT_L1_MAX_CHARS, MEMORY_RULES_L1_MAX_CHARS, MEMORY_USER_L1_MAX_CHARS,
 };
 
-const SESSIONS_DIR: &str = ".sessions";
+pub(super) const SESSIONS_DIR: &str = ".sessions";
 const MAX_PERSISTED_RECALLED_CHUNKS: usize = 512;
 
 /// Frozen session-start L1 snapshot persisted on the actor's live `Session` state and sidecar.
@@ -451,6 +451,9 @@ pub fn persist_session_memory_state(
         let rel = session_state_rel_path(&thread_id);
         match serde_json::to_vec(&state) {
             Ok(bytes) => {
+                let _sweep = super::sidecar_gc::SESSION_SIDECARS
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
                 if let Err(err) = atomic_write(&memory_root, &rel, &bytes) {
                     tracing::debug!(thread = %thread_id, %err, "failed to persist session memory sidecar");
                 }

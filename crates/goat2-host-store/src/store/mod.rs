@@ -25,7 +25,7 @@ use lane_a::*;
 mod cold_pass;
 pub use cold_pass::*;
 mod cold_loop;
-pub use cold_loop::{ColdGateAnswer, spawn_cold_maintenance};
+pub use cold_loop::{ColdGateAnswer, ColdTick, spawn_cold_maintenance};
 
 #[cfg(test)]
 mod cold_pass_tests;
