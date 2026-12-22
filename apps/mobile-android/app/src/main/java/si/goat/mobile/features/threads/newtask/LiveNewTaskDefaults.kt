@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskDefaultMachine
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
@@ -64,12 +65,14 @@ internal class LiveNewTaskDefaults(private val runtime: LiveGoatCoreClientRuntim
     private fun bump() = frames.update { it + 1L }
 
     fun applyTo(catalog: NewTaskCatalog): NewTaskCatalog = catalog.copy(
-        environments = catalog.environments.map { it.copy(worktreesStartFromRemote = startsFromRemote(it.environmentId)) },
+        environments = catalog.environments.map { it.copy(worktreesStartFromRemote = startsFromRemote(it.environmentId) ?: it.fleet?.let { relay -> startsFromRemote(relay.transportEnvironmentId) }) },
         projects = catalog.projects.map { it.copy(defaultWorkspaceMode = projects[it.environmentId]?.get(it.id)?.workspaceMode) },
+        lastProject = catalog.lastProject ?: NewTaskLocalPrefs.lastProject(),
         useLastProject = NewTaskLocalPrefs.useLastProject(),
         defaultMachine = defaultMachine(catalog),
     )
 
+    /** A relayed machine follows the computer that relays it (RN newTaskFleetMachineServerConfig). */
     private fun startsFromRemote(environmentId: String): Boolean? =
         runtime.frames.hostSettingsFor(environmentId)?.takeIf { it.has(START_FROM_REMOTE) }?.optBoolean(START_FROM_REMOTE, true)
 
@@ -100,6 +103,8 @@ internal class LiveNewTaskDefaults(private val runtime: LiveGoatCoreClientRuntim
             ),
         )
     }
+
+    fun rememberProject(project: NewTaskProjectRef) = NewTaskLocalPrefs.rememberProject(project)
 
     /** Remembers where this phone started work last, for the computer whose "Last used" setting reads it. */
     fun rememberMachine(host: String, machine: String) =

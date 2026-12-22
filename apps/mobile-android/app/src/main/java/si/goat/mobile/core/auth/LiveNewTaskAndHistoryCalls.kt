@@ -365,6 +365,7 @@ internal class LiveNewTaskAndHistoryCalls(
 
     fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult {
         lastProjectFlow.value = ref
+        defaults.rememberProject(ref)
         return CoreActionResult.Accepted
     }
 

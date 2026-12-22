@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -32,7 +33,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
@@ -45,14 +48,22 @@ import si.goat.mobile.features.threads.newtask.DefaultMachineView
 import si.goat.mobile.features.threads.newtask.NewTaskDraftController
 import si.goat.mobile.features.threads.newtask.NewTaskEntry
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
-import si.goat.mobile.features.threads.newtask.NewTaskQueuedStart
+import si.goat.mobile.features.threads.newtask.NO_PROJECT_START_LOCATION_ID
+import si.goat.mobile.features.threads.newtask.NewTaskSentStart
+import si.goat.mobile.features.threads.newtask.OpenSuggestedProject
+import si.goat.mobile.features.threads.newtask.defaultMachineRoute
+import si.goat.mobile.features.threads.newtask.startNewTask
 import si.goat.mobile.features.threads.newtask.NewTaskRuntime
 import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
 import si.goat.mobile.features.threads.newtask.SharedPreferencesNewTaskDraftPersistence
 import si.goat.mobile.features.threads.newtask.projectChooserScope
 import si.goat.mobile.features.threads.newtask.rememberDefaultMachineView
 import si.goat.mobile.features.threads.newtask.resolveNewTaskEntry
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 
 /**
  * Android Beta .24 lane A1: New Task follows the settings the person chose. Every test sends the frames a computer
@@ -145,8 +156,8 @@ class Beta24NewTaskDefaultMachineTest {
         fun chooser() = projectChooserScope(live.newTaskCatalog.value, GoatRoute.NewTaskProject(defaultMachine = true), null)
     }
 
-    private fun project(id: String = "goat", mode: String? = null, model: String? = null, instance: String = "claude", effort: String? = null) = JSONObject()
-        .put("id", id).put("title", id).put("workspaceRoot", "/work/$id")
+    private fun project(id: String = "goat", mode: String? = null, model: String? = null, instance: String = "claude", effort: String? = null, root: String = "/work/$id") = JSONObject()
+        .put("id", id).put("title", id).put("workspaceRoot", root)
         .putOpt("defaultThreadEnvMode", mode)
         .put(
             "defaultModelSelection",
@@ -256,16 +267,35 @@ class Beta24NewTaskDefaultMachineTest {
     }
 
     @Test
-    fun gp14_aQueuedTaskIsSentAsItWasShown() = runBlocking<Unit> {
+    fun gp14_aTaskQueuedOfflineKeepsWhatItShowedAlsoAfterAnEdit() = runBlocking<Unit> {
         val phone = Phone()
         phone.projects(project())
-        phone.open()
-        phone.store.update("r1") { it.copy(text = "Later", queued = NewTaskQueuedStart(1L, "gpt-6.3-astra")) }
+        val client = object : GoatCoreClient by phone.live {
+            override val newTaskCatalog = MutableStateFlow(phone.live.newTaskCatalog.value.let { it.copy(environments = it.environments.map { env -> env.copy(phase = NewTaskConnectionPhase.OFFLINE) }) })
+        }
+        val controller = NewTaskDraftController(client, phone.store, scope)
+        controller.ensureLoaded("r1", phone.project())
+        controller.setText("r1", "Later")
+        assertEquals(NewTaskStartOutcome.Queued, controller.start("r1", phone.project()))
         phone.projects(project(mode = "worktree", model = "opus"))
-        phone.open()
-        phone.controller.loadModels("r1", phone.project().ref).join()
+        client.newTaskCatalog.value = phone.live.newTaskCatalog.value
+        controller.consumeStartResult("r1")
+        controller.setText("r1", "Later, edited")
+        controller.applyDefaults("r1", phone.project())
+        controller.loadModels("r1", phone.project().ref).join()
         assertEquals(NewTaskWorkspaceMode.LOCAL, phone.store.get("r1").workspaceMode)
         assertEquals("gpt-6.3-astra", phone.store.get("r1").selection?.modelId)
+    }
+
+    @Test
+    fun gp14_aDraftWhoseAnswerWasLostStillTakesTheDefaultOfAnotherProject() = runBlocking<Unit> {
+        val phone = Phone()
+        phone.projects(project(mode = "worktree"), project("plain"))
+        phone.open(phone.project(id = "plain"))
+        phone.store.update("r1") { it.copy(sent = NewTaskSentStart(1L, "{}")) }
+        phone.store.resetWorkspace("r1")
+        phone.open()
+        assertEquals(NewTaskWorkspaceMode.WORKTREE, phone.store.get("r1").workspaceMode)
     }
 
     @Test
@@ -325,6 +355,16 @@ class Beta24NewTaskDefaultMachineTest {
         assertEquals(NewTaskEntry.ChooseProject, resolveNewTaskEntry(restarted.live.newTaskCatalog.value, "r1"))
     }
 
+    @Test
+    fun as02_theLastProjectOpensAgainAfterARestart() = runBlocking<Unit> {
+        val phone = Phone()
+        phone.projects(project(), project("other"))
+        phone.live.rememberNewTaskProject(NewTaskProjectRef(HUB, "other"))
+        val restarted = Phone()
+        restarted.projects(project(), project("other"))
+        assertEquals("other", (resolveNewTaskEntry(restarted.live.newTaskCatalog.value, "r1") as NewTaskEntry.Draft).draft.projectId)
+    }
+
     // ---- ST-02: the computer's "Default machine" ----
 
     @Test
@@ -363,11 +403,47 @@ class Beta24NewTaskDefaultMachineTest {
         phone.live.switchActiveHost(HUB)
         phone.settings("defaultExecutionMachine" to BOX)
         assertEquals(BOX, (resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1") as NewTaskEntry.Draft).draft.environmentId)
+        phone.settings("defaultExecutionMachine" to "last")
         assertEquals(
-            "the machine the list shows still wins",
-            HUB,
-            (resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1", listEnvironmentId = HUB) as NewTaskEntry.Draft).draft.environmentId,
+            "with Last used, the machine the list shows wins",
+            BOX,
+            (resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1", listEnvironmentId = BOX) as NewTaskEntry.Draft).draft.environmentId,
         )
+    }
+
+    @Test
+    fun st02_theLastProjectMovesToTheChosenMachineWhenItHasACopy() = runBlocking<Unit> {
+        val phone = Phone()
+        phone.connect(BOX, "Linux box")
+        phone.live.switchActiveHost(HUB)
+        phone.projects(project(), project("only-here"))
+        phone.projects(project("first-on-box"), project("goat-on-box", root = "/srv/goat"), env = BOX)
+        fun entry(last: String): NewTaskEntry.Draft {
+            runBlocking { phone.live.rememberNewTaskProject(NewTaskProjectRef(HUB, last)) }
+            return resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1") as NewTaskEntry.Draft
+        }
+        phone.settings("defaultExecutionMachine" to "last")
+        assertEquals("Last used moves no project", HUB to "goat", entry("goat").draft.let { it.environmentId to it.projectId })
+        phone.settings("defaultExecutionMachine" to BOX)
+        assertEquals(BOX to "goat-on-box", entry("goat").draft.let { it.environmentId to it.projectId })
+        assertEquals("never another project", BOX to NO_PROJECT_START_LOCATION_ID, entry("only-here").draft.let { it.environmentId to it.projectId })
+    }
+
+    @Test
+    fun st02_aProjectWaitsForItsRelayedDefaultMachineAndOpensThere() = runBlocking<Unit> {
+        val phone = phoneWithStudioAsDefault()
+        phone.live.rememberNewTaskProject(NewTaskProjectRef(HUB, "goat"))
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.NewTaskProject) {} })
+        assertTrue(navigator.startNewTask(phone.live.newTaskCatalog.value, requestId = "r1"))
+        val opened = Chooser(phone, navigator.topRoute as GoatRoute.NewTaskProject).opened
+        assertEquals(listOf(STUDIO to "goat"), opened.map { it.environmentId to it.id })
+        assertEquals("already open: straight to the draft", STUDIO, (resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r2") as NewTaskEntry.Draft).draft.environmentId)
+
+        val offline = phoneWithStudioAsDefault(online = false)
+        offline.live.rememberNewTaskProject(NewTaskProjectRef(HUB, "goat"))
+        val entry = resolveNewTaskEntry(offline.live.newTaskCatalog.value, "r3") as NewTaskEntry.OpenDefaultMachine
+        val chooser = Chooser(offline, defaultMachineRoute(entry.suggested))
+        assertTrue("nothing opens on another machine by itself", chooser.opened.isEmpty() && chooser.view is DefaultMachineView.Notice)
     }
 
     // ---- NQ-02: "Start from remote" ----
@@ -395,6 +471,17 @@ class Beta24NewTaskDefaultMachineTest {
         phone.controller.setStartFromOrigin("r1", false)
         phone.open()
         assertFalse("the person's toggle was overwritten", phone.send().strategy().getBoolean("startFromOrigin"))
+    }
+
+    @Test
+    fun nq02_aRelayedMachineFollowsTheComputerThatRelaysIt() = runBlocking<Unit> {
+        val phone = Phone()
+        phone.fleet()
+        phone.settings("newWorktreesStartFromOrigin" to false)
+        phone.openStudio()
+        val there = phone.project(STUDIO)
+        phone.open(there)
+        assertFalse(phone.send(there).strategy().getBoolean("startFromOrigin"))
     }
 
     // ---- GP-15: the project's model ----
@@ -425,6 +512,8 @@ class Beta24NewTaskDefaultMachineTest {
         phone.store.resetWorkspace("r1")
         phone.open()
         assertEquals("opus", phone.store.get("r1").selection?.modelId)
+        phone.controller.setSelection("r1", phone.store.get("r1").selection!!.copy(runtimeMode = "Supervised"))
+        assertFalse("a runtime mode is not a choice of model", phone.store.get("r1").selectionChosen)
         val picked = phone.store.get("r1").availableModels.first { it.id == "shared" }
         phone.controller.setSelection("r1", phone.store.get("r1").selection!!.copy(modelId = picked.id, modelLabel = picked.label, providerInstanceId = picked.providerInstanceId))
         phone.store.resetWorkspace("r1")
@@ -443,10 +532,11 @@ class Beta24NewTaskDefaultMachineTest {
     }
 
     /** What the chooser reads, composed without a window: a mounted screen would need a JVM of its own. */
-    private inner class Chooser(phone: Phone) {
+    private inner class Chooser(phone: Phone, route: GoatRoute.NewTaskProject = GoatRoute.NewTaskProject(defaultMachine = true)) {
         private val clock = BroadcastFrameClock()
         private val recomposer = Recomposer(scope.coroutineContext + clock)
         var view: DefaultMachineView? = null
+        val opened = mutableListOf<NewTaskProject>()
         private var catalog = NewTaskCatalog.NotAttached
         val startsOn: String? get() = projectChooserScope(catalog, GoatRoute.NewTaskProject(defaultMachine = true), null).startTarget?.environmentId
 
@@ -457,6 +547,7 @@ class Beta24NewTaskDefaultMachineTest {
                 val shown = rememberDefaultMachineView(true, live, phone.live)
                 view = shown
                 catalog = shown.applyTo(live)
+                OpenSuggestedProject(route, shown, phone.live) { opened += it }
             }
             settle()
         }

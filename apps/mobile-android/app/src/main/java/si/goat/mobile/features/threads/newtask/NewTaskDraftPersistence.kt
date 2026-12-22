@@ -144,9 +144,9 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             selectedBranch = json.optText("selectedBranch"),
             worktreePath = json.optText("worktreePath"),
             startFromOrigin = json.getBoolean("startFromOrigin"),
-            // A draft of an earlier version was Local without anyone choosing it; what differs from that was chosen.
-            workspaceChosen = json.optBoolean("workspaceChosen", json.getString("workspaceMode") != NewTaskWorkspaceMode.LOCAL.name),
-            startFromOriginChosen = json.optBoolean("startFromOriginChosen", json.getBoolean("startFromOrigin")),
+            // A draft of an earlier version was Local without anyone choosing it; what differs from that, or was sent, was chosen.
+            workspaceChosen = json.optBoolean("workspaceChosen", json.getString("workspaceMode") != NewTaskWorkspaceMode.LOCAL.name || json.has("queued") || json.has("sent")),
+            startFromOriginChosen = json.optBoolean("startFromOriginChosen", json.getBoolean("startFromOrigin") || json.has("queued") || json.has("sent")),
             selectionChosen = json.optBoolean("selectionChosen", true),
             pullRequestReference = json.optText("pullRequestReference"),
             selection = json.optJSONObject("selection")?.let {

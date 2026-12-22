@@ -16,15 +16,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskDefaultMachine
 import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteParams
 
 /** What a computer reports about where new work starts; machine ids are environment ids of this phone. */
 internal data class DefaultMachineInput(
@@ -51,10 +57,10 @@ internal fun resolveNewTaskDefaultMachine(input: DefaultMachineInput): NewTaskDe
     val here = NewTaskDefaultMachine.Ready(primary)
     fun find(id: String) = input.environments.firstOrNull { it.environmentId == id }
     fun chosen(id: String): NewTaskDefaultMachine {
-        if (id == primary) return here
+        if (id == primary) return NewTaskDefaultMachine.Ready(primary, chosen = true)
         val machine = find(id)
         return when {
-            machine != null && machine.takesNewWork -> NewTaskDefaultMachine.Ready(id)
+            machine != null && machine.takesNewWork -> NewTaskDefaultMachine.Ready(id, chosen = true)
             machine != null -> NewTaskDefaultMachine.Unavailable(machine.label)
             input.fleetKnown -> NewTaskDefaultMachine.Unavailable(id)
             else -> NewTaskDefaultMachine.Unknown
@@ -64,7 +70,7 @@ internal fun resolveNewTaskDefaultMachine(input: DefaultMachineInput): NewTaskDe
         SETTING_LAST -> input.lastUsed?.let(::find)?.takeIf { it.takesNewWork }?.let { NewTaskDefaultMachine.Ready(it.environmentId) } ?: here
         SETTING_HUB -> when {
             input.hub != null -> chosen(input.hub)
-            input.fleetKnown -> here
+            input.fleetKnown -> NewTaskDefaultMachine.Ready(primary, chosen = true)
             else -> NewTaskDefaultMachine.Unknown
         }
         else -> chosen(setting)
@@ -80,6 +86,43 @@ private val NewTaskEnvironment.takesNewWork: Boolean
 /** The connected computer new work falls back to: one this phone is paired with before a machine it relays. */
 internal val NewTaskCatalog.fallbackEnvironment: NewTaskEnvironment?
     get() = connectedEnvironments.firstOrNull { it.fleet == null } ?: connectedEnvironments.firstOrNull()
+
+/**
+ * RN initialDraftMachine (initialDraftMachine.ts:17-30): the suggested project's copy on the chosen default machine, or
+ * No project there. Never another project of that machine.
+ */
+internal fun projectOnDefaultMachine(catalog: NewTaskCatalog, suggested: NewTaskProject, environmentId: String): NewTaskProject {
+    if (suggested.environmentId == environmentId) return suggested
+    val there = catalog.projects.filter { it.environmentId == environmentId && !it.isArchived && !it.isScratch }
+    return matchCarriedFleetProject(there, suggested.takeUnless { it.isScratch }) ?: noProjectStartLocation(environmentId)
+}
+
+private const val SUGGESTED_ENVIRONMENT = "suggestedEnvironmentId"
+private const val SUGGESTED_PROJECT = "suggestedProjectId"
+
+/** Choose project for a [suggested] project whose default machine is not open yet, or cannot be used. */
+internal fun defaultMachineRoute(suggested: NewTaskProjectRef) = GoatRoute.NewTaskProject(
+    defaultMachine = true,
+    params = GoatRouteParams(mapOf(SUGGESTED_ENVIRONMENT to suggested.environmentId, SUGGESTED_PROJECT to suggested.projectId)),
+)
+
+/** Opens the suggested project of a [defaultMachineRoute] on the default machine, as if it was picked, once that is ready. */
+@Composable
+internal fun OpenSuggestedProject(route: GoatRoute.NewTaskProject, view: DefaultMachineView, coreClient: GoatCoreClient, onOpen: (NewTaskProject) -> Unit) {
+    val environment = route.params[SUGGESTED_ENVIRONMENT] ?: return
+    val project = route.params[SUGGESTED_PROJECT] ?: return
+    LaunchedEffect(view is DefaultMachineView.Ready) {
+        if (view !is DefaultMachineView.Ready) return@LaunchedEffect
+        val target = coreClient.newTaskCatalog.value.defaultMachine as? NewTaskDefaultMachine.Ready ?: return@LaunchedEffect
+        // The catalog may list the projects of a machine that just opened a moment later.
+        val catalog = withTimeoutOrNull(CATALOG_WAIT_MS) {
+            coreClient.newTaskCatalog.first { catalog -> catalog.projects.any { it.environmentId == target.environmentId } }
+        } ?: coreClient.newTaskCatalog.value
+        catalog.project(NewTaskProjectRef(environment, project))?.let { onOpen(projectOnDefaultMachine(catalog, it, target.environmentId)) }
+    }
+}
+
+private const val CATALOG_WAIT_MS = 1_000L
 
 /** The default machine as Choose project shows it: ready, still opening, or named with why it cannot be used now. */
 internal sealed interface DefaultMachineView {

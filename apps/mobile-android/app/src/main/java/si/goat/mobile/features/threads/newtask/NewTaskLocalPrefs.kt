@@ -6,16 +6,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.features.settings.SettingsLocalPrefsStore
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 
 /**
- * What this phone itself remembers for New Task: the "Use last project" switch of Settings, and the machine it last
- * started work on, per computer (RN state/lastExecutionMachine.ts). Neither is ever written to a computer.
+ * What this phone itself remembers for New Task: the "Use last project" switch of Settings, the last project, and the
+ * machine it last started work on, per computer (RN state/lastExecutionMachine.ts). None is ever written to a computer.
  */
 internal object NewTaskLocalPrefs {
     private const val FILE = "goat_new_task_prefs"
     private const val LAST_MACHINE = "lastMachine:"
+    private const val LAST_PROJECT_ENVIRONMENT = "lastProjectEnvironment"
+    private const val LAST_PROJECT = "lastProject"
     private val lock = Any()
     private var settings: SharedPreferences? = null
     private var own: SharedPreferences? = null
@@ -47,6 +50,18 @@ internal object NewTaskLocalPrefs {
     }
 
     fun useLastProject(): Boolean = synchronized(lock) { useLast }
+
+    /** RN `lastThreadProject`: the project New thread opens again, also after a restart. */
+    fun lastProject(): NewTaskProjectRef? = synchronized(lock) {
+        val environment = own?.getString(LAST_PROJECT_ENVIRONMENT, null) ?: return@synchronized null
+        own?.getString(LAST_PROJECT, null)?.let { NewTaskProjectRef(environment, it) }
+    }
+
+    fun rememberProject(project: NewTaskProjectRef) {
+        if (lastProject() == project) return
+        synchronized(lock) { own }?.edit()?.putString(LAST_PROJECT_ENVIRONMENT, project.environmentId)?.putString(LAST_PROJECT, project.projectId)?.apply()
+        changed()
+    }
 
     fun lastMachine(computer: String): String? = synchronized(lock) { own?.getString(LAST_MACHINE + computer, null) }
 

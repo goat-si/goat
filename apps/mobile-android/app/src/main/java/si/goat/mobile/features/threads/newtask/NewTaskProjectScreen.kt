@@ -119,6 +119,7 @@ fun NewTaskProjectScreen(
         navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(chosenProjectDraft(route, store, project))))
     }
 
+    OpenSuggestedProject(route, defaultMachine, coreClient, ::selectProject)
     PromptLinkEffect(route, catalog, workspace.threads, PromptLinkTargets(coreClient, store, threadDrafts, navigator)) { alert = it }
 
     val addProjectLabel = stringResource(R.string.palette_add_project)

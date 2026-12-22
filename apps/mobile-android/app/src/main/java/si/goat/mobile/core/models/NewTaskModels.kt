@@ -58,7 +58,9 @@ data class NewTaskCatalog(
 sealed interface NewTaskDefaultMachine {
     /** The setting or the machine list has not arrived. */
     data object Unknown : NewTaskDefaultMachine
-    data class Ready(val environmentId: String) : NewTaskDefaultMachine
+
+    /** [chosen] when the person named this machine or Hub; false for "Last used", which moves no project. */
+    data class Ready(val environmentId: String, val chosen: Boolean = false) : NewTaskDefaultMachine
 
     /** The chosen machine is offline or gone; new work never moves to another machine by itself. */
     data class Unavailable(val label: String) : NewTaskDefaultMachine

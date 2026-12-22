@@ -125,6 +125,9 @@ fun projectOnEnvironment(catalog: NewTaskCatalog, selected: NewTaskProject, envi
 sealed interface NewTaskEntry {
     data class Draft(val draft: GoatThreadDraft) : NewTaskEntry
     data object ChooseProject : NewTaskEntry
+
+    /** [suggested] belongs on the default machine, which has to be opened first or cannot be used now. */
+    data class OpenDefaultMachine(val suggested: NewTaskProjectRef) : NewTaskEntry
 }
 
 /**
@@ -149,7 +152,8 @@ fun newTaskFilteredProject(catalog: NewTaskCatalog, scopeKey: String, listEnviro
  * RN `handleStartNewTask` (AdaptiveWorkspaceLayout.tsx:504-548) with `newTaskDestination` and
  * `newTaskNoProjectDefault` (new-task-project-selection.ts:253-305). The current thread's project wins,
  * then the thread list's filtered project, then the last project; with none, an empty catalog starts a
- * No project draft on the default machine, and otherwise the person chooses a project.
+ * No project draft on the default machine, and otherwise the person chooses a project. A default machine the person
+ * chose, or Hub, takes the project along when it has a copy of it.
  */
 fun resolveNewTaskEntry(
     catalog: NewTaskCatalog,
@@ -170,8 +174,12 @@ fun resolveNewTaskEntry(
     } else {
         catalog.project(current) ?: catalog.project(filtered) ?: last?.takeIf { !it.isArchived }
     }
+    val default = catalog.defaultMachine
+    val chosenMachine = (default as? NewTaskDefaultMachine.Ready)?.takeIf { it.chosen }?.environmentId
     if (matched != null) {
-        val project = projectScopeSelectionTarget(projectScopeOf(catalog, matched), matched.environmentId, connectedIds)
+        val opened = chosenMachine == null || catalog.environment(chosenMachine)?.fleet == null || catalog.projects.any { it.environmentId == chosenMachine }
+        if (default is NewTaskDefaultMachine.Unavailable || !opened) return NewTaskEntry.OpenDefaultMachine(matched.ref)
+        val project = if (chosenMachine != null) projectOnDefaultMachine(catalog, matched, chosenMachine) else projectScopeSelectionTarget(projectScopeOf(catalog, matched), matched.environmentId, connectedIds)
         return NewTaskEntry.Draft(
             GoatThreadDraft(requestId = requestId, environmentId = project.environmentId, projectId = project.id),
         )
@@ -180,7 +188,7 @@ fun resolveNewTaskEntry(
     val environment = if (hasProjects) {
         null
     } else {
-        catalog.connectedEnvironments.firstOrNull { it.environmentId == listEnvironment }?.environmentId ?: when (val default = catalog.defaultMachine) {
+        catalog.connectedEnvironments.firstOrNull { it.environmentId == listEnvironment && chosenMachine == null && default !is NewTaskDefaultMachine.Unavailable }?.environmentId ?: when (default) {
             // A relayed machine is opened by the chooser first, and an unavailable one is named there.
             is NewTaskDefaultMachine.Ready -> default.environmentId.takeIf { catalog.environment(it)?.fleet == null }
             is NewTaskDefaultMachine.Unavailable -> null
@@ -212,6 +220,7 @@ fun GoatNavigator.startNewTask(
 ): Boolean = when (val entry = resolveNewTaskEntry(catalog, requestId, currentThread, filters = filters)) {
     is NewTaskEntry.Draft -> openDraft(entry.draft)
     NewTaskEntry.ChooseProject -> navigate(GoatRoute.NewTaskProject(defaultMachine = true))
+    is NewTaskEntry.OpenDefaultMachine -> navigate(defaultMachineRoute(entry.suggested))
 }
 
 /** Whether the phase lets a machine answer now (RN UNREACHABLE_PHASES, NewTaskRouteScreen.tsx:53). */

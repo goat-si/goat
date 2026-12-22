@@ -104,7 +104,7 @@ class NewTaskDraftController(
     fun applyDefaults(requestId: String, project: NewTaskProject) {
         val machine = coreClient.newTaskCatalog.value.environment(project.environmentId)
         store.update(requestId) {
-            if (it.queued != null || it.sent != null || it.submitting || it.startResult != null) return@update it
+            if (it.queued != null || it.sent?.params != null || it.submitting || it.startResult != null) return@update it
             val worktree = project.isGitRepo && project.defaultWorkspaceMode == NewTaskWorkspaceMode.WORKTREE
             it.copy(
                 workspaceMode = if (it.keepsWorkspace) it.workspaceMode else if (worktree) NewTaskWorkspaceMode.WORKTREE else NewTaskWorkspaceMode.LOCAL,
@@ -149,7 +149,7 @@ class NewTaskDraftController(
                         val default = result.value.defaultSelection?.takeIf { selection -> models.any { it.id == selection.modelId } }
                             ?: models.firstOrNull()?.defaultSelection()
                         // Only a model the person picked, or one already waiting to be sent, outlives the project's own.
-                        val fallback = if (state.selectionChosen || state.queued != null || state.sent != null) kept ?: default else default
+                        val fallback = if (state.selectionChosen || state.queued != null || state.sent?.params != null) kept ?: default else default
                         val notice = state.pendingNotice
                         val linked = notice?.provider?.let { resolveLinkedModel(models, it, notice.model) }
                         state.copy(
@@ -247,7 +247,11 @@ class NewTaskDraftController(
     }
 
     fun setSelection(requestId: String, selection: ComposerSelection) {
-        edit(requestId) { it.copy(selection = selection, selectionChosen = true) }
+        edit(requestId) {
+            // The pickers send the whole selection, also when only the runtime mode changed.
+            val sameModel = it.selection?.copy(runtimeMode = selection.runtimeMode) == selection
+            it.copy(selection = selection, selectionChosen = it.selectionChosen || !sameModel)
+        }
     }
 
     /** RN flow.setRuntimeMode (NewTaskThreadSettings' Runtime menu). */
