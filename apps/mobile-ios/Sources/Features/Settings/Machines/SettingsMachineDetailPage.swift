@@ -29,12 +29,28 @@ public struct SettingsMachineDetailPage: View {
                     hubRoleSection(role)
                 }
 
-                if model.showsProviderSection {
+                if model.showsProviderSection || model.canRefreshProviders {
                     Section {
                         ForEach(model.providerStatusRows) { providerStatusRow($0) }
                         ForEach(model.providerSignInActions) { action in
                             SettingsMachineActionRow(title: action.title, systemImage: "person.crop.circle",
                                                      accessibilityLabel: action.title) { model.openProviderSignIn(action) }
+                                .listRowBackground(palette.card.color)
+                        }
+                        if model.canRefreshProviders {
+                            let title = model.isRefreshingProviders
+                                ? SettingsL10n.pair(en: "Refreshing providers…", ko: "프로바이더 새로 고치는 중…", locale: locale)
+                                : SettingsL10n.pair(en: "Refresh providers", ko: "프로바이더 새로 고침", locale: locale)
+                            SettingsMachineActionRow(title: title, systemImage: "arrow.clockwise", accessibilityLabel: title) {
+                                Task { await model.refreshProviders() }
+                            }
+                            .disabled(model.isRefreshingProviders)
+                            .listRowBackground(palette.card.color)
+                        }
+                        if let error = model.providersRefreshError {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundStyle(palette.danger.color)
                                 .listRowBackground(palette.card.color)
                         }
                     } header: {

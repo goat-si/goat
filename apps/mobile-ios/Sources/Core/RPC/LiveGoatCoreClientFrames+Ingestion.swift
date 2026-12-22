@@ -31,10 +31,12 @@ extension LiveGoatCoreClientFrames {
         var workspaceUrgent = (frameType == "bot_changed" || frameType == "bot_removed") && workspaceChanged
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
+        if frameType == "settings" { threadList.updateSettings(from: root, environmentID: environmentID) }
 
         switch frameType {
         case "phone_hello":
             handlePhoneHelloFrame(root, environmentID: environmentID, socketID: socketID)
+            threadList.beginConnection(environmentID: environmentID, socketID: socketID)
             workspaceChanged = true; workspaceUrgent = true
         case "projects":
             let cardsUpdated = handleProjectsFrame(root, environmentID: environmentID)
@@ -106,6 +108,7 @@ extension LiveGoatCoreClientFrames {
             if let completedSubID = outcome.completedOneShotSubID { onFleetPageOneShotCompleted?(environmentID, socketID, completedSubID) }
             if outcome.changed { workspaceChanged = true }
         case "cards_caught_up":
+            if threadList.finishCatchUp(environmentID: environmentID) { workspaceChanged = true }
             if handleCardsCaughtUpFrame(root, environmentID: environmentID) {
                 workspaceChanged = true; workspaceUrgent = true; cardsCaughtUpEnv = environmentID
             }
@@ -497,9 +500,12 @@ extension LiveGoatCoreClientFrames {
     @discardableResult
     private func handleInboxFrame(_ root: [String: Any], environmentID: String, machineNameLookup: (String) -> String) -> Bool {
         let itemsArr = (root["items"] as? [[String: Any]]) ?? []
+        let unreadable = root["unreadable"] as? [String: Any]
         let completedItems: [[String: Any]]? = lock.withLock {
             guard let part = root["part"] as? [String: Any] else { pendingInboxParts.removeValue(forKey: environmentID); return itemsArr }
             let snapshotID = (part["snapshotId"] as? String) ?? "", index = (part["index"] as? Int) ?? -1, last = (part["last"] as? Bool) ?? false
+            // Only a whole list or the last part may carry `unreadable` (C5-31); anything else is a broken snapshot.
+            guard last || unreadable == nil else { pendingInboxParts.removeValue(forKey: environmentID); return nil }
             let acc: PendingInboxParts
             if index == 0 { acc = PendingInboxParts(snapshotID: snapshotID, nextIndex: 1, items: itemsArr) }
             else if var existing = pendingInboxParts[environmentID], existing.snapshotID == snapshotID, existing.nextIndex == index {
@@ -527,7 +533,8 @@ extension LiveGoatCoreClientFrames {
             }
             return didChange
         }
+        let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)
         if changed { GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)") }
-        return changed
+        return changed || feedChanged
     }
 }

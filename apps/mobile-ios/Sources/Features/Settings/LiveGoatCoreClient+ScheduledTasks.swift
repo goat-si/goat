@@ -26,10 +26,25 @@ extension LiveGoatCoreClient {
             return GoatScheduledTaskRun(status: status, dispatchStatus: dispatch)
         }
         return GoatScheduledTask(
-            id: id, projectID: projectID, title: title, enabled: enabled, schedule: schedule,
+            id: id, projectID: projectID, title: title, prompt: object["prompt"] as? String ?? "",
+            enabled: enabled, schedule: schedule,
+            notificationPolicy: object["notificationPolicy"] as? String ?? GoatScheduledTaskNotificationPolicy.allRuns.rawValue,
+            threadID: (object["boundThreadId"] as? String)?.trimmedNonEmpty,
+            webhook: schedule == .webhook ? decodeWebhookDetails(object, schedule: rawSchedule) : nil,
             nextRunAt: object["nextRunAt"] as? String,
             lastRunStatus: object["lastRunStatus"] as? String ?? "never",
             lastRun: lastRun, lastRunError: object["lastRunError"] as? String
+        )
+    }
+
+    /// The host reports `webhookSignature` as "set" or "none" for every webhook task, and never sends a phone the path
+    /// that carries the URL token (`scheduled_tasks/mod.rs` to_view, `edit.rs` strip_nonlocal_scheduled_task_fields).
+    private static func decodeWebhookDetails(_ object: [String: Any], schedule: [String: Any]) -> GoatScheduledTaskWebhookDetails {
+        let signed = schedule["signature"] is [String: Any] || object["webhookSignature"] as? String == "set"
+        return GoatScheduledTaskWebhookDetails(
+            path: (object["webhookPath"] as? String)?.trimmedNonEmpty,
+            url: (object["webhookUrl"] as? String)?.trimmedNonEmpty,
+            signatureConfigured: signed, hasSecret: signed
         )
     }
 
