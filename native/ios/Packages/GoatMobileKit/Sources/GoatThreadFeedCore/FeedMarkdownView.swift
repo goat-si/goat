@@ -903,17 +903,17 @@ final class FeedMarkdownView: UIView {
                                        paragraphStyle: theme.styles.bodyProseParagraph, formulas: &formulas)
     case .list(let ordered, let start, let items):
       let result = NSMutableAttributedString()
+      let paragraph = theme.styles.listParagraph(ordered: ordered, start: start, count: items.count)
       let markerAttrs: [NSAttributedString.Key: Any] = [
         .font: theme.styles.bodyFont,
         .foregroundColor: palette.body,
-        .paragraphStyle: theme.styles.listItemParagraph,
+        .paragraphStyle: paragraph,
       ]
       for (index, item) in items.enumerated() {
-        let marker = ordered ? "\(start + index).\t" : "•\t"
-        result.append(NSAttributedString(string: marker, attributes: markerAttrs))
+        result.append(NSAttributedString(string: ordered ? "\(start + index).\t" : "•\t", attributes: markerAttrs))
         result.append(FeedAttributed.runs(item, font: theme.styles.bodyFont, line: theme.body.line,
                                           palette: palette, theme: theme, links: &links,
-                                          paragraphStyle: theme.styles.listItemParagraph, formulas: &formulas))
+                                          paragraphStyle: paragraph, formulas: &formulas))
         if index < items.count - 1 {
           result.append(NSAttributedString(string: "\n", attributes: markerAttrs))
         }

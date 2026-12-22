@@ -14,12 +14,15 @@ pub mod inline_diff;
 pub mod omitted_hydration;
 mod omitted_parsers;
 pub mod screen_cell;
+pub mod tool_images;
 pub mod usage_collapse;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_r3;
+#[cfg(test)]
+mod tests_tool_images;
 
 use thiserror::Error;
 
@@ -89,12 +92,13 @@ pub use inline_diff::{
 };
 pub use omitted_hydration::{
     HydratedTurnItemDetail, HydratedTurnItemStatus, ParsedTurnItemKind, ParsedTurnItemSummary,
-    SearchResultEntry, SearchResultKind, ToolOutputImage, ToolOutputLink, is_summarized_input_json,
+    SearchResultEntry, SearchResultKind, ToolOutputLink, is_summarized_input_json,
     parse_get_turn_item_response_json, parse_turn_item_summary_json,
 };
 pub use screen_cell::{
     ScreenCellDetail, ScreenCellImage, ScreenCellReceipt, ScreenCellStatus, ScreenCellTargetKind,
 };
+pub use tool_images::{ToolOutputImage, ToolOutputImageSource, ToolOutputImageState};
 pub use usage_collapse::{
     FleetHubUsageInput, FleetLedgerStatus, FleetUsageCollapseInput, FleetUsageCollapseResult,
     MachineLedgerRow, MachineLedgerStatus, PeerScopedUsageResult, PeerScopedUsageStatus,

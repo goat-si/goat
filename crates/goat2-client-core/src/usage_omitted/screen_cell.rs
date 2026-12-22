@@ -6,7 +6,8 @@
 use serde_json::{Map, Value};
 use url::Url;
 
-use super::omitted_parsers::{bool_any, i32_opt_any, is_safe_attachment_id, non_empty_str_any};
+use super::omitted_parsers::{bool_any, i32_opt_any, non_empty_str_any};
+use super::tool_images::is_safe_attachment_id;
 
 type JsonObject = Map<String, Value>;
 

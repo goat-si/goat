@@ -375,7 +375,7 @@ pub trait BotRuntime: Send + Sync + 'static {
     }
 
     /// `claim` advances the due bot timers. When the claim cannot be sealed afterwards,
-    /// `release` runs with the reason while the claim's admission is still held, so the
+    /// `release` runs with the reason before another Hub copy can be taken, so the
     /// occurrences that did not fire become due again (#6215).
     async fn claim_bot_timers(
         &self,

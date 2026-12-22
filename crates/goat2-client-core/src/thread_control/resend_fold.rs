@@ -8,6 +8,8 @@
 //! `packages/goat2-client/src/queueFold.ts`, and `crates/goat2-host-ports/src/core/mod.rs`
 //! (`switch_blocker`).
 
+mod turn;
+
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS;
@@ -19,6 +21,8 @@ use super::resend_fold_types::{
     ThreadControlFoldSnapshot, build_open_request, json_str_trimmed, json_u64, parse_open_request,
     parse_queued_input, parse_start_hold, parse_string_list,
 };
+use super::turn_signals::TurnSignals;
+use super::turn_state::LocalTurnInput;
 use super::{
     MAX_FOLD_EVENTS_PER_BATCH, MAX_THREAD_CONTROL_FOLD_JSON_BYTES, ThreadControlError,
     check_json_size, trim_non_empty,
@@ -81,6 +85,7 @@ pub struct ThreadControlFoldProjector {
     queue_revision: Option<u64>,
     fenced: bool,
     start_hold: Option<RawStartHold>,
+    turn: TurnSignals,
 }
 
 impl ThreadControlFoldProjector {
@@ -219,6 +224,12 @@ impl ThreadControlFoldProjector {
             self.start_hold = None;
         }
         self.enforce_starting_invariant();
+        self.turn.apply_fold(
+            self.active_run_id.as_deref(),
+            self.active_run_reached_engine,
+            &self.active_run_input_ids,
+            &self.queued_inputs,
+        );
     }
 
     fn is_full_served_card(card: &serde_json::Map<String, Value>) -> bool {
@@ -235,6 +246,8 @@ impl ThreadControlFoldProjector {
         card: &serde_json::Map<String, Value>,
         persisted_checkpoint: bool,
     ) {
+        self.turn
+            .apply_card(card, persisted_checkpoint, Self::is_full_served_card(card));
         if let Some(rev) = json_u64(card.get("queueRevision")) {
             self.queue_revision = Some(rev);
         }
@@ -298,6 +311,12 @@ impl ThreadControlFoldProjector {
         };
         let tag = raw_tag.to_ascii_lowercase();
         let line_at = obj.get("at").and_then(Value::as_str);
+        self.turn.observe(
+            &tag,
+            obj,
+            self.active_run_id.as_deref(),
+            &self.queued_inputs,
+        );
 
         match tag.as_str() {
             "checkpoint" => {
@@ -703,27 +722,7 @@ impl ThreadControlFoldProjector {
     }
 
     pub fn snapshot(&self) -> ThreadControlFoldSnapshot {
-        let active_set: HashSet<&str> = self
-            .active_run_input_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let starting_set: HashSet<&str> =
-            self.starting_input_ids.iter().map(String::as_str).collect();
-
-        let mut visible_queued_inputs = Vec::new();
-        let mut starting_inputs = Vec::new();
-        for q in &self.queued_inputs {
-            if active_set.contains(q.input_id.as_str()) {
-                continue;
-            }
-            if starting_set.contains(q.input_id.as_str()) {
-                starting_inputs.push(q.clone());
-            } else {
-                visible_queued_inputs.push(q.clone());
-            }
-        }
-
+        let (visible_queued_inputs, starting_inputs) = self.split_queue();
         let open_resend_items = self.project_resend_items();
         let open_runless_requests = self
             .open_requests
@@ -733,6 +732,7 @@ impl ThreadControlFoldProjector {
             .collect();
         let start_hold = self.project_start_hold();
         let switch_blocker = self.compute_switch_blocker(start_hold.as_ref());
+        let turn = self.turn_state(&visible_queued_inputs, &LocalTurnInput::default());
 
         ThreadControlFoldSnapshot {
             active_run_id: self.active_run_id.clone(),
@@ -751,6 +751,7 @@ impl ThreadControlFoldProjector {
             all_open_requests: self.open_requests.clone(),
             start_hold,
             switch_blocker,
+            turn,
         }
     }
 

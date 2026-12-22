@@ -1,6 +1,8 @@
 //! UniFFI `ConversationCache` methods for OPT-20 unified shell store (`kv_entries`, indexed
 //! `shell_cards`, and O(machines) `shell_summary`).
 
+mod machine_cache;
+
 use goat2_client_cache::{CacheWrite, CardQueryCursor, CardQueryFilter, ShellCardKey};
 
 use crate::cache::{

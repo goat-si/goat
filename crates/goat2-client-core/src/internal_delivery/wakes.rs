@@ -2,6 +2,7 @@
 //! child-completion wake headers (`childSubagents.ts`), legacy scheduled-task automation prefixes
 //! (`userMessage.ts`), and `gate_script.rs:102` untrusted pre-check output frames.
 
+use super::remote_reports::short_thread_id_label;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -604,10 +605,63 @@ pub fn parse_board_wake(text: &str) -> Option<BoardWakeInfo> {
 pub struct ChildCompletionWakeHeader {
     pub child_thread_id: String,
     pub title: String,
+    /// The host's status word: completed, failed, interrupted, interrupted_by_restart, ... It is
+    /// "failed" when the workspace preparation failed.
     pub status: String,
+    /// The child never started, because its workspace could not be prepared.
+    #[serde(default)]
+    pub workspace_preparation_failed: bool,
 }
 
-/// Parses `[child thread <id> "<title>" finished: <status>]` at the start of `text`.
+/// How a delegated task ended (packages/goat2-client/src/childSubagents.ts,
+/// mapChildNotificationOutcome).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildWakeOutcome {
+    Completed,
+    Failed,
+    /// Interrupted, stopped by a restart, never started, or ended in an unknown way.
+    Stopped,
+}
+
+impl ChildCompletionWakeHeader {
+    pub fn outcome(&self) -> ChildWakeOutcome {
+        match self.status.as_str() {
+            "completed" => ChildWakeOutcome::Completed,
+            "failed" => ChildWakeOutcome::Failed,
+            _ => ChildWakeOutcome::Stopped,
+        }
+    }
+
+    /// The child's title, or its short thread id when it has none.
+    pub fn label(&self) -> String {
+        if self.title.is_empty() {
+            short_thread_id_label(&self.child_thread_id)
+        } else {
+            self.title.clone()
+        }
+    }
+
+    /// One line that names the child and how it ended (delegatedTaskSummary in childSubagents.ts).
+    pub fn summary(&self) -> String {
+        let ended = match self.outcome() {
+            ChildWakeOutcome::Completed => "finished",
+            ChildWakeOutcome::Failed if self.workspace_preparation_failed => {
+                "failed: workspace preparation failed"
+            }
+            ChildWakeOutcome::Failed => "failed",
+            ChildWakeOutcome::Stopped => "stopped",
+        };
+        format!("Delegated task \"{}\" {ended}", self.label())
+    }
+}
+
+/// End of the header of a child whose workspace could not be prepared
+/// (crates/goat2-host-core/src/core/child_preparation.rs).
+const PREPARATION_FAILED_SUFFIX: &str = "\" workspace preparation failed";
+
+/// Parses `[child thread <id> "<title>" finished: <status>]` or
+/// `[child thread <id> "<title>" workspace preparation failed]` at the start of `text`.
 pub fn parse_child_completion_wake_header(text: &str) -> Option<ChildCompletionWakeHeader> {
     let first_line = text.split('\n').next().unwrap_or("").trim_end_matches('\r');
     let rest = first_line.strip_prefix("[child thread ")?;
@@ -618,6 +672,14 @@ pub fn parse_child_completion_wake_header(text: &str) -> Option<ChildCompletionW
         return None;
     }
     let after_id = rest[sp + 1..].strip_prefix('"')?;
+    if let Some(title) = after_id.strip_suffix(PREPARATION_FAILED_SUFFIX) {
+        return Some(ChildCompletionWakeHeader {
+            child_thread_id: child_thread_id.to_owned(),
+            title: title.trim().to_owned(),
+            status: "failed".to_owned(),
+            workspace_preparation_failed: true,
+        });
+    }
     let marker = "\" finished: ";
     let marker_idx = after_id.rfind(marker)?;
     let title = after_id[..marker_idx].trim();
@@ -629,7 +691,14 @@ pub fn parse_child_completion_wake_header(text: &str) -> Option<ChildCompletionW
         child_thread_id: child_thread_id.to_owned(),
         title: title.to_owned(),
         status: status.to_owned(),
+        workspace_preparation_failed: false,
     })
+}
+
+/// The child's own report: everything below the wake's header line.
+pub fn child_wake_report(text: &str) -> &str {
+    text.split_once('\n')
+        .map_or("", |(_, report)| report.trim())
 }
 
 // ---------------------------------------------------------------------------

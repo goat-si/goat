@@ -211,8 +211,11 @@ pub(in crate::bot::auto_hub) async fn receive(
         Request::Probe {} => {
             if v.me == v.hub.owner {
                 active_roster(host, &v.hub)?;
+                let gates = gates(host)?;
                 require(
-                    peer == v.leader && gates(host)?.writes.try_write().is_ok(),
+                    peer == v.leader
+                        && gates.writes.try_write().is_ok()
+                        && gates.claim.try_lock().is_ok(),
                     "Hub owner still draining",
                 )?;
             }

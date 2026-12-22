@@ -68,9 +68,13 @@ impl<K: PartialEq> Backoff<K> {
     }
 }
 
-/// Lock contention costs nothing and clears on its own; it never extends a delay.
+/// Lock contention and a copy superseded by a newer write clear on their own; they never extend
+/// a delay.
 pub(super) fn busy(error: &str) -> bool {
-    matches!(error, "Hub copy in progress" | "Hub writes still active")
+    matches!(
+        error,
+        "Hub copy in progress" | "Hub writes still active" | super::SUPERSEDED
+    )
 }
 
 #[cfg(test)]

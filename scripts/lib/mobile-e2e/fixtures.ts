@@ -93,6 +93,11 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
     title: "Lane results with thread links",
     prompt: "[seed:links] Summarize what each lane changed and link each lane's thread.",
   },
+  {
+    key: "list",
+    title: "Forty release checks",
+    prompt: "[seed:list] List all forty release checks as one numbered list, then say how many there are.",
+  },
 ];
 
 export const SEED_BOT_NAME = "GOAT Bot";
@@ -177,6 +182,13 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
               "- Pen direct dial backoff ([Pen direct dial retries back off from 250 ms to 4 s under load on every machine](goat-thread://v1/thr_seed_pen_backoff)), 50/50 runs green.",
             ].join("\n"),
           },
+        ],
+      },
+      {
+        // One numbered list whose markers grow to two digits, with a paragraph after it: the feed must show 1 to 40.
+        match: "[seed:list]",
+        steps: [
+          { text: Array.from({ length: 40 }, (_, index) => `${index + 1}. Release check ${index + 1}`).join("\n") + "\n\nThat is all 40 checks." },
         ],
       },
       {

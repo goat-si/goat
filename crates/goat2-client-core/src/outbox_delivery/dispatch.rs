@@ -9,8 +9,9 @@ use crate::outbox_delivery::engine::OutboxDeliveryEngine;
 use crate::outbox_delivery::types::{
     OutboxChange, OutboxEntry, OutboxWaitReason, validate_wait_reason,
 };
+use crate::outbox_delivery::uncertain::is_unacked_error;
 use crate::outbox_delivery::{
-    OutboxDeliveryError, OutboxEntryStatus, UPLOAD_RETRY_EXHAUSTED_MESSAGE,
+    OutboxDeliveryError, OutboxEntryStatus, OutboxUncertainCause, UPLOAD_RETRY_EXHAUSTED_MESSAGE,
 };
 
 impl OutboxDeliveryEngine {
@@ -63,7 +64,7 @@ impl OutboxDeliveryEngine {
 
         // Reconcile older-generation and lease-expired (`in_flight_timeout_ms`) `InFlight` entries
         // for this environment before head-of-line selection so wedged sends recover automatically.
-        let mut stale_in_flight: Vec<(String, u64, &'static str)> = self
+        let mut stale_in_flight: Vec<(String, u64, OutboxUncertainCause)> = self
             .entries
             .values()
             .filter_map(|entry| {
@@ -79,7 +80,7 @@ impl OutboxDeliveryEngine {
                     return Some((
                         entry.entry_id.clone(),
                         entry.sequence_order,
-                        "socket generation advanced before delivery ack",
+                        OutboxUncertainCause::ConnectionReplaced,
                     ));
                 }
                 let started_at = self
@@ -91,7 +92,7 @@ impl OutboxDeliveryEngine {
                     return Some((
                         entry.entry_id.clone(),
                         entry.sequence_order,
-                        "in-flight delivery lease expired before ack",
+                        OutboxUncertainCause::TimedOut,
                     ));
                 }
                 None
@@ -99,22 +100,18 @@ impl OutboxDeliveryEngine {
             .collect();
         stale_in_flight.sort_by_key(|(_, seq, _)| *seq);
 
-        for (entry_id, _, reason_msg) in stale_in_flight {
+        for (entry_id, _, cause) in stale_in_flight {
             self.in_flight_started_at_ms.remove(&entry_id);
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.in_flight_socket_generation = None;
                 entry.updated_at_ms = now_ms;
-                entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
+                entry.mark_uncertain(cause);
                 if entry.attempt_count >= self.policy.max_attempts {
                     entry.status = OutboxEntryStatus::FailedPermanent;
                     entry.next_retry_at_ms = None;
-                    entry.last_error = Some(format!(
-                        "{reason_msg} after max delivery attempts exhausted"
-                    ));
                 } else {
                     entry.status = OutboxEntryStatus::RetryScheduled;
                     entry.next_retry_at_ms = Some(now_ms);
-                    entry.last_error = Some(reason_msg.into());
                 }
                 let snapshot = entry.clone();
                 self.push_updated(snapshot);
@@ -147,7 +144,7 @@ impl OutboxDeliveryEngine {
                     }
                     continue;
                 }
-                if entry.is_editing {
+                if entry.is_editing || self.blocks_uncertain_dispatch(entry) {
                     continue;
                 }
                 let is_ready = match entry.status {
@@ -192,7 +189,7 @@ impl OutboxDeliveryEngine {
                 entry.lifetime_attempts = entry.lifetime_attempts.saturating_add(1);
                 entry.in_flight_socket_generation = Some(socket_generation);
                 entry.next_retry_at_ms = None;
-                entry.wait_reason = None;
+                entry.apply_wait_reason(None);
                 entry.updated_at_ms = now_ms;
                 self.in_flight_started_at_ms.insert(entry_id, now_ms);
                 let snapshot = entry.clone();
@@ -259,16 +256,13 @@ impl OutboxDeliveryEngine {
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.in_flight_socket_generation = None;
                 entry.updated_at_ms = now_ms;
-                entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
+                entry.mark_uncertain(OutboxUncertainCause::ConnectionLost);
                 if entry.attempt_count >= self.policy.max_attempts {
                     entry.status = OutboxEntryStatus::FailedPermanent;
                     entry.next_retry_at_ms = None;
-                    entry.last_error =
-                        Some("socket disconnected after max delivery attempts exhausted".into());
                 } else {
                     entry.status = OutboxEntryStatus::RetryScheduled;
                     entry.next_retry_at_ms = Some(now_ms);
-                    entry.last_error = Some("socket disconnected before delivery ack".into());
                 }
                 let snapshot = entry.clone();
                 self.push_updated(snapshot.clone());
@@ -318,16 +312,13 @@ impl OutboxDeliveryEngine {
 
         entry.in_flight_socket_generation = None;
         entry.updated_at_ms = now_ms;
-        entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
+        entry.mark_uncertain(OutboxUncertainCause::Cancelled);
         if entry.attempt_count >= policy.max_attempts {
             entry.status = OutboxEntryStatus::FailedPermanent;
             entry.next_retry_at_ms = None;
-            entry.last_error =
-                Some("in-flight delivery cancelled after max delivery attempts exhausted".into());
         } else {
             entry.status = OutboxEntryStatus::RetryScheduled;
             entry.next_retry_at_ms = Some(now_ms);
-            entry.last_error = Some("in-flight delivery cancelled before ack".into());
         }
         let snapshot = entry.clone();
         self.in_flight_started_at_ms.remove(&entry_id);
@@ -390,17 +381,13 @@ impl OutboxDeliveryEngine {
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.in_flight_socket_generation = None;
                 entry.updated_at_ms = now_ms;
+                entry.mark_uncertain(OutboxUncertainCause::ConnectionReplaced);
                 if entry.attempt_count >= self.policy.max_attempts {
                     entry.status = OutboxEntryStatus::FailedPermanent;
                     entry.next_retry_at_ms = None;
-                    entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
-                    entry.last_error =
-                        Some("socket reconnected after max delivery attempts exhausted".into());
                 } else {
                     entry.status = OutboxEntryStatus::RetryScheduled;
                     entry.next_retry_at_ms = Some(now_ms);
-                    entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
-                    entry.last_error = Some("socket reconnected before delivery ack".into());
                 }
                 let snapshot = entry.clone();
                 self.push_updated(snapshot.clone());
@@ -544,17 +531,17 @@ impl OutboxDeliveryEngine {
             Some(retry_at) => {
                 entry.status = OutboxEntryStatus::RetryScheduled;
                 entry.next_retry_at_ms = Some(retry_at);
-                entry.wait_reason = wait_reason;
+                entry.apply_wait_reason(wait_reason);
             }
             None => {
                 entry.status = OutboxEntryStatus::FailedPermanent;
                 entry.next_retry_at_ms = None;
-                entry.wait_reason = match wait_reason {
+                entry.apply_wait_reason(match wait_reason {
                     Some(OutboxWaitReason::UploadRetryScheduled) => {
                         Some(OutboxWaitReason::UploadRetryExhausted)
                     }
                     other => other,
-                };
+                });
             }
         }
         let snapshot = entry.clone();
@@ -624,12 +611,12 @@ impl OutboxDeliveryEngine {
         entry.next_retry_at_ms = None;
         entry.updated_at_ms = now_ms;
         entry.last_error = Some(error);
-        entry.wait_reason = match wait_reason {
+        entry.apply_wait_reason(match wait_reason {
             Some(OutboxWaitReason::UploadRetryScheduled) => {
                 Some(OutboxWaitReason::UploadRetryExhausted)
             }
             other => other,
-        };
+        });
         let snapshot = entry.clone();
         self.in_flight_started_at_ms.remove(&entry_id);
         self.push_updated(snapshot.clone());
@@ -648,6 +635,9 @@ fn infer_wait_reason_from_error(error: &str, permanent: bool) -> Option<OutboxWa
         } else {
             OutboxWaitReason::UploadRetryScheduled
         });
+    }
+    if is_unacked_error(trimmed) {
+        return Some(OutboxWaitReason::DeliveryUncertain);
     }
     Some(OutboxWaitReason::ServerReason {
         message: trimmed.to_owned(),

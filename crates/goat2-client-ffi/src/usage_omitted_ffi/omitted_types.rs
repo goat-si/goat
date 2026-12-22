@@ -240,10 +240,55 @@ impl From<core::ToolOutputLink> for FfiToolOutputLink {
     }
 }
 
+/// Where the bytes of an image come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiToolOutputImageSource {
+    /// Kept by the host: ask for it by `attachment_id` (`create_asset_url`).
+    Attachment,
+    /// The bytes are in `base64_data`.
+    InlineBase64,
+    /// A file the agent viewed: ask for it by `viewed_image_path` (`workspace_asset_url`).
+    ViewedFile,
+}
+
+impl From<core::ToolOutputImageSource> for FfiToolOutputImageSource {
+    fn from(v: core::ToolOutputImageSource) -> Self {
+        match v {
+            core::ToolOutputImageSource::Attachment => Self::Attachment,
+            core::ToolOutputImageSource::InlineBase64 => Self::InlineBase64,
+            core::ToolOutputImageSource::ViewedFile => Self::ViewedFile,
+        }
+    }
+}
+
+/// Whether an image can be asked for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiToolOutputImageState {
+    Loadable,
+    /// The tool is still running, so the file may not exist yet. Show a placeholder.
+    PendingTool,
+    /// The log line left the output out. Fetch the item with `get_turn_item` and use its list.
+    PendingFetch,
+}
+
+impl From<core::ToolOutputImageState> for FfiToolOutputImageState {
+    fn from(v: core::ToolOutputImageState) -> Self {
+        match v {
+            core::ToolOutputImageState::Loadable => Self::Loadable,
+            core::ToolOutputImageState::PendingTool => Self::PendingTool,
+            core::ToolOutputImageState::PendingFetch => Self::PendingFetch,
+        }
+    }
+}
+
+/// One image of a work item. SVG is never listed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiToolOutputImage {
     pub index: u32,
+    pub source: FfiToolOutputImageSource,
+    pub state: FfiToolOutputImageState,
     pub attachment_id: Option<String>,
+    pub viewed_image_path: Option<String>,
     pub mime_type: String,
     pub base64_data: Option<String>,
 }
@@ -252,7 +297,10 @@ impl From<core::ToolOutputImage> for FfiToolOutputImage {
     fn from(v: core::ToolOutputImage) -> Self {
         Self {
             index: v.index,
+            source: v.source.into(),
+            state: v.state.into(),
             attachment_id: v.attachment_id,
+            viewed_image_path: v.viewed_image_path,
             mime_type: v.mime_type,
             base64_data: v.base64_data,
         }
@@ -418,6 +466,7 @@ pub struct FfiParsedTurnItemSummary {
     pub search_target: Option<String>,
     pub search_results: Vec<FfiSearchResultEntry>,
     pub output_links: Vec<FfiToolOutputLink>,
+    /// Every image of the item, from kept attachments, inline bytes and files the agent viewed.
     pub output_images: Vec<FfiToolOutputImage>,
     /// Set for `screen_cell` items and `screen_run` tools.
     pub screen_cell: Option<FfiScreenCellDetail>,
@@ -478,6 +527,7 @@ pub struct FfiHydratedTurnItemDetail {
     pub output_still_omitted: bool,
     pub empty_note: Option<String>,
     pub links: Vec<FfiToolOutputLink>,
+    /// Every image of the item, from kept attachments, inline bytes and files the agent viewed.
     pub images: Vec<FfiToolOutputImage>,
     /// Set for `screen_cell` items and `screen_run` tools, also when `status` is `Empty`.
     pub screen_cell: Option<FfiScreenCellDetail>,

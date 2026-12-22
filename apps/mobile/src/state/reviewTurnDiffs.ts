@@ -2,19 +2,51 @@ import type { EnvironmentId, OrchestrationGetTurnDiffResult, ThreadId } from "@g
 import * as Effect from "effect/Effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
-const EMPTY_TURN_DIFFS = Object.freeze<Readonly<Record<number, string>>>({});
+import { boundedAtomFamily } from "../lib/boundedAtomFamily";
+import { createReviewAnswers } from "./reviewAnswers";
 
-// The last answered diff of each single turn, keyed by its turn count, so review keeps showing
-// turns it already loaded while the environment is disconnected and no turn query is mounted.
-const lastTurnDiffsFamily = Atom.family((key: string) =>
-  Atom.make(EMPTY_TURN_DIFFS).pipe(
-    Atom.keepAlive,
-    Atom.withLabel(`mobile:review:turn-diffs:${key}`),
+type TurnDiffs = Readonly<Record<number, string>>;
+interface TurnDiff {
+  readonly threadKey: string;
+  readonly turn: number;
+  readonly diff: string;
+}
+
+// The last answered diff of each single turn, so review keeps showing turns it already loaded
+// while the environment is disconnected and no turn query is mounted.
+const turnDiffs = createReviewAnswers<TurnDiff>({
+  label: "mobile:review:turn-diffs",
+  maxEntries: 64,
+  characters: ({ diff }) => diff.length,
+});
+
+const sameTurnDiffs = (left: TurnDiffs, right: TurnDiffs) => {
+  const turns = Object.keys(left);
+  return (
+    turns.length === Object.keys(right).length &&
+    turns.every((turn) => left[Number(turn)] === right[Number(turn)])
+  );
+};
+
+// One thread's turns, keyed by turn count.
+const lastTurnDiffsFamily = boundedAtomFamily(16, (threadKey: string) =>
+  Atom.make((get): TurnDiffs => {
+    const diffs: Record<number, string> = {};
+    for (const held of get(turnDiffs.answersAtom).values()) {
+      if (held.threadKey === threadKey) diffs[held.turn] = held.diff;
+    }
+    return diffs;
+  }).pipe(
+    Atom.withEquality(sameTurnDiffs),
+    Atom.withLabel(`mobile:review:turn-diffs:${threadKey}`),
   ),
 );
 
+const reviewThreadKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  JSON.stringify([environmentId, threadId]);
+
 export function lastReviewTurnDiffsAtom(environmentId: EnvironmentId, threadId: ThreadId) {
-  return lastTurnDiffsFamily(JSON.stringify([environmentId, threadId]));
+  return lastTurnDiffsFamily(reviewThreadKey(environmentId, threadId));
 }
 
 export const recordReviewTurnDiffAnswer = (
@@ -31,8 +63,10 @@ export const recordReviewTurnDiffAnswer = (
     if (target.input.ignoreWhitespace === true || value.fromTurnCount !== value.toTurnCount - 1) {
       return;
     }
-    const atom = lastReviewTurnDiffsAtom(target.environmentId, value.threadId);
-    const current = registry.get(atom);
-    if (current[value.toTurnCount] === value.diff) return;
-    registry.set(atom, { ...current, [value.toTurnCount]: value.diff });
+    const threadKey = reviewThreadKey(target.environmentId, value.threadId);
+    turnDiffs.record(registry, JSON.stringify([threadKey, value.toTurnCount]), {
+      threadKey,
+      turn: value.toTurnCount,
+      diff: value.diff,
+    });
   });

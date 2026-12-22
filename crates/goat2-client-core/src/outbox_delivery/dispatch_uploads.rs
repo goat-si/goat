@@ -70,6 +70,10 @@ impl OutboxDeliveryEngine {
                     return Ok(entry.clone());
                 }
                 (OutboxEntryStatus::Queued | OutboxEntryStatus::RetryScheduled, None) => {
+                    if self.blocks_uncertain_dispatch(entry) {
+                        // Late news of a send that already left. The person decides what is next.
+                        return Ok(entry.clone());
+                    }
                     if entry.is_editing {
                         return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
                             reason: format!(
@@ -319,6 +323,9 @@ impl OutboxDeliveryEngine {
 
     /// Explicitly set or clear the typed [`OutboxWaitReason`] on an active outbox entry
     /// (for example `Offline`, `PlanUnavailable`, or `ServerReason`).
+    ///
+    /// An uncertain message that is held for the person or being checked keeps its reason: only
+    /// Check, Resend and Discard end that, never another reason.
     pub fn set_wait_reason(
         &mut self,
         entry_id: &str,
@@ -327,6 +334,11 @@ impl OutboxDeliveryEngine {
     ) -> Result<OutboxEntry, OutboxDeliveryError> {
         if let Some(ref reason) = wait_reason {
             validate_wait_reason(reason)?;
+        }
+        if let Some(entry) = self.entries.get(entry_id)
+            && self.blocks_uncertain_dispatch(entry)
+        {
+            return Ok(entry.clone());
         }
         let entry =
             self.entries
@@ -342,7 +354,7 @@ impl OutboxDeliveryEngine {
         if entry.wait_reason == wait_reason {
             return Ok(entry.clone());
         }
-        entry.wait_reason = wait_reason;
+        entry.apply_wait_reason(wait_reason);
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());
@@ -367,7 +379,11 @@ impl OutboxDeliveryEngine {
         }
         heads
             .into_values()
-            .filter(|entry| !entry.is_editing && entry.status == OutboxEntryStatus::RetryScheduled)
+            .filter(|entry| {
+                !entry.is_editing
+                    && entry.status == OutboxEntryStatus::RetryScheduled
+                    && !self.blocks_uncertain_dispatch(entry)
+            })
             .filter_map(|entry| entry.next_retry_at_ms)
             .min()
     }

@@ -173,12 +173,14 @@ impl<'a> Ctx<'a> {
             Some(TurnItemBody::ApprovalRequest {
                 request_kind,
                 prompt,
+                options,
                 ..
             }) => (
                 Vec::new(),
                 Some(DecisionPendingApproval {
                     kind: request_kind,
                     prompt: prompt.clone(),
+                    options,
                 }),
                 prompt.unwrap_or_default(),
             ),

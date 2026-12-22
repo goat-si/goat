@@ -10,11 +10,14 @@ mod engine;
 mod mutations;
 mod snapshot;
 mod types;
+mod uncertain;
 
 #[cfg(test)]
 mod regression_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_uncertain;
 
 use crate::contracts::CoreContractError;
 use serde::{Deserialize, Serialize};
@@ -77,4 +80,8 @@ pub use snapshot::{
 pub use types::{
     OutboxChange, OutboxChangeBatch, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry,
     OutboxUploadedAttachment, OutboxWaitReason,
+};
+pub use uncertain::{
+    DELIVERY_UNCERTAIN_ERROR, OutboxUncertainCause, OutboxUncertainCheckOutcome,
+    OutboxUncertainDelivery,
 };
