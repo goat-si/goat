@@ -45,6 +45,10 @@ struct GoatBotParityCopy {
              "주 컴퓨터는 켜져 있는 동안 메인 봇으로 응답합니다. 잠자는 동안에는 다른 데스크톱이 대신합니다.")
     }
     func autoWith(_ name: String) -> String { pick("Auto · \(name)", "자동 · \(name)") }
+    var automaticHub: String { pick("Automatic Hub", "자동 허브") }
+    var automaticHubFootnote: String {
+        pick("GOAT picks the Hub by itself. To move it, open Machines.", "GOAT이 허브를 자동으로 정합니다. 옮기려면 컴퓨터 화면을 여세요.")
+    }
     func confirmPrimary(_ name: String) -> String {
         pick("Make \(name) the primary computer? It answers for the main bot whenever it is awake.",
              "\(name)을(를) 주 컴퓨터로 설정할까요? 켜져 있는 동안 메인 봇으로 응답합니다.")
@@ -121,8 +125,29 @@ struct GoatBotParityCopy {
     // MARK: Delegated approvals and the held queue
 
     var openWorker: String { pick("Open worker", "작업 스레드 열기") }
+    var cutRequest: String {
+        pick("Only the first 4,000 characters are shown. Open the worker to read the whole request and answer it.",
+             "처음 4,000자만 표시됩니다. 작업 스레드를 열어 전체 요청을 읽고 답하세요.")
+    }
     func moreWaiting(_ title: String) -> String { pick("\(title) is waiting for your approval", "\(title)이(가) 승인을 기다리고 있습니다") }
     var waitingInQueue: String { pick("Waiting in the queue", "대기열에서 기다리는 중") }
+    func queuedCount(_ count: Int) -> String { pick(count == 1 ? "1 queued message" : "\(count) queued messages", "대기 중인 메시지 \(count)개") }
+    var steerNow: String { pick("Steer now", "지금 반영") }
+    var edit: String { pick("Edit", "편집") }
+    var cancelQueued: String { pick("Cancel queued message", "대기 중인 메시지 취소") }
+    var showQueued: String { pick("Shows the queued messages", "대기 중인 메시지를 펼쳐요") }
+    var hideQueued: String { pick("Hides the queued messages", "대기 중인 메시지를 접어요") }
+    var waitsForComputer: String { pick("Sends when back online", "다시 연결되면 보내요") }
+    var couldNotKeepMessage: String { pick("Could not save the message", "메시지를 저장하지 못했어요") }
+    var steer: String { pick("Steer", "바로 반영") }
+    var steerDetail: String { pick("Joins the running turn", "진행 중인 작업에 반영해요") }
+    var queue: String { pick("Queue", "대기열에 추가") }
+    var queueDetail: String { pick("Starts after the running turn", "진행 중인 작업이 끝나면 시작해요") }
+    var sendMessage: String { pick("Send message", "메시지 보내기") }
+    var chooseHowToSend: String { pick("Hold to choose how to send this message", "길게 눌러 보내는 방법을 선택하세요") }
+    var stopping: String { pick("Stopping…", "중지하는 중…") }
+    var notResponding: String { pick("The agent is not responding to Stop.", "에이전트가 중지 요청에 응답하지 않아요.") }
+    var stopAgain: String { pick("Stop again", "다시 중지") }
     var queueFailed: String { pick("Could not send the queued message", "대기 중인 메시지를 보내지 못했습니다") }
     var sendNow: String { pick("Send now", "지금 보내기") }
     var sendNowLabel: String {

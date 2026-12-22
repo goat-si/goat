@@ -167,7 +167,9 @@ extension GoatBotFullViewModel {
 
     /// Send path used by `GoatBotComposerBar`: enforces `/clear`, `/model`, `"To <bot>"` chip targeting,
     /// and hand-typed leading `@handle` validation (refusing unknown handles instead of misrouting).
-    public func sendWithComposerTriggers() {
+    public func sendWithComposerTriggers() { sendWithComposerTriggers(followUp: nil) }
+
+    func sendWithComposerTriggers(followUp: ComposerFollowUpBehavior?) {
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = addressedBotTarget
         let state = triggerState
@@ -203,55 +205,27 @@ extension GoatBotFullViewModel {
         case .bot(let typedTarget, let body):
             state.unknownHandle = nil
             let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanBody.isEmpty || !attachments.isEmpty, chatCanSend else { return }
-            let staged = attachments
-            composerText = ""
-            attachments = []
-            clearAddressedBotTarget()
-            dispatchAddressedBotMessage(text: cleanBody, attachments: staged, target: typedTarget)
+            sendAddressed(cleanBody, to: typedTarget)
         case .none:
             state.unknownHandle = nil
             if let recipient {
-                guard !trimmed.isEmpty || !attachments.isEmpty, chatCanSend else { return }
-                let staged = attachments
-                composerText = ""
-                attachments = []
-                clearAddressedBotTarget()
-                dispatchAddressedBotMessage(text: trimmed, attachments: staged, target: recipient)
+                sendAddressed(trimmed, to: recipient)
             } else {
-                send()
+                send(followUp: followUp)
             }
         }
     }
 
-    /// Retries a failed message while preserving cross-bot `local-bot-*` routing cleanup (removing the
-    /// temporary local row from the source chat on delivery instead of leaving a phantom `.sent` bubble).
-    public func retryTriggerAware(rowID: String) {
-        guard rowID.hasPrefix("local-bot-"),
-              let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID),
-              let index = rowIndexByID[rowID],
-              chatCanSend, let bot, let chatID
-        else {
-            retry(rowID: rowID)
-            return
-        }
-        switch rows[index].delivery {
-        case .failed(rejection: nil, _), .waitingForConnection: break
-        default: return
-        }
-        let text = rows[index].text
-        let sent = sentAttachmentsByKey[rowID] ?? []
-        rows[index].delivery = .sending
-        refreshFeedRow(at: index)
-        runAddressedBotSend(
-            key: rowID,
-            botID: bot.id,
-            chatID: chatID,
-            text: text,
-            attachments: sent,
-            target: target
-        )
+    /// The host writes a message to another bot into that bot's chat only, so its row leaves this one once it is sent.
+    private func sendAddressed(_ text: String, to target: GoatBotComposerTarget) {
+        guard !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
+        composerText = ""
+        attachments = []
+        clearAddressedBotTarget()
     }
+
+    /// Retry sends to the bot the message was addressed to; the outbox remembers it.
+    public func retryTriggerAware(rowID: String) { retry(rowID: rowID) }
 
     /// Restores the `"To <bot>"` recipient chip when editing a failed cross-bot message and clears its bridge entry.
     public func editTriggerAware(rowID: String) {
@@ -270,63 +244,6 @@ extension GoatBotFullViewModel {
     public func discardTriggerAware(rowID: String) {
         GoatBotPendingSendTargetBridge.shared.remove(clientKey: rowID)
         discard(rowID: rowID)
-    }
-
-    /// Sends a cross-bot `@<bot>` addressed message keyed strictly by `clientKey`:
-    /// - Keeps the target registered across transient failures so Retry delivers to the addressed bot.
-    /// - Removes the temporary local row from the source chat once routed (host writes only to target bot's chat).
-    private func dispatchAddressedBotMessage(
-        text: String,
-        attachments sent: [ComposerAttachmentItem],
-        target: GoatBotComposerTarget
-    ) {
-        guard chatCanSend, let bot, let chatID else { return }
-        nextClientKey += 1
-        let key = "local-bot-\(UUID().uuidString)"
-        GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key)
-        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending, attachments: sent.map(ThreadMessageAttachment.init(onPhone:)))
-        var next = rows
-        next.append(row)
-        replaceRows(next)
-        clearUnreadOnUserSend()
-        sentAttachmentsByKey[key] = sent
-        runAddressedBotSend(
-            key: key,
-            botID: bot.id,
-            chatID: chatID,
-            text: text,
-            attachments: sent,
-            target: target
-        )
-    }
-
-    private func runAddressedBotSend(
-        key: String,
-        botID: String,
-        chatID: String,
-        text: String,
-        attachments sent: [ComposerAttachmentItem],
-        target: GoatBotComposerTarget
-    ) {
-        GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key)
-        let captured = generation
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.service.send(botID: botID, chatID: chatID, text: text, attachments: sent, clientKey: key)
-                GoatBotPendingSendTargetBridge.shared.remove(clientKey: key)
-                guard captured == self.generation else { return }
-                // Host routed this input to the target bot's session thread; remove the temporary row from source chat.
-                self.sentAttachmentsByKey[key] = nil
-                self.optimisticBaselineUserCountByKey[key] = nil
-                self.replaceRows(self.rows.filter { $0.id != key })
-            } catch {
-                guard captured == self.generation, let index = self.rowIndexByID[key] else { return }
-                let (rejection, reason) = Self.classifySendFailure(error)
-                self.rows[index].delivery = .failed(rejection: rejection, reason: reason)
-                self.refreshFeedRow(at: index)
-            }
-        }
     }
 
     public func dismissSuggestions() {

@@ -118,6 +118,8 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case proposal(GoatBotProposal)
     /// A page the bot made with `html.render` (GoatBotHtmlRender.tsx).
     case htmlRender(GoatBotHtmlRenderRef)
+    /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
+    case sessionCleared
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -238,6 +240,7 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         let proactiveStart = row.kind == .bot && row.isProactive && !(previous.kind == .bot && previous.isProactive)
         let first = stamp
             || previous.isPersonSide != row.isPersonSide
+            || previous.kind == .sessionCleared || row.kind == .sessionCleared
             || !(gap <= GoatBotFeedRules.groupGap)
             || proactiveStart
         breaks.append((stamp, first))
@@ -330,9 +333,11 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let machineName: String
-    public let isConnected: Bool
+    public internal(set) var isConnected: Bool
     /// Open chats, first is the bot's main chat (it cannot be closed).
     public let chats: [GoatBotChat]
+    /// Closed chats, the most recently closed first. Their threads are kept, so each can be reopened.
+    public let closedChats: [GoatBotChat]
     /// Host capability goatBotChatTabs.
     public let chatTabsSupported: Bool
     /// The main GOAT Bot (not a member bot); only it shows the proactive briefing.
@@ -357,6 +362,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         machineID: String? = nil,
         isConnected: Bool,
         chats: [GoatBotChat],
+        closedChats: [GoatBotChat] = [],
         chatTabsSupported: Bool = true,
         isMain: Bool = false,
         acceptsAttachments: Bool = true,
@@ -371,6 +377,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.machineID = machineID
         self.isConnected = isConnected
         self.chats = chats
+        self.closedChats = closedChats
         self.chatTabsSupported = chatTabsSupported
         self.isMain = isMain
         self.acceptsAttachments = acceptsAttachments
@@ -400,6 +407,11 @@ public enum GoatBotChatCopy {
     public static let closeMessage = "You can reopen it later."
     public static let closeConfirm = "Close chat"
     public static let cancel = "Cancel"
+    public static func newChat(_ locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "새 채팅" : "New chat" }
+    public static func reopenChat(_ title: String, _ locale: Locale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? "“\(title)” 다시 열기" : "Reopen “\(title)”"
+    }
+    public static func closedChats(_ locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "닫은 채팅" : "Closed chats" }
     public static let sendsWhenBackOnline = "Sends when back online"
     public static let notDelivered = "Not Delivered"
 

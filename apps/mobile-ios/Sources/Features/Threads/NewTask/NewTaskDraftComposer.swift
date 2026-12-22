@@ -23,7 +23,16 @@ struct NewTaskDraftComposer: View {
     @State private var cursorRequest: Int?
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
-    @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    /// Records the next dictation of this composer. `voice` is the one to show.
+    @State private var nextVoice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+    @Environment(\.liveVoiceRootHostID) private var voiceRootHostID
+    /// Used only without a root voice overlay, where nothing else would show an open microphone.
+    @State private var ownDictationStore = GlobalVoiceInputStore()
+    @State private var voiceComposerID = UUID()
+
+    private var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
+    private var dictationOwnerKey: String { "new-task:" + viewModel.draftId }
+    private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: dictationOwnerKey) ?? nextVoice }
 
     private var composerCursor: Int {
         #if os(iOS)
@@ -112,6 +121,13 @@ struct NewTaskDraftComposer: View {
                     cursorRequest = nextCursor
                 }
             }
+            .modifier(ComposerDictationPresence(
+                store: dictationStore,
+                composerID: voiceComposerID,
+                ownerKey: dictationOwnerKey,
+                draft: dictationDraft,
+                isShown: true
+            ))
         }
         .onChange(of: viewModel.text) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
@@ -237,7 +253,7 @@ struct NewTaskDraftComposer: View {
                 voice: voice,
                 onStart: startDictation,
                 onConfirm: finishDictation,
-                onCancel: { Task { await voice.cancel() } }
+                onCancel: { Task { await dictationStore.cancel() } }
             )
             .disabled(viewModel.isInteractionLocked)
             .opacity(viewModel.isInteractionLocked ? 0.5 : 1)
@@ -250,14 +266,21 @@ struct NewTaskDraftComposer: View {
         }
     }
 
-    private var draftVoiceSnapshot: VoiceDraftSnapshot {
-        let cursor = composerCursor
-        return VoiceDraftSnapshot(
-            ownerKey: viewModel.draftId,
-            text: viewModel.text,
-            selectionStart: cursor,
-            selectionEnd: cursor,
-            revision: 0
+    /// Bound to the draft's model, so the words still land in this draft after the screen is gone. On screen the caret
+    /// decides where they go and follows them.
+    private var dictationDraft: VoiceDraftEndpoint {
+        let viewModel = viewModel
+        let owner = dictationOwnerKey
+        let store = dictationStore
+        return VoiceDraftEndpoint(
+            read: {
+                let cursor = store.isShown(owner) ? composerCursor : (viewModel.text as NSString).length
+                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.text, selectionStart: cursor, selectionEnd: cursor, revision: 0)
+            },
+            commit: { text, cursor in
+                guard store.isShown(owner) else { return viewModel.text = text }
+                commitTranscript(text, cursor)
+            }
         )
     }
 
@@ -270,22 +293,22 @@ struct NewTaskDraftComposer: View {
     }
 
     private func startDictation() {
-        Task {
-            await voice.start(draftSnapshot: draftVoiceSnapshot, readDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
-        }
+        let recording = voice
+        // The recording belongs to this draft from now on. Another draft shown here starts with a fresh one.
+        if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
+        let label = GoatL10n.isKoreanLocale() ? "새 작업" : "New task"
+        Task { await dictationStore.start(recording, ownerKey: dictationOwnerKey, label: label, hostID: voiceRootHostID) }
     }
 
     private func finishDictation() {
-        Task {
-            _ = await voice.stopAndTranscribe(readCurrentDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
-        }
+        Task { await dictationStore.finish() }
     }
 
     private var stopAndSendButton: some View {
         let style = capsuleStyle
         return Button {
             Task {
-                let transcript = await voice.stopAndTranscribe(readCurrentDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
+                let transcript = await dictationStore.finish()
                 guard ComposerDictationButtons.shouldSendAfterStop(
                     transcript: transcript,
                     phaseAfter: voice.state.phase,

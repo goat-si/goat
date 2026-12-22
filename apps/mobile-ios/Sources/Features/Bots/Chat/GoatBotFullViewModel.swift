@@ -151,6 +151,11 @@ public final class GoatBotFullViewModel {
     var settledWorkspaceThreadIDs: Set<String> = []
     /// Recent/active work threads shown in Bot Home Work section.
     public internal(set) var homeWorkThreads: [ThreadSummary] = []
+    /// Workers that the threads in homeWorkThreads started. The status line counts the ones that wait for the person.
+    var homeNestedThreads: [ThreadSummary] = []
+    /// Chats closed on this phone since the roster was read, the last one first.
+    var recentlyClosedChats: [GoatBotChat] = []
+    public internal(set) var isReopeningChat = false
     /// Paired machines summary shown in Bot Home Computers section.
     public internal(set) var homeMachines: [MachineSummary] = []
 
@@ -202,6 +207,11 @@ public final class GoatBotFullViewModel {
     var rosterSyncRetryInFlight = false
     var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
     var nextClientKey = 0
+    /// The route hands over the app's own outbox; any other model keeps its messages to itself.
+    @ObservationIgnored var outbox: GoatBotOutbox
+    @ObservationIgnored var outboxObservation: GoatBotOutboxObservation?
+    /// Settings > Composer: what a message does while a turn runs.
+    @ObservationIgnored var followUpPreference: @MainActor () -> FollowUpBehavior = { SettingsPreferences.app.document.resolvedFollowUpBehavior }
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
     var optimisticBaselineUserCountByKey: [String: Int] = [:]
     let attachmentStagingDirectory: URL
@@ -225,6 +235,7 @@ public final class GoatBotFullViewModel {
             .appendingPathComponent("goat-bot-attachments", isDirectory: true),
         localReadStore: GoatBotLocalReadStore = .shared
     ) {
+        outbox = GoatBotOutbox()
         self.attachmentStagingDirectory = attachmentStagingDirectory
         self.localReadStore = localReadStore
         self.service = service
@@ -291,6 +302,7 @@ public final class GoatBotFullViewModel {
             loadTask?.cancel()
             loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
         }
+        let changes = GoatBotWorkspaceChanges()
         do {
             let listed = try await service.listBots()
             guard !Task.isCancelled else {
@@ -313,13 +325,13 @@ public final class GoatBotFullViewModel {
                 if syncing {
                     awaitingSync = true
                     loadPhase = .loading
-                    armSyncRecovery(boundedWait: true)
+                    armSyncRecovery(boundedWait: true, changes: changes)
                     return
                 }
                 awaitingSync = false
                 loadPhase = .loaded
                 if service is ClientGoatBotFullService {
-                    armSyncRecovery(boundedWait: false)
+                    armSyncRecovery(boundedWait: false, changes: changes)
                 }
                 return
             }
@@ -393,6 +405,7 @@ public final class GoatBotFullViewModel {
         botFilesFilter = .all
         botFilesSearchQuery = ""
         presentedBotFilePreview = nil
+        recentlyClosedChats = []
         switchChat(to: target.chats.first?.id, clearRows: true)
         if !deferHomeLoad {
             reloadHome()
@@ -454,6 +467,7 @@ public final class GoatBotFullViewModel {
         pendingCloseChatID = nil
         // RN drops the draft when the chat changes (useGoatBotDraftOwner.ts:40-66); staged copies go with it.
         composerText = ""
+        takeDictatedDraft()
         discardStagedAttachments()
         sentAttachmentsByKey = [:]
         optimisticBaselineUserCountByKey = [:]
@@ -507,30 +521,6 @@ public final class GoatBotFullViewModel {
     }
 
     public func dismissBanner() { banner = nil }
-
-    func loadChat(generation captured: Int) async {
-        guard let bot, let chatID else { return }
-        let serviceBotID = canonicalServiceBotID(for: bot)
-        let startedModelSwitchSeq = currentModelSwitchSeq
-        do {
-            let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
-            guard captured == generation, !Task.isCancelled else { return }
-            apply(snapshot: snapshot, startedModelSwitchSeq: startedModelSwitchSeq)
-            loadPhase = .loaded
-            syncUnreadStateAfterRowChange(
-                snapshotLastVisitedAt: snapshot.lastVisitedAt,
-                snapshotHasUnread: snapshot.hasUnreadAtOpen
-            )
-            subscribe(generation: captured)
-        } catch {
-            guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
-            if rows.isEmpty && loadPhase != .loaded {
-                loadPhase = .failed(Self.message(for: error))
-            } else {
-                banner = Self.message(for: error)
-            }
-        }
-    }
 
     func apply(snapshot: GoatBotChatSnapshot, startedModelSwitchSeq: UInt64? = nil) {
         let mergedRows = Self.reconcileSnapshotRows(
