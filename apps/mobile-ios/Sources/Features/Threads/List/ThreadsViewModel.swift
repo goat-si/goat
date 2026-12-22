@@ -146,6 +146,7 @@ public final class ThreadsViewModel {
 
     /// Whether RN's collapsible `> Bots · N running` section above Priority is expanded (defaults collapsed).
     public var isBotsFoldExpanded = false
+    var botsFoldHold = ThreadBotsFoldHold()
     /// Bumped when the earliest snooze ends, so the list repartitions then (RN `HomeScreen.tsx:525-540`).
     public internal(set) var clockTick: UInt64 = 0
 

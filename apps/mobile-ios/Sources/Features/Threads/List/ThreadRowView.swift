@@ -140,10 +140,6 @@ struct ThreadRowView: View, Equatable {
         let indentWidth = CGFloat(clampedDepth * LaunchFoldConstants.indent)
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 0) {
-                if clampedDepth > 0 {
-                    LaunchIndentGuideView(depth: clampedDepth)
-                        .padding(.leading, 20)
-                }
                 VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
                     titleLine
                     if !isSlim {
@@ -191,7 +187,7 @@ struct ThreadRowView: View, Equatable {
                     }
                 }
                 .opacity(isReceded ? 0.55 : 1.0)
-                .padding(.leading, clampedDepth > 0 ? 4 : 20)
+                .padding(.leading, 20 + indentWidth)
                 .padding(.trailing, 20)
                 .padding(.vertical, isSlim ? 9 : (row.hasLaunchGroup ? 9 : 11))
                 .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)

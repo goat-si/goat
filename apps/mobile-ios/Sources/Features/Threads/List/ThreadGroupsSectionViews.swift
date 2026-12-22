@@ -7,8 +7,6 @@ public struct ThreadGroupsSectionListView: View {
     @Environment(\.locale) private var locale
     let sections: [ResolvedThreadGroupSection]
     let onSelectThread: (ThreadSummary) -> Void
-    /// Nil while no online machine can keep a group.
-    let onCreateGroup: (() -> Void)?
     let onRenameGroup: (ThreadGroupRecord) -> Void
     let onDeleteGroup: (ThreadGroupRecord) -> Void
     /// Folded groups stay folded, as web keeps them (\`sections.ts:55-91\`).
@@ -18,13 +16,11 @@ public struct ThreadGroupsSectionListView: View {
     public init(
         sections: [ResolvedThreadGroupSection],
         onSelectThread: @escaping (ThreadSummary) -> Void,
-        onCreateGroup: (() -> Void)?,
         onRenameGroup: @escaping (ThreadGroupRecord) -> Void,
         onDeleteGroup: @escaping (ThreadGroupRecord) -> Void
     ) {
         self.sections = sections
         self.onSelectThread = onSelectThread
-        self.onCreateGroup = onCreateGroup
         self.onRenameGroup = onRenameGroup
         self.onDeleteGroup = onDeleteGroup
     }
@@ -33,24 +29,13 @@ public struct ThreadGroupsSectionListView: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(isKo ? "스레드 그룹" : "Thread groups")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                Spacer()
-                if let onCreateGroup {
-                    Button(action: onCreateGroup) {
-                        Label(isKo ? "새 그룹" : "New group", systemImage: "folder.badge.plus")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.foreground.color)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            // RN's label has no button; New group is in a thread's menu (Web `sectionMenu.ts`).
+            Text(isKo ? "스레드 그룹" : "Thread groups")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
 
             ForEach(sections) { section in
                 let isCollapsed = collapsedGroupIDs.contains(section.id)
@@ -81,10 +66,11 @@ public struct ThreadGroupsSectionListView: View {
                                         .foregroundStyle(palette.warning.color)
                                 }
                             }
+                            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityValue(isCollapsed ? (isKo ? "접힘" : "Collapsed") : (isKo ? "펼쳐짐" : "Expanded"))
-                        Spacer()
                         Menu {
                             Button(isKo ? "그룹 이름 변경" : "Rename group") {
                                 onRenameGroup(section.group)
@@ -145,82 +131,6 @@ public struct ThreadGroupsSectionListView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 12)
             }
-        }
-    }
-}
-
-/// Compact live bot attention strip driven by `subscribe_attention` (`U-P0-13`).
-public struct ThreadLiveAttentionStripView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    let events: [ThreadAttentionEventRecord]
-    let onOpenThread: (ThreadAttentionEventRecord) -> Void
-    let onDismiss: (ThreadAttentionEventRecord) -> Void
-
-    public init(
-        events: [ThreadAttentionEventRecord],
-        onOpenThread: @escaping (ThreadAttentionEventRecord) -> Void,
-        onDismiss: @escaping (ThreadAttentionEventRecord) -> Void
-    ) {
-        self.events = events
-        self.onOpenThread = onOpenThread
-        self.onDismiss = onDismiss
-    }
-
-    public var body: some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        if !events.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(events.prefix(3)) { event in
-                    HStack(spacing: 8) {
-                        Image(systemName: symbolName(for: event.kind))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(event.kind == .failed ? palette.danger.color : palette.warning.color)
-                        Button {
-                            onOpenThread(event)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(event.botName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.foreground.color)
-                                Text(event.kind.localizedLabel(locale: effectiveLocale))
-                                    .font(.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            onDismiss(event)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(isKo ? "알림 닫기" : "Dismiss attention")
-                    }
-                    .padding(.leading, 12)
-                    .background(palette.card.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-        }
-    }
-
-    private func symbolName(for kind: ThreadAttentionKind) -> String {
-        switch kind {
-        case .approval: return "checkmark.shield"
-        case .question: return "questionmark.circle"
-        case .signIn: return "person.crop.circle.badge.exclamationmark"
-        case .failed: return "exclamationmark.triangle"
-        case .finished: return "checkmark.circle"
-        case .unknown: return "bell"
         }
     }
 }

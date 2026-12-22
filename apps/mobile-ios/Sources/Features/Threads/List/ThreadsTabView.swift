@@ -161,6 +161,7 @@ public struct ThreadsTabView: View {
         .modifier(ThreadsSyncStatusObserver(model: syncStatus, workspace: workspace))
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
         .modifier(ThreadsOrganizeMount(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, refresh: refreshAll))
+        .modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: layout.runningBotThreads))
         .modifier(ThreadsLiveObservers(
             viewModel: viewModel,
             workspace: workspace,
@@ -287,6 +288,8 @@ public struct ThreadsTabView: View {
                 let displayItems = ThreadsListDisplayItems.build(
                     items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
                 )
+                let dividedRows = ThreadsListDisplayItems.dividedRowIDs(displayItems)
+                let botThreads = viewModel.botsFoldThreads(layout)
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -297,9 +300,9 @@ public struct ThreadsTabView: View {
                     }
                     // RN `ThreadListBotsFold` (`HomeScreen.tsx:886,943,1011`): collapsible `> Bots · N running`
                     // row cleanly separated above Priority.
-                    if !layout.runningBotThreads.isEmpty {
+                    if !botThreads.isEmpty {
                         ThreadListBotsFoldView(
-                            running: layout.runningBotThreads,
+                            running: botThreads,
                             allThreads: isTabActive
                                 ? (workspace.threads.isEmpty ? resolvedThreads : workspace.threads)
                                 : resolvedThreads,
@@ -315,7 +318,7 @@ public struct ThreadsTabView: View {
                     ThreadsGroupsMountHostView(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, onOpenThread: { open($0) })
                         .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
-                        displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
+                        displayItemView(item, dividedRows: dividedRows, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
@@ -402,7 +405,7 @@ public struct ThreadsTabView: View {
     @ViewBuilder
     private func displayItemView(
         _ item: ThreadsListDisplayItem,
-        layout: ThreadListLayout,
+        dividedRows: Set<String>,
         resolvedThreads: [ThreadSummary],
         resolvedMachines: [MachineSummary]
     ) -> some View {
@@ -451,15 +454,13 @@ public struct ThreadsTabView: View {
         case .shelfHeader(let shelf, let count, let expanded):
             ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
         case .row(let row):
-            rowView(row, showsMachineLabel: resolvedMachines.count > 1)
+            rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id))
         case .launchGroup(let group):
             ThreadLaunchGroupRowView(
                 label: group.summary.localizedDisplayText(locale: effectiveLocale),
                 states: group.summary.dots,
                 depth: group.depth,
                 expanded: group.expanded,
-                showsTrailingDivider: !workspace.navigator.usesColumns && !group.expanded,
-                soleChildKind: group.summary.soleChildKind,
                 onToggle: {
                     withAnimation(.snappy(duration: 0.2)) {
                         viewModel.toggleLaunchGroup(
@@ -491,7 +492,7 @@ public struct ThreadsTabView: View {
         }
     }
 
-    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool) -> some View {
+    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool) -> some View {
         let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
         // OPT-19 P2: expanded launch children (`depth > 0`) derive snoozeWakeLabel inside `ThreadRowView`
         // under their own visibility-gated minute clock so offscreen rows skip minute-tick re-renders.
@@ -510,7 +511,7 @@ public struct ThreadsTabView: View {
             showsMachineLabel: showsMachineLabel,
             canDismissWoke: context.canDismissWoke,
             isSelected: workspace.navigator.usesColumns && workspace.selectedThreadID == row.thread.id,
-            showsTrailingDivider: !workspace.navigator.usesColumns,
+            showsTrailingDivider: divided && !workspace.navigator.usesColumns,
             onOpen: { open(row.thread) },
             onAction: { action in
                 Task {

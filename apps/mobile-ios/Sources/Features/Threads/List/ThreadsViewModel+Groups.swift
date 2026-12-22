@@ -2,11 +2,11 @@ import Foundation
 import Observation
 
 /// Per-`ThreadsViewModel` observable controller owning Phase 3A manual thread groups
-/// (`subscribe_thread_groups` + `orchestration_change`) and live bot attention
-/// (`subscribe_attention`), attached weakly so `ThreadsViewModel.swift` stays untouched.
+/// (`subscribe_thread_groups` + `orchestration_change`), attached weakly so `ThreadsViewModel.swift` stays untouched.
+/// Bot attention is not read here: RN draws none, and the host's `phone_alert` carries what rings on a phone.
 @Observable
 @MainActor
-public final class ThreadsGroupsAndAttentionStore {
+public final class ThreadGroupsStore {
     public private(set) var groupsByEnvironment: [String: [ThreadGroupRecord]] = [:]
     public private(set) var groupsSupportedByEnvironment: [String: Bool] = [:]
     public private(set) var groupsLiveByEnvironment: [String: Bool] = [:]
@@ -14,12 +14,6 @@ public final class ThreadsGroupsAndAttentionStore {
     public private(set) var isMutatingGroup = false
     public var groupErrorMessage: String?
 
-    public private(set) var attentionEvents: [ThreadAttentionEventRecord] = []
-    public private(set) var attentionServedByEnvironment: [String: Bool] = [:]
-    public private(set) var lastAttentionGapByEnvironment: [String: ThreadAttentionGapRecord] = [:]
-
-    /// Events the host replayed from before this store started (web `coordinator.ts:606-607`).
-    public private(set) var replayedAttentionEventIDs: Set<String> = []
     /// The machines subscribed to now.
     public private(set) var subscribedEnvironmentIDs: Set<String> = []
 
@@ -29,22 +23,15 @@ public final class ThreadsGroupsAndAttentionStore {
     var parentPickerThread: ThreadSummary?
     var isArrangePresented = false
 
-    @ObservationIgnored private let startedAt: Date
     @ObservationIgnored private var socketIDByEnv: [String: String] = [:]
     @ObservationIgnored private var namedThreadsCache: (rawIDs: Set<String>, workspace: [ThreadSummary], listed: [ThreadSummary], named: [ThreadSummary])?
     @ObservationIgnored private var groupTasksByEnv: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var groupTaskGenerationByEnv: [String: UInt64] = [:]
-    @ObservationIgnored private var attentionTasksByEnv: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var attentionTaskGenerationByEnv: [String: UInt64] = [:]
-    @ObservationIgnored private var attentionReducersByEnv: [String: ThreadAttentionCursorReducer] = [:]
 
-    public init(startedAt: Date = Date()) {
-        self.startedAt = startedAt
-    }
+    public init() {}
 
     deinit {
         for task in groupTasksByEnv.values { task.cancel() }
-        for task in attentionTasksByEnv.values { task.cancel() }
     }
 
     public var allGroups: [ThreadGroupRecord] {
@@ -59,15 +46,6 @@ public final class ThreadsGroupsAndAttentionStore {
 
     public var hasLiveGroups: Bool {
         groupsLiveByEnvironment.values.contains(true)
-    }
-
-    public var unreadAttentionCount: Int {
-        attentionEvents.count
-    }
-
-    /// The cursor of a subscribed machine. One that dropped keeps its cursor for its next subscription.
-    public func lastAttentionSequence(for environmentID: String) -> UInt64? {
-        attentionServedByEnvironment[environmentID] == nil ? nil : attentionReducersByEnv[environmentID]?.lastSequence
     }
 
     public func syncSubscriptions(
@@ -91,15 +69,6 @@ public final class ThreadsGroupsAndAttentionStore {
             groupsLiveByEnvironment.removeValue(forKey: envID)
             groupsRefusalByEnvironment.removeValue(forKey: envID)
         }
-        let knownAttentionEnvironments = Set(attentionTasksByEnv.keys).union(attentionServedByEnvironment.keys)
-        for envID in knownAttentionEnvironments where !targetSet.contains(envID) {
-            attentionTaskGenerationByEnv[envID, default: 0] &+= 1
-            attentionTasksByEnv.removeValue(forKey: envID)?.cancel()
-            attentionServedByEnvironment.removeValue(forKey: envID)
-            // The cursor stays, so a reconnect does not replay what was already seen or dismissed.
-            lastAttentionGapByEnvironment.removeValue(forKey: envID)
-            rebuildAttentionEvents()
-        }
 
         // A reconnect opens a new socket and the host forgets the old one's subscriptions, which leaves their streams
         // silent. The machine may never read as offline in between.
@@ -117,21 +86,15 @@ public final class ThreadsGroupsAndAttentionStore {
             if groupTasksByEnv[envID] == nil && groupsRefusalByEnvironment[envID] == nil {
                 startThreadGroupsSubscription(rpcs: rpcs, environmentID: envID)
             }
-            if attentionTasksByEnv[envID] == nil && attentionServedByEnvironment[envID] != false {
-                startAttentionSubscription(rpcs: rpcs, environmentID: envID)
-            }
         }
     }
 
-    /// Ends one machine's subscriptions and forgets its refusals, keeping its groups and attention cursor.
+    /// Ends one machine's subscriptions and forgets its refusals, keeping its groups.
     private func stop(environmentID envID: String) {
         groupTaskGenerationByEnv[envID, default: 0] &+= 1
         groupTasksByEnv.removeValue(forKey: envID)?.cancel()
         groupsRefusalByEnvironment.removeValue(forKey: envID)
         groupsSupportedByEnvironment.removeValue(forKey: envID)
-        attentionTaskGenerationByEnv[envID, default: 0] &+= 1
-        attentionTasksByEnv.removeValue(forKey: envID)?.cancel()
-        attentionServedByEnvironment.removeValue(forKey: envID)
     }
 
     public func stopAll() {
@@ -140,15 +103,9 @@ public final class ThreadsGroupsAndAttentionStore {
         }
         for task in groupTasksByEnv.values { task.cancel() }
         groupTasksByEnv.removeAll()
-        for envID in Array(attentionTasksByEnv.keys) {
-            attentionTaskGenerationByEnv[envID, default: 0] &+= 1
-        }
-        for task in attentionTasksByEnv.values { task.cancel() }
-        attentionTasksByEnv.removeAll()
         groupsLiveByEnvironment.removeAll()
         groupsSupportedByEnvironment.removeAll()
         groupsRefusalByEnvironment.removeAll()
-        attentionServedByEnvironment.removeAll()
     }
 
     public func startThreadGroupsSubscription(
@@ -193,80 +150,6 @@ public final class ThreadsGroupsAndAttentionStore {
         }
     }
 
-    public func startAttentionSubscription(
-        rpcs: any GoatGroupsAttentionAndExtendedRpcsProtocol,
-        environmentID: String
-    ) {
-        let generation = attentionTaskGenerationByEnv[environmentID, default: 0] &+ 1
-        attentionTaskGenerationByEnv[environmentID] = generation
-        attentionTasksByEnv[environmentID]?.cancel()
-        let afterSeq = attentionReducersByEnv[environmentID]?.lastSequence
-        if attentionReducersByEnv[environmentID] == nil {
-            attentionReducersByEnv[environmentID] = ThreadAttentionCursorReducer(afterSequence: afterSeq)
-        }
-        let stream = rpcs.subscribeAttention(environmentID: environmentID, afterSequence: afterSeq)
-        if attentionServedByEnvironment[environmentID] != true {
-            attentionServedByEnvironment[environmentID] = true
-            // The host sends nothing when nothing is new, so what this machine sent before it dropped comes back here.
-            rebuildAttentionEvents()
-        }
-        attentionTasksByEnv[environmentID] = Task { @MainActor [weak self] in
-            var isAnswered = false
-            loop: for await event in stream {
-                guard let self, !Task.isCancelled, self.attentionTaskGenerationByEnv[environmentID] == generation else { break loop }
-                switch event {
-                case .batch(let env, _, let incoming, let gap, _):
-                    isAnswered = true
-                    var reducer = self.attentionReducersByEnv[env] ?? ThreadAttentionCursorReducer()
-                    let isReplay = reducer.isReplaying
-                    let fresh = reducer.apply(incoming: incoming, gap: gap)
-                    if isReplay { self.noteReplayed(fresh) }
-                    self.attentionReducersByEnv[env] = reducer
-                    if let gap {
-                        self.lastAttentionGapByEnvironment[env] = gap
-                    }
-                    self.attentionServedByEnvironment[env] = true
-                    self.rebuildAttentionEvents()
-                case .refused(let env, _, _, _):
-                    if !isAnswered { self.attentionServedByEnvironment[env] = false }
-                }
-            }
-            if let self, self.attentionTaskGenerationByEnv[environmentID] == generation {
-                self.attentionTasksByEnv.removeValue(forKey: environmentID)
-            }
-        }
-    }
-
-    public func dismissAttentionEvent(_ event: ThreadAttentionEventRecord) {
-        var reducer = attentionReducersByEnv[event.environmentID] ?? ThreadAttentionCursorReducer()
-        reducer.dismiss(eventID: event.eventID)
-        attentionReducersByEnv[event.environmentID] = reducer
-        rebuildAttentionEvents()
-    }
-
-    private func noteReplayed(_ events: [ThreadAttentionEventRecord]) {
-        let startedAtMs = Int64(startedAt.timeIntervalSince1970 * 1000)
-        let old = events.filter { (LiveGoatCoreClientFrames.parseRFC3339Ms($0.occurredAt) ?? 0) < startedAtMs }.map(\.id)
-        if !old.isEmpty { replayedAttentionEventIDs.formUnion(old) }
-    }
-
-    /// The thread an opened event is about. The event goes only after the lookup, which finds threads by what names them.
-    func takeThread(of event: ThreadAttentionEventRecord, from named: @autoclosure () -> [ThreadSummary]) -> ThreadSummary? {
-        let match = named().first { $0.id == event.scopedThreadID }
-        dismissAttention(through: event)
-        return match
-    }
-
-    /// Dismisses an event and the older ones of its thread, which would otherwise take its place in the strip.
-    func dismissAttention(through event: ThreadAttentionEventRecord) {
-        guard var reducer = attentionReducersByEnv[event.environmentID] else { return }
-        for older in reducer.events where older.threadID == event.threadID && older.sequence <= event.sequence {
-            reducer.dismiss(eventID: older.id)
-        }
-        attentionReducersByEnv[event.environmentID] = reducer
-        rebuildAttentionEvents()
-    }
-
     // MARK: Organize prompts
 
     /// Where New group keeps a group: the selected machine, else the first one that keeps groups. Only a machine that
@@ -305,12 +188,10 @@ public final class ThreadsGroupsAndAttentionStore {
         await leaveOtherGroups(thread, keeping: groupID, client: client)
     }
 
-    func createGroup(title: String, with thread: ThreadSummary?, environmentID: String, client: any GoatCoreClientProtocol) async {
-        let projectID = thread.flatMap { thread in
-            Self.route(of: thread, client: client).nodeID == nil && !thread.projectID.isEmpty ? thread.projectID : nil
-        }
-        guard let created = await createManualGroup(title: title, projectID: projectID, threads: thread.map { [$0] } ?? [],
-                                                    environmentID: environmentID, client: client), let thread else { return }
+    func createGroup(title: String, with thread: ThreadSummary, environmentID: String, client: any GoatCoreClientProtocol) async {
+        let projectID = Self.route(of: thread, client: client).nodeID == nil && !thread.projectID.isEmpty ? thread.projectID : nil
+        guard let created = await createManualGroup(title: title, projectID: projectID, threads: [thread],
+                                                    environmentID: environmentID, client: client) else { return }
         await leaveOtherGroups(thread, keeping: created.groupID, client: client)
     }
 
@@ -320,7 +201,7 @@ public final class ThreadsGroupsAndAttentionStore {
         }
     }
 
-    func promptForNewGroup(environmentID: String, thread: ThreadSummary?) {
+    func promptForNewGroup(environmentID: String, thread: ThreadSummary) {
         groupTitleDraft = ""
         groupPrompt = .create(environmentID: environmentID, thread: thread)
     }
@@ -499,10 +380,10 @@ public final class ThreadsGroupsAndAttentionStore {
         return group.member(for: thread, nodeID: wireMachineID(for: thread, in: group.environmentID, client: client))
     }
 
-    /// The threads that groups and attention events name, out of every thread the phone knows. The list the tab draws
+    /// The threads that groups name, out of every thread the phone knows. The list the tab draws
     /// leaves out other machines, later pages and folded bot work, and those still need their thread's state.
     func namedThreads(workspace: [ThreadSummary], listed: [ThreadSummary]) -> [ThreadSummary] {
-        var rawIDs = Set(attentionEvents.map(\.threadID))
+        var rawIDs = Set<String>()
         for groups in groupsByEnvironment.values {
             for group in groups { rawIDs.formUnion(group.members.map(\.threadID)) }
         }
@@ -533,42 +414,32 @@ public final class ThreadsGroupsAndAttentionStore {
         }
     }
 
-    private func rebuildAttentionEvents() {
-        let events = attentionReducersByEnv
-            .filter { attentionServedByEnvironment[$0.key] != nil }
-            .flatMap(\.value.events)
-            .sorted { lhs, rhs in
-                if lhs.occurredAt != rhs.occurredAt { return lhs.occurredAt > rhs.occurredAt }
-                return lhs.sequence > rhs.sequence
-            }
-        if attentionEvents != events { attentionEvents = events }
-    }
 }
 
 @MainActor
-private enum ThreadsGroupsStoreRegistry {
-    private static let table = NSMapTable<ThreadsViewModel, ThreadsGroupsAndAttentionStore>.weakToStrongObjects()
+private enum ThreadGroupsStoreRegistry {
+    private static let table = NSMapTable<ThreadsViewModel, ThreadGroupsStore>.weakToStrongObjects()
 
-    static func store(for viewModel: ThreadsViewModel) -> ThreadsGroupsAndAttentionStore {
+    static func store(for viewModel: ThreadsViewModel) -> ThreadGroupsStore {
         if let existing = table.object(forKey: viewModel) {
             return existing
         }
-        let created = ThreadsGroupsAndAttentionStore()
+        let created = ThreadGroupsStore()
         table.setObject(created, forKey: viewModel)
         return created
     }
 }
 
 extension ThreadsViewModel {
-    /// Phase 3A manual thread groups and live attention state for this `ThreadsViewModel`.
-    public var groupsAndAttention: ThreadsGroupsAndAttentionStore {
-        ThreadsGroupsStoreRegistry.store(for: self)
+    /// Phase 3A manual thread groups for this `ThreadsViewModel`.
+    public var threadGroups: ThreadGroupsStore {
+        ThreadGroupsStoreRegistry.store(for: self)
     }
 
     /// Resolves live thread group sections against `threads`, scoped by current machine & project filters. `listed` is the
     /// list the tab draws, whose project options are already worked out.
     public func resolvedThreadGroupSections(threads: [ThreadSummary], listed: [ThreadSummary]? = nil) -> [ResolvedThreadGroupSection] {
-        let groups = groupsAndAttention.allGroups
+        let groups = threadGroups.allGroups
         guard !groups.isEmpty else { return [] }
         let projectScope = showsTerminals || selectedProjectName == nil ? nil : scopedProjectKey(in: projectOptions(from: listed ?? threads))
         return ThreadGroupResolution.resolveSections(
@@ -580,11 +451,11 @@ extension ThreadsViewModel {
         )
     }
 
-    /// Starts or updates `subscribe_thread_groups` and `subscribe_attention` streams for connected machines.
-    public func syncThreadGroupsAndAttention(
+    /// Starts or updates the `subscribe_thread_groups` streams for connected machines.
+    public func syncThreadGroups(
         client: any GoatCoreClientProtocol,
         connectedMachineIDs: [String]
     ) {
-        groupsAndAttention.syncSubscriptions(client: client, environmentIDs: connectedMachineIDs)
+        threadGroups.syncSubscriptions(client: client, environmentIDs: connectedMachineIDs)
     }
 }

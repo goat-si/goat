@@ -345,7 +345,9 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
         }
 
         let vm = ThreadsViewModel()
-        vm.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.hubEnvID])
+        vm.syncThreadGroups(client: client, connectedMachineIDs: [Self.hubEnvID])
+        // The Threads tab reads no attention; the wire stream is checked on its own.
+        var attention = client.subscribeAttention(environmentID: Self.hubEnvID, afterSequence: nil).makeAsyncIterator()
         await Task.yield()
 
         // Verify raw subscribe_thread_groups & subscribe_attention frames were emitted
@@ -402,15 +404,17 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
         )
 
         // Yield deterministically until AsyncStream delivers on MainActor (no fixed sleep)
-        for _ in 0..<200 where vm.groupsAndAttention.allGroups.isEmpty || vm.groupsAndAttention.attentionEvents.isEmpty {
+        for _ in 0..<200 where vm.threadGroups.allGroups.isEmpty {
             await Task.yield()
         }
 
-        XCTAssertTrue(vm.groupsAndAttention.hasLiveGroups)
-        XCTAssertEqual(vm.groupsAndAttention.allGroups.map(\.groupID), ["tg_1"])
-        XCTAssertEqual(vm.groupsAndAttention.attentionEvents.map(\.eventID), ["ev-10"])
-        XCTAssertEqual(vm.groupsAndAttention.lastAttentionSequence(for: Self.hubEnvID), 10)
-        XCTAssertEqual(vm.groupsAndAttention.lastAttentionGapByEnvironment[Self.hubEnvID], ThreadAttentionGapRecord(from: 1, to: 9))
+        XCTAssertTrue(vm.threadGroups.hasLiveGroups)
+        XCTAssertEqual(vm.threadGroups.allGroups.map(\.groupID), ["tg_1"])
+        guard case .batch(_, _, let events, let gap, let caughtUp)? = await attention.next() else { return XCTFail("no attention batch") }
+        XCTAssertEqual(events.map(\.eventID), ["ev-10"])
+        XCTAssertEqual(events.map(\.sequence), [10])
+        XCTAssertEqual(gap, ThreadAttentionGapRecord(from: 1, to: 9))
+        XCTAssertTrue(caughtUp)
 
         // Resolve sections against threads
         let sampleThread = ThreadSummary(
@@ -432,21 +436,21 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
         XCTAssertEqual(sections[0].needsAttentionCount, 1)
 
         // Manual CRUD: create -> rename -> delete
-        let created = await vm.groupsAndAttention.createManualGroup(
+        let created = await vm.threadGroups.createManualGroup(
             title: "Release",
             threads: [sampleThread],
             environmentID: Self.hubEnvID,
             client: client
         )
         XCTAssertEqual(created?.groupID, "tg_new")
-        let renamed = await vm.groupsAndAttention.renameGroup(try XCTUnwrap(created), newTitle: "Release v21", client: client)
+        let renamed = await vm.threadGroups.renameGroup(try XCTUnwrap(created), newTitle: "Release v21", client: client)
         XCTAssertEqual(renamed?.title, "Release v21")
         XCTAssertEqual(renamed?.revision, 2)
-        let deleted = await vm.groupsAndAttention.deleteGroup(try XCTUnwrap(renamed), client: client)
+        let deleted = await vm.threadGroups.deleteGroup(try XCTUnwrap(renamed), client: client)
         XCTAssertTrue(deleted)
         XCTAssertEqual(box.orchestrationOps.map(\.op), ["create_group", "update_group", "delete_group"])
 
-        vm.groupsAndAttention.stopAll()
+        vm.threadGroups.stopAll()
     }
 
     // MARK: - 4. U-P0-4: rewind_branch, switch_branch, list_bot_work, work_stall_wait/stop, send_chat_approval
@@ -778,7 +782,7 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
         let innerGated = CutoverGatedGoatCoreClient(underlying: live, cutoverGate: readyGate)
         let readyClient = CutoverGatedGoatCoreClient(underlying: innerGated, cutoverGate: readyGate)
         let vm = ThreadsViewModel()
-        vm.syncThreadGroupsAndAttention(client: readyClient, connectedMachineIDs: [Self.hubEnvID])
+        vm.syncThreadGroups(client: readyClient, connectedMachineIDs: [Self.hubEnvID])
         for _ in 0..<200 where !fake.rawFramesSent.contains(where: { $0.text.contains("subscribe_thread_groups") }) {
             await Task.yield()
         }
@@ -807,34 +811,14 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
                 ],
             ])
         )
-        for _ in 0..<200 where vm.groupsAndAttention.allGroups.isEmpty {
+        for _ in 0..<200 where vm.threadGroups.allGroups.isEmpty {
             await Task.yield()
         }
-        XCTAssertEqual(vm.groupsAndAttention.allGroups.map(\.groupID), ["tg_gated"])
+        XCTAssertEqual(vm.threadGroups.allGroups.map(\.groupID), ["tg_gated"])
 
-        // Removing environment clears attention reducer & prevents resurrection; refusal breaks out cleanly
-        let attnSub = try XCTUnwrap(sentFrames.last(where: { ($0["type"] as? String) == "subscribe_attention" }))
-        let attnSubID = try XCTUnwrap(attnSub["subId"] as? String)
-        fake.emitInboundFrame(
-            environmentID: Self.hubEnvID,
-            socketID: hubSocket,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "type": "attention",
-                "subId": attnSubID,
-                "events": [[
-                    "botId": "b1", "botName": "GOAT", "threadId": "t1",
-                    "eventId": "ev-99", "sequence": 99, "kind": "question",
-                    "generation": 1, "occurredAt": "2026-12-22T02:00:00Z",
-                ]],
-            ])
-        )
-        for _ in 0..<200 where vm.groupsAndAttention.attentionEvents.isEmpty {
-            await Task.yield()
-        }
-        XCTAssertEqual(vm.groupsAndAttention.attentionEvents.map(\.eventID), ["ev-99"])
-        vm.syncThreadGroupsAndAttention(client: readyClient, connectedMachineIDs: [])
-        XCTAssertTrue(vm.groupsAndAttention.attentionEvents.isEmpty)
-        XCTAssertNil(vm.groupsAndAttention.lastAttentionSequence(for: Self.hubEnvID))
+        // Removing the machine takes its groups away.
+        vm.syncThreadGroups(client: readyClient, connectedMachineIDs: [])
+        XCTAssertTrue(vm.threadGroups.allGroups.isEmpty)
     }
 
     func testPooledUsageAccountsPreservesManageableRoutingAndConcurrentRollbackDoesNotClobber() async throws {

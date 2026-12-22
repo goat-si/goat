@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Live attention and thread groups above the thread list, and above the empty state. New group shows as soon as a
-/// machine can keep one, so the first group can be made here. Both step aside for search results.
+/// Thread groups above the thread list, and above the empty state. With no groups there is nothing to draw (RN
+/// `MobileThreadGroupsSection`, Web `ThreadGroupSections`), and the first one is made from a thread's menu. Search hides them.
 struct ThreadsGroupsMountHostView: View {
     let viewModel: ThreadsViewModel
     let workspace: WorkspaceViewModel
@@ -9,53 +9,25 @@ struct ThreadsGroupsMountHostView: View {
     let onOpenThread: (ThreadSummary) -> Void
     @Environment(\.workspaceTabActive) private var isTabActive
 
-    /// A hidden tab keeps its frozen list.
-    private var namedThreads: [ThreadSummary] {
-        viewModel.groupsAndAttention.namedThreads(workspace: isTabActive ? workspace.threads : [], listed: threads)
-    }
-
     var body: some View {
-        let store = viewModel.groupsAndAttention
-        let named = namedThreads
+        let store = viewModel.threadGroups
         let searching = viewModel.isSearchPresented && !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let events = searching ? [] : ThreadAttentionProjection.visible(
-            events: store.attentionEvents, replayedIDs: store.replayedAttentionEventIDs, threads: named
+        // A hidden tab keeps its frozen list.
+        let sections = searching ? [] : viewModel.resolvedThreadGroupSections(
+            threads: store.namedThreads(workspace: isTabActive ? workspace.threads : [], listed: threads), listed: threads
         )
-        let sections = searching ? [] : viewModel.resolvedThreadGroupSections(threads: named, listed: threads)
-        let createIn = searching ? nil : store.creationEnvironmentID(selected: viewModel.selectedMachineID)
-        if !events.isEmpty || !sections.isEmpty || createIn != nil {
-            VStack(alignment: .leading, spacing: 0) {
-                ThreadLiveAttentionStripView(
-                    events: events,
-                    onOpenThread: open,
-                    onDismiss: { store.dismissAttention(through: $0) }
-                )
-                if !sections.isEmpty || createIn != nil {
-                    ThreadGroupsSectionListView(
-                        sections: sections,
-                        onSelectThread: onOpenThread,
-                        onCreateGroup: createIn.map { environmentID in { store.promptForNewGroup(environmentID: environmentID, thread: nil) } },
-                        onRenameGroup: { store.promptToRename($0) },
-                        onDeleteGroup: { store.groupPrompt = .delete($0) }
-                    )
-                }
-            }
-        }
-    }
-
-    private func open(_ event: ThreadAttentionEventRecord) {
-        let match = viewModel.groupsAndAttention.takeThread(of: event, from: namedThreads)
-        if let match {
-            onOpenThread(match)
-        } else {
-            _ = workspace.navigator.navigate(
-                .thread(.existing(GoatThreadRef(environmentId: event.environmentID, threadId: event.threadID)))
+        if !sections.isEmpty {
+            ThreadGroupsSectionListView(
+                sections: sections,
+                onSelectThread: onOpenThread,
+                onRenameGroup: { store.promptToRename($0) },
+                onDeleteGroup: { store.groupPrompt = .delete($0) }
             )
         }
     }
 }
 
-/// Keeps the group and attention subscriptions running and presents the group prompts, the parent picker and Arrange
+/// Keeps the group subscriptions running and presents the group prompts, the parent picker and Arrange
 /// threads. It wraps the whole tab: a list row with nothing to show would never start them.
 struct ThreadsOrganizeMount: ViewModifier {
     let viewModel: ThreadsViewModel
@@ -70,11 +42,11 @@ struct ThreadsOrganizeMount: ViewModifier {
     }
 
     private func sync() {
-        viewModel.syncThreadGroupsAndAttention(client: workspace.client, connectedMachineIDs: onlineMachineIDs)
+        viewModel.syncThreadGroups(client: workspace.client, connectedMachineIDs: onlineMachineIDs)
     }
 
     func body(content: Content) -> some View {
-        @Bindable var store = viewModel.groupsAndAttention
+        @Bindable var store = viewModel.threadGroups
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         content
             .task(id: onlineMachineIDs) { sync() }
@@ -106,7 +78,7 @@ struct ThreadsOrganizeMount: ViewModifier {
 
 /// New group, rename, delete and failure prompts.
 private struct ThreadGroupPrompts: ViewModifier {
-    @Bindable var store: ThreadsGroupsAndAttentionStore
+    @Bindable var store: ThreadGroupsStore
     let workspace: WorkspaceViewModel
     let language: Locale
 
@@ -131,12 +103,8 @@ private struct ThreadGroupPrompts: ViewModifier {
                 .disabled(!hasTitle)
                 Button(GoatL10n.string(.actionCancel, locale: language), role: .cancel) {}
             } message: { prompt in
-                if case .create(let environmentID, let thread) = prompt {
-                    if let thread {
-                        Text(text("Starts with “\(thread.title)”.", "“\(thread.title)” 스레드로 시작합니다."))
-                    } else if workspace.machines.count > 1, let machine = workspace.machines.first(where: { $0.id == environmentID }) {
-                        Text(text("Kept on \(machine.name).", "\(machine.name)에 저장됩니다."))
-                    }
+                if case .create(_, let thread) = prompt {
+                    Text(text("Starts with “\(thread.title)”.", "“\(thread.title)” 스레드로 시작합니다."))
                 }
             }
             .alert(text("Rename thread group", "스레드 그룹 이름 변경"),

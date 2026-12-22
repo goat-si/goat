@@ -74,6 +74,96 @@ public enum ThreadListBotsFold {
     }
 }
 
+/// Keeps a bot's coding thread in the fold for a moment after its run ends, so the fold neither blinks nor closes
+/// between two turns (RN `BOT_CODING_HOLD_MS`, `threadListBotsFoldAtom.ts:7-63`; Web `BotCodingFold.tsx:42-45`).
+struct ThreadBotsFoldHold: Equatable {
+    static let duration: TimeInterval = 2.5
+
+    private struct Entry: Equatable {
+        let thread: ThreadSummary
+        /// Nil while the run is on.
+        let until: Date?
+    }
+
+    private var entries: [Entry] = []
+    private var scope = ""
+
+    var isEmpty: Bool { entries.isEmpty }
+    /// When the next ended thread leaves.
+    var nextExpiry: Date? { entries.compactMap(\.until).min() }
+
+    /// The threads to draw: those running, then those that ended just now. Another scope (a filter or search) holds none.
+    func rows(running: [ThreadSummary], scope: String) -> [ThreadSummary] {
+        guard self.scope == scope, !entries.isEmpty else { return running }
+        let ids = Set(running.map(\.id))
+        return running + entries.map(\.thread).filter { !ids.contains($0.id) }
+    }
+
+    mutating func note(running: [ThreadSummary], scope: String, now: Date) {
+        let ids = Set(running.map(\.id))
+        let ended = self.scope != scope ? [] : entries.compactMap { entry -> Entry? in
+            guard !ids.contains(entry.thread.id) else { return nil }
+            let until = entry.until ?? now.addingTimeInterval(Self.duration)
+            return until > now ? Entry(thread: entry.thread, until: until) : nil
+        }
+        self.scope = scope
+        entries = running.map { Entry(thread: $0, until: nil) } + ended
+    }
+
+    mutating func expire(now: Date) {
+        entries.removeAll { $0.until.map { $0 <= now } ?? false }
+    }
+}
+
+extension ThreadsViewModel {
+    private var botsFoldScope: String {
+        "\(selectedMachineID ?? "")\u{0}\(selectedProjectName ?? "")\u{0}\(isSearchPresented && !searchQuery.isEmpty)"
+    }
+
+    /// The bots fold's threads for a layout.
+    func botsFoldThreads(_ layout: ThreadListLayout) -> [ThreadSummary] {
+        let rows = botsFoldHold.rows(running: layout.runningBotThreads, scope: botsFoldScope)
+        guard rows.count > layout.runningBotThreads.count else { return rows }
+        // With bot threads shown in Threads, one that ended is a row there already.
+        let listed = Set(layout.rows.map(\.id))
+        return rows.filter { !listed.contains($0.id) }
+    }
+
+    func noteRunningBotThreads(_ running: [ThreadSummary]) {
+        var hold = botsFoldHold
+        hold.note(running: running, scope: botsFoldScope, now: now())
+        setBotsFoldHold(hold)
+    }
+
+    /// Lets go of the threads whose time is up. The fold starts closed when it comes back.
+    func expireBotsFoldHold() {
+        var hold = botsFoldHold
+        hold.expire(now: now())
+        setBotsFoldHold(hold)
+    }
+
+    private func setBotsFoldHold(_ hold: ThreadBotsFoldHold) {
+        if botsFoldHold != hold { botsFoldHold = hold }
+        if hold.isEmpty && isBotsFoldExpanded { isBotsFoldExpanded = false }
+    }
+}
+
+/// Follows the running bot threads of the drawn layout.
+struct ThreadBotsFoldObserver: ViewModifier {
+    let viewModel: ThreadsViewModel
+    let running: [ThreadSummary]
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: running, initial: true) { _, threads in viewModel.noteRunningBotThreads(threads) }
+            .task(id: viewModel.botsFoldHold.nextExpiry) {
+                guard let expiry = viewModel.botsFoldHold.nextExpiry else { return }
+                try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSince(viewModel.now())) + 0.05))
+                if !Task.isCancelled { viewModel.expireBotsFoldHold() }
+            }
+    }
+}
+
 /// RN `ThreadListBotsFold` (`ThreadListBotsFold.tsx:26-94`): collapsible `> Bots · N running` row
 /// above `Priority`, keeping running bot coding threads cleanly separated from regular user threads.
 struct ThreadListBotsFoldView: View {
@@ -102,15 +192,15 @@ struct ThreadListBotsFoldView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
+                        .foregroundStyle(palette.foregroundMuted.color)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .accessibilityHidden(true)
                     Text(headerLabel)
                         .font(GoatL10n.font(size: 12, weight: .medium, locale: effectiveLocale))
-                        .foregroundStyle(palette.foregroundMuted.color)
+                        .foregroundStyle(palette.iconMuted.color)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 4) {
+                    HStack(spacing: 10) {
                         ForEach(running.prefix(8), id: \.id) { _ in
                             Circle()
                                 .fill(palette.statusOnline.color)
@@ -168,7 +258,7 @@ struct ThreadListBotsFoldView: View {
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
+                        .foregroundStyle(palette.iconMuted.color)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,6 +269,6 @@ struct ThreadListBotsFoldView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(subtitle)")
+        .accessibilityLabel("\(title), \(subtitle), \(GoatL10n.isKoreanLocale(effectiveLocale) ? "실행 중" : "running")")
     }
 }

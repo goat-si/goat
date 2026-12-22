@@ -78,18 +78,18 @@ extension ThreadsViewModel {
         case .newThreadOnBranch:
             await startThreadOnBranch(row, destinations: destinations)
         case .moveUnderThread:
-            groupsAndAttention.parentPickerThread = thread
+            threadGroups.parentPickerThread = thread
         case .moveToTopLevel:
             await setThreadParent(thread, to: nil, client: client, refresh: refresh)
         case .setGroupMembership(let groupID, let included):
             if included {
-                await groupsAndAttention.move(thread, intoGroup: groupID, client: client)
-            } else if let group = groupsAndAttention.allGroups.first(where: { $0.groupID == groupID }) {
-                await groupsAndAttention.setThreadMembership(thread: thread, in: group, included: false, client: client)
+                await threadGroups.move(thread, intoGroup: groupID, client: client)
+            } else if let group = threadGroups.allGroups.first(where: { $0.groupID == groupID }) {
+                await threadGroups.setThreadMembership(thread: thread, in: group, included: false, client: client)
             }
         case .newGroupWithThread:
-            guard let environmentID = groupsAndAttention.groupEnvironmentID(for: thread, client: client) else { return }
-            groupsAndAttention.promptForNewGroup(environmentID: environmentID, thread: thread)
+            guard let environmentID = threadGroups.groupEnvironmentID(for: thread, client: client) else { return }
+            threadGroups.promptForNewGroup(environmentID: environmentID, thread: thread)
         case .archive:
             // RN `useThreadListActions.ts:192-198`: block archiving a working thread before sending RPC.
             if thread.status == .working || thread.runState == .running {
