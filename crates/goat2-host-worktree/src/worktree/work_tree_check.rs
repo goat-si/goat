@@ -52,7 +52,7 @@ fn dot_git(path: &Path) -> Option<DotGit> {
             config.ok().map(|c| (c.modified().ok(), c.len())),
         ))
     } else {
-        std::fs::read_to_string(path).ok().map(DotGit::File)
+        super::git_link_file::read(path).ok().map(DotGit::File)
     };
     Some(read.unwrap_or(DotGit::Unreadable))
 }
@@ -185,6 +185,21 @@ mod tests {
     async fn a_missing_folder_is_in_no_work_tree() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(ask(&dir.path().join("gone")).await, (false, 0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_named_pipe_is_never_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join(".git");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a valid path inside this test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let answer = ask(dir.path()).await;
+        // Opened for both directions, a pipe opens at once and lets a stuck reader go.
+        drop(std::fs::File::options().read(true).write(true).open(&pipe));
+        // Git was asked: the look at the files before it did not get stuck.
+        assert_eq!(answer, (false, 1));
     }
 
     #[tokio::test]

@@ -122,3 +122,47 @@ async fn files_that_name_no_repository_leave_the_answer_to_git() {
         assert_eq!(spawn_log::under(&project).len(), before + 1, "{text:?}");
     }
 }
+
+/// Runs `read` on a thread of its own: a named pipe that is opened and waited on would never answer.
+/// Then lets a stuck reader of `pipe` go.
+#[cfg(unix)]
+fn answers<T: Send + 'static>(pipe: &Path, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, answer) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || done.send(read()));
+    let answer = answer.recv_timeout(Duration::from_secs(5)).ok();
+    // Opened for both directions, a pipe opens at once and gives the reader its end.
+    let writer = std::fs::File::options().read(true).write(true).open(pipe);
+    drop(writer);
+    let _ = reader.join();
+    answer
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_never_waited_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, project) = linked(dir.path());
+    let admin = dir.path().join("main/.git/worktrees/linked");
+    for pipe in [admin.join("commondir"), project.join(".git")] {
+        std::fs::remove_file(&pipe).unwrap();
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a valid path inside this test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let root = project.clone();
+        let read = answers(&pipe, move || {
+            (common_dir_from_files(&root), legacy_marker(&root).is_some())
+        });
+        let (common, _) = read.unwrap_or_else(|| panic!("{} blocks", pipe.display()));
+        assert_eq!(common, None);
+    }
+}
+
+#[test]
+fn an_oversized_link_file_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, project) = linked(dir.path());
+    let admin = main.join(".git/worktrees/linked");
+    let padded = format!("gitdir: {}{}", admin.display(), "\n".repeat(1 << 20));
+    std::fs::write(project.join(".git"), padded).unwrap();
+    assert_eq!(common_dir_from_files(&project), None);
+}

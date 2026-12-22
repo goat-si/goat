@@ -32,6 +32,7 @@ pub mod folder_access;
 /// one per-folder bound.
 pub use goat2_engine_api::fs_gate;
 pub mod git;
+pub(crate) mod git_link_file;
 pub mod handles;
 pub mod handoff_receipt;
 pub mod home_path;

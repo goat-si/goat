@@ -1,6 +1,7 @@
 //! The `RestorePending` marker (v1 `restorePending.ts`).
 
 use super::*;
+use crate::worktree::git_link_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -62,7 +63,7 @@ pub fn sidecar_marker(data_dir: &Path, worktree_path: &Path) -> PathBuf {
 
 /// The folder a `.git` file names, as written there.
 fn dotgit_target(worktree_path: &Path) -> Option<PathBuf> {
-    let pointer = std::fs::read_to_string(worktree_path.join(".git")).ok()?;
+    let pointer = git_link_file::read(&worktree_path.join(".git")).ok()?;
     let rest = pointer.strip_prefix("gitdir:")?.trim();
     (!rest.is_empty()).then(|| worktree_path.join(rest))
 }
@@ -79,7 +80,7 @@ pub fn legacy_marker(worktree_path: &Path) -> Option<PathBuf> {
 /// that name it (`.git`, then `commondir` when there is one). `None` when they name no repository.
 fn common_dir_from_files(root: &Path) -> Option<PathBuf> {
     let admin = dotgit_target(root)?;
-    let common = match std::fs::read_to_string(admin.join("commondir")) {
+    let common = match git_link_file::read(&admin.join("commondir")) {
         Ok(text) => admin.join(text.trim()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => admin,
         Err(_) => return None,
@@ -116,7 +117,7 @@ pub async fn common_git_dir(
         }
     }
     let admin = worktree_admin_from_dotgit(worktree_path)?;
-    let commondir = std::fs::read_to_string(admin.join("commondir")).ok()?;
+    let commondir = git_link_file::read(&admin.join("commondir")).ok()?;
     let trimmed = commondir.trim();
     if trimmed.is_empty() {
         return None;
