@@ -41,6 +41,36 @@ object MermaidParser {
     private val ER_REL_REGEX =
         Regex("""^([A-Za-z0-9_-]+)\s+([|o}\]{]+[\-.]+[|o}\]{]+)\s+([A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$""")
 
+    private val RESOURCE_LIMIT_ERROR_RES_IDS = setOf(
+        R.string.mermaid_error_empty,
+        R.string.mermaid_error_source_limit,
+        R.string.mermaid_error_participant_limit,
+        R.string.mermaid_error_message_limit,
+        R.string.mermaid_error_edge_limit,
+        R.string.mermaid_error_node_limit,
+        R.string.mermaid_error_point_limit,
+    )
+
+    /**
+     * Detects any of the 33 Mermaid diagram families supported by bundled `pele 1.8.0` after
+     * stripping YAML frontmatter and `%%` / `%%{...}%%` directives. Returns
+     * [MermaidDiagramType.UNKNOWN] for empty or unrecognized input.
+     */
+    fun detectDiagramType(rawSource: String): MermaidDiagramType {
+        val trimmed = rawSource.trim()
+        if (trimmed.isEmpty()) return MermaidDiagramType.UNKNOWN
+        val firstLine = strippedLines(trimmed).firstOrNull() ?: return MermaidDiagramType.UNKNOWN
+        return detectPeleDiagramTypeFromFirstLine(firstLine)
+    }
+
+    /**
+     * Returns `true` when [error] represents an empty source or hard safety budget limit (source
+     * length, node/edge/participant/message/point cap) that must fail fast without launching a
+     * WebView renderer.
+     */
+    fun isResourceLimitError(error: MermaidParseResult.Error): Boolean =
+        error.messageRes in RESOURCE_LIMIT_ERROR_RES_IDS
+
     fun parse(rawSource: String): MermaidParseResult = parse(rawSource, counters = null)
 
     internal fun parse(
@@ -95,10 +125,11 @@ object MermaidParser {
         val rawLines = source.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val result = mutableListOf<String>()
         var inFrontmatter = false
+        var inDirective = false
         var sawNonEmpty = false
 
         for (rawLine in rawLines) {
-            val trimmed = rawLine.trim()
+            var trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
             if (!sawNonEmpty && trimmed == "---") {
                 inFrontmatter = true
@@ -109,8 +140,22 @@ object MermaidParser {
                 if (trimmed == "---") inFrontmatter = false
                 continue
             }
+            if (inDirective) {
+                if (!trimmed.contains("}%%")) continue
+                inDirective = false
+                trimmed = trimmed.substringAfter("}%%").trim()
+                if (trimmed.isEmpty()) continue
+            }
             sawNonEmpty = true
-            if (trimmed.startsWith("%%")) continue
+            while (trimmed.startsWith("%%{")) {
+                if (!trimmed.contains("}%%")) {
+                    inDirective = true
+                    trimmed = ""
+                    break
+                }
+                trimmed = trimmed.substringAfter("}%%").trim()
+            }
+            if (trimmed.isEmpty() || trimmed.startsWith("%%")) continue
             result.add(trimmed)
         }
         return result
