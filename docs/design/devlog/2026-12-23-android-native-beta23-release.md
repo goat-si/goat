@@ -42,14 +42,21 @@ protects saved thread pages, and Wave 23-R R1.
 - **Tests with a JVM of their own did not get the JVM arguments of the normal ones.** Robolectric could not close a file from a content
   provider there, so three tests about copied files failed. `app/build.gradle.kts` now passes the arguments on.
 
+- **A copied file could outlive its draft.** `p180_newTaskFilesAreCopiedIntoTheApp` failed once in CI, in the dev variant. a4 removes the
+  waiting drafts of a removed computer on another thread. When that falls between the copy of a file and the watcher's next look, the
+  watcher never sees the draft with the file. The copy then stayed until a start at least a day later. `NewTaskAttachmentCopies` now
+  remembers its copies. `aDraftRemovedBeforeItsCopyWasNoticedLeavesNoFile` failed before the fix. The fix came after the release, so the
+  published APKs do not have it.
 
 ## Proofs (observed 2026-12-23)
 
 - JDK 17 with the generated Rust bindings, on 2d93ef9893: preview 3,775 unit and 633 Compose tests, production 3,775 unit and 631 Compose
   tests. 0 failed. 13 unit tests and 1 Compose test skipped in each variant. The commit after it changes only the
   list of classes with a JVM of their own.
+- The tasks CI runs, without the bindings, on 3b7edde318: 3,768 unit tests in each of preview, dev and production, and 641, 639 and 639
+  Compose tests. 0 failed, 13 unit tests and 1 Compose test skipped in each.
 - Independent review of cd2918d587: passed in round 1 with no P0, P1 or P2. It read the code and ran nothing. The commits after it were
-  not part of it: the JVM argument fix, a test change from #7048, this file and the merges of `goat2`.
+  not part of it: the JVM argument fix, the copied file fix, a test change from #7048, this file and the merges of `goat2`.
 - `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
 - `goat2` holds #7048 as one squashed commit now. Its tree equals the merge of the #7048 head and the parent of that commit, so it was
   merged with this branch's content kept. No file under `apps/mobile-android` changed in these merges.
@@ -74,7 +81,7 @@ asked. Built from 5fb707c076, version code 29966095, the same signing key as Bet
 
 NOT RUN: a paired check of the new screens on the emulator. Phone Use paused it (`control_paused`, `sidecar_transition`, then
 `device_paused`), and only a person can resume it. The screenshots in the pull request are rendered headless.
-NOT RUN: the dev variant's tests on this machine, pairing the signed APKs, a real voice call, real channel accounts, a physical phone.
+NOT RUN: pairing the signed APKs, a real voice call, real channel accounts, a physical phone.
 
 ## Open
 
