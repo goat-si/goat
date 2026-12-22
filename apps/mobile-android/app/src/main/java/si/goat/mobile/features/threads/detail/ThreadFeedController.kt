@@ -114,6 +114,7 @@ class ThreadFeedController(
     private val resolveComposerText: (ComposerAttachText) -> String = { "Attachment limit exceeded." },
 ) {
     val feedState = ThreadFeedState()
+    internal val childApprovals = ThreadChildApprovalsController(threadId, coreClient, scope)
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
     private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -203,7 +204,7 @@ class ThreadFeedController(
         }
         feedState.observeLatestRun(source.latestRun)
         val rows = lazyDetailLoader.attachStates(
-            inlineDiffLoader.attachStates(feedState.rows(source), state.inlineDiffByItemId),
+            inlineDiffLoader.attachStates(withMediaGenRows(feedState.rows(source), source), state.inlineDiffByItemId),
             state.lazyDetailByItemId,
         )
         val approvals = snapshot.openApprovals()
@@ -739,9 +740,9 @@ class ThreadFeedController(
         respond(request.requestId, onAccepted = { requests.clearIfUnchanged(request.requestId, version) }) { coreClient.dismissUserInput(threadId, request.requestId) }
     }
 
-    fun fork(messageId: String, onForked: (String) -> Unit) {
+    fun fork(runId: String, onForked: (String) -> Unit) {
         scope.launch {
-            val (result, newThreadId) = coreClient.forkThreadFromMessage(threadId, messageId)
+            val (result, newThreadId) = coreClient.forkThreadFromMessage(threadId, runId)
             if (result == CoreActionResult.Accepted && newThreadId != null) onForked(newThreadId) else report(result)
         }
     }
