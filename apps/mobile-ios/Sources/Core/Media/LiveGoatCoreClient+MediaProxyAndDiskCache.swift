@@ -249,7 +249,9 @@ extension LiveGoatCoreClient {
                 let resolvedName = Self.resolveDownloadedMediaFileName(
                     fileName: fileName, requestPath: normalizedPath, mimeType: effectiveMime
                 )
-                let exportURL = try Self.materializeShareExportURL(fromCachedPath: hit.filePath, fileName: resolvedName)
+                let exportURL = try Self.materializeShareExportURL(
+                    fromCachedPath: hit.filePath, environmentID: target.transportEnvironmentID, fileName: resolvedName
+                )
                 return MediaDownloadedFile(localFileURL: exportURL, fileName: resolvedName, mimeType: effectiveMime)
             }
 
@@ -279,8 +281,9 @@ extension LiveGoatCoreClient {
                     let bucketMaxBytes = publishKind == .video ? cacheCfg.maxVideoBytes : cacheCfg.maxImageBytes
 
                     if fileSize > bucketMaxBytes {
-                        let exportURL = try Self.makeShareExportURL(fileName: resolvedName)
-                        try FileManager.default.moveItem(at: URL(fileURLWithPath: reservation.partPath), to: exportURL)
+                        let exportURL = try Self.moveToShareExport(
+                            partPath: reservation.partPath, environmentID: target.transportEnvironmentID, fileName: resolvedName
+                        )
                         return MediaDownloadedFile(localFileURL: exportURL, fileName: resolvedName, mimeType: effectiveMime)
                     }
 
@@ -300,12 +303,15 @@ extension LiveGoatCoreClient {
                         partPath: publishPartPath,
                         contentType: downloadedContentType
                     ) {
-                        let exportURL = try Self.materializeShareExportURL(fromCachedPath: published.filePath, fileName: resolvedName)
+                        let exportURL = try Self.materializeShareExportURL(
+                            fromCachedPath: published.filePath, environmentID: target.transportEnvironmentID, fileName: resolvedName
+                        )
                         return MediaDownloadedFile(localFileURL: exportURL, fileName: resolvedName, mimeType: effectiveMime)
                     }
                     if FileManager.default.fileExists(atPath: publishPartPath) {
-                        let exportURL = try Self.makeShareExportURL(fileName: resolvedName)
-                        try FileManager.default.moveItem(at: URL(fileURLWithPath: publishPartPath), to: exportURL)
+                        let exportURL = try Self.moveToShareExport(
+                            partPath: publishPartPath, environmentID: target.transportEnvironmentID, fileName: resolvedName
+                        )
                         return MediaDownloadedFile(localFileURL: exportURL, fileName: resolvedName, mimeType: effectiveMime)
                     }
                     throw GoatCoreError.rpcFailure(message: "Failed to persist downloaded media file.")
@@ -324,7 +330,7 @@ extension LiveGoatCoreClient {
         let resolvedName = Self.resolveDownloadedMediaFileName(
             fileName: fileName, requestPath: normalizedPath, mimeType: effectiveMime
         )
-        let dest = try Self.makeShareExportURL(fileName: resolvedName)
+        let dest = try Self.makeShareExportURL(environmentID: target.transportEnvironmentID, fileName: resolvedName)
         try resp.data.write(to: dest, options: .atomic)
         return MediaDownloadedFile(localFileURL: dest, fileName: resolvedName, mimeType: effectiveMime)
     }
@@ -387,16 +393,24 @@ extension LiveGoatCoreClient {
         return isThumbnailOrRasterImagePath(path) ? .image : nil
     }
 
-    private static func makeShareExportURL(fileName: String) throws -> URL {
-        let exportDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("goat-media-share", isDirectory: true)
-        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-        return exportDir.appendingPathComponent("\(UUID().uuidString)-\(fileName)")
+    private static func makeShareExportURL(environmentID: String, fileName: String) throws -> URL {
+        try GoatClientCacheStorage.live.makeTransientFileURL(
+            in: .mediaShare, environmentID: environmentID, fileName: "\(UUID().uuidString)-\(fileName)"
+        )
     }
 
-    private static func materializeShareExportURL(fromCachedPath cachedPath: String, fileName: String) throws -> URL {
-        let dest = try makeShareExportURL(fileName: fileName)
+    private static func moveToShareExport(partPath: String, environmentID: String, fileName: String) throws -> URL {
+        let dest = try makeShareExportURL(environmentID: environmentID, fileName: fileName)
+        try FileManager.default.moveItem(at: URL(fileURLWithPath: partPath), to: dest)
+        return dest
+    }
+
+    private static func materializeShareExportURL(
+        fromCachedPath cachedPath: String, environmentID: String, fileName: String
+    ) throws -> URL {
+        let dest = try makeShareExportURL(environmentID: environmentID, fileName: fileName)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: cachedPath), to: dest)
+        GoatCacheFiles.touch(dest)
         return dest
     }
 

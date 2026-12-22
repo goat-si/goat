@@ -1,0 +1,56 @@
+# iOS Build 23 L8: tool screenshots, storage size and media cache
+
+## Goal
+
+Tool screenshots show in the native iOS feed. Settings > Storage shows what the caches take on disk, and Clear
+deletes them. Workspace images are downloaded once per revision, images inside text paragraphs draw, and animated
+GIFs play.
+
+## Baseline & Audit Evidence
+
+- Base: ecf48e42896fa68713fd59cdc99f7580ce553714, 2026-12-22. Findings IC-01, 02, 05, 06, 12, 13, 16, 17 and 19 of
+  audit G6 (reported in the lane brief).
+- Observed in the code at the base:
+  - ThreadWorkItemDetailParser read only inline base64. The host replaces those bytes with an `attachmentId`, or with
+    `image_omitted` and a `viewedImagePath` (crates/goat2-host-ports/src/core/tool_images.rs:172-229).
+  - Storage showed `ffiDrainBytesTotal`, a network counter. Clear trimmed memory, returned zeros and deleted no file.
+  - The host sends `fileRevision` with each workspace asset URL, and iOS ignored it.
+- Red: with only the new tests added, 8 of 8 failed (16 assertions), each on the behaviour it names.
+
+## Decisions
+
+- GoatClientCacheStorage is the one list of folders that may be measured and cleared. Attachments of unsent drafts
+  (`Caches/t3-composer-attachments`), direct hints, drafts, outbox, notes, pairings and keys are not on it.
+- Offline threads are measured by their stored bytes, because SQLite keeps its file size after a delete.
+- `URLCache` keeps an empty database of about 140 KB, so the size after a clear can stay a little above zero.
+- Downloads live in one subfolder per machine, so removing a machine deletes them. Sent attachments are stored under a
+  hash that does not name the machine, so removing any machine deletes all of them; they download again when shown.
+- Shared copies and previews go after 24 hours, or oldest first above 64 files or 200 MB. The count and size limits
+  spare files newer than 10 minutes, which a share sheet may still be reading.
+- A viewed image travels as an attachment ID that holds its path, because the row views draw images by attachment ID.
+  IDs in tool output must look like host IDs, so a tool cannot forge one that holds a path.
+- A GIF decodes one frame at a time. With Reduce Motion on, its first frame shows.
+
+## Branch & Commits
+
+goat2_ios_b23_l8_storage_media_cache.
+
+## Verification
+
+Observed 2026-12-22:
+
+- swift build --build-tests with warnings as errors: 0 errors, 0 warnings.
+- swift test --filter Build23StorageMediaCacheTests: 23 of 23 passed.
+- The same tests in a scratch copy of the package that links the macOS slice of the Rust core: 24 of 24 passed. The
+  extra test clears offline threads from the real SQLite store and checks that a composer draft is kept.
+- iOS Simulator build of the package, warnings as errors: passed. It does not link the Rust core.
+- Full swift test: 4540 run, 67 tests failed. The base, run the same way on the same loaded machine, fails 66 of
+  them. The other, a governor eviction test in Build15Live21HostP0FixesTests, failed 1 of 5 runs on each tree.
+
+NOT RUN: a build with the iOS slice of the Rust core (the Rust iOS targets are not installed on the build machine).
+NOT RUN: the app in a simulator or on a phone, and screenshots.
+
+## Open
+
+- ThreadMarkdownImageView still draws a GIF as a still image. Lane L5 owns that file; the change is in the L8 report.
+- Caches/goat-video-posters is not on the approved folder list, so Storage neither counts nor clears it.
