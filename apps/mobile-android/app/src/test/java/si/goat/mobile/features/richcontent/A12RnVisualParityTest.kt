@@ -114,6 +114,8 @@ class A12RnVisualParityTest {
                     onOpenArtifact = {},
                 )
             }
+            // The browser reads its cache off the main thread, so a fixed number of frames can end before it.
+            composeHost.waitForText("Live")
             val texts = composeHost.collectAllTextAndDescriptions()
             assertTrue("Expected Live source badge; saw $texts", texts.any { it == "Live" })
             for (chip in listOf("All", "HTML", "Markdown", "SVG", "Mermaid", "Chart", "Code")) {
@@ -369,6 +371,15 @@ class A12RnVisualParityTest {
                 clock.sendFrame(frameTimeNs)
                 frameTimeNs += 16_000_000L
                 shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+        /** Pumps frames until [text] shows, for at most 10 s; the caller's assertion reports what showed instead. */
+        fun waitForText(text: String) {
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (text !in collectAllTextAndDescriptions() && System.nanoTime() < deadline) {
+                Thread.sleep(10) // discipline-allow: test-fixed-sleep bounded poll for the off-main cache read
+                pumpFrames()
             }
         }
 

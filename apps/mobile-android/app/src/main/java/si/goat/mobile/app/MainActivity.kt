@@ -169,7 +169,7 @@ class MainActivity : FragmentActivity() {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK -> true
             }
-            SideEffect { applySystemBarAppearance(window, darkTheme) }
+            SideEffect { applySystemBarAppearance(darkTheme) }
 
             val workspaceContent: @Composable () -> Unit = {
                 ComputerThemedApp(client, preferences, darkTheme) {

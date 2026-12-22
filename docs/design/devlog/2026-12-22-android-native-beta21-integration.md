@@ -53,14 +53,15 @@ Branch `pr/android-native-beta21`, based on `goat2`. Phase 1 joins the 16 leaf b
 - Review of that fix found that dictation, and the prompt of a pull request link, wrote a draft under the bare thread id while the
   composer reads the key that names the machine. Both now use the composer's key (`Wave11FDictationBindingTest`).
 - In Dark the back arrow of the settings pages was black on black, and the status bar icons followed the phone instead of the
-  app. The theme now sets the default content color and `MainActivity` sets the bar icons (`Beta21DarkChromeTest`).
+  app. The theme now sets the default content color and `MainActivity` sets the bar colors and icons (`Beta21DarkChromeTest`).
 - A review comment on a changed line went into the message draft and nothing was sent.
 - A terminal that was left and opened again showed its history once and stayed live.
 
 ## Proofs (observed 2026-12-22, code of the commit that adds this line)
 
 - `:app:testPreviewDebugUnitTest` with its isolated Compose task, two full runs before the Wave 21-R merge: 3850 tests, 0 failed,
-  12 skipped each. One full run after the emulator and draft key fixes: 3857 tests, 0 failed, 13 skipped.
+  12 skipped each. Two full runs after the emulator fixes: 3858 tests, 0 failed, 13 skipped each. An earlier
+  run failed once in `A12RnVisualParityTest`, which read the screen before a background load ended. It now waits for the load.
 - `Beta21IntegratorWiringTest.theFullDeviceViewOpensOnTheThreadsOwnMachineAndStaysOpen` fails with the old bare thread id.
 - `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
 
