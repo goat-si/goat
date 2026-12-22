@@ -3,7 +3,7 @@
 - **Date:** 2026-12-23
 - **Base:** `goat2` at `041eafec55` (contains #7050, `78084f57a0`)
 - **Class:** C4 (credential fills, sensitive-field detection, uploads)
-- **Status:** plan audited, build in progress
+- **Status:** built, under independent review
 
 ## Goal
 
@@ -39,3 +39,47 @@ Observed by reading source at the base commit:
 | 6. File chooser | `FileChooserAndInputs.ts` | Probe before arming; disarm both targets in `finally` | Occluded trigger, failed arm |
 | 7. Directory upload | `UploadDirectoryGuard.ts`, `AutomationDomFormActions.ts` | No symlinks, no secret paths, bounded files, bytes, entries and depth | Each refusal, and a bounded success |
 | 8. Unfocused guest input | `GuestDirectKeyInput.ts`, `Manager.ts`, `AutomationPorts.ts` | Agent input on an unfocused guest reaches the focused document or is refused; it never falls through to the embedding window | Shadow host around a cross-origin iframe, IME |
+
+## Decisions
+
+| Decision | Why |
+|---|---|
+| Input for a focused out-of-process iframe goes to that iframe's own CDP target | Letting it fall through to root CDP would type into the person's own window. The focused frame is found from the page, through open shadow roots and nested frames |
+| An IME preview in the main frame of an unfocused guest is refused with nothing sent | No widget call can show a composition there. Committing it as text would insert it twice when the finished text follows. Clearing a composition succeeds, because none can have started |
+| A key with no widget mapping is refused on an unfocused guest | The earlier path sent it to root CDP |
+| The top-level origin check on fills is unchanged | The host binds a secret to the tab's live origin. Frame routing serves frames of that same origin and stops an iframe's node id from resolving in the top document |
+| An unproved frame origin answers `origin_mismatch` | The host treats that code as "nothing was typed" and gives the one-use secret back |
+| Page hashes are combined with a key in the main process | A keyed prefix on the page's own hash could be undone from one known value |
+| Page is enabled on the iframe's session before its file chooser is armed | Observed on Chrome 157: without it the chooser event never arrives, and the upload ends as an unknown effect |
+| A button's file chooser that opens a directory input needs a directory, and the reverse | Chromium ignores plain files on a directory input |
+| `browser-core` depends on `secret-redaction` | One source for the field check. The package was already in the app |
+
+The directory limits are 1,000 files, 4,000 entries, 16 levels and 100 MiB. The secret names are the ones the host's file guard uses.
+
+## Verification proofs
+
+All on Linux with Node 22.24.0, Electron 45.7.0 and Chrome 157.
+
+- `node --test 'src/**/*.test.ts'` in `apps/desktop`: 2156 tests, 2140 pass, 8 skipped, 4 failures and 4 cancellations that also occur on the base
+- The same 4 failures and 4 cancellations occur on the base commit in `BrowserSession`, `compileCache`, `stopComputerUse` and `updaterAsarFs`.
+- New tests against the base commit's production files: 26 of 35 fail.
+- `packages/secret-redaction`: 598 of 598 pass.
+- `pnpm -C apps/desktop typecheck`, and the typechecks of both packages: clean.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: `discipline: 0 finding(s)`.
+- `pnpm check:regex-linear`: 0 open.
+- The shipped `dispatchGuestDirectInput` in Electron with an unfocused guest: text and keys reach the shadow-root field or the cross-origin iframe, IME reaches the iframe, and the embedding window's field stays empty.
+
+NOT RUN: `pnpm -C apps/desktop exec vitest run ...`, because `apps/desktop` has no `vitest` and its tests use `node:test`. The same files ran under `node --test`.
+
+NOT RUN: macOS and Windows, and a packaged app.
+
+The disk preflight reported enough free space but exited 1, because this machine has no Rust compile cache. No Rust was built.
+
+`pnpm check:parity` in `packages/browser-core` fails on the base commit too. It compares page scripts this change does not touch.
+
+## Open gaps
+
+1. The host's `tab.upload` accepts regular files only, so a directory cannot reach the desktop from an agent yet. Next step: stage a checked copy of the directory in `upload_guard.rs`.
+2. Chromium enumerates the directory after the check, so a file added in between is not checked. A staged copy closes this too.
+3. Text from remote control of a tab (`AutomationLiveControl.ts`) still uses root CDP. On an unfocused guest it would land in the embedding window. Next step: route it through `dispatchDirectInput`.
+4. `pageWitness.ts` and `ScreenTabVerify.ts` keep their own field patterns and unkeyed hashes.
