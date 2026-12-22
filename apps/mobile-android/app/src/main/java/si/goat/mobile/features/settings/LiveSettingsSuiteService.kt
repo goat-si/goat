@@ -169,6 +169,7 @@ internal class LiveSettingsSuiteService(
                 retention = patch.retention ?: prev?.retention,
                 dreamEnabled = patch.dreamEnabled ?: prev?.dreamEnabled,
                 dreamRequireL1Approval = patch.dreamRequireL1Approval ?: prev?.dreamRequireL1Approval,
+                memoryDreamAuthorizedProviders = patch.memoryDreamAuthorizedProviders ?: prev?.memoryDreamAuthorizedProviders,
             )
         }
     }

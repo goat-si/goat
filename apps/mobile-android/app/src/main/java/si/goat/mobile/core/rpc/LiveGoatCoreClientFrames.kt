@@ -411,7 +411,11 @@ internal class LiveGoatCoreClientFrames(
         }
         when (type) {
             "phone_hello" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); handlePhoneHello(environmentId, socketId, root) }
-            "projects" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleProjectsFrame(environmentId, root) }
+            "projects" -> {
+                clearCardDigestsForEnv(environmentId)
+                cardsStore.handleProjectsFrame(environmentId, root)
+                HostLiveFeatureFrameBus.dispatch(environmentId, root)
+            }
             "thread_groups" -> { handleThreadGroupsFrame(targetEnv, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv) }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
