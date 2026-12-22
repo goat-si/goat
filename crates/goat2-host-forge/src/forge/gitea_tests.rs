@@ -142,6 +142,7 @@ fn summary(number: u32, head: &str, state: PullRequestState) -> PullRequestSumma
         viewer_review_requested: None,
         merged_at: None,
         closed_at: None,
+        watching: None,
     }
 }
 

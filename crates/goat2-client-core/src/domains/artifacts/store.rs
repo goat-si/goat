@@ -135,6 +135,14 @@ impl EnvironmentState {
     }
 }
 
+/// True when both records name the same versions and pins, so a detail of one is right for the other.
+pub(super) fn same_versions(a: &ArtifactRecord, b: &ArtifactRecord) -> bool {
+    a.latest_version == b.latest_version
+        && a.latest_version_id == b.latest_version_id
+        && a.version_count == b.version_count
+        && a.pinned_count == b.pinned_count
+}
+
 /// Multi-environment durable artifact store, bounded cache, and conflict-checked wire dispatcher.
 #[derive(Debug, Default)]
 pub struct ArtifactStore {
@@ -198,13 +206,10 @@ impl ArtifactStore {
         }
 
         let mut detail_invalidated = false;
-        let version_or_pin_changed = state.details.get(&artifact_id).is_some_and(|cached| {
-            let old = &cached.detail.artifact;
-            old.latest_version != event.artifact.latest_version
-                || old.latest_version_id != event.artifact.latest_version_id
-                || old.version_count != event.artifact.version_count
-                || old.pinned_count != event.artifact.pinned_count
-        });
+        let version_or_pin_changed = state
+            .details
+            .get(&artifact_id)
+            .is_some_and(|cached| !same_versions(&cached.detail.artifact, &event.artifact));
 
         if version_or_pin_changed {
             state.details.remove(&artifact_id);
@@ -242,6 +247,13 @@ impl ArtifactStore {
         event_json: &str,
         now_ms: i64,
     ) -> Result<ArtifactApplyOutcome, ArtifactStoreError> {
+        let event = Self::parse_changed_event(event_json)?;
+        self.apply_artifact_changed_event(environment_id, event, now_ms)
+    }
+
+    pub(super) fn parse_changed_event(
+        event_json: &str,
+    ) -> Result<ArtifactChangedEvent, ArtifactStoreError> {
         let raw: Value =
             serde_json::from_str(event_json).map_err(|e| ArtifactStoreError::InvalidInput {
                 field: "eventJson",
@@ -263,12 +275,61 @@ impl ArtifactStore {
                 ),
             });
         }
-        let event: ArtifactChangedEvent =
-            serde_json::from_value(raw).map_err(|e| ArtifactStoreError::InvalidInput {
-                field: "eventJson",
-                reason: e.to_string(),
-            })?;
-        self.apply_artifact_changed_event(environment_id, event, now_ms)
+        serde_json::from_value(raw).map_err(|e| ArtifactStoreError::InvalidInput {
+            field: "eventJson",
+            reason: e.to_string(),
+        })
+    }
+
+    /// Every known record of an environment, by artifact id.
+    pub(super) fn records(&self, environment_id: &str) -> Vec<&ArtifactRecord> {
+        self.envs
+            .get(environment_id)
+            .map(|state| state.records.values().collect())
+            .unwrap_or_default()
+    }
+
+    /// Adds a record read from the offline copy. Nothing was invalidated, so the epoch stays.
+    pub(super) fn restore_record(&mut self, environment_id: &str, record: ArtifactRecord) {
+        let state = self.envs.entry(environment_id.to_owned()).or_default();
+        if record.pinned_count > 0 {
+            state.known_pinned_ids.insert(record.artifact_id.clone());
+        }
+        state.records.insert(record.artifact_id.clone(), record);
+    }
+
+    /// Adds a detail read from the offline copy, with the time it was saved. The epoch stays.
+    pub(super) fn restore_detail(
+        &mut self,
+        environment_id: &str,
+        detail: ArtifactDetail,
+        saved_at_ms: i64,
+    ) {
+        let max_details = self.limits.max_details_per_env as usize;
+        let state = self.envs.entry(environment_id.to_owned()).or_default();
+        let artifact_id = detail.artifact.artifact_id.clone();
+        if has_pinned_version(&detail) {
+            state.known_pinned_ids.insert(artifact_id.clone());
+        }
+        let last_used_seq = state.next_seq();
+        state.details.insert(
+            artifact_id.clone(),
+            CachedDetailEntry {
+                detail,
+                saved_at_ms,
+                last_used_seq,
+            },
+        );
+        state.enforce_detail_limit(max_details, &artifact_id);
+    }
+
+    pub(super) fn saved_detail(
+        &self,
+        environment_id: &str,
+        artifact_id: &str,
+    ) -> Option<(&ArtifactDetail, i64)> {
+        let entry = self.envs.get(environment_id)?.details.get(artifact_id)?;
+        Some((&entry.detail, entry.saved_at_ms))
     }
 
     /// Reconciles a list read into the environment cache (matching RN `writeList` semantics).
@@ -294,13 +355,10 @@ impl ArtifactStore {
 
         for record in records {
             let aid = record.artifact_id.clone();
-            let detail_stale = state.details.get(&aid).is_some_and(|cached| {
-                let old = &cached.detail.artifact;
-                old.latest_version != record.latest_version
-                    || old.latest_version_id != record.latest_version_id
-                    || old.version_count != record.version_count
-                    || old.pinned_count != record.pinned_count
-            });
+            let detail_stale = state
+                .details
+                .get(&aid)
+                .is_some_and(|cached| !same_versions(&cached.detail.artifact, &record));
             if detail_stale {
                 state.details.remove(&aid);
             } else if let Some(cached) = state.details.get_mut(&aid) {

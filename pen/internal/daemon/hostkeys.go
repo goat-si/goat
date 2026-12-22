@@ -15,15 +15,6 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
-// DefaultKnownHosts is ~/.ssh/goat2-pen/known_hosts (goat2-dev-pen in a Dev build).
-func DefaultKnownHosts() (string, error) {
-	h, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(h, ".ssh", state.SSHDirName(), "known_hosts"), nil
-}
-
 // ReadHostKeys returns the sshd public keys matching glob as sorted "type base64" lines (at most 8),
 // and, when it could not read the key folder or some key files, what failed and how to fix it.
 func ReadHostKeys(glob string) (keys []string, problem string) {

@@ -9,7 +9,7 @@ use super::timestamp::parse_iso8601_timestamp_ms;
 use super::wire::{
     HistorySearchHit, HistorySearchHitSource, HistorySearchProjectedResult,
     HistorySearchProjectionFilter, HistorySearchThreadStatus, ThreadFindMatchCoord,
-    ThreadFindResult, encode_remote_thread_id,
+    ThreadFindResult, UnavailableSearchHost, encode_remote_thread_id,
 };
 
 /// Parses a `HostFrame::ThreadFindMatches` RPC JSON response (`threadFindMatches` envelope or root).
@@ -20,6 +20,7 @@ pub fn parse_find_in_thread_response(
         serde_json::from_str(raw_json).map_err(|err| ConversationFindError::InvalidJson {
             reason: err.to_string(),
         })?;
+    reject_host_error(&root)?;
     let body = root
         .get("threadFindMatches")
         .or_else(|| root.get("value").and_then(|v| v.get("threadFindMatches")))
@@ -52,6 +53,7 @@ pub fn parse_find_in_thread_response(
         });
     }
 
+    reject_unreadable_rows(raw_matches.len(), matches.len())?;
     let fallback_total = i32::try_from(matches.len()).unwrap_or(i32::MAX);
     let total = json_i32(body.get("total")).unwrap_or(fallback_total).max(0);
     let scanned_through_seq = json_i64(body.get("scannedThroughSeq")).unwrap_or(0).max(0);
@@ -83,6 +85,7 @@ pub fn parse_history_search_response(
         serde_json::from_str(raw_json).map_err(|err| ConversationFindError::InvalidJson {
             reason: err.to_string(),
         })?;
+    reject_host_error(&root)?;
     let body = root
         .get("searchThreads")
         .or_else(|| root.get("value").and_then(|v| v.get("searchThreads")))
@@ -183,6 +186,7 @@ pub fn parse_history_search_response(
     }
 
     let before_filter = all_hits.len();
+    reject_unreadable_rows(raw_matches.len(), before_filter)?;
     let hits: Vec<HistorySearchHit> = all_hits
         .into_iter()
         .filter(|hit| {
@@ -239,7 +243,54 @@ pub fn parse_history_search_response(
             .and_then(Value::as_bool)
             .unwrap_or(true),
         filtered_locally,
+        unavailable_hosts: parse_unavailable_hosts(body.get("unavailableHosts")),
     })
+}
+
+/// Reads `command_result { ok: false, error }`, a host `error` frame or a bare `{ error }` object, so
+/// a rejected search never reads as an answer without matches.
+fn reject_host_error(root: &Value) -> Result<(), ConversationFindError> {
+    let error = match root.get("error").filter(|v| !v.is_null()) {
+        Some(nested) => nested,
+        None if root.get("type").and_then(Value::as_str) == Some("error")
+            || root.get("ok").and_then(Value::as_bool) == Some(false) =>
+        {
+            root
+        }
+        None => return Ok(()),
+    };
+    Err(ConversationFindError::HostRejected {
+        code: non_empty_trimmed(error.get("code")).unwrap_or_else(|| "unknown".into()),
+        reason: non_empty_trimmed(error.get("message"))
+            .or_else(|| non_empty_trimmed(Some(error)))
+            .unwrap_or_else(|| "Search failed".into()),
+    })
+}
+
+/// Rows without any usable id mean a broken answer. Some readable rows still count as an answer.
+fn reject_unreadable_rows(received: usize, readable: usize) -> Result<(), ConversationFindError> {
+    if received > 0 && readable == 0 {
+        return Err(ConversationFindError::MissingResponsePayload {
+            reason: "Host returned search matches that could not be read".into(),
+        });
+    }
+    Ok(())
+}
+
+fn parse_unavailable_hosts(raw: Option<&Value>) -> Vec<UnavailableSearchHost> {
+    let hosts = raw.and_then(Value::as_array).map(Vec::as_slice);
+    hosts
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| {
+            let host = non_empty_trimmed(entry.get("host"))?;
+            Some(UnavailableSearchHost {
+                name: non_empty_trimmed(entry.get("name")).unwrap_or_else(|| host.clone()),
+                reason: non_empty_trimmed(entry.get("reason")).unwrap_or_else(|| "offline".into()),
+                host,
+            })
+        })
+        .collect()
 }
 
 fn parse_hit_source(raw: Option<&str>) -> HistorySearchHitSource {

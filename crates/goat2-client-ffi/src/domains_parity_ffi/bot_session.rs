@@ -7,11 +7,20 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use std::collections::BTreeMap;
+
 use goat2_client_core::domains::bot_session::{
-    BOT_SESSION_SCHEMA_VERSION, BotClientFrameRequest, BotSessionDomainError, BotSessionStore,
+    BOT_OUTBOX_KV_NAMESPACE, BOT_SESSION_SCHEMA_VERSION, BotClientFrameRequest, BotOutboxError,
+    BotOutboxKv, BotOutboxStore, BotOutboxView, BotSessionDomainError, BotSessionStore,
     CachedHotShellBot, HostRosterConnectionState, build_bot_client_frame,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::cache::{CacheReadClass, CacheWriteClass};
+use crate::cache_shell_ffi::{
+    CacheShellHandle,
+    types::{CacheShellError, FfiKvDurability, FfiKvWrite},
+};
 
 /// Compact versioned JSON envelope returned by `BotSessionStoreHandle`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -40,6 +49,112 @@ pub enum FfiBotSessionError {
     ContractViolation { reason: String },
     #[error("bot session store poisoned; rebuild handle and resync")]
     Poisoned,
+}
+
+/// Why an outbox call did not happen. Separate from `FfiBotSessionError`, which shipped clients match completely.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiBotOutboxError {
+    #[error("{reason}")]
+    Refused { reason: String },
+    /// The computer was removed. Call `reopen_bot_outbox` when it is added again.
+    #[error("{reason}")]
+    Removed { reason: String },
+    /// Nothing was changed and nothing may be sent.
+    #[error("{reason}")]
+    Storage { reason: String },
+    #[error("bot outbox poisoned; rebuild handle")]
+    Poisoned,
+}
+
+impl From<BotOutboxError> for FfiBotOutboxError {
+    fn from(err: BotOutboxError) -> Self {
+        let reason = err.to_string();
+        match err {
+            BotOutboxError::Refused(_) => Self::Refused { reason },
+            BotOutboxError::Removed { .. } => Self::Removed { reason },
+            BotOutboxError::Storage { .. } => Self::Storage { reason },
+        }
+    }
+}
+
+const MAX_BATCH_ROWS: usize = 512;
+
+/// Stores `puts` and removes `deletes` of one namespace in one transaction. A delete is a row that is already expired,
+/// so reads stop seeing it together with the writes; dropping the row itself afterwards may fail.
+pub(super) fn commit_shell_rows(
+    class: CacheWriteClass,
+    shell: &CacheShellHandle,
+    namespace: &str,
+    puts: Vec<FfiKvWrite>,
+    deletes: &[String],
+) -> Result<(), CacheShellError> {
+    let expired = deletes.iter().map(|key| FfiKvWrite {
+        namespace: namespace.to_owned(),
+        key: key.clone(),
+        value: String::new(),
+        durability: FfiKvDurability::Volatile,
+        expires_at_ms: Some(0),
+        updated_at_ms: 0,
+    });
+    let mut rows: Vec<FfiKvWrite> = expired.chain(puts).collect();
+    while !rows.is_empty() {
+        let rest = rows.split_off(rows.len().min(MAX_BATCH_ROWS));
+        shell.kv_set_batch(shell.generation(), class, rows)?;
+        rows = rest;
+    }
+    for key in deletes {
+        let _ = shell.kv_delete(shell.generation(), class, namespace.to_owned(), key.clone());
+    }
+    Ok(())
+}
+
+/// Unsent bot messages in `shell-store.sqlite`.
+struct ShellBotKv(Arc<CacheShellHandle>);
+
+fn storage_error(error: CacheShellError) -> BotOutboxError {
+    BotOutboxError::Storage {
+        reason: error.to_string(),
+    }
+}
+
+impl BotOutboxKv for ShellBotKv {
+    fn scan(&self, prefix: &str) -> Result<Vec<(String, String)>, BotOutboxError> {
+        let (generation, class) = (self.0.generation(), CacheReadClass::Required);
+        let namespace = BOT_OUTBOX_KV_NAMESPACE.to_owned();
+        let rows = self
+            .0
+            .kv_prefix_scan(
+                generation,
+                class,
+                namespace,
+                prefix.to_owned(),
+                Some(1_000),
+                0,
+            )
+            .map_err(storage_error)?;
+        Ok(rows.into_iter().map(|row| (row.key, row.value)).collect())
+    }
+
+    fn commit(&self, writes: &BTreeMap<String, Option<String>>) -> Result<(), BotOutboxError> {
+        let (mut puts, mut deletes) = (Vec::new(), Vec::new());
+        for (key, value) in writes {
+            match value {
+                Some(value) => puts.push(FfiKvWrite {
+                    namespace: BOT_OUTBOX_KV_NAMESPACE.to_owned(),
+                    key: key.clone(),
+                    value: value.clone(),
+                    durability: FfiKvDurability::Durable,
+                    expires_at_ms: None,
+                    updated_at_ms: 0,
+                }),
+                None => deletes.push(key.clone()),
+            }
+        }
+        // The person's messages are kept even while the app is leaving the foreground.
+        let class = CacheWriteClass::Essential;
+        commit_shell_rows(class, &self.0, BOT_OUTBOX_KV_NAMESPACE, puts, &deletes)
+            .map_err(storage_error)
+    }
 }
 
 impl From<BotSessionDomainError> for FfiBotSessionError {
@@ -153,21 +268,37 @@ fn encode_envelope<T: Serialize>(value: &T) -> Result<FfiBotSessionEnvelope, Ffi
     })
 }
 
+fn encode_outbox(view: &BotOutboxView) -> Result<FfiBotSessionEnvelope, FfiBotOutboxError> {
+    encode_envelope(view).map_err(|error| FfiBotOutboxError::Refused {
+        reason: error.to_string(),
+    })
+}
+
 /// UniFFI handle exposing `BotSessionStore` via compact versioned JSON envelopes (`schema_version: 1`).
-#[derive(Debug, uniffi::Object)]
+#[derive(uniffi::Object)]
 pub struct BotSessionStoreHandle {
     state: Mutex<BotSessionStore>,
+    outbox: Mutex<BotOutboxStore<ShellBotKv>>,
 }
 
 impl Default for BotSessionStoreHandle {
     fn default() -> Self {
-        Self {
-            state: Mutex::new(BotSessionStore::new()),
-        }
+        Self::with_outbox(None)
     }
 }
 
 impl BotSessionStoreHandle {
+    fn with_outbox(shell_cache: Option<Arc<CacheShellHandle>>) -> Self {
+        Self {
+            state: Mutex::new(BotSessionStore::new()),
+            outbox: Mutex::new(BotOutboxStore::new(shell_cache.map(ShellBotKv))),
+        }
+    }
+
+    fn lock_outbox(&self) -> Result<MutexGuard<'_, BotOutboxStore<ShellBotKv>>, FfiBotOutboxError> {
+        self.outbox.lock().map_err(|_| FfiBotOutboxError::Poisoned)
+    }
+
     fn lock_state(&self) -> Result<MutexGuard<'_, BotSessionStore>, FfiBotSessionError> {
         self.state.lock().map_err(|_| FfiBotSessionError::Poisoned)
     }
@@ -178,6 +309,47 @@ impl BotSessionStoreHandle {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Opens a store whose bot outbox is kept in the shared `shell-store.sqlite`.
+    #[uniffi::constructor]
+    pub fn open_with_shell_cache(shell_cache: Arc<CacheShellHandle>) -> Arc<Self> {
+        Arc::new(Self::with_outbox(Some(shell_cache)))
+    }
+
+    /// Applies one outbox event, such as `{"kind":"begin_next","threadId":…}`, and returns the computer's outbox. When
+    /// the result has `send`, that attempt is already stored: send it once and report `accepted`, `rejected` or
+    /// `failed`. On an error nothing changed. A handle without a store answers `saved: false`.
+    pub fn apply_bot_outbox_event_json(
+        &self,
+        environment_id: String,
+        event_json: String,
+    ) -> Result<FfiBotSessionEnvelope, FfiBotOutboxError> {
+        let event =
+            serde_json::from_str(&event_json).map_err(|error| FfiBotOutboxError::Refused {
+                reason: format!("invalid outbox event: {error}"),
+            })?;
+        encode_outbox(&self.lock_outbox()?.apply(&environment_id, event)?)
+    }
+
+    /// Returns a computer's unsent messages, read from the store on first use.
+    pub fn project_bot_outbox(
+        &self,
+        environment_id: String,
+    ) -> Result<FfiBotSessionEnvelope, FfiBotOutboxError> {
+        encode_outbox(&self.lock_outbox()?.project(&environment_id)?)
+    }
+
+    /// Deletes the unsent messages of a removed computer and refuses events for it until `reopen_bot_outbox`. After an
+    /// error, call it again. Returns how many stored messages were deleted.
+    pub fn clear_bot_outbox(&self, environment_id: String) -> Result<i32, FfiBotOutboxError> {
+        let deleted = self.lock_outbox()?.clear(&environment_id)?;
+        Ok(i32::try_from(deleted).unwrap_or(i32::MAX))
+    }
+
+    /// Lets a computer that was added again queue messages.
+    pub fn reopen_bot_outbox(&self, environment_id: String) -> Result<(), FfiBotOutboxError> {
+        Ok(self.lock_outbox()?.reopen(&environment_id)?)
     }
 
     /// Returns the active envelope schema version (`1`).
@@ -506,6 +678,8 @@ mod tests {
                         "title": "Morning Brief",
                         "prompt": "Check overnight alerts",
                         "enabled": true,
+                        "lastRunStatus": "failed",
+                        "lastRunError": "disk full",
                         "boundThreadId": "thr-goat",
                         "schedule": { "type": "fixed_time", "timeOfDay": "08:30", "weekdays": [1,2,3,4,5] }
                     }]
@@ -546,8 +720,80 @@ mod tests {
         assert_eq!(sess.schema_version, 1);
         assert_eq!(sess.tabs.active_thread_id, "thr-2");
         assert_eq!(sess.routines.len(), 1);
+        assert_eq!(sess.routines[0].last_error.as_deref(), Some("disk full"));
         assert_eq!(sess.pending_approval_count, 1);
         assert_eq!(sess.approvals[0].request_id, "req-99");
+    }
+
+    #[test]
+    fn bot_outbox_survives_restarts_and_never_repeats_an_attempt() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("s.sqlite").to_string_lossy().into_owned();
+        let open = || {
+            let config = crate::cache_shell_ffi::types::default_cache_shell_config();
+            let shell = CacheShellHandle::new(path.clone(), config).expect("shell");
+            let handle = BotSessionStoreHandle::open_with_shell_cache(Arc::clone(&shell));
+            (shell, handle)
+        };
+        let read = |envelope: FfiBotSessionEnvelope| {
+            serde_json::from_str::<serde_json::Value>(&envelope.payload_json).expect("json")
+        };
+        let env = || "env-1".to_owned();
+        let begin = || json!({ "kind": "begin_next", "threadId": "t1" }).to_string();
+        let submit = |key: &str| {
+            let bot = json!({ "environmentId": "env-1", "threadId": "t1" });
+            let record = json!({ "clientKey": key, "text": "hi", "createdAt": "2026-12-22T00:00:00Z", "bot": bot });
+            json!({ "kind": "submit", "record": record }).to_string()
+        };
+        let (shell, handle) = open();
+        for key in ["m1", "m2"] {
+            let view = handle
+                .apply_bot_outbox_event_json(env(), submit(key))
+                .expect("submit");
+            assert_eq!(read(view)["saved"], true);
+        }
+        let sent = read(
+            handle
+                .apply_bot_outbox_event_json(env(), begin())
+                .expect("begin"),
+        );
+        assert_eq!(sent["send"]["clientKey"], "m1");
+        // Unsent messages are not a cache.
+        let class = crate::cache::CacheWriteClass::Essential;
+        shell
+            .kv_clear_volatile(shell.generation(), class)
+            .expect("clear volatile");
+        shell.shutdown();
+        let stopped = handle.apply_bot_outbox_event_json(env(), submit("m3"));
+        assert!(matches!(stopped, Err(FfiBotOutboxError::Storage { .. })));
+
+        let (shell, handle) = open();
+        let view = read(handle.project_bot_outbox(env()).expect("view"));
+        let state = |at: usize| {
+            (
+                view["entries"][at]["state"].clone(),
+                view["entries"][at]["record"]["clientKey"].clone(),
+            )
+        };
+        assert_eq!(state(0), ("failed".into(), "m1".into()));
+        assert_eq!(state(1), ("waiting".into(), "m2".into()));
+        assert_eq!(handle.clear_bot_outbox(env()), Ok(2));
+        let late = handle.apply_bot_outbox_event_json(env(), submit("m4"));
+        assert!(matches!(late, Err(FfiBotOutboxError::Removed { .. })));
+        shell.shutdown();
+        let (shell, handle) = open();
+        assert_eq!(
+            read(handle.project_bot_outbox(env()).expect("view"))["entries"],
+            json!([])
+        );
+        shell.will_resign_active();
+        let view = handle.apply_bot_outbox_event_json(env(), submit("m5"));
+        assert_eq!(read(view.expect("submit while leaving"))["saved"], true);
+        assert!(
+            handle
+                .apply_bot_outbox_event_json(env(), "{}".to_owned())
+                .is_err()
+        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use goat2_client_core::links::is_https_pen_route;
 use goat2_client_core::routing::is_valid_pen_node_id;
 use goat2_mobile_transport::pen::identity::encode_b64url;
 use goat2_mobile_transport::pen::wire::{
@@ -187,7 +188,7 @@ struct ParseContext {
     allow_raw_qr_base64: bool,
 }
 
-/// Parse and validate any pairing input (Pen QR v1/v2 link, custom-scheme token/redirect URI,
+/// Parse and validate any pairing input (Pen QR v1/v2 link on an app scheme or a GOAT HTTPS host, token/redirect URI,
 /// direct HTTPS or private/Tailscale HTTP host URL, or manual code) into canonical JSON.
 #[uniffi::export]
 pub fn parse_pairing_link_json(
@@ -414,6 +415,7 @@ fn parse_uri(
             &query_params.0,
             &fragment_params.0,
             unwrapped_from_scheme,
+            ctx,
         );
     }
 
@@ -465,7 +467,7 @@ fn parse_custom_app_uri(
             ));
         }
         let mut unwrapped = parse_uri(nested_trimmed, ctx, false, Some(scheme.to_owned()))?;
-        if unwrapped.token.is_none() {
+        if unwrapped.pen_qr.is_none() && unwrapped.token.is_none() {
             let outer_token = lookup_param(fragment_params, query_params, &["token", "code"]);
             if let Some(tok) = outer_token {
                 unwrapped.token = Some(tok);
@@ -552,7 +554,19 @@ fn parse_http_direct_uri(
     query_params: &HashMap<String, String>,
     fragment_params: &HashMap<String, String>,
     unwrapped_from_scheme: Option<String>,
+    ctx: &ParseContext,
 ) -> Result<ParsedPairingLinkJson, PenServiceError> {
+    if let Some(pen) = query_params.get("pen")
+        && scheme == "https"
+        && is_https_pen_route(parsed.host_str().unwrap_or_default(), parsed.path())
+    {
+        let is_repeated = parsed.query_pairs().filter(|(k, _)| k == "pen").count() > 1;
+        let qr = decode_https_pen(pen, is_repeated, ctx)?;
+        let mut output = build_pen_qr_output(qr, Some(scheme.to_owned()));
+        output.unwrapped_from_scheme = unwrapped_from_scheme;
+        return Ok(output);
+    }
+
     let host = parsed.host().ok_or_else(|| {
         PenServiceError::new(link_codes::MALFORMED_URL, "pairing URL is missing a host")
     })?;
@@ -585,6 +599,27 @@ fn parse_http_direct_uri(
         code: None,
         unwrapped_from_scheme,
     })
+}
+
+/// The `pen` of a GOAT web pairing link is always a whole Pen QR: short symbolic tokens exist on app schemes only.
+fn decode_https_pen(
+    pen: &str,
+    is_repeated: bool,
+    ctx: &ParseContext,
+) -> Result<ZeroizingQr, PenServiceError> {
+    if pen.trim().is_empty() {
+        return Err(PenServiceError::new(
+            link_codes::MISSING_PARAMS,
+            "pairing link pen parameter is empty",
+        ));
+    }
+    if is_repeated || !is_safe_base64url_chars(pen) {
+        return Err(PenServiceError::new(
+            link_codes::MALFORMED_PEN,
+            "pairing link needs one valid pen payload",
+        ));
+    }
+    decode_binary_qr(pen, ctx)
 }
 
 fn decode_binary_qr(pen_b64: &str, ctx: &ParseContext) -> Result<ZeroizingQr, PenServiceError> {

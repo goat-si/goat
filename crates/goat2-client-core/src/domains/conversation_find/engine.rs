@@ -15,10 +15,10 @@ use super::find_text::{
 use super::wire::{
     FindInThreadRequestInput, HISTORY_DEBOUNCE_MS, HISTORY_QUERY_MAX_UTF16, HistorySearchHit,
     HistorySearchProjectedResult, HistorySearchProjectionFilter, HistorySearchRequestInput,
-    HistorySearchScope, ThreadFindResult, build_find_in_thread_frame, build_find_in_thread_params,
-    build_history_search_frame, build_history_search_params, decode_remote_thread_id,
-    normalize_find_in_thread_query, normalize_history_query, parse_find_in_thread_response,
-    parse_history_search_response,
+    HistorySearchScope, ThreadFindResult, UnavailableSearchHost, build_find_in_thread_frame,
+    build_find_in_thread_params, build_history_search_frame, build_history_search_params,
+    decode_remote_thread_id, normalize_find_in_thread_query, normalize_history_query,
+    parse_find_in_thread_response, parse_history_search_response,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -45,6 +45,12 @@ pub struct HistorySearchState {
     pub truncated: bool,
     pub index_complete: bool,
     pub error_message: Option<String>,
+    /// Host error code of a `Failed` search, such as `not_available`.
+    #[serde(default)]
+    pub error_code: Option<String>,
+    /// Machines missing from a `Done` search: no hits from them does not mean no matches there.
+    #[serde(default)]
+    pub unavailable_hosts: Vec<UnavailableSearchHost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +92,8 @@ pub struct FindInThreadState {
     pub status: HistorySearchStatus,
     pub result: Option<ThreadFindResult>,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,12 +221,15 @@ impl ConversationFindEngine {
                 truncated: false,
                 index_complete: true,
                 error_message: None,
+                error_code: None,
+                unavailable_hosts: Vec::new(),
             },
             find_in_thread: FindInThreadState {
                 generation: 0,
                 status: HistorySearchStatus::Idle,
                 result: None,
                 error_message: None,
+                error_code: None,
             },
             is_open: false,
             open_generation: 0,
@@ -258,6 +269,7 @@ impl ConversationFindEngine {
             self.history.query = clamp_utf16_safely(&input.query, HISTORY_QUERY_MAX_UTF16);
             self.history.scope = input.scope.unwrap_or(HistorySearchScope::All);
             self.history.error_message = None;
+            self.history.error_code = None;
             self.history.status = HistorySearchStatus::Idle;
             self.history.hits.clear();
             self.history.total_count = 0;
@@ -265,6 +277,7 @@ impl ConversationFindEngine {
             self.history.next_offset = None;
             self.history.local_only = false;
             self.history.truncated = false;
+            self.history.unavailable_hosts.clear();
             return Ok(HistorySearchTicket {
                 generation,
                 should_dispatch: false,
@@ -283,6 +296,7 @@ impl ConversationFindEngine {
         self.history.query = clamp_utf16_safely(&input.query, HISTORY_QUERY_MAX_UTF16);
         self.history.scope = input.scope.unwrap_or(HistorySearchScope::All);
         self.history.error_message = None;
+        self.history.error_code = None;
         self.history.status = HistorySearchStatus::Searching;
 
         Ok(HistorySearchTicket {
@@ -295,6 +309,9 @@ impl ConversationFindEngine {
     }
 
     /// Applies a `search_threads` response only if `generation` matches the current active search.
+    ///
+    /// A host error or unreadable answer settles the state at `Failed` and is also returned as
+    /// `Err`: callers treat every outcome but `Applied` as empty, so an `Ok` would hide the failure.
     pub fn apply_history_search_response(
         &mut self,
         generation: i64,
@@ -309,7 +326,13 @@ impl ConversationFindEngine {
                 received_generation: generation,
             });
         }
-        let projected = parse_history_search_response(raw_json, filter)?;
+        let projected = match parse_history_search_response(raw_json, filter) {
+            Ok(projected) => projected,
+            Err(err) => {
+                self.fail_history_search(err.user_message(), err.host_code().map(str::to_owned));
+                return Err(err);
+            }
+        };
         self.history.hits = projected.hits.clone();
         self.history.total_count = projected.total_count;
         self.history.has_more = projected.has_more;
@@ -317,7 +340,9 @@ impl ConversationFindEngine {
         self.history.local_only = projected.local_only;
         self.history.truncated = projected.truncated;
         self.history.index_complete = projected.index_complete;
+        self.history.unavailable_hosts = projected.unavailable_hosts.clone();
         self.history.error_message = None;
+        self.history.error_code = None;
         self.history.status = HistorySearchStatus::Done;
         Ok(HistorySearchApplyOutcome::Applied {
             generation,
@@ -344,20 +369,14 @@ impl ConversationFindEngine {
         if cancelled {
             self.history.status = HistorySearchStatus::Idle;
             self.history.error_message = None;
+            self.history.error_code = None;
             return HistorySearchApplyOutcome::FailedApplied {
                 generation,
                 cancelled: true,
                 message: None,
             };
         }
-        self.history.status = HistorySearchStatus::Failed;
-        self.history.hits.clear();
-        self.history.total_count = 0;
-        self.history.has_more = false;
-        self.history.next_offset = None;
-        self.history.local_only = false;
-        self.history.truncated = false;
-        self.history.error_message = Some(message.clone());
+        self.fail_history_search(message.clone(), None);
         HistorySearchApplyOutcome::FailedApplied {
             generation,
             cancelled: false,
@@ -365,11 +384,25 @@ impl ConversationFindEngine {
         }
     }
 
+    fn fail_history_search(&mut self, message: String, code: Option<String>) {
+        self.history.status = HistorySearchStatus::Failed;
+        self.history.hits.clear();
+        self.history.total_count = 0;
+        self.history.has_more = false;
+        self.history.next_offset = None;
+        self.history.local_only = false;
+        self.history.truncated = false;
+        self.history.unavailable_hosts.clear();
+        self.history.error_message = Some(message);
+        self.history.error_code = code;
+    }
+
     /// Cancels any in-flight history search by advancing the generation fence and resetting to `Idle`.
     pub fn cancel_history_search(&mut self) -> i64 {
         self.history.generation = self.history.generation.saturating_add(1);
         self.history.status = HistorySearchStatus::Idle;
         self.history.error_message = None;
+        self.history.error_code = None;
         self.history.generation
     }
 
@@ -387,6 +420,7 @@ impl ConversationFindEngine {
             self.find_in_thread.generation = self.find_in_thread.generation.saturating_add(1);
             let generation = self.find_in_thread.generation;
             self.find_in_thread.error_message = None;
+            self.find_in_thread.error_code = None;
             self.find_in_thread.status = HistorySearchStatus::Idle;
             self.find_in_thread.result = None;
             return Ok(FindInThreadTicket {
@@ -403,6 +437,7 @@ impl ConversationFindEngine {
         self.find_in_thread.generation = self.find_in_thread.generation.saturating_add(1);
         let generation = self.find_in_thread.generation;
         self.find_in_thread.error_message = None;
+        self.find_in_thread.error_code = None;
         self.find_in_thread.status = HistorySearchStatus::Searching;
         Ok(FindInThreadTicket {
             generation,
@@ -412,6 +447,7 @@ impl ConversationFindEngine {
         })
     }
 
+    /// Fails like [`Self::apply_history_search_response`]: `Failed` state plus `Err`.
     pub fn apply_find_in_thread_response(
         &mut self,
         generation: i64,
@@ -425,9 +461,16 @@ impl ConversationFindEngine {
                 received_generation: generation,
             });
         }
-        let parsed = parse_find_in_thread_response(raw_json)?;
+        let parsed = match parse_find_in_thread_response(raw_json) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.fail_find_in_thread(err.user_message(), err.host_code().map(str::to_owned));
+                return Err(err);
+            }
+        };
         self.find_in_thread.result = Some(parsed.clone());
         self.find_in_thread.error_message = None;
+        self.find_in_thread.error_code = None;
         self.find_in_thread.status = HistorySearchStatus::Done;
         Ok(FindInThreadApplyOutcome::Applied {
             generation,
@@ -452,15 +495,14 @@ impl ConversationFindEngine {
         if cancelled {
             self.find_in_thread.status = HistorySearchStatus::Idle;
             self.find_in_thread.error_message = None;
+            self.find_in_thread.error_code = None;
             return FindInThreadApplyOutcome::FailedApplied {
                 generation,
                 cancelled: true,
                 message: None,
             };
         }
-        self.find_in_thread.status = HistorySearchStatus::Failed;
-        self.find_in_thread.result = None;
-        self.find_in_thread.error_message = Some(message.clone());
+        self.fail_find_in_thread(message.clone(), None);
         FindInThreadApplyOutcome::FailedApplied {
             generation,
             cancelled: false,
@@ -468,10 +510,18 @@ impl ConversationFindEngine {
         }
     }
 
+    fn fail_find_in_thread(&mut self, message: String, code: Option<String>) {
+        self.find_in_thread.status = HistorySearchStatus::Failed;
+        self.find_in_thread.result = None;
+        self.find_in_thread.error_message = Some(message);
+        self.find_in_thread.error_code = code;
+    }
+
     pub fn cancel_find_in_thread(&mut self) -> i64 {
         self.find_in_thread.generation = self.find_in_thread.generation.saturating_add(1);
         self.find_in_thread.status = HistorySearchStatus::Idle;
         self.find_in_thread.error_message = None;
+        self.find_in_thread.error_code = None;
         self.find_in_thread.generation
     }
 

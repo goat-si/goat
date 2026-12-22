@@ -463,3 +463,48 @@ fn non_utf8_folders_are_refused_before_anything_is_written() {
         ("/home/u/.ssh", "/home/u/.ssh/goat2-dev-pen/known_hosts")
     );
 }
+
+/// Go's SSHFilesFor and RunSSHConfig (P0 2026-12-22): only the user's own node, or GOAT2_PEN_SSH_DIR, puts the daemon's
+/// files in ~/.ssh. A person's ssh-config may still point ~/.ssh at a lasting node elsewhere (its known_hosts is that
+/// node's own), never at a temporary one.
+#[test]
+fn only_the_users_own_node_keeps_its_ssh_files_in_the_users_folder() {
+    let home = Some(PathBuf::from("/home/u"));
+    for (ch, var_name, default, known) in [
+        (
+            ChannelTag::Release,
+            "GOAT2_PEN_HOME",
+            "/home/u/.goat2/pen",
+            "/home/u/.ssh/goat2-pen/known_hosts",
+        ),
+        (
+            ChannelTag::Dev,
+            "GOAT2_DEV_PEN_HOME",
+            "/home/u/.goat2-dev/pen",
+            "/home/u/.ssh/goat2-dev-pen/known_hosts",
+        ),
+    ] {
+        let at = |state: &'static str| move |k: &str| (k == var_name).then(|| state.into());
+        let env = SshEnv::paths_from(ch, &at(default), home.clone()).unwrap();
+        assert_eq!(
+            (env.dir.as_str(), env.known_hosts.as_str()),
+            ("/home/u/.ssh", known)
+        );
+        for state in ["/tmp/t/pen", "/srv/data/pen", "/home/u/scratch/pen"] {
+            let env = SshEnv::paths_from(ch, &at(state), home.clone()).unwrap();
+            assert_eq!(
+                (env.dir, env.known_hosts),
+                (format!("{state}/ssh"), format!("{state}/ssh/known_hosts"))
+            );
+        }
+        let (env, state) =
+            SshEnv::for_command_from(ch, true, &at("/srv/data/pen"), home.clone()).unwrap();
+        assert_eq!(
+            (env.dir.as_str(), env.known_hosts.as_str()),
+            ("/home/u/.ssh", "/srv/data/pen/ssh/known_hosts")
+        );
+        assert_eq!(state.as_deref(), Some("/srv/data/pen"));
+        assert!(SshEnv::for_command_from(ch, true, &at("/tmp/t/pen"), home.clone()).is_err());
+        assert!(SshEnv::for_command_from(ch, false, &at("/tmp/t/pen"), home.clone()).is_ok());
+    }
+}

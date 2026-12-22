@@ -539,6 +539,66 @@ pub fn parse_peer_scoped_usage_payload(
     })
 }
 
+/// Parses the `query_usage` reply of a machine this app is connected to directly.
+///
+/// Such a request names no `machine`, and the host then answers with its own ledger and no
+/// `usageLedgerScope`. Use this parser only for that request. A reply that came through another
+/// host belongs in [`parse_peer_scoped_usage_payload`], where a missing scope means an older host
+/// answered with its own ledger instead of the requested machine's.
+pub fn parse_direct_machine_usage_payload(
+    node_id: &str,
+    machine_name: &str,
+    raw_json: &str,
+    since_day: &str,
+    until_day: &str,
+    now_epoch_ms: i64,
+) -> Result<PeerScopedUsageResult, UsageOmittedError> {
+    let scoped = parse_peer_scoped_usage_payload(
+        node_id,
+        machine_name,
+        raw_json,
+        since_day,
+        until_day,
+        now_epoch_ms,
+    )?;
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw_json) else {
+        return Ok(scoped);
+    };
+    let reply = root
+        .get("value")
+        .and_then(Value::as_object)
+        .filter(|value| value.contains_key("usageLedger"))
+        .unwrap_or(&root);
+    let has_scope = reply
+        .get("usageLedgerScope")
+        .is_some_and(|scope| !scope.is_null());
+    if has_scope || !is_valid_usage_ledger_object(reply.get("usageLedger")) {
+        return Ok(scoped);
+    }
+
+    let ledger_json = serde_json::to_string(reply)
+        .map_err(|err| UsageOmittedError::invalid_json(err.to_string()))?;
+    let summary = project_usage_environment_ledger(
+        &scoped.peer_node_id,
+        &scoped.peer_name,
+        &ledger_json,
+        since_day,
+        until_day,
+        now_epoch_ms,
+        None,
+    )
+    .ok();
+    Ok(PeerScopedUsageResult {
+        status: if summary.is_some() {
+            PeerScopedUsageStatus::Ready
+        } else {
+            PeerScopedUsageStatus::Failed
+        },
+        summary,
+        ..scoped
+    })
+}
+
 /// Aggregates fleet usage payloads across one or more hubs with deterministic sorting, disjoint
 /// reporting-mesh deduplication, paired-node normalization, `omittedMachines` rollup, and
 /// peer limit-card collapse.

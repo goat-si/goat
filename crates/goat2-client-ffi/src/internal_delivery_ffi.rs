@@ -131,6 +131,27 @@ pub fn sanitize_assistant_text(text: String, assume_protocol_context: bool) -> S
     .unwrap_or(text)
 }
 
+/// The text of an assistant reply a person sees: without a silent marker and leaked echo before the
+/// answer, and without leaked `<USER_REQUEST>`, `<ADDITIONAL_METADATA>` or `<remote_reports>` envelopes,
+/// half-streamed ones included. Check [is_suppressed_assistant_message] first.
+#[uniffi::export]
+pub fn sanitize_assistant_reply(text: String, streaming: bool) -> String {
+    catch_unwind(AssertUnwindSafe(|| {
+        core_delivery::sanitize_assistant_reply(&text, streaming)
+    }))
+    .unwrap_or(text)
+}
+
+/// `text` from where its answer starts after a silent marker and a leaked turn echo; any other text is
+/// unchanged (`stripLeadingNoReplyEcho` in `botNotifyDedup.ts`).
+#[uniffi::export]
+pub fn strip_leading_no_reply_echo(text: String) -> String {
+    catch_unwind(AssertUnwindSafe(|| {
+        core_delivery::strip_leading_no_reply_echo(&text).to_owned()
+    }))
+    .unwrap_or(text)
+}
+
 /// True when an assistant message (streaming or settled) should be suppressed (`NO_REPLY`,
 /// `[SILENT]`, or leaked protocol-only tails).
 #[uniffi::export]
@@ -168,4 +189,20 @@ pub fn evaluate_bot_chat_clean_view(
         sanitized_text: None,
         classification: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_delivery_reply_exports() {
+        let leaked = "NO_REPLY\n<USER_REQUEST>x</USER_REQUEST>\nDone.\n<USER_RE".to_owned();
+        assert_eq!(
+            strip_leading_no_reply_echo(leaked.clone()),
+            "Done.\n<USER_RE"
+        );
+        assert_eq!(sanitize_assistant_reply(leaked.clone(), true), "Done.");
+        assert!(!is_suppressed_assistant_message(leaked, true));
+    }
 }

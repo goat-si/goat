@@ -9,8 +9,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::context_links::thread_link_query;
+
 const MENTION_MULTI_TOKEN_MAX_CHARS: usize = 32;
 const MENTION_MULTI_TOKEN_MAX_SPACES: usize = 2;
+/// Longest `@` token without spaces that may hold an app id or a thread link.
+const MENTION_ID_TOKEN_MAX_CHARS: usize = 512;
 
 /// Active trigger sigil kind detected at the caret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -313,7 +317,8 @@ pub fn is_currency_amount_query(query: &str) -> bool {
 }
 
 /// Parses an `@` mention's raw query for an explicit category prefix (`@file:`, `@skill:`,
-/// `@app:`, `@window:`, `@thread:`, `@tab:`, `@capability:`).
+/// `@app:`, `@window:`, `@thread:`, `@tab:`, `@capability:`). A thread link, with or without `@thread:`, becomes a
+/// thread query for its id.
 pub fn parse_mention_query(raw_query: &str) -> ParsedMentionQuery {
     let trimmed_start = raw_query.trim_start();
     if let Some((head, tail)) = trimmed_start.split_once(':')
@@ -331,12 +336,23 @@ pub fn parse_mention_query(raw_query: &str) -> ParsedMentionQuery {
             _ => None,
         };
         if let Some(prefix) = mapped {
+            let query = tail.trim_start();
+            let linked = (prefix == MentionPrefixKind::Thread)
+                .then(|| thread_link_query(query))
+                .flatten();
             return ParsedMentionQuery {
                 prefix: Some(prefix),
-                query: tail.trim_start().to_owned(),
+                query: linked.unwrap_or_else(|| query.to_owned()),
                 raw_query: raw_query.to_owned(),
             };
         }
+    }
+    if let Some(query) = thread_link_query(trimmed_start) {
+        return ParsedMentionQuery {
+            prefix: Some(MentionPrefixKind::Thread),
+            query,
+            raw_query: raw_query.to_owned(),
+        };
     }
     ParsedMentionQuery {
         prefix: None,
@@ -658,6 +674,32 @@ fn build_trigger_match(
     }
 }
 
+/// The byte offset of an `@` whose token up to `cursor` has no spaces and holds an app, window or thread query. App ids and
+/// thread links run past the window for plain `@` text.
+fn long_id_mention_start(text: &str, cursor: usize) -> Option<usize> {
+    let mut token_start = 0usize;
+    for (scanned, (idx, ch)) in text[..cursor].char_indices().rev().enumerate() {
+        if is_shared_whitespace(ch) {
+            token_start = idx + ch.len_utf8();
+            break;
+        }
+        if scanned > MENTION_ID_TOKEN_MAX_CHARS {
+            return None;
+        }
+    }
+    let token = &text[token_start..cursor];
+    let at = if token.starts_with('@') {
+        0
+    } else {
+        token.find("(@")? + 1
+    };
+    let is_id_query = matches!(
+        parse_mention_query(&token[at + 1..]).prefix,
+        Some(MentionPrefixKind::App | MentionPrefixKind::Window | MentionPrefixKind::Thread)
+    );
+    is_id_query.then_some(token_start + at)
+}
+
 /// Detects an active `@`, `$`, `/`, or `#` composer trigger ending at `cursor_utf16`.
 ///
 /// Matches Desktop `composerTriggerEngine.ts:61-130` and RN `composerTriggerParity.ts:351-426`
@@ -715,6 +757,20 @@ pub fn detect_composer_trigger(
             }
             break;
         }
+    }
+
+    if let Some(idx) = long_id_mention_start(text, cursor) {
+        let raw_query = &text[idx + 1..cursor];
+        let parsed = parse_mention_query(raw_query);
+        return Some(build_trigger_match(
+            text,
+            ComposerTriggerKind::Mention,
+            parsed.query,
+            raw_query.to_owned(),
+            parsed.prefix,
+            idx,
+            cursor,
+        ));
     }
 
     // 2. `$` (any Unicode `\p{Sc}`) skill trigger with currency guard & `(` boundary.
@@ -840,127 +896,6 @@ pub fn replace_trigger_range_cleanly(
         text: out,
         cursor_utf16: new_cursor_utf16,
     }
-}
-
-/// Serializes a workspace file path into a canonical composer Markdown link
-/// (`[escaped_basename](encoded_path)`), matching `packages/goat2-client/src/shared/composerTrigger.ts`.
-pub fn serialize_composer_file_link(path: &str) -> String {
-    let basename = match path.rfind(['/', '\\']) {
-        Some(idx) => &path[idx + 1..],
-        None => path,
-    };
-    let mut label = String::with_capacity(basename.len());
-    for ch in basename.chars() {
-        match ch {
-            '[' => label.push_str("&#91;"),
-            ']' => label.push_str("&#93;"),
-            '\\' | '*' | '_' | '~' | '&' => {
-                label.push('\\');
-                label.push(ch);
-            }
-            _ => label.push(ch),
-        }
-    }
-
-    let mut dest = String::with_capacity(path.len());
-    for b in path.bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b';' | b','
-                    | b'/'
-                    | b':'
-                    | b'@'
-                    | b'='
-                    | b'+'
-                    | b'$'
-                    | b'-'
-                    | b'_'
-                    | b'.'
-                    | b'!'
-                    | b'~'
-                    | b'*'
-                    | b'\''
-            );
-        if keep {
-            dest.push(b as char);
-        } else {
-            dest.push('%');
-            dest.push(HEX_UPPER[(b >> 4) as usize] as char);
-            dest.push(HEX_UPPER[(b & 0x0f) as usize] as char);
-        }
-    }
-
-    let is_rooted = path.starts_with('/')
-        || path.starts_with('\\')
-        || (path.len() >= 3
-            && path.as_bytes()[0].is_ascii_alphabetic()
-            && path.as_bytes()[1] == b':'
-            && matches!(path.as_bytes()[2], b'/' | b'\\'));
-    let needs_dot_slash = !path.is_empty()
-        && !is_rooted
-        && (has_uri_scheme_prefix(path) || is_unrecognized_bare_filename(path));
-    let prefix = if needs_dot_slash { "./" } else { "" };
-    format!("[{label}]({prefix}{dest})")
-}
-
-const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
-
-const EXTENSIONLESS_FILE_NAMES: &[&str] = &[
-    "Makefile",
-    "makefile",
-    "GNUmakefile",
-    "Dockerfile",
-    "Containerfile",
-    "Justfile",
-    "justfile",
-    "Rakefile",
-    "Gemfile",
-    "Procfile",
-    "Brewfile",
-    "Caddyfile",
-    "Vagrantfile",
-    "Jenkinsfile",
-    "Podfile",
-    "Fastfile",
-    "BUILD",
-    "WORKSPACE",
-    "LICENSE",
-    "LICENCE",
-    "COPYING",
-    "NOTICE",
-    "AUTHORS",
-    "CONTRIBUTORS",
-    "CHANGELOG",
-    "README",
-    "CODEOWNERS",
-];
-
-fn is_unrecognized_bare_filename(path: &str) -> bool {
-    if path.contains('/') || path.contains('\\') {
-        return false;
-    }
-    if EXTENSIONLESS_FILE_NAMES.contains(&path) {
-        return false;
-    }
-    // A bare relative filename needs a non-empty extension (`name.ext`, not `.gitignore` or `TODO`).
-    match path.rfind('.') {
-        Some(dot) if dot > 0 && dot + 1 < path.len() => path.contains('@'),
-        _ => true,
-    }
-}
-
-fn has_uri_scheme_prefix(path: &str) -> bool {
-    let Some(colon) = path.find(':') else {
-        return false;
-    };
-    let prefix = &path[..colon];
-    let mut bytes = prefix.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic()
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
 }
 
 pub(crate) fn utf8_to_utf16(slice: &str) -> usize {

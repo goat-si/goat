@@ -11,6 +11,9 @@ use super::omitted_parsers::{
     non_empty_str_any, parse_file_search_results, parse_web_search_results, string_list_opt,
     unwrap_turn_item_objects,
 };
+use super::screen_cell::{
+    ScreenCellDetail, parse_dynamic_tool_screen_cell, parse_screen_cell_item,
+};
 use super::{MAX_USAGE_OMITTED_PAYLOAD_BYTES, UsageOmittedError};
 
 pub use super::deferred_page::{
@@ -21,8 +24,8 @@ pub use super::deferred_page::{
     plan_next_deferred_work_page, resolve_deferred_turn_range,
 };
 pub use super::inline_diff::{
-    FileChangeInlineDiffResult, FileChangeInlineDiffStatus, extract_file_patch,
-    inline_diff_line_count, parse_file_change_inline_diff_json,
+    FileChangeInlineDiffResult, FileChangeInlineDiffStatus, FilePatchExtraction,
+    extract_file_patch, inline_diff_line_count, parse_file_change_inline_diff_json,
 };
 
 /// Kind of parsed turn item.
@@ -79,9 +82,18 @@ pub struct ToolOutputImage {
 pub struct ParsedTurnItemSummary {
     pub kind: ParsedTurnItemKind,
     pub item_id: Option<String>,
+    /// Lowercase item status as the host sent it, for example `running`.
+    pub status: Option<String>,
     pub tool_name: Option<String>,
+    /// The host's one-line outcome of a dynamic tool.
+    pub tool_summary: Option<String>,
     pub call_text: Option<String>,
+    /// Text to show: the output without the links in `output_links`, else a summary of it.
     pub output_text: Option<String>,
+    /// The item's own output with link addresses kept, never a summary. `None` when omitted.
+    pub full_output_text: Option<String>,
+    /// Short label from `outputMeta` for an omitted output.
+    pub output_meta_summary: Option<String>,
     pub exit_code: Option<i32>,
     pub indicates_failure: bool,
     pub output_omitted: bool,
@@ -89,11 +101,14 @@ pub struct ParsedTurnItemSummary {
     pub needs_lazy_fetch: bool,
     pub can_expand: bool,
     pub search_query: Option<String>,
+    pub search_patterns: Vec<String>,
     pub search_glob: Option<String>,
     pub search_target: Option<String>,
     pub search_results: Vec<SearchResultEntry>,
     pub output_links: Vec<ToolOutputLink>,
     pub output_images: Vec<ToolOutputImage>,
+    /// Set for `screen_cell` items and `screen_run` tools.
+    pub screen_cell: Option<ScreenCellDetail>,
 }
 
 /// Resolution status of a lazy `get_turn_item` hydration response.
@@ -115,6 +130,8 @@ pub struct HydratedTurnItemDetail {
     pub empty_note: Option<String>,
     pub links: Vec<ToolOutputLink>,
     pub images: Vec<ToolOutputImage>,
+    /// Set for `screen_cell` items and `screen_run` tools, also when `status` is `Empty`.
+    pub screen_cell: Option<ScreenCellDetail>,
 }
 
 /// Returns `true` when `raw_json` represents `{"truncated": true, "summary": "..."}`.
@@ -141,7 +158,7 @@ pub fn parse_turn_item_summary_json(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    Ok(match raw_type.as_str() {
+    let mut summary = match raw_type.as_str() {
         "command_execution" => parse_command_execution_summary(obj, item_id),
         "dynamic_tool" | "tool_call" => parse_dynamic_tool_summary(obj, item_id),
         "web_search" => parse_web_search_summary(obj, item_id),
@@ -161,16 +178,22 @@ pub fn parse_turn_item_summary_json(
             output_omitted: bool_any(obj, &["outputOmitted", "output_omitted"]),
             ..empty_turn_summary(ParsedTurnItemKind::Unknown)
         },
-    })
+    };
+    summary.status = non_empty_str_any(obj, &["status"]).map(str::to_ascii_lowercase);
+    Ok(summary)
 }
 
 fn empty_turn_summary(kind: ParsedTurnItemKind) -> ParsedTurnItemSummary {
     ParsedTurnItemSummary {
         kind,
         item_id: None,
+        status: None,
         tool_name: None,
+        tool_summary: None,
         call_text: None,
         output_text: None,
+        full_output_text: None,
+        output_meta_summary: None,
         exit_code: None,
         indicates_failure: false,
         output_omitted: false,
@@ -178,11 +201,13 @@ fn empty_turn_summary(kind: ParsedTurnItemKind) -> ParsedTurnItemSummary {
         needs_lazy_fetch: false,
         can_expand: false,
         search_query: None,
+        search_patterns: Vec::new(),
         search_glob: None,
         search_target: None,
         search_results: Vec::new(),
         output_links: Vec::new(),
         output_images: Vec::new(),
+        screen_cell: None,
     }
 }
 
@@ -210,6 +235,7 @@ fn parse_command_execution_summary(
         tool_name: Some("shell".to_owned()),
         call_text: call_text.clone(),
         output_text: (!raw_out.is_empty()).then(|| raw_out.to_owned()),
+        full_output_text: (!raw_out.is_empty()).then(|| raw_out.to_owned()),
         exit_code,
         indicates_failure,
         output_omitted,
@@ -241,20 +267,26 @@ fn parse_dynamic_tool_summary(
         .or_else(|| obj.get("result"))
         .filter(|v| !v.is_null());
 
-    let (output_links, output_images, raw_out_text) = if output_omitted {
-        (Vec::new(), Vec::new(), None)
+    let (output_links, output_images, raw_out_text, full_output_text) = if output_omitted {
+        (Vec::new(), Vec::new(), None, None)
     } else if let Some(val) = raw_output {
         let links = collect_output_links(val, 0);
         let images = collect_output_images(val, 0);
         let text = format_tool_output_value(val, !images.is_empty(), !links.is_empty());
-        (links, images, text)
+        let full_text = if links.is_empty() {
+            text.clone()
+        } else {
+            format_tool_output_value(val, !images.is_empty(), false)
+        };
+        (links, images, text, full_text)
     } else {
-        (Vec::new(), Vec::new(), None)
+        (Vec::new(), Vec::new(), None, None)
     };
+    let output_meta_summary = compact_output_meta_summary(output_meta);
     let output_text = raw_out_text
         .clone()
-        .or(tool_summary)
-        .or_else(|| compact_output_meta_summary(output_meta));
+        .or_else(|| tool_summary.clone())
+        .or_else(|| output_meta_summary.clone());
     let exit_code = i32_opt_any(obj, &["exitCode", "exit_code"]);
     let meta_err = output_meta
         .and_then(|m| m.get("isError").or_else(|| m.get("is_error")))
@@ -279,8 +311,11 @@ fn parse_dynamic_tool_summary(
     ParsedTurnItemSummary {
         item_id,
         tool_name: Some(tool_name),
+        tool_summary,
         call_text,
         output_text,
+        full_output_text,
+        output_meta_summary,
         exit_code,
         indicates_failure,
         output_omitted,
@@ -289,6 +324,7 @@ fn parse_dynamic_tool_summary(
         can_expand,
         output_links,
         output_images,
+        screen_cell: parse_dynamic_tool_screen_cell(obj, obj, false),
         ..empty_turn_summary(ParsedTurnItemKind::DynamicTool)
     }
 }
@@ -306,7 +342,8 @@ fn parse_web_search_summary(
         item_id,
         tool_name: Some("web_search".to_owned()),
         call_text: query.clone(),
-        output_text: formatted,
+        output_text: formatted.clone(),
+        full_output_text: formatted,
         indicates_failure: matches!(
             non_empty_str_any(obj, &["status"])
                 .unwrap_or("")
@@ -316,6 +353,7 @@ fn parse_web_search_summary(
         ),
         can_expand: !results.is_empty() || query.is_some(),
         search_query: query,
+        search_patterns: patterns,
         search_results: results,
         output_links: links,
         ..empty_turn_summary(ParsedTurnItemKind::WebSearch)
@@ -335,7 +373,8 @@ fn parse_file_search_summary(
         item_id,
         tool_name: Some("file_search".to_owned()),
         call_text: query.clone(),
-        output_text: formatted,
+        output_text: formatted.clone(),
+        full_output_text: formatted,
         indicates_failure: matches!(
             non_empty_str_any(obj, &["status"])
                 .unwrap_or("")
@@ -345,6 +384,7 @@ fn parse_file_search_summary(
         ),
         can_expand: !results.is_empty() || query.is_some(),
         search_query: query,
+        search_patterns: patterns,
         search_glob: non_empty_str_any(obj, &["glob"]).map(ToOwned::to_owned),
         search_target: non_empty_str_any(obj, &["target", "path"]).map(ToOwned::to_owned),
         search_results: results,
@@ -416,11 +456,15 @@ fn parse_screen_cell_summary(
         needs_lazy_fetch,
         can_expand: needs_lazy_fetch || !images.is_empty() || has_receipts || failed,
         output_images: images,
+        screen_cell: Some(parse_screen_cell_item(obj, obj)),
         ..empty_turn_summary(ParsedTurnItemKind::ScreenCell)
     }
 }
 
 /// Parses a `get_turn_item` RPC reply into a hydrated detail record.
+///
+/// Pass `"screen_cell"` as `expected_item_type` for a row already shown as a screen cell, so a
+/// dynamic tool reply is read as one even when its name does not say so.
 pub fn parse_get_turn_item_response_json(
     raw_json: &str,
     expected_item_type: Option<&str>,
@@ -456,6 +500,7 @@ pub fn parse_get_turn_item_response_json(
                     empty_note: None,
                     links: Vec::new(),
                     images: Vec::new(),
+                    screen_cell: None,
                 })
             };
         }
@@ -477,6 +522,7 @@ pub fn parse_get_turn_item_response_json(
                 empty_note: None,
                 links: Vec::new(),
                 images: Vec::new(),
+                screen_cell: None,
             });
         }
     };
@@ -523,8 +569,12 @@ pub fn parse_get_turn_item_response_json(
         }
         lines.extend(receipts);
         let output_text = (!lines.is_empty()).then(|| lines.join("\n"));
+        let screen_cell = Some(parse_screen_cell_item(body_obj, item_obj));
         return Ok(if output_text.is_none() && images.is_empty() {
-            empty_hydrated(raw_type, output_still_omitted, "No output.")
+            HydratedTurnItemDetail {
+                screen_cell,
+                ..empty_hydrated(raw_type, output_still_omitted, "No output.")
+            }
         } else {
             HydratedTurnItemDetail {
                 status: HydratedTurnItemStatus::Loaded,
@@ -536,6 +586,7 @@ pub fn parse_get_turn_item_response_json(
                 empty_note: None,
                 links: Vec::new(),
                 images,
+                screen_cell,
             }
         });
     }
@@ -543,11 +594,29 @@ pub fn parse_get_turn_item_response_json(
     let links = raw_output
         .map(|v| collect_output_links(v, 0))
         .unwrap_or_default();
-    let images = raw_output
+    let mut images = raw_output
         .map(|v| collect_output_images(v, 0))
         .unwrap_or_default();
     let output_text =
         raw_output.and_then(|v| format_tool_output_value(v, !images.is_empty(), !links.is_empty()));
+    let known_screen_cell =
+        expected_item_type.is_some_and(|t| t.trim().eq_ignore_ascii_case("screen_cell"));
+    let screen_cell = matches!(raw_type.as_deref(), Some("dynamic_tool" | "tool_call"))
+        .then(|| parse_dynamic_tool_screen_cell(body_obj, item_obj, known_screen_cell))
+        .flatten();
+    for shot in screen_cell.iter().flat_map(|cell| &cell.images) {
+        let known = images
+            .iter()
+            .any(|img| img.attachment_id.as_ref() == Some(&shot.attachment_id));
+        if !known {
+            images.push(ToolOutputImage {
+                index: u32::try_from(images.len()).unwrap_or(u32::MAX),
+                attachment_id: Some(shot.attachment_id.clone()),
+                mime_type: shot.mime_type.clone(),
+                base64_data: None,
+            });
+        }
+    }
 
     if call_text.is_none()
         && output_text.is_none()
@@ -560,7 +629,10 @@ pub fn parse_get_turn_item_response_json(
         } else {
             "Output is no longer available."
         };
-        return Ok(empty_hydrated(raw_type, output_still_omitted, note));
+        return Ok(HydratedTurnItemDetail {
+            screen_cell,
+            ..empty_hydrated(raw_type, output_still_omitted, note)
+        });
     }
 
     Ok(HydratedTurnItemDetail {
@@ -573,6 +645,7 @@ pub fn parse_get_turn_item_response_json(
         empty_note: None,
         links,
         images,
+        screen_cell,
     })
 }
 
@@ -591,5 +664,6 @@ fn empty_hydrated(
         empty_note: Some(note.to_owned()),
         links: Vec::new(),
         images: Vec::new(),
+        screen_cell: None,
     }
 }

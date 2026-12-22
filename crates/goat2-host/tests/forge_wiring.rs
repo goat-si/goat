@@ -606,6 +606,7 @@ impl ForgePrDriver for MockPrDriver {
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
+            watching: None,
         };
         *self.existing.lock().unwrap() = Some(summary.clone());
         Ok(summary)
@@ -643,6 +644,7 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
+            watching: None,
         },
         body: Some("PR description".into()),
         head_sha: Some("deadbeef".into()),

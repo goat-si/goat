@@ -670,9 +670,23 @@ pub(super) async fn prove_detached_activation<T: SshTransport + ?Sized>(
 }
 
 /// Joins the remote host's Pen node: the one goat2-host supervises at <data dir>/pen
-/// (goat2-host-peer pen_node), as install-goat2-server.sh does with GOAT2_PEN_HOME.
+/// (goat2-host-peer pen_node), as install-goat2-server.sh does with GOAT2_PEN_HOME. join starts the node's daemon, and a
+/// goat2-pen from before pen/internal/state/sshfiles.go wrote ~/.ssh/goat2-pen whatever its folder was, so a node
+/// outside ~/.goat2 (also not reached through a symlink) is given an ssh folder of its own, as goat2-host does.
 pub(super) fn build_pen_join_command(join_code: &str, data_dir: &str) -> String {
     let quoted_code = shell_quote(join_code);
+    let data = data_dir.trim_end_matches('/');
+    let ssh_dir = if data == "~/.goat2" {
+        String::new()
+    } else {
+        format!(
+            "data={}\n\
+if [ \"$data\" != \"$HOME/.goat2\" ] && [ \"$(cd \"$data\" 2>/dev/null && pwd -P)\" != \"$(cd \"$HOME/.goat2\" 2>/dev/null && pwd -P || echo none)\" ]; then\n\
+  export GOAT2_PEN_SSH_DIR=\"$data/pen/ssh\"\n\
+fi\n",
+            shell_quote_remote_path(data)
+        )
+    };
     let pen_home = shell_quote_remote_path(&format!("{}/pen", data_dir.trim_end_matches('/')));
     format!(
         "PATH=\"$HOME/.local/bin:$PATH\"\n\
@@ -687,7 +701,7 @@ if [ \"$probe_code\" -ne 2 ] || [ \"$probe\" != 'usage: goat2-pen identity [--js
   printf 'goat2-pen binary could not be verified\\n' >&2\n\
   exit 1\n\
 fi\n\
-GOAT2_PEN_HOME={pen_home} \"$pen\" join {quoted_code}"
+{ssh_dir}GOAT2_PEN_HOME={pen_home} \"$pen\" join {quoted_code}"
     )
 }
 

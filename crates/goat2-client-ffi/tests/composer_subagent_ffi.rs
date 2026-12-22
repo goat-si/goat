@@ -2,6 +2,14 @@
 
 use goat2_client_ffi::composer_subagent_ffi::*;
 
+fn structured_options() -> FfiComposerSendSerializeOptions {
+    FfiComposerSendSerializeOptions {
+        structured_records: true,
+        keep_thread_links: false,
+        target_environment_id: None,
+    }
+}
+
 fn sample_class_input(id: &str) -> FfiThreadChildClassificationInput {
     FfiThreadChildClassificationInput {
         thread_id: id.to_owned(),
@@ -156,6 +164,7 @@ fn ffi_r20c_classifier_tree_fold_mixed_summary_and_turn_cards() {
         output_omitted: true,
         target_thread_id: None,
         title: None,
+        ..Default::default()
     };
     let targets = collect_turn_thread_targets(vec![omitted_call.clone()]);
     assert_eq!(targets.len(), 1);
@@ -272,9 +281,7 @@ fn ffi_r20d_triggers_slash_router_and_context_serializer() {
             machine_name: None,
             always_attach: false,
         }],
-        FfiComposerSendSerializeOptions {
-            structured_records: true,
-        },
+        structured_options(),
     )
     .unwrap();
     assert_eq!(prepared.context_record_count, 1);
@@ -330,10 +337,203 @@ fn ffi_r20d_triggers_slash_router_and_context_serializer() {
                 always_attach: true,
             },
         ],
-        FfiComposerSendSerializeOptions {
-            structured_records: true,
-        },
+        structured_options(),
     )
     .unwrap_err();
     assert_eq!(err, FfiComposerContextError::MultipleBotTargets);
+}
+
+#[test]
+fn ffi_r2_links_become_records_and_round_trip() {
+    let thread =
+        composer_serialize_thread_link("Fix login".to_owned(), "thr_a".to_owned()).unwrap();
+    assert_eq!(thread, "[Fix login](goat-thread://v1/thr_a)");
+    let app =
+        composer_serialize_app_link("Code".to_owned(), "com.microsoft.VSCode".to_owned()).unwrap();
+    assert_eq!(app, "[Code](goat-context://v1/app/com.microsoft.VSCode)");
+    assert_eq!(
+        composer_serialize_thread_link("x".to_owned(), "a/b".to_owned()),
+        None
+    );
+    assert_eq!(
+        composer_serialize_app_link("x".to_owned(), String::new()),
+        None
+    );
+
+    let draft = format!("{thread} in {app}");
+    let prepared = composer_prepare_message_for_send(
+        FfiComposerSendPath::SendInput,
+        draft.clone(),
+        Vec::new(),
+        structured_options(),
+    )
+    .unwrap();
+    assert_eq!(prepared.context_record_count, 2);
+    assert_eq!(
+        prepared.text,
+        "[Thread: Fix login](thread:thr_a) in [@Code](app:com.microsoft.VSCode)"
+    );
+
+    let kept = composer_prepare_message_for_send(
+        FfiComposerSendPath::StartThread,
+        "[T](goat-thread://v1/goat2-remote:node-1:thr_a)".to_owned(),
+        Vec::new(),
+        FfiComposerSendSerializeOptions {
+            keep_thread_links: true,
+            target_environment_id: Some("node-1".to_owned()),
+            ..structured_options()
+        },
+    )
+    .unwrap();
+    assert_eq!(kept.text, "[T](goat-thread://v1/goat2-remote:node-1:thr_a)");
+    assert_eq!(kept.context_record_count, 1);
+    assert!(!kept.has_remote_thread_context);
+
+    let mention = composer_parse_mention_query("goat-thread://v1/thr_a".to_owned());
+    assert_eq!(mention.prefix, Some(FfiCanonicalMentionPrefix::Thread));
+    assert_eq!(mention.query, "thr_a");
+    let long = "@app:com.microsoft.VisualStudioCode.Insiders";
+    let trigger = composer_detect_canonical_trigger(
+        long.to_owned(),
+        long.len() as u32,
+        FfiComposerSurface::NewTask,
+    )
+    .unwrap();
+    assert_eq!(trigger.query, "com.microsoft.VisualStudioCode.Insiders");
+}
+
+#[test]
+fn ffi_r2_turn_cards_carry_model_and_provider_labels() {
+    let created = FfiTurnThreadItemInput {
+        run_id: Some("r".to_owned()),
+        item_id: "i1".to_owned(),
+        item_type: "thread_created".to_owned(),
+        target_thread_id: Some("thr_a".to_owned()),
+        target_model: Some("sonnet".to_owned()),
+        target_provider_instance_id: Some("codex".to_owned()),
+        target_machine_name: Some("Studio".to_owned()),
+        target_machine_node_id: Some("node-1".to_owned()),
+        launched_via: Some("delegate_task".to_owned()),
+        ..Default::default()
+    };
+    let started = FfiTurnThreadItemInput {
+        run_id: Some("r".to_owned()),
+        item_id: "i2".to_owned(),
+        item_type: "dynamic_tool".to_owned(),
+        status: Some("completed".to_owned()),
+        tool_name: Some("goat_task_create".to_owned()),
+        input_json: Some("{}".to_owned()),
+        output_json: Some(
+            r#"{"childThreadId":"thr_b","started":{"model":"opus","providerInstanceId":"claudeAgent"}}"#
+                .to_owned(),
+        ),
+        ..Default::default()
+    };
+    let cards = collect_turn_thread_targets(vec![created, started]);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].model_label.as_deref(), Some("sonnet"));
+    assert_eq!(cards[0].provider_label.as_deref(), Some("codex"));
+    assert_eq!(cards[0].host.as_deref(), Some("Studio"));
+    assert_eq!(cards[0].node_id.as_deref(), Some("node-1"));
+    assert!(cards[0].placed && cards[0].is_subagent);
+    assert_eq!(cards[1].thread_id, "thr_b");
+    assert_eq!(cards[1].model_label.as_deref(), Some("opus"));
+    assert_eq!(cards[1].provider_label.as_deref(), Some("claudeAgent"));
+}
+
+#[test]
+fn ffi_r2_fold_reports_unfolded_and_escaped_children() {
+    let mut owner = sample_fold_node("owner", "local", 100);
+    owner.is_snoozed = true;
+    let launched = |id: &str, updated_at_ms: i64| {
+        let mut node = sample_fold_node(id, "local", updated_at_ms);
+        node.classification.launched_by_kind = Some("launch".to_owned());
+        node.classification.launched_by_thread_id = Some("owner".to_owned());
+        node
+    };
+    let quiet = launched("quiet", 90);
+    let mut pinned = launched("pinned", 80);
+    pinned.classification.is_pinned = true;
+    let mut running = launched("running", 70);
+    running.is_running = true;
+    let mut subagent = sample_fold_node("sub", "local", 60);
+    subagent.classification.parent_thread_id = Some("owner".to_owned());
+    subagent.is_running = true;
+
+    let fold = fold_nested_thread_tree(
+        vec![owner, quiet, pinned, running, subagent],
+        FfiThreadFoldOptions {
+            include_active_local_subagents: false,
+            max_indent_depth: 4,
+        },
+    );
+    assert_eq!(
+        fold.root_scoped_ids,
+        vec!["local:owner", "local:pinned", "local:running"]
+    );
+    assert_eq!(fold.hidden_subagent_ids, vec!["local:sub"]);
+    let counts = |total| FfiLaunchUnfoldedSummary {
+        parent_scoped_id: "local:owner".to_owned(),
+        total,
+        running: 1,
+        attention: 0,
+    };
+    assert_eq!(fold.unfolded_by_parent, vec![counts(2)]);
+    assert_eq!(fold.unfolded_escaped_by_parent, vec![counts(1)]);
+    assert_eq!(
+        fold.escaped_children,
+        vec![FfiEscapedLaunchChild {
+            scoped_id: "local:running".to_owned(),
+            parent_scoped_id: "local:owner".to_owned(),
+            kind: FfiThreadChildKind::LaunchedSubthread,
+            state: FfiLaunchChildState::Working,
+            lift: Some(FfiLaunchLift::Working),
+        }]
+    );
+    let group = summarize_mixed_fold_with_unfolded(
+        fold.summaries[0].clone(),
+        FfiHostChildCounts {
+            total: 3,
+            running: 1,
+            needs_you: 0,
+        },
+        fold.unfolded_by_parent[0].clone(),
+    );
+    assert_eq!(group.summary_text, "1 thread");
+}
+
+#[test]
+fn ffi_r2_scoring_takes_several_weighted_fields() {
+    let field = |text: &str, weight: f64| FfiWeightedSearchField {
+        text: text.to_owned(),
+        weight,
+    };
+    let fields = vec![field("goat repo", 0.6), field("Mac Studio", 0.5)];
+    let score = |query: &str| {
+        composer_score_trigger_fields(
+            query.to_owned(),
+            "Thread".to_owned(),
+            Vec::new(),
+            fields.clone(),
+        )
+    };
+    assert_eq!(score("goat"), Some(0.92 * 0.6));
+    assert_eq!(score("mac"), Some(0.92 * 0.5));
+    assert_eq!(score("zzz"), None);
+
+    let row = |id: &str, primary: &str, prior: f64| FfiComposerRankCandidate {
+        id: id.to_owned(),
+        primary: primary.to_owned(),
+        aliases: Vec::new(),
+        secondary: fields.clone(),
+        prior,
+        sort_key: None,
+    };
+    let ranked = composer_rank_trigger_candidates(
+        "mac".to_owned(),
+        vec![row("field", "Thread", 3.0), row("name", "Mac", 1.0)],
+    );
+    let order: Vec<(&str, u32)> = ranked.iter().map(|r| (r.id.as_str(), r.index)).collect();
+    assert_eq!(order, vec![("name", 1), ("field", 0)]);
+    assert_eq!(ranked[0].score, 101.0);
 }

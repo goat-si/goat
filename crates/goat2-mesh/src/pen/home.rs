@@ -23,6 +23,14 @@ impl PenChannel {
         }
     }
 
+    /// The variable that names the folder of the node's ssh config and known_hosts.
+    pub fn ssh_dir_env(self) -> &'static str {
+        match self {
+            PenChannel::Release => "GOAT2_PEN_SSH_DIR",
+            PenChannel::Dev => "GOAT2_DEV_PEN_SSH_DIR",
+        }
+    }
+
     /// The variable that sets the direct listener (CONTRACT "Direct listener": "lan", "off" or an address).
     pub fn direct_env(self) -> &'static str {
         match self {

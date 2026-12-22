@@ -621,6 +621,7 @@ pub(super) async fn execute_16(host: &Host, frame: Command) -> Executed {
                     viewer_review_requested: None,
                     merged_at: None,
                     closed_at: None,
+                    watching: None,
                 }
             });
             {
