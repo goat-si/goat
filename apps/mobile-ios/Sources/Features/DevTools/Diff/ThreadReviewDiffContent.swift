@@ -128,6 +128,16 @@ struct ThreadReviewDiffContent: View {
                         },
                         onLongPressLine: { lineIndex in
                             viewModel.longPressLine(file: file, lineIndex: lineIndex)
+                        },
+                        hunkRequests: viewModel.hunkRequests(for: file),
+                        runningHunkID: viewModel.hunkActions.runningHunkID,
+                        isHunkActionBlocked: viewModel.hunkActions.isBusy,
+                        onHunkAction: { request in Task { await viewModel.chooseHunkAction(request) } },
+                        contextGaps: viewModel.contextGaps(for: file),
+                        loadingGapKey: viewModel.contextModel.loadingGap,
+                        contextError: viewModel.contextModel.errors[file.id],
+                        onExpandContext: { gap, edge in
+                            Task { await viewModel.expandContext(gap, edge: edge, file: file) }
                         }
                     )
                     .id(file.id)
@@ -135,7 +145,7 @@ struct ThreadReviewDiffContent: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
-            .padding(.bottom, viewModel.selectionActionTitle == nil ? 24 : 96)
+            .padding(.bottom, viewModel.selectionActionTitle == nil && viewModel.hunkActions.notice == nil ? 24 : 96)
             .onChange(of: viewModel.selectedFileID) { _, newFileID in
                 withAnimation(.easeInOut(duration: 0.2)) {
                     proxy.scrollTo(newFileID ?? "review-diff-top", anchor: .top)
@@ -161,6 +171,14 @@ private struct ReviewDiffFileSection: View {
     let onRevealLargeDiff: () -> Void
     let onTapLine: (Int) -> Void
     let onLongPressLine: (Int) -> Void
+    let hunkRequests: [String: [ThreadReviewHunkRequest]]
+    let runningHunkID: String?
+    let isHunkActionBlocked: Bool
+    let onHunkAction: (ThreadReviewHunkRequest) -> Void
+    let contextGaps: [ThreadReviewContextGap]
+    let loadingGapKey: String?
+    let contextError: String?
+    let onExpandContext: (ThreadReviewContextGap, ThreadReviewContextModel.Edge) -> Void
 
     @State private var collapsedHunkIDs: Set<String> = []
     @State private var copiedTargetID: String?
@@ -170,8 +188,12 @@ private struct ReviewDiffFileSection: View {
         ThreadReviewDiffSectionHelper.hunkGroups(for: file)
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+        GoatL10n.isKoreanLocale(effectiveLocale)
     }
 
     var body: some View {
@@ -343,9 +365,17 @@ private struct ReviewDiffFileSection: View {
 
     private func rowsStack(wrapped: Bool) -> some View {
         let fontSize = max(GoatTypography.minimumPointSize, codeFontSize)
+        let groups = hunkGroups
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(hunkGroups) { group in
+            if let contextError {
+                Text(contextError)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(12)
+            }
+            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                 let isCollapsed = group.hunk.map { collapsedHunkIDs.contains($0.id) } ?? false
+                contextGapView(index, wrapped: wrapped, fontSize: fontSize)
                 if let hunk = group.hunk {
                     hunkRowView(
                         hunk,
@@ -365,6 +395,31 @@ private struct ReviewDiffFileSection: View {
                         )
                     }
                 }
+            }
+            contextGapView(groups.count, wrapped: wrapped, fontSize: fontSize)
+        }
+    }
+
+    /// Unchanged lines around a hunk. They take no comments: a comment points at a line of the diff itself.
+    @ViewBuilder
+    private func contextGapView(_ index: Int, wrapped: Bool, fontSize: CGFloat) -> some View {
+        if let gap = contextGaps.first(where: { $0.id == index }) {
+            ForEach(gap.above) { line in
+                lineContent(line, isSelected: false, wrapped: wrapped, fontSize: fontSize)
+                    .accessibilityElement(children: .combine)
+            }
+            if gap.hidden != 0 {
+                ReviewContextGapRow(
+                    gap: gap,
+                    isLoading: loadingGapKey == ThreadReviewContextModel.gapKey(file.id, gap.id),
+                    isBlocked: loadingGapKey != nil,
+                    locale: effectiveLocale,
+                    onExpand: { onExpandContext(gap, $0) }
+                )
+            }
+            ForEach(gap.below) { line in
+                lineContent(line, isSelected: false, wrapped: wrapped, fontSize: fontSize)
+                    .accessibilityElement(children: .combine)
             }
         }
     }
@@ -430,6 +485,16 @@ private struct ReviewDiffFileSection: View {
                     : (isKorean ? "변경 블록 복사" : "Copy hunk")
             )
 
+            if let requests = hunkRequests[hunk.id], !requests.isEmpty {
+                ReviewHunkActionsMenu(
+                    requests: requests,
+                    isRunning: runningHunkID == hunk.id,
+                    isBlocked: isHunkActionBlocked,
+                    locale: effectiveLocale,
+                    onChoose: onHunkAction
+                )
+            }
+
             if !wrapped {
                 Spacer(minLength: 0)
             }
@@ -464,7 +529,26 @@ private struct ReviewDiffFileSection: View {
         fontSize: CGFloat
     ) -> some View {
         let isSelected = selectedLineIDs.contains(line.id)
-        return HStack(alignment: .top, spacing: 0) {
+        return lineContent(line, isSelected: isSelected, wrapped: wrapped, fontSize: fontSize)
+            .contentShape(Rectangle())
+            .onTapGesture { onTapLine(lineIndex) }
+            .onLongPressGesture(minimumDuration: 0.35) { onLongPressLine(lineIndex) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint(
+                isKorean
+                    ? "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요."
+                    : "Tap to comment on this line, or long press to select a range."
+            )
+    }
+
+    private func lineContent(
+        _ line: ReviewRenderableLineRow,
+        isSelected: Bool,
+        wrapped: Bool,
+        fontSize: CGFloat
+    ) -> some View {
+        HStack(alignment: .top, spacing: 0) {
             Rectangle()
                 .fill(changeBarColor(for: line.change, isSelected: isSelected))
                 .frame(width: 3)
@@ -494,16 +578,6 @@ private struct ReviewDiffFileSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(rowBackgroundColor(for: line.change, isSelected: isSelected))
-        .contentShape(Rectangle())
-        .onTapGesture { onTapLine(lineIndex) }
-        .onLongPressGesture(minimumDuration: 0.35) { onLongPressLine(lineIndex) }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint(
-            isKorean
-                ? "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요."
-                : "Tap to comment on this line, or long press to select a range."
-        )
     }
 
     private func changeBarColor(for change: ReviewChangeKind, isSelected: Bool) -> Color {
