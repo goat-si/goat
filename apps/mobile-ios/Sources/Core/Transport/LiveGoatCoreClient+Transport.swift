@@ -101,7 +101,11 @@ extension LiveGoatCoreClient {
     ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
         var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
         for entry in entries {
-            let effectiveParams = Self.sanitizedSubscriptionParamsJSON(topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: entry.cursor)
+            let effectiveParams = LiveHostRpcSessionCoordinator.offeringReplayGap(
+                topic: entry.topic,
+                paramsJSON: Self.sanitizedSubscriptionParamsJSON(topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: entry.cursor),
+                cursor: entry.cursor
+            )
             do {
                 try bridge.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: entry.topic, paramsJSON: effectiveParams, cursor: entry.cursor)
                 if entry.topic == "subscribe_thread",
@@ -255,6 +259,7 @@ extension LiveGoatCoreClient {
         _ = promoteFailoverActiveHubIfNeeded(failover.state, dialIfDisconnected: false)
         scheduleFailoverDeadlineTimerIfNeeded()
         _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
+        resendThreadMachineInterest(environmentID: environmentID)
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
         LiveSubscriptionHub.shared.moveSubscriptions(of: self, environmentID: environmentID, to: sock)
