@@ -2,8 +2,22 @@ package si.goat.mobile.features.prs.data
 
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.RustCardQueryCursor
 import si.goat.mobile.core.ffi.RustRootCardsPageQuery
@@ -11,6 +25,8 @@ import si.goat.mobile.core.ffi.RustShellCardsPage
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.list.PullRequestListDiskCache
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 
 /**
  * A paired environment as the pull request screens see it. [canWriteSourceControl] is AuthSourceControlWriteScope
@@ -29,6 +45,8 @@ data class PullRequestEnvironment(
     val linksThreads: Boolean,
     val reviewGuidesEnabled: Boolean,
     val canManageThreadLinks: Boolean = true,
+    /** The paired machine that carries this one; a machine reached through another belongs to that pairing. */
+    val pairedEnvironmentId: String = id,
 )
 
 /** A pull request snapshot a thread link carries (thread link snapshot read by LinkedPullRequestList.tsx:64-80). */
@@ -292,17 +310,18 @@ internal class ThreadCardLookup(
  * AuthOrchestrationOperateScope in RN). A host that sends no scopes is an older one that grants everything.
  */
 internal class PullRequestPairingScopes {
-    private val byMachine = ConcurrentHashMap<String, Set<String>>()
+    private val _byMachine = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val byMachine: StateFlow<Map<String, Set<String>>> = _byMachine.asStateFlow()
 
     fun acceptHello(rawFrame: String) {
         val frame = runCatching { JSONObject(rawFrame) }.getOrNull() ?: return
         val machineId = frame.optString("environmentId").trim().ifEmpty { return }
-        val scopes = frame.optJSONArray("scopes")
-        if (scopes == null) byMachine.remove(machineId) else byMachine[machineId] = List(scopes.length()) { scopes.optString(it) }.toSet()
+        val scopes = frame.optJSONArray("scopes")?.let { list -> List(list.length()) { list.optString(it) }.toSet() }
+        _byMachine.update { if (scopes == null) it - machineId else it + (machineId to scopes) }
     }
 
     /** Null when no host behind [machineIds] reported its scopes. */
-    fun grants(machineIds: Set<String>, scope: String): Boolean? = machineIds.firstNotNullOfOrNull(byMachine::get)?.contains(scope)
+    fun grants(machineIds: Set<String>, scope: String): Boolean? = machineIds.firstNotNullOfOrNull(_byMachine.value::get)?.contains(scope)
 
     companion object {
         const val SOURCE_CONTROL_WRITE = "source-control:write"
@@ -313,26 +332,69 @@ internal class PullRequestPairingScopes {
     }
 }
 
+/** Tells open pull request screens that a host changed what this phone may do, so they read the permissions again. */
+internal object PullRequestPermissionSignals {
+    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val changes: SharedFlow<Unit> = _changes.asSharedFlow()
+
+    fun changed() {
+        _changes.tryEmit(Unit)
+    }
+}
+
 /** What the live connection already knows about a host: the permissions of this pairing and its thread cards. */
 internal class PullRequestHostState(private val runtime: LiveGoatCoreClientRuntime) {
     private val scopes = PullRequestPairingScopes()
+    private val permissionInputs = combine(scopes.byMachine, runtime.frames.botRoster.machines) { byMachine, roster ->
+        byMachine to roster.mapValues { (_, machine) -> machine.operate to (machine.subscription != null) }
+    }.distinctUntilChanged()
 
     init {
         // Unconfined runs on the frame's own thread, before that connection reads its next frame.
         runtime.scope.launch(Dispatchers.Unconfined) {
             runtime.frames.lastRoutedHostFrame.collect { frame -> if (frame?.wireType == "phone_hello") scopes.acceptHello(frame.rawJson) }
         }
+        runtime.scope.launch { permissionInputs.drop(1).collect { PullRequestPermissionSignals.changed() } }
+        runtime.scope.launch {
+            var before = emptySet<String>()
+            combine(runtime.workspaceFlow.map { ws -> ws.hosts.map { it.id } }.distinctUntilChanged(), PullRequestListDiskCache.latest) { _, cache -> cache }
+                .collect { opened ->
+                    // Settings can remove a machine in a run of the app that never opened the list.
+                    val cache = opened ?: LiveSettingsSuiteRuntimeBindings.appContext?.let(PullRequestListDiskCache::forContext)
+                    val paired = runtime.allHostsProvider().mapTo(mutableSetOf()) { it.environmentId }
+                    // An empty set right after launch means the pairings are not read yet, not that they are gone.
+                    if (cache != null && (paired.isNotEmpty() || before.isNotEmpty())) cache.keepPairings(paired)
+                    if (paired.isNotEmpty() || cache != null) before = paired
+                }
+        }
     }
 
-    private fun transportOf(environmentId: String): String = runtime.resolveTransportAndMachine(environmentId).first ?: environmentId
+    /** The paired machine that carries [environmentId]: itself, or the one it is reached through. */
+    fun transportOf(environmentId: String): String = runtime.resolveTransportAndMachine(environmentId).first ?: environmentId
 
-    /** Whether the pairing that carries [environmentId] grants [scope]; the host enforces the same rule (phone_policy.rs). */
-    fun grants(environmentId: String, scope: String): Boolean {
+    /** Null while a connected host has not said yet what this pairing may do. */
+    private fun permission(environmentId: String, scope: String): Boolean? {
         val transport = transportOf(environmentId)
         scopes.grants(runtime.frames.localNodeIdsFor(transport), scope)?.let { return it }
-        // Without decoded scopes, the roster knows if this pairing may operate; it is settled once a subscription answered.
-        val roster = runtime.frames.botRoster.machines.value[transport] ?: return true
-        return roster.operate || roster.subscription == null
+        // Without decoded scopes, the roster knows if this pairing may operate; a subscription is answered after the hello.
+        val roster = runtime.frames.botRoster.machines.value[transport]
+        return when {
+            roster?.operate == true -> true
+            roster?.subscription != null -> false
+            else -> if (runtime.isConnected(environmentId)) null else true
+        }
+    }
+
+    /**
+     * Whether the pairing that carries [environmentId] grants [scope]; the host enforces the same rule (phone_policy.rs).
+     * An offline host is not refused here, because its connection state already disables every write.
+     */
+    fun grants(environmentId: String, scope: String): Boolean = permission(environmentId, scope) ?: false
+
+    /** Waits, for a short time, until each of [environmentIds] said what this pairing may do. */
+    suspend fun awaitPermissions(environmentIds: Collection<String>) {
+        fun settled() = environmentIds.all { permission(it, PullRequestPairingScopes.SOURCE_CONTROL_WRITE) != null }
+        if (!settled()) withTimeoutOrNull(HELLO_WAIT_MS) { permissionInputs.first { settled() } }
     }
 
     /** The thread's live card as the host sent it, or null when this phone has not received it. */
@@ -346,6 +408,11 @@ internal class PullRequestHostState(private val runtime: LiveGoatCoreClientRunti
             threadId = rawThreadId,
             title = runtime.workspaceFlow.value.threads.firstOrNull { it.id == scoped }?.title,
         )
+    }
+
+    private companion object {
+        /** The hello is a connection's first frame, so this only runs out on a host that never sends one. */
+        const val HELLO_WAIT_MS = 3_000L
     }
 }
 

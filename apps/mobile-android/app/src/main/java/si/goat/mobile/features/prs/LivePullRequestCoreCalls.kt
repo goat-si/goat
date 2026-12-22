@@ -110,6 +110,7 @@ internal class LivePullRequestCoreCalls(
             linksThreads = true,
             reviewGuidesEnabled = false,
             canManageThreadLinks = false,
+            pairedEnvironmentId = hostState.transportOf(host.id),
         )
     }
 
@@ -220,15 +221,19 @@ internal class LivePullRequestCoreCalls(
     }
 
     /** A pull request write. Every one needs source-control:write, so a read-only pairing is refused before it is sent. */
-    private suspend fun prUnitRpc(ref: PullRequestRef, method: String, input: JSONObject): CoreValueResult<Unit> =
-        if (!hostState.grants(resolveEffectivePrRef(ref).environmentId, PullRequestPairingScopes.SOURCE_CONTROL_WRITE)) {
-            CoreValueResult.Failure(PullRequestPairingScopes.READ_ONLY_MESSAGE, isUnavailable = false)
-        } else {
-            prRpc(ref, method, { put("input", input) }) { Unit }
+    private suspend fun prUnitRpc(ref: PullRequestRef, method: String, input: JSONObject): CoreValueResult<Unit> {
+        val environmentId = resolveEffectivePrRef(ref).environmentId
+        hostState.awaitPermissions(listOf(environmentId))
+        if (!hostState.grants(environmentId, PullRequestPairingScopes.SOURCE_CONTROL_WRITE)) {
+            return CoreValueResult.Failure(PullRequestPairingScopes.READ_ONLY_MESSAGE, isUnavailable = false)
         }
+        return prRpc(ref, method, { put("input", input) }) { Unit }
+    }
 
-    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> =
-        CoreValueResult.Success(pullRequestEnvironments())
+    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> {
+        hostState.awaitPermissions(runtime.workspaceFlow.value.hosts.map { it.id })
+        return CoreValueResult.Success(pullRequestEnvironments())
+    }
 
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> {
         val allProjects = registeredProjects(environmentId)

@@ -6,14 +6,22 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.WeakHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.prs.data.PullRequestActor
 import si.goat.mobile.features.prs.data.PullRequestChecksState
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
 import si.goat.mobile.features.prs.data.PullRequestLabel
 import si.goat.mobile.features.prs.data.PullRequestListEntry
 import si.goat.mobile.features.prs.data.PullRequestListInput
@@ -42,16 +50,26 @@ class PullRequestListDiskCache(
         synchronized(lock) {
             val file = fileFor(environmentId, input)
             if (!file.isFile) return@synchronized null
+            // Reading counts as use, so searches push out other searches before the list an offline machine shows.
             runCatching { decode(file.readText(Charsets.UTF_8), environmentId, inputKey(input)) }.getOrNull()
+                ?.also { file.setLastModified(clockMs()) }
         }
     }
 
-    /** Saves [result] unless the host did not really answer (no rows, no signed-in viewer). Returns whether it was written. */
-    suspend fun save(environmentId: String, input: PullRequestListInput, result: PullRequestListResult): Boolean {
+    /**
+     * Saves [result] unless the host did not really answer (no rows, no signed-in viewer). Returns whether it was written.
+     * [pairedWith] is the paired machine that carried the answer; the file is deleted with that pairing.
+     */
+    suspend fun save(
+        environmentId: String,
+        input: PullRequestListInput,
+        result: PullRequestListResult,
+        pairedWith: String = environmentId,
+    ): Boolean {
         val answered = result.entries.isNotEmpty() || (result.viewers.isNotEmpty() && result.errors.isEmpty())
         if (!answered || input.cursors != null) return false
         return withContext(ioDispatcher) {
-            val payload = encode(environmentId, inputKey(input), result).toByteArray(Charsets.UTF_8)
+            val payload = encode(environmentId, inputKey(input), result, pairedWith).toByteArray(Charsets.UTF_8)
             if (payload.size > MAX_FILE_BYTES) return@withContext false
             synchronized(lock) { write(fileFor(environmentId, input), payload).also { prune() } }
         }
@@ -63,6 +81,18 @@ class PullRequestListDiskCache(
             synchronized(lock) {
                 val prefix = digest(environmentId, ENVIRONMENT_DIGEST_CHARS) + "-"
                 directory.listFiles().orEmpty().filter { it.name.startsWith(prefix) }.forEach { it.delete() }
+            }
+        }
+    }
+
+    /** Deletes the lists of every machine that no longer belongs to one of [paired]. */
+    suspend fun keepPairings(paired: Set<String>) {
+        withContext(ioDispatcher) {
+            synchronized(lock) {
+                directory.listFiles().orEmpty().filter { it.extension == "json" }.forEach { file ->
+                    val owner = runCatching { JSONObject(file.readText(Charsets.UTF_8)).optString("pairedWith") }.getOrNull()
+                    if (owner !in paired) file.delete()
+                }
             }
         }
     }
@@ -97,9 +127,10 @@ class PullRequestListDiskCache(
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }.take(chars)
 
-    private fun encode(environmentId: String, key: String, result: PullRequestListResult): String = JSONObject()
+    private fun encode(environmentId: String, key: String, result: PullRequestListResult, pairedWith: String): String = JSONObject()
         .put("version", SCHEMA_VERSION)
         .put("environmentId", environmentId)
+        .put("pairedWith", pairedWith)
         .put("input", key)
         .put("savedAtMs", clockMs())
         .put("viewers", JSONObject().apply { result.viewers.forEach { (host, viewer) -> put(host, viewer) } })
@@ -190,6 +221,10 @@ class PullRequestListDiskCache(
         internal const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
 
         private val byClient = WeakHashMap<GoatCoreClient, PullRequestListDiskCache>()
+        private val _latest = MutableStateFlow<PullRequestListDiskCache?>(null)
+
+        /** The cache of the app's current client, for the connection that knows when a pairing ends. */
+        internal val latest: StateFlow<PullRequestListDiskCache?> = _latest.asStateFlow()
 
         /** Pull request titles are account data, so the files stay out of device backups. */
         fun forContext(context: Context): PullRequestListDiskCache =
@@ -197,7 +232,7 @@ class PullRequestListDiskCache(
 
         /** Gives the list of [client] a disk cache; the route registration calls this before the list is drawn. */
         internal fun attach(client: GoatCoreClient, context: Context) = synchronized(byClient) {
-            if (client !in byClient) byClient[client] = forContext(context)
+            _latest.value = byClient.getOrPut(client) { forContext(context) }
         }
 
         internal fun attachedTo(client: GoatCoreClient): PullRequestListDiskCache? = synchronized(byClient) { byClient[client] }
@@ -216,4 +251,38 @@ class PullRequestListDiskCache(
             })
             .toString()
     }
+}
+
+/** Reads list pages from their machines and keeps the first page of each on this device. */
+internal class PullRequestListSource(
+    private val coreClient: GoatCoreClient,
+    private val diskCache: PullRequestListDiskCache?,
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher,
+) {
+    val savesPages: Boolean get() = diskCache != null
+
+    /** Asks [environment] for one page. Saving it, or dropping what a refused machine had saved, does not delay the answer. */
+    suspend fun list(environment: PullRequestEnvironment, input: PullRequestListInput, fallbackMessage: String): CoreValueResult<PullRequestListResult> {
+        val response = try {
+            coreClient.listPullRequests(environment.id, input)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            CoreValueResult.Failure(error.message?.takeIf { it.isNotBlank() } ?: fallbackMessage)
+        }
+        val cache = diskCache ?: return response
+        if (response is CoreValueResult.Success) {
+            scope.launch(dispatcher) { cache.save(environment.id, input, response.value, environment.pairedEnvironmentId) }
+        } else if (isReadRefusal(response)) {
+            scope.launch(dispatcher) { cache.forget(environment.id) }
+        }
+        return response
+    }
+
+    suspend fun saved(environment: PullRequestEnvironment, input: PullRequestListInput): PullRequestListResult? =
+        diskCache?.load(environment.id, input)
+
+    fun isReadRefusal(response: CoreValueResult<PullRequestListResult>): Boolean =
+        response is CoreValueResult.Failure && PullRequestListDiskCache.isReadRefusal(response.message)
 }

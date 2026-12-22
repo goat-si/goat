@@ -79,7 +79,10 @@ internal object PullRequestHelperPrompts {
         filePath: String?,
     ): String {
         // The earlier prompt goes first, so this one replaces it even when the file changed in between.
-        val kept = PullRequestAgentLogic.appendPrompt(draft, PullRequestAgentTask.ASK, terminology, previousPrompt)
+        val replaced = PullRequestAgentLogic.appendPrompt(draft, PullRequestAgentTask.ASK, terminology, previousPrompt)
+        // The same prompt left by another screen moves to the end instead of standing there twice.
+        val prompt = PullRequestAgentLogic.prompt(task, terminology)
+        val kept = if (prompt.isEmpty()) replaced else replaced.replace("\n\n$prompt", "")
         val withContext = if (task == PullRequestAgentTask.ASK && filePath == null) kept else withContext(kept, pr, filePath)
         return PullRequestAgentLogic.appendPrompt(withContext, task, terminology)
     }

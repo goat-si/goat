@@ -38,10 +38,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustCardQueryCursor
@@ -53,11 +55,15 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.transport.PairingHostPersistence
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
+import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestEnvironment
 import si.goat.mobile.features.prs.data.PullRequestIdentity
 import si.goat.mobile.features.prs.data.PullRequestListInput
@@ -65,6 +71,7 @@ import si.goat.mobile.features.prs.data.PullRequestListResult
 import si.goat.mobile.features.prs.data.PullRequestListState
 import si.goat.mobile.features.prs.data.PullRequestPairingScopes
 import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.data.ThreadCardLookup
@@ -121,17 +128,27 @@ class Beta21PullRequestsParityTest {
         bridge: FakeNativeClientBridge,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         scopesJson: JSONArray? = null,
+        secretStore: SecureSecretStore? = null,
     ): LiveGoatCoreClient {
-        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = dispatcher)
+        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = dispatcher, secretStore = secretStore)
+        openSocket(bridge)
+        val hello = JSONObject().put("type", "phone_hello").put("environmentId", ENV).put("label", "Studio")
+        scopesJson?.let { hello.put("scopes", it) }
+        bridge.emitInboundFrame(ENV, SOCKET, hello.toString())
+        emitProjects(bridge)
+        return client
+    }
+
+    private fun openSocket(bridge: FakeNativeClientBridge) {
         bridge.emitChange(
             NativeClientChange(
                 revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
                 socketId = SOCKET, attachmentEpoch = 1L, connected = true,
             ),
         )
-        val hello = JSONObject().put("type", "phone_hello").put("environmentId", ENV).put("label", "Studio")
-        scopesJson?.let { hello.put("scopes", it) }
-        bridge.emitInboundFrame(ENV, SOCKET, hello.toString())
+    }
+
+    private fun emitProjects(bridge: FakeNativeClientBridge) {
         bridge.emitInboundFrame(
             ENV, SOCKET,
             JSONObject().put("type", "projects").put(
@@ -146,7 +163,6 @@ class Beta21PullRequestsParityTest {
                 JSONArray().put(JSONObject().put("nodeId", ENV).put("name", "Studio").put("isLocal", true).put("online", true)),
             ).toString(),
         )
-        return client
     }
 
     private fun card(watching: Boolean?): JSONObject = JSONObject()
@@ -302,6 +318,13 @@ class Beta21PullRequestsParityTest {
         assertEquals("the pull request is named once", 2, text.split("https://").size)
         vm.selectAgentEvent("feedback", filePath = "two.kt")
         assertEquals("the same helper twice changes nothing", text, drafts.get(key).draftText)
+
+        val otherScreen = PullRequestDetailViewModel(
+            linkedTarget, previewClientWithOfflineMachine(), drafts, ownScope(), StandardTestDispatcher(testScheduler),
+        )
+        advanceUntilIdle()
+        otherScreen.selectAgentEvent("feedback", filePath = "three.kt")
+        assertEquals("another screen must not repeat the prompt", 2, drafts.get(key).draftText.split("Address the actionable feedback").size)
     }
 
     @Test
@@ -409,6 +432,34 @@ class Beta21PullRequestsParityTest {
         )
     }
 
+    @Test
+    fun p2_85_aConnectionWithoutItsHelloIsReadOnlyAndTheScreensFollowIt() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        openSocket(bridge)
+        assertFalse("nothing was granted yet", client.environment().canWriteSourceControl)
+        bridge.rpcResponder = { rpc -> true to (if (rpc.method == "pull_request_list") LIST_ANSWER else "{}") }
+        val list = PullRequestListStateHolder(client, InMemoryPullRequestListPreferencesStore(), ownScope(), dispatcher, null)
+        list.start()
+        val detail = PullRequestDetailViewModel(
+            PullRequestTarget(ENV, "proj-goat", "goat-si/goat", 42), client, ThreadDraftStore(persistence = null), ownScope(), dispatcher,
+        )
+        advanceUntilIdle()
+        assertEquals(false, detail.state.value.environment?.canWriteSourceControl)
+
+        bridge.emitInboundFrame(ENV, SOCKET, """{"type":"phone_hello","environmentId":"$ENV","label":"Studio"}""")
+        advanceUntilIdle()
+        assertTrue(client.environment().canWriteSourceControl)
+        assertEquals("the open screen must follow the hello", true, detail.state.value.environment?.canWriteSourceControl)
+        assertTrue(list.environmentsForTest().single { it.id == ENV }.canWriteSourceControl)
+    }
+
+    /** The list keeps its machines private; its row actions read them. */
+    private fun PullRequestListStateHolder.environmentsForTest(): List<PullRequestEnvironment> =
+        PullRequestListStateHolder::class.java.getDeclaredField("environments").apply { isAccessible = true }.get(this)
+            .let { value -> (value as List<*>).map { it as PullRequestEnvironment } }
+
     private suspend fun LiveGoatCoreClient.environment(): PullRequestEnvironment =
         (loadPullRequestEnvironments() as CoreValueResult.Success).value.single { it.id == ENV }
 
@@ -495,6 +546,74 @@ class Beta21PullRequestsParityTest {
         assertTrue("the refused machine's rows are gone from disk", entriesWith(OfflineClient(preview)).entries.isEmpty())
     }
 
+    @Test
+    fun p2_40_removingAMachineDeletesItsSavedLists() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val store = MapSecretStore()
+        store.putString("goat.native.paired-hosts.v1", PairingHostPersistence.encodePersistedHosts(listOf(pairedHost(ENV), pairedHost("env-other"))))
+        val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler), secretStore = store)
+        bridge.rpcResponder = { rpc -> true to (if (rpc.method == "pull_request_list") LIST_ANSWER else "{}") }
+        val context = RuntimeEnvironment.getApplication()
+        PullRequestListDiskCache.attach(client, context)
+        val dir = java.io.File(context.noBackupFilesDir, "pull-request-lists")
+        val holder = PullRequestListStateHolder(
+            client, InMemoryPullRequestListPreferencesStore(), ownScope(), StandardTestDispatcher(testScheduler),
+        )
+        holder.start()
+        advanceUntilIdle()
+        assertTrue("no rows", awaitDisk { advanceUntilIdle(); holder.uiState.value.entries.map { it.entry.number } == listOf(42) })
+        assertTrue("the list was not saved", awaitDisk { dir.listFiles().orEmpty().any { it.extension == "json" } })
+        client.removeHost("env-other")
+        advanceUntilIdle()
+        assertTrue("another machine's lists stay", dir.listFiles().orEmpty().any { it.extension == "json" })
+        client.removeHost(ENV)
+        advanceUntilIdle()
+        assertTrue("lists of a removed machine stay on disk", awaitDisk { dir.listFiles().orEmpty().isEmpty() })
+    }
+
+    /** The app's cache writes on a real thread; this polls it (bounded). */
+    private fun awaitDisk(condition: () -> Boolean): Boolean {
+        repeat(100) {
+            if (condition()) return true
+            Thread.sleep(20) // discipline-allow: test-fixed-sleep bounded poll for real disk IO
+        }
+        return condition()
+    }
+
+    private fun pairedHost(id: String) = PersistedPairedHost(
+        environmentId = id, label = id, nodeId = "NODE_$id", remoteNoisePubB64 = "ZmFrZS1ub2lzZS1wdWI=", deviceId = "phone-1",
+        relays = emptyList(), direct = emptyList(), routeKind = ConnectionRouteKind.PEN_RELAY,
+    )
+
+    private class MapSecretStore : SecureSecretStore {
+        private val values = mutableMapOf<String, String>()
+        override fun getString(key: String): String? = values[key]
+        override fun putString(key: String, value: String): Boolean { values[key] = value; return true }
+        override fun remove(key: String): Boolean { values.remove(key); return true }
+        override fun contains(key: String): Boolean = key in values
+    }
+
+    @Test
+    fun p2_40_aWriteNeverBringsBackTheSavedRowsOfAConnectedMachine() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val preview = previewClientWithOfflineMachine()
+        var failing = false
+        val client = object : GoatCoreClient by preview {
+            override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> =
+                if (failing) CoreValueResult.Failure("GitHub is down") else preview.listPullRequests(environmentId, input)
+        }
+        val holder = PullRequestListStateHolder(
+            client, InMemoryPullRequestListPreferencesStore(), ownScope(), dispatcher, PullRequestListDiskCache(tempDir(), dispatcher),
+        )
+        holder.start()
+        advanceUntilIdle()
+        assertTrue(holder.uiState.value.entries.isNotEmpty())
+        failing = true
+        PullRequestRefreshSignals.changed(linkedTarget)
+        advanceUntilIdle()
+        assertTrue("rows from before the write came back", holder.uiState.value.entries.isEmpty())
+    }
+
     private fun tempDir(): java.io.File = java.nio.file.Files.createTempDirectory("a10-pr-lists").toFile().also { tempDirs += it }
 
     /** Every machine is offline: environments are listed, and every list read fails. */
@@ -524,6 +643,31 @@ class Beta21PullRequestsParityTest {
         }
     }
 
+    @Test
+    fun p2_86_theFileScreenNamesItsFileInTheNewThreadDraft() {
+        withRoute(previewClientWithOfflineMachine(), PullRequestRoutes.file(unlinkedTarget, "")) { screen ->
+            screen.click("Work on PR")
+            val opened = (screen.navigator.stack.last().route as GoatRoute.Thread).target as GoatThreadTarget.Draft
+            val draft = ViewModelProvider(screen.activity)[NewTaskFlowHolder::class.java].store.get(opened.draft.requestId).text
+            assertTrue(draft, draft.startsWith("https://") && "File: \"" in draft)
+        }
+    }
+
+    @Test
+    fun p2_86_theFileScreenKeepsItsButtonsWhenTheHelpersCannotLoad() {
+        val preview = previewClientWithOfflineMachine()
+        var reads = 0
+        val client = object : GoatCoreClient by preview {
+            override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> =
+                if (reads++ == 0) CoreValueResult.Failure("rate limited") else preview.loadPullRequestDetail(ref)
+        }
+        withRoute(client, PullRequestRoutes.file(linkedTarget, "")) { screen ->
+            assertTrue("the diff and the helpers each read the pull request", reads > 1)
+            assertTrue("no files button: ${screen.texts()}", "Changed files" in screen.texts())
+            assertFalse("Continue thread" in screen.texts())
+        }
+    }
+
     // ---- Route harness ----
 
     private class Screen(val activity: MainActivity, val navigator: GoatNavigator, val drafts: ThreadDraftStore) {
@@ -533,7 +677,7 @@ class Beta21PullRequestsParityTest {
         fun await(condition: () -> Boolean): Boolean {
             repeat(100) {
                 if (condition()) return true
-                Thread.sleep(20)
+                Thread.sleep(20) // discipline-allow: test-fixed-sleep bounded poll for real disk IO
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
             }
             return condition()
@@ -605,5 +749,7 @@ class Beta21PullRequestsParityTest {
     private companion object {
         const val ENV = "env-hub-1"
         const val SOCKET = "pen-env-hub-1-1"
+        const val LIST_ANSWER = """{"viewer":"jun","host":"github.com","entries":[{"number":42,"title":"Fix cache","repository":"goat-si/goat",
+            "host":"github.com","provider":"github","url":"https://github.com/goat-si/goat/pull/42","state":"open"}]}"""
     }
 }

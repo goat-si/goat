@@ -1,6 +1,9 @@
 package si.goat.mobile.features.prs.files
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.background
@@ -148,6 +151,12 @@ fun PullRequestFileDiffScreen(
         )
     } ?: navigator.canOpen(GoatRouteName.PullRequestInlineComment)
 
+    val agent = threadDrafts?.let { stored ->
+        rememberRetained(retainedKey("PullRequestFileAgent", coreClient, target)) { retainedScope ->
+            PullRequestDetailViewModel(target, coreClient, stored, retainedScope, loadsOverview = false)
+        }
+    }
+
     PullRequestFileDiffContent(
         state = state,
         canDrawReview = canDrawReview,
@@ -165,7 +174,10 @@ fun PullRequestFileDiffScreen(
             state.selectedRow?.line?.content?.let { copyDiffLine(context, it) }
         },
         onReloadChanges = holder::reloadChanges,
-        onPullRefresh = holder::pullToRefresh,
+        onPullRefresh = {
+            holder.pullToRefresh()
+            agent?.refresh()
+        },
         onRetryRemaining = holder::retry,
         onVisibleFileChange = holder::setVisibleFileId,
         onTapLine = { rowId ->
@@ -198,9 +210,9 @@ fun PullRequestFileDiffScreen(
         },
         onOpenFilesSheet = { if (canDrawFiles) navigator.navigate(filesRoute) },
         modifier = modifier,
-        agentToolbar = if (threadDrafts == null) null else { toolbarModifier ->
+        agentToolbar = if (threadDrafts == null || agent == null) null else { toolbarModifier, whileLoading ->
             PullRequestFileAgentToolbar(
-                target = target,
+                agent = agent,
                 filePath = state.visibleFile?.path,
                 coreClient = coreClient,
                 threadDrafts = threadDrafts,
@@ -209,6 +221,7 @@ fun PullRequestFileDiffScreen(
                 onOpenReview = { if (canDrawReview) navigator.navigate(reviewRoute) },
                 onOpenFiles = { if (canDrawFiles) navigator.navigate(filesRoute) },
                 modifier = toolbarModifier,
+                whileLoading = whileLoading,
             )
         },
     )
@@ -216,11 +229,11 @@ fun PullRequestFileDiffScreen(
 
 /**
  * The thread link and AI helpers over one diff (RN PullRequestRouteScreen.tsx:1325-1331): the pull request screen's own
- * toolbar, with the file on screen added to the prompt.
+ * toolbar, with the file on screen added to the prompt. [whileLoading] stands in until the helpers know the pull request.
  */
 @Composable
 private fun PullRequestFileAgentToolbar(
-    target: PullRequestTarget,
+    agent: PullRequestDetailViewModel,
     filePath: String?,
     coreClient: GoatCoreClient,
     threadDrafts: ThreadDraftStore,
@@ -228,13 +241,11 @@ private fun PullRequestFileAgentToolbar(
     canDrawReview: Boolean,
     onOpenReview: () -> Unit,
     onOpenFiles: () -> Unit,
+    whileLoading: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val navigator = LocalGoatNavigator.current
     val newTasks = rememberNewTaskFlow(coreClient).store
-    val agent = rememberRetained(retainedKey("PullRequestFileAgent", coreClient, target)) { retainedScope ->
-        PullRequestDetailViewModel(target, coreClient, threadDrafts, retainedScope, loadsOverview = false)
-    }
     SideEffect {
         agent.attachDraftStore(threadDrafts)
         PullRequestNewTaskDrafts.attach(newTasks)
@@ -246,6 +257,10 @@ private fun PullRequestFileAgentToolbar(
     val canStartNewThread = navigator.canDraw(newThread)
     LaunchedEffect(agent, canStartNewThread) { agent.setCanStartNewThread(canStartNewThread) }
 
+    if (state.detail == null) {
+        whileLoading()
+        return
+    }
     PullRequestActionToolbar(
         state = state,
         pendingReviewCommentCount = pendingReviewCount,
@@ -303,7 +318,7 @@ internal fun PullRequestFileDiffContent(
     onPressCommentRow: (PullRequestDiffRow.Comment) -> Unit,
     onOpenFilesSheet: () -> Unit,
     modifier: Modifier = Modifier,
-    agentToolbar: (@Composable (Modifier) -> Unit)? = null,
+    agentToolbar: (@Composable (Modifier, @Composable () -> Unit) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val listState = rememberLazyListState()
@@ -438,7 +453,9 @@ internal fun PullRequestFileDiffContent(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 96.dp),
+                            contentPadding = PaddingValues(
+                                bottom = 96.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                            ),
                         ) {
                             items(visibleRows, key = { it.id }) { row ->
                                 when (row) {
@@ -539,19 +556,22 @@ internal fun PullRequestFileDiffContent(
         }
 
         val showSubmitReview = state.pendingReviewCount > 0 && canDrawReview
-        if (state.detail != null && agentToolbar != null) {
-            agentToolbar(Modifier.align(Alignment.BottomCenter))
-        } else if (state.detail != null && (showSubmitReview || canDrawFiles)) {
-            DiffFloatingToolbar(
-                pendingReviewCount = if (showSubmitReview) state.pendingReviewCount else 0,
-                showFilesButton = canDrawFiles,
-                onSubmitReview = onSubmitReview,
-                onOpenFilesSheet = onOpenFilesSheet,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
-            )
+        val diffToolbar: @Composable () -> Unit = {
+            if (showSubmitReview || canDrawFiles) {
+                DiffFloatingToolbar(
+                    pendingReviewCount = if (showSubmitReview) state.pendingReviewCount else 0,
+                    showFilesButton = canDrawFiles,
+                    onSubmitReview = onSubmitReview,
+                    onOpenFilesSheet = onOpenFilesSheet,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
+                )
+            }
+        }
+        if (state.detail != null) {
+            if (agentToolbar != null) agentToolbar(Modifier.align(Alignment.BottomCenter), diffToolbar) else diffToolbar()
         }
     }
 }

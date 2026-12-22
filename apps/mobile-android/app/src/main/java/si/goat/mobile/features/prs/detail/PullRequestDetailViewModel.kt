@@ -2,6 +2,7 @@ package si.goat.mobile.features.prs.detail
 
 import si.goat.mobile.features.prs.data.PullRequestChangedEvent
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
+import si.goat.mobile.features.prs.data.PullRequestPermissionSignals
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import si.goat.mobile.features.prs.data.applyLivePrChangeToDetail
 import si.goat.mobile.features.prs.data.findMatchingLivePrChange
@@ -76,6 +77,12 @@ class PullRequestDetailViewModel(
             PullRequestRefreshSignals.changesFor { listOf(target, activeTarget) }.collect {
                 fetchAll(isRefresh = true)
                 _state.update { it.copy(refreshGeneration = it.refreshGeneration + 1) }
+            }
+        }
+        scope.launch(dispatcher) {
+            PullRequestPermissionSignals.changes.collect {
+                val environments = (coreClient.loadPullRequestEnvironments() as? CoreValueResult.Success)?.value.orEmpty()
+                _state.update { cur -> cur.copy(environment = environments.firstOrNull { it.id == cur.target.environmentId } ?: cur.environment) }
             }
         }
         startLiveSubscriptions()

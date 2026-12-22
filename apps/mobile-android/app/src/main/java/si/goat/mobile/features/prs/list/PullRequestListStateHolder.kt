@@ -32,7 +32,7 @@ import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestEnvironment
 import si.goat.mobile.features.prs.data.PullRequestListEntry
-import si.goat.mobile.features.prs.data.PullRequestListInput
+import si.goat.mobile.features.prs.data.PullRequestPermissionSignals
 import si.goat.mobile.features.prs.data.PullRequestListResult
 import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.prs.data.PullRequestState
@@ -48,8 +48,9 @@ class PullRequestListStateHolder(
     private val preferencesStore: PullRequestListPreferencesStore,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-    private val diskCache: PullRequestListDiskCache? = PullRequestListDiskCache.attachedTo(coreClient),
+    diskCache: PullRequestListDiskCache? = PullRequestListDiskCache.attachedTo(coreClient),
 ) {
+    private val source = PullRequestListSource(coreClient, diskCache, scope, dispatcher)
     private val _uiState = MutableStateFlow(PullRequestListUiState())
     val uiState: StateFlow<PullRequestListUiState> = _uiState.asStateFlow()
     internal val prStore: RustWave2PrStoreAdapter = RustWave2PrStoreAdapter.create()
@@ -126,7 +127,11 @@ class PullRequestListStateHolder(
         }
         // A write elsewhere (merge, close, edit, review) changes rows this list shows.
         scope.launch(dispatcher) {
-            PullRequestRefreshSignals.anyChange.collect { if (environmentsLoaded) reloadForCurrentScope(resetPages = true) }
+            PullRequestRefreshSignals.anyChange.collect { if (environmentsLoaded) reloadForCurrentScope(resetPages = true, afterWrite = true) }
+        }
+        // A host that says later what this phone may do changes the row actions, not the rows.
+        scope.launch(dispatcher) {
+            PullRequestPermissionSignals.changes.collect { if (environmentsLoaded) { readEnvironments(); publish() } }
         }
         startLiveSubscriptions()
     }
@@ -150,6 +155,12 @@ class PullRequestListStateHolder(
     fun stopLiveSubscriptions() { liveSubscriptionJob?.cancel(); liveSubscriptionJob = null }
 
     private suspend fun refreshEnvironmentsAndReload() {
+        readEnvironments()
+        environmentsLoaded = true
+        reloadForCurrentScope(resetPages = true)
+    }
+
+    private suspend fun readEnvironments() {
         when (val res = coreClient.loadPullRequestEnvironments()) {
             is CoreValueResult.Success -> {
                 environments = res.value.sortedBy { it.id }
@@ -160,8 +171,6 @@ class PullRequestListStateHolder(
                 environmentsError = res.message
             }
         }
-        environmentsLoaded = true
-        reloadForCurrentScope(resetPages = true)
     }
 
     fun resolveOpenTarget(target: si.goat.mobile.features.prs.data.PullRequestTarget): si.goat.mobile.features.prs.data.PullRequestTarget =
@@ -273,7 +282,7 @@ class PullRequestListStateHolder(
                                 } catch (_: Throwable) {
                                     // Still attempt listPullRequests / isolate invalidate failure to this host.
                                 }
-                                val response = listSafely(target.environment.id, target.input, "Couldn't load pull requests.")
+                                val response = source.list(target.environment, target.input, "Couldn't load pull requests.")
                                 stateMutex.withLock {
                                     if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
                                         applyTargetResponse(target, response, resetExisting = true)
@@ -334,7 +343,7 @@ class PullRequestListStateHolder(
                     continuations.map { ctx ->
                         async {
                             semaphore.withPermit {
-                                val response = listSafely(ctx.first.environment.id, ctx.third, "Couldn't load more pull requests.")
+                                val response = source.list(ctx.first.environment, ctx.third, "Couldn't load more pull requests.")
                                 stateMutex.withLock {
                                     if (scopeGen != scopeGeneration.get() || gen != loadMoreGeneration.get() || activeScopeKey != scopeKey) {
                                         return@withLock
@@ -557,7 +566,7 @@ class PullRequestListStateHolder(
         return true
     }
 
-    private fun reloadForCurrentScope(resetPages: Boolean) {
+    private fun reloadForCurrentScope(resetPages: Boolean, afterWrite: Boolean = false) {
         val targets = currentTargets()
         val newScopeKey = targets.joinToString("|") { "${it.environment.id}:${it.input}" }
         val scopeChanged = newScopeKey != activeScopeKey
@@ -577,7 +586,7 @@ class PullRequestListStateHolder(
             errorsByEnv.clear()
         }
         val connectedTargets = targets.filter { it.environment.connected }
-        if (targets.isEmpty() || (connectedTargets.isEmpty() && diskCache == null)) {
+        if (targets.isEmpty() || (connectedTargets.isEmpty() && !source.savesPages)) {
             isPending = false
             publish()
             return
@@ -586,13 +595,13 @@ class PullRequestListStateHolder(
         publish()
         loadJob = scope.launch(dispatcher) {
             try {
-                showSavedPages(targets, gen)
+                showSavedPages(targets, gen, offlineOnly = afterWrite)
                 val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
                 supervisorScope {
                     connectedTargets.map { target ->
                         async {
                             semaphore.withPermit {
-                                val response = listSafely(target.environment.id, target.input, "Couldn't load pull requests.")
+                                val response = source.list(target.environment, target.input, "Couldn't load pull requests.")
                                 stateMutex.withLock {
                                     if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
                                         applyTargetResponse(target, response, resetExisting = resetPages)
@@ -628,23 +637,13 @@ class PullRequestListStateHolder(
         }
     }
 
-    private suspend fun listSafely(
-        environmentId: String,
-        input: PullRequestListInput,
-        fallbackMessage: String,
-    ): CoreValueResult<PullRequestListResult> = try {
-        coreClient.listPullRequests(environmentId, input)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Throwable) {
-        CoreValueResult.Failure(error.message?.takeIf { it.isNotBlank() } ?: fallbackMessage)
-    }
-
-    /** Fills machines without rows from the lists saved on this device; a host's answer replaces its saved page. */
-    private suspend fun showSavedPages(targets: List<PullRequestListTarget>, gen: Long) {
-        val cache = diskCache ?: return
-        for (target in targets.filter { it.environment.id !in pagesByEnv }) {
-            val saved = cache.load(target.environment.id, target.input) ?: continue
+    /**
+     * Fills machines without rows from the lists saved on this device; a host's answer replaces its saved page.
+     * After a write, [offlineOnly] keeps the rows from before it from coming back for a machine that can answer.
+     */
+    private suspend fun showSavedPages(targets: List<PullRequestListTarget>, gen: Long, offlineOnly: Boolean) {
+        for (target in targets.filter { it.environment.id !in pagesByEnv && !(offlineOnly && it.environment.connected) }) {
+            val saved = source.saved(target.environment, target.input) ?: continue
             stateMutex.withLock {
                 if (gen != scopeGeneration.get()) return
                 pagesByEnv[target.environment.id] = PullRequestListLogic.pullRequestListHead(null, saved)
@@ -663,7 +662,6 @@ class PullRequestListStateHolder(
         val environmentId = target.environment.id
         when (response) {
             is CoreValueResult.Success -> {
-                diskCache?.let { cache -> scope.launch(dispatcher) { cache.save(environmentId, target.input, response.value) } }
                 errorsByEnv.remove(environmentId)
                 val previous = if (resetExisting) null else pagesByEnv[environmentId]
                 val next = PullRequestListLogic.pullRequestListHead(previous, response.value)
@@ -674,10 +672,7 @@ class PullRequestListStateHolder(
                 recordKnownProjects(environmentId, next.entries)
             }
             is CoreValueResult.Failure -> {
-                if (diskCache != null && PullRequestListDiskCache.isReadRefusal(response.message)) {
-                    pagesByEnv.remove(environmentId)
-                    scope.launch(dispatcher) { diskCache.forget(environmentId) }
-                }
+                if (source.isReadRefusal(response)) pagesByEnv.remove(environmentId)
                 errorsByEnv[environmentId] = EnvironmentPullRequestListError(
                     environmentId = environmentId,
                     projectTitle = "",
