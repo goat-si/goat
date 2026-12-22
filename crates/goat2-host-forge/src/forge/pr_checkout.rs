@@ -416,14 +416,7 @@ async fn checkout_local(
     info: &CheckoutInfo,
 ) -> Result<(String, bool), ForgeHostError> {
     ensure_no_tracked_changes(git, cwd, info.number.get()).await?;
-    let mut branch_name = choose_branch(
-        git,
-        cwd,
-        info.number.get(),
-        &info.head_branch,
-        info.is_cross_repository,
-    )
-    .await?;
+    let mut branch_name = checkout_branch(git, cwd, info).await?;
     if branch_name_conflicts(git, cwd, &branch_name, info).await? {
         branch_name = unrelated_branch_alternative(git, cwd, info).await?;
     }
@@ -551,6 +544,56 @@ async fn validate_branch(git: &Git, cwd: &Path, branch: &str) -> Result<(), Forg
         ));
     }
     Ok(())
+}
+
+/// The branch a pull request is checked out on: one that already carries its marker, else a new name.
+async fn checkout_branch(
+    git: &Git,
+    cwd: &Path,
+    info: &CheckoutInfo,
+) -> Result<String, ForgeHostError> {
+    let number = info.number.get();
+    let head = &info.head_branch;
+    if info.is_cross_repository {
+        let suffix = sanitize_branch_fragment(head);
+        let flat = format!("goat-pr-{number}-{}", suffix.replace('/', "-"));
+        let refs = git
+            .stdout(
+                "prCheckout.branches",
+                cwd,
+                &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+            )
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        // The current name, the one earlier builds used, then the numbered fallbacks.
+        let rank = |name: &str| -> Option<u64> {
+            if name == format!("goat2/pr-{number}/{suffix}") {
+                return Some(0);
+            }
+            if name == format!("t3code/pr-{number}/{suffix}") {
+                return Some(1);
+            }
+            match name.strip_prefix(flat.as_str())? {
+                "" => Some(2),
+                rest => rest
+                    .strip_prefix('-')?
+                    .parse::<u32>()
+                    .ok()
+                    .map(|n| u64::from(n) + 2),
+            }
+        };
+        let mut known: Vec<(u64, &str)> = refs
+            .lines()
+            .filter_map(|name| rank(name).map(|r| (r, name)))
+            .collect();
+        known.sort_unstable();
+        for (_, name) in known {
+            if branch_matches_pr(git, cwd, name, info).await? {
+                return Ok(name.to_owned());
+            }
+        }
+    }
+    choose_branch(git, cwd, number, head, info.is_cross_repository).await
 }
 
 // Adapted from v1 apps/server/src/git/pullRequestBranchName.ts:6-61.
@@ -714,8 +757,7 @@ async fn checkout_worktree(
 ) -> Result<(String, PathBuf, bool), ForgeHostError> {
     let head = &info.head_branch;
     validate_branch(git, cwd, head).await?;
-    let mut branch =
-        choose_branch(git, cwd, info.number.get(), head, info.is_cross_repository).await?;
+    let mut branch = checkout_branch(git, cwd, info).await?;
     if branch_name_conflicts(git, cwd, &branch, info).await? {
         branch = unrelated_branch_alternative(git, cwd, info).await?;
     }

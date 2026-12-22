@@ -1091,6 +1091,36 @@ fn best_provider_selection_prefers_enabled_ready_then_enabled_with_models() {
 }
 
 #[test]
+fn sanitize_options_reads_a_session_mode_saved_by_an_earlier_build() {
+    let descriptors: Vec<ProviderOptionDescriptor> = serde_json::from_value(serde_json::json!([{
+        "type": "select",
+        "id": "_goat2/session-mode",
+        "label": "Mode",
+        "options": [
+            {"id": "_goat2/empty", "label": "Default"},
+            {"id": "plan", "label": "Plan"}
+        ]
+    }]))
+    .unwrap();
+    let pick = |id: &str, value: &str| ProviderOptionSelection {
+        id: id.into(),
+        value: ProviderOptionSelectionValue::Text(value.into()),
+    };
+    let read = |options: &[ProviderOptionSelection]| {
+        sanitize_options_for_descriptors(Some(options), &descriptors)
+    };
+    assert_eq!(
+        read(&[pick("_t3/session-mode", "_t3/empty")]),
+        Some(vec![pick("_goat2/session-mode", "_goat2/empty")])
+    );
+    // A pick saved under the current id wins, whatever the order.
+    let old = pick("_t3/session-mode", "_t3/empty");
+    let new = pick("_goat2/session-mode", "plan");
+    assert_eq!(read(&[old.clone(), new.clone()]), Some(vec![new.clone()]));
+    assert_eq!(read(&[new.clone(), old]), Some(vec![new]));
+}
+
+#[test]
 fn sanitize_options_remaps_reasoning_and_drops_unsupported_provider_options() {
     let target_descriptors: Vec<ProviderOptionDescriptor> =
         serde_json::from_value(serde_json::json!([

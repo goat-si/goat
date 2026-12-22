@@ -247,23 +247,21 @@ async fn preserve_base(
     } else {
         format!("refs/remotes/{}", upstream.reference)
     };
-    git.run(
-        "git_actions.push.preserve_base",
-        cwd,
-        &["config", "--", &base_key, &upstream.branch],
-        GitOptions {
-            env: non_interactive_env(),
-            timeout: Some(QUICK_TIMEOUT),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(map_git_error)?;
-    if recorded_ref.is_none() {
+    // A ref an earlier build recorded still decides the base. The ref goes first: with a base recorded, the next push
+    // returns above and never adds a missing ref.
+    let reference = recorded_ref.unwrap_or(reference);
+    for (operation, key, value) in [
+        ("git_actions.push.preserve_base_ref", &ref_key, &reference),
+        (
+            "git_actions.push.preserve_base",
+            &base_key,
+            &upstream.branch,
+        ),
+    ] {
         git.run(
-            "git_actions.push.preserve_base_ref",
+            operation,
             cwd,
-            &["config", "--", &ref_key, &reference],
+            &["config", "--", key, value],
             GitOptions {
                 env: non_interactive_env(),
                 timeout: Some(QUICK_TIMEOUT),
