@@ -212,6 +212,15 @@ describe("media studio model switch", () => {
     expect(withMediaStudioModel(draft({ aspectRatio: "1:1", outputFormat: "png" }), gemini, codex).changes).toEqual([{ field: "outputFormat", from: "png", to: null }]);
   });
 
+  it("keeps a default a default across two switches", () => {
+    // Gemini starts on 1K by default; that is not the person's choice, so Codex and back say nothing.
+    const first = withMediaStudioModel(draft({ aspectRatio: "1:1" }), null, gemini);
+    expect(first.draft.resolution).toBeNull();
+    const second = withMediaStudioModel(first.draft, gemini, codex);
+    expect(second.changes).toEqual([]);
+    expect(withMediaStudioModel(second.draft, codex, grok).draft.resolution).toBeNull();
+  });
+
   it("reports nothing when there was no previous model", () => {
     expect(withMediaStudioModel(draft({ aspectRatio: "21:9" }), null, grok).changes).toEqual([]);
   });

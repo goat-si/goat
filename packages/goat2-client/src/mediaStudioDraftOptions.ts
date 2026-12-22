@@ -309,28 +309,24 @@ export function withMediaStudioModel(
   const tiers = mediaStudioTiers(next);
   const qualities = mediaModelQualities(next);
   const durations = listOf(next.durationsSeconds);
-  const wantRatio = before.aspectRatio ?? draft.aspectRatio;
-  const wantTier = before.tier ?? (findSame(tiers, draft.resolution) ? draft.resolution : null);
-  const wantQuality = before.quality ?? draft.quality;
-  const wantDuration = before.durationSeconds ?? draft.durationSeconds;
+  // Only what the person chose is carried; an option left on its default stays on the new model's default.
+  const keptSize = isMediaPixelSize(draft.resolution) || isAuto(draft.resolution);
+  const wantTier = keptSize ? null : draft.resolution;
 
   const aspectRatio =
-    ratios.length === 0 || !wantRatio ? draft.aspectRatio : (findSame(ratios, wantRatio) ?? nearestRatio(ratios, wantRatio));
+    ratios.length === 0 || !draft.aspectRatio ? draft.aspectRatio : (findSame(ratios, draft.aspectRatio) ?? nearestRatio(ratios, draft.aspectRatio));
   const resolution =
-    tiers.length === 0
-      ? isMediaPixelSize(draft.resolution) || isAuto(draft.resolution)
-        ? null
-        : draft.resolution
-      : wantTier
-        ? (findSame(tiers, wantTier) ?? nearestTier(tiers, wantTier))
-        : defaultMediaStudioTier(tiers);
-  const quality = qualities.length === 0 || !wantQuality ? draft.quality : (findSame(qualities, wantQuality) ?? nearestQuality(qualities, wantQuality));
+    tiers.length === 0 ? (keptSize ? null : draft.resolution) : wantTier ? (findSame(tiers, wantTier) ?? nearestTier(tiers, wantTier)) : null;
+  const quality = qualities.length === 0 || !draft.quality ? draft.quality : (findSame(qualities, draft.quality) ?? nearestQuality(qualities, draft.quality));
   const durationSeconds =
-    durations.length === 0 || wantDuration === null ? draft.durationSeconds : durations.includes(wantDuration) ? wantDuration : nearestDuration(durations, wantDuration);
+    durations.length === 0 || draft.durationSeconds === null
+      ? draft.durationSeconds
+      : durations.includes(draft.durationSeconds)
+        ? draft.durationSeconds
+        : nearestDuration(durations, draft.durationSeconds);
   const transparentBackground = draft.transparentBackground;
   const formats = mediaStudioFormats(next, transparentBackground && mediaStudioSupportsTransparent(next));
-  const wantFormat = before.outputFormat ?? draft.outputFormat;
-  const outputFormat = formats.length === 0 || !wantFormat ? draft.outputFormat : (findSame(formats, wantFormat) ?? defaultMediaStudioFormat(formats));
+  const outputFormat = formats.length === 0 || !draft.outputFormat ? draft.outputFormat : (findSame(formats, draft.outputFormat) ?? defaultMediaStudioFormat(formats));
 
   const nextDraft: MediaStudioDraft = {
     ...draft,
