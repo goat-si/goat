@@ -9,7 +9,9 @@ import { useWebT } from "../i18n/index.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { AccountSection } from "./AccountSection.tsx";
 import { API_KEY_DRIVERS, API_KEY_METHOD, duplicateAccountOf } from "./accounts.ts";
-import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
+import { currentEntries, holdAccountId, isAccountIdHeld, madeByRequest, type AskedAccount } from "./accountRequests.ts";
+import { useAction, useProviderCall, useProviderEntries, useProviderPort, useProvidersMachine } from "./context.tsx";
+import { ProviderRefusedError } from "./hostProviderPort.ts";
 import { isProbeChecking, nextInstanceId, title, titleParts } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { ErrorLine } from "./ui.tsx";
@@ -29,20 +31,22 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
+  const port = useProviderPort();
+  const node = useProvidersMachine()?.nodeId ?? null;
   const imeForm = useImeSafeFormProps();
   const nameInput = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [method, setMethod] = useState<Method>("browser");
   const [instanceId, setInstanceId] = useState<string | null>(null);
-  // The id of the last create request. A request that failed on the way may still have made the account: it is taken over
-  // instead of leaving it in the list and making another.
-  const [asked, setAsked] = useState<string | null>(null);
+  // A create request that got no answer may still have made the account: when it shows up it is taken over instead of
+  // staying in the list beside a second one. A refused request made nothing, so nothing is taken over then.
+  const [asked, setAsked] = useState<AskedAccount | null>(null);
   // A removal the host refused (or never answered) is shown once; closing again leaves, so nobody is held here.
   const [removeFailed, setRemoveFailed] = useState(false);
   // Closed while the host was still creating the account: it goes as soon as the answer comes.
   const abandoned = useRef(false);
   const provider = titleParts(source).name;
-  if (instanceId === null && asked !== null && act.busy === null && entries.some((e) => e.instanceId === asked)) setInstanceId(asked);
+  if (instanceId === null && asked !== null && act.busy === null && madeByRequest(entries, asked)) setInstanceId(asked.id);
   const trimmed = name.trim();
   const taken = entries.some((e) => e.driver === source.driver && e.instanceId !== instanceId && (e.displayName ?? "").trim().toLowerCase() === trimmed.toLowerCase() && trimmed !== "");
   const created = instanceId === null ? undefined : entries.find((e) => e.instanceId === instanceId);
@@ -56,13 +60,22 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const step = instanceId === null ? "name" : duplicate ? "duplicate" : signedIn ? "ready" : "sign-in";
 
   const create = () => act.run("create", async () => {
-    const id = nextInstanceId(entries, source.driver);
-    setAsked(id);
-    const made = call("goat2.setProviderInstance", { instanceId: id, driver: source.driver, enabled: true, displayName: trimmed });
-    await made.finally(async () => {
-      if (abandoned.current) await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id }).catch(() => undefined);
-    });
-    if (!abandoned.current) setInstanceId(id);
+    const id = nextInstanceId(entries, source.driver, (x) => isAccountIdHeld(node, x));
+    const release = holdAccountId(node, id);
+    const request = { id, name: trimmed };
+    setAsked(request);
+    const failure = await call("goat2.setProviderInstance", { instanceId: id, driver: source.driver, enabled: true, displayName: trimmed })
+      .then(() => null, (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+    const refused = failure instanceof ProviderRefusedError;
+    // Left while it ran: what the request made goes, and only that. The id stays held until then.
+    if (abandoned.current && (failure === null || (!refused && madeByRequest(currentEntries(port), request)))) {
+      await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id }).catch(() => undefined);
+    }
+    release();
+    if (abandoned.current) return;
+    if (refused) setAsked(null);
+    if (failure !== null) throw failure;
+    setInstanceId(id);
   });
   /** Deletes the account that was never finished; true when it is gone. */
   const discard = () => act.run("discard", async () => {

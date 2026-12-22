@@ -36,6 +36,13 @@ describe("accounts of a provider", () => {
     expect(accountIndexOf(entries, "codex-2", [])).toBe(1);
   });
 
+  it("lists a switched-off built-in account only where it can be turned on again", () => {
+    const entries = demo().map((e) => (e.instanceId === "codex" ? { ...e, enabled: false, probe: { ...e.probe, auth: { status: "unknown" as const } } } : e));
+    expect(ids(accountsOf(entries, byId(entries, "codex-2"), []))).toEqual(["codex-2"]);
+    expect(ids(accountsOf(entries, byId(entries, "codex-2"), [], { withBuiltIn: true }))).toEqual(["codex-2", "codex"]);
+    expect(accountIndexOf(entries, "codex-2", [])).toBeUndefined();
+  });
+
   it("makes an account the default without moving other providers", () => {
     const entries = demo();
     const before = orderWithMove(entries, "codex", 1, []) ?? [];

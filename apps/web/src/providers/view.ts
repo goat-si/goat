@@ -346,7 +346,7 @@ export function customAcpInstanceId(
 }
 
 /** The next free instance id for another account of a driver: codex-2, codex-3, ... */
-export function nextInstanceId(entries: ReadonlyArray<ServerProviderEntry>, driver: string): string {
-  for (let n = 2; ; n++) if (!entries.some((e) => e.instanceId === `${driver}-${n}`)) return `${driver}-${n}`;
+export function nextInstanceId(entries: ReadonlyArray<ServerProviderEntry>, driver: string, held: (id: string) => boolean = () => false): string {
+  for (let n = 2; ; n++) if (!entries.some((e) => e.instanceId === `${driver}-${n}`) && !held(`${driver}-${n}`)) return `${driver}-${n}`;
 }
 

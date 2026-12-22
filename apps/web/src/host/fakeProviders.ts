@@ -156,6 +156,8 @@ export class FakeProviders {
   private readonly now: () => string;
   private readonly stepMs: number;
   private seq = 0;
+  /** What a switched-off instance reported before; the host checks it again when it is switched on. */
+  private readonly beforeOff = new Map<string, ProviderProbeResult>();
 
   constructor(entries: ServerProviderEntry[], registry: AcpRegistrySearchAgent[] = DEMO_REGISTRY, opts: FakeProvidersOptions = {}) {
     this.entries = entries;
@@ -348,6 +350,15 @@ export class FakeProviders {
         // The rest of the instance is replaced, as lane E's host does (core/commands.rs SetProviderInstance): an
         // omitted name is cleared.
         const { displayName: _name, acpAgentId: _agent, ...rest } = base;
+        // As the host (goat2-host-engines providers/instances.rs status_only): an instance that is off reports no sign-in,
+        // version or models.
+        if (prev?.enabled && !f.enabled) {
+          this.beforeOff.set(f.instanceId, prev.probe);
+          rest.probe = { checkedAt: this.now(), installed: true, version: null, status: "disabled", auth: { status: "unknown" }, models: [], message: "Turned off in settings." };
+        } else if (prev && !prev.enabled && f.enabled) {
+          rest.probe = this.beforeOff.get(f.instanceId) ?? rest.probe;
+          this.beforeOff.delete(f.instanceId);
+        }
         this.replace({ ...rest, driver: f.driver, enabled: f.enabled, ...(f.displayName ? { displayName: f.displayName } : {}), ...(f.acpAgentId ? { acpAgentId: f.acpAgentId } : {}) });
         return { ok: true, value: {} };
       }

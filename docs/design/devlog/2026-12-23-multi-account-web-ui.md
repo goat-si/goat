@@ -35,6 +35,8 @@ are separate branches. This stage works on a host without them.
 ## Known limits
 
 - Closing the window or leaving the page during a sign-in leaves the unfinished account in the list.
+- When the dialog is closed and the add request never gets an answer, an account that appears only after the request gave up
+  stays in the list.
 - OpenAI's terms prohibit getting around usage limits, and a search summary of Anthropic's policy describes a similar
   restriction (checked 2026-12-23). Owner decision 2026-12-23: keep the next-account button and the automatic switch. The
   switch is off by default and carries the terms notice. Choosing an account per thread stays the main way.
@@ -45,6 +47,11 @@ are separate branches. This stage works on a host without them.
 - Component tests: `ProviderGlyph.accounts`, `accounts`, `ModelPicker.accounts`, `ProviderAccounts` in `apps/web/src/providers/`.
 - Browser: `apps/web/e2e/multi-account.spec.ts`, Light and Dark, plus Korean at 768px.
 - Independent review of `2341dd556c5`: no P0, three P1, all fixed with tests.
+- Second review, of `f09126c575d`: the three P1 are fixed, two new P1 and two P2. A late clean-up could delete a newer
+  account with the same id, a paused built-in account could not be turned on again, a refused add could take over an account
+  from another window, and a limit switch was lost while Persistent locks the model. All four are fixed. The first three have
+  tests that fail on the old code; the fourth has a test of the banner only.
+- NOT RUN: a third review of those four fixes (AGENTS.md allows two rounds).
 - `providers`, `composer-effort`, `model-picker-signin-jump`, `no-provider-picker` and `settings-projects` specs: 34 of 60 fail on
   the base commit, and the same 34 fail here.
 - NOT RUN: packaged desktop app, a live provider sign-in, a second real machine.

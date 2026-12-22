@@ -69,6 +69,20 @@ describe("account cards", () => {
     expect($('[role="alert"]')?.textContent).toContain("The host is busy.");
   });
 
+  it("turns a paused built-in account back on, from its card and from the header switch", async () => {
+    await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Third" }); });
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex"), "Pause Personal"));
+    // The host reports no sign-in for an account that is off.
+    expect(host.fake.entries.find((e) => e.instanceId === "codex")).toMatchObject({ enabled: false, probe: { auth: { status: "unknown" } } });
+    expect(cardIds()).toEqual(["codex-2", "codex-3", "codex"]);
+    await click(buttonNamed(card("codex"), "Resume Personal"));
+    expect(host.fake.entries.find((e) => e.instanceId === "codex")?.enabled).toBe(true);
+    await click(buttonNamed(card("codex"), "Pause Personal"));
+    await click($('[role="switch"]'));
+    expect(host.fake.entries.find((e) => e.instanceId === "codex")?.enabled).toBe(true);
+  });
+
   it("keeps a rename and a pause made right after each other", async () => {
     host.render(<Page id="codex" />);
     await click(buttonNamed(card("codex-2"), "Rename Work"));
@@ -164,6 +178,45 @@ describe("adding an account", () => {
     await vi.waitFor(() => expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]));
     expect(exists()).toBe(false);
     expect(host.sent("providerAuth.start")).toEqual([]);
+  });
+
+  it("never lets the clean-up of an add that was left behind delete a later account", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    let giveUp = () => {};
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    // The first request never reaches the list and gives up only after the second account is finished.
+    host.loseRequest("goat2.setProviderInstance", new Promise<void>((resolve) => { giveUp = resolve; }));
+    await submit();
+    await click(buttonNamed(dialog(), "Cancel"));
+    await vi.waitFor(() => expect($("[data-add-account]")).toBeNull());
+    host.reset("goat2.setProviderInstance");
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await submit();
+    const second = String(host.sent("goat2.setProviderInstance").at(-1)?.instanceId);
+    expect(second).toBe("codex-4");
+    await act(async () => { host.fake.completeAuth(second, "side@example.com"); });
+    await click(buttonNamed(dialog(), "Done"));
+    await act(async () => { giveUp(); await Promise.resolve(); });
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(host.fake.entries.some((e) => e.instanceId === second)).toBe(true);
+  });
+
+  it("does not take over another window's account after a refusal, or one with another name", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const elsewhere = (displayName: string) => act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName }); });
+    host.refuse.set("goat2.setProviderInstance", "Not now.");
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await submit();
+    await elsewhere("Side");
+    expect($("[data-add-account]")?.dataset.addAccount).toBe("name");
+    await click(buttonNamed(dialog(), "Cancel"));
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(exists()).toBe(true);
   });
 
   it("asks for the API key method when that was chosen", async () => {
@@ -304,6 +357,11 @@ describe("rate-limit recovery", () => {
     expect($("[data-deferred-switch-notice]")?.textContent).toContain("Work");
     host.render(<Thread running={false} />);
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ instanceId: "codex-2", model: "gpt-6.1-sol" });
+  });
+
+  it("offers no switch while the thread's model is locked", () => {
+    host.render(<ThreadRateLimitRecovery {...LIMIT} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} remote={false} running onDefer={vi.fn()} onChange={null} onOtherProvider={vi.fn()} />);
+    expect([...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice)).toEqual(["wait"]);
   });
 
   it("offers a paid way only when there is one, and says when no other account can take over", () => {

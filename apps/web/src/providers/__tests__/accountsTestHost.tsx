@@ -8,7 +8,7 @@ import { HostProvider, type HostContextValue } from "../../host/HostProvider.tsx
 import { V1I18n } from "../../i18n.tsx";
 import { DEFAULT_HOST_SETTINGS } from "../../settings/scopedHostSettings.ts";
 import { ProvidersProvider } from "../context.tsx";
-import type { HostProviderPort } from "../hostProviderPort.ts";
+import { ProviderRefusedError, type HostProviderPort } from "../hostProviderPort.ts";
 import type { ServerProviderEntry } from "../wire.ts";
 
 const COMMANDS: Readonly<Record<string, string>> = {
@@ -31,13 +31,17 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
   const gates = new Map<string, Promise<void>>();
   /** Commands the host carries out although the caller gets an error. */
   const lost = new Set<string>();
+  /** Commands that never reach the host: the caller gets an error once a promise is over. */
+  const dropped = new Map<string, Promise<void>>();
   const calls: Array<{ readonly method: string; readonly payload: Record<string, unknown> }> = [];
   const call = vi.fn(async (method: string, payload: Record<string, unknown>) => {
     calls.push({ method, payload });
     const why = refuse.get(method);
     if (why === "hold") return await new Promise(() => {});
-    if (why !== undefined) throw new Error(why);
-    await gates.get(method);
+    if (why !== undefined) throw new ProviderRefusedError(why);
+    const never = dropped.get(method);
+    if (never) { await never; throw new Error("The host did not answer."); }
+    if (!lost.has(method)) await gates.get(method);
     if (method === "goat2.deleteProviderInstance") {
       const at = fake.entries.findIndex((e) => e.instanceId === payload.instanceId);
       if (at < 0) throw new Error("No provider instance.");
@@ -48,7 +52,7 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     const type = COMMANDS[method];
     const outcome = type ? fake.run({ type, ...payload }) : null;
     if (outcome && !outcome.ok) throw new Error(outcome.error.message);
-    if (lost.has(method)) throw new Error("The host did not answer.");
+    if (lost.has(method)) { await gates.get(method); throw new Error("The host did not answer."); }
     const auth = outcome?.ok ? (outcome.value as { authState?: unknown }).authState : undefined;
     return auth ?? {};
   });
@@ -82,7 +86,8 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     </HostProvider>
   );
   return {
-    fake, calls, refuse, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, loseAnswer: (method: string) => { lost.add(method); }, updateSettings, container,
+    fake, calls, refuse, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
+    loseRequest: (method: string, until: Promise<void>) => { dropped.set(method, until); }, loseAnswer: (method: string) => { lost.add(method); }, updateSettings, container,
     sent: (method: string) => calls.filter((c) => c.method === method).map((c) => c.payload),
     render: (node: ReactNode) => { root ??= createRoot(container); const r = root; act(() => r.render(wrap(node))); },
     unmount: () => { const r = root; root = null; if (r) act(() => r.unmount()); container.remove(); },

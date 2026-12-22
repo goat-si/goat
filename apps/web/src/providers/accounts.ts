@@ -67,16 +67,18 @@ export function fullProviderOrder(entries: ReadonlyArray<ServerProviderEntry>, o
 const isAccount = (e: ServerProviderEntry) =>
   !isUnserved(e) && (e.enabled || e.instanceId !== e.driver || e.probe.auth.status === "authenticated");
 
-/** The accounts in `e`'s group: the ones that are on first, each part in the person's order. */
+/** The accounts in `e`'s group: the ones that are on first, each part in the person's order. "withBuiltIn" also lists a
+ * built-in account that is off: the host forgets its sign-in state then, and Settings must still offer to turn it on. */
 export function accountsOf(
   entries: ReadonlyArray<ServerProviderEntry>,
   e: Pick<ServerProviderEntry, "driver" | "instanceId">,
   order: ReadonlyArray<string>,
+  { withBuiltIn = false }: { readonly withBuiltIn?: boolean } = {},
 ): ServerProviderEntry[] {
   const key = accountGroupKey(e);
   const at = new Map(fullProviderOrder(entries, order).map((id, i) => [id, i] as const));
   return entries
-    .filter((x) => accountGroupKey(x) === key && isAccount(x))
+    .filter((x) => accountGroupKey(x) === key && (isAccount(x) || (withBuiltIn && !isUnserved(x))))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (at.get(a.instanceId) ?? 0) - (at.get(b.instanceId) ?? 0));
 }
 

@@ -107,9 +107,9 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const open = [...edits].filter(([id, shown]) => !editLanded(entries.find((x) => x.instanceId === id), shown));
   if (open.length < edits.size) setEdits(new Map(open));
   const edited = withAccountEdits(entries, edits);
-  const accounts = e.driver === "acpRegistry" ? [] : accountsOf(edited, e, providerOrder.order);
+  const accounts = e.driver === "acpRegistry" ? [] : accountsOf(edited, e, providerOrder.order, { withBuiltIn: true });
   const several = accounts.length > 1;
-  const account = (instanceId: string) => accounts.find((x) => x.instanceId === instanceId);
+  const account = (instanceId: string) => edited.find((x) => x.instanceId === instanceId);
   const nameOf = (x: ServerProviderEntry) => titleParts(x).account ?? tr("providers.detail.accountN", { count: accounts.indexOf(x) + 1 });
   const leaving = signingOut === null ? undefined : account(signingOut);
   const saveOrder = providerOrder.save;
