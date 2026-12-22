@@ -404,7 +404,7 @@ class ThreadViewModel(
     }
 
     fun openStatusSheet(usageSummaryText: String? = null) = chrome.update {
-        it.copy(showStatusSheet = true, statusUsageSummary = usageSummaryText ?: it.statusUsageSummary, feedbackMessage = null)
+        it.copy(showStatusSheet = true, statusUsageSummary = usageSummaryText, feedbackMessage = null)
     }
 
     fun dismissStatusSheet() = chrome.update { it.copy(showStatusSheet = false) }
@@ -515,7 +515,10 @@ class ThreadViewModel(
     fun clearActionError(actionId: String) = store.setActionError(threadId, actionId, null)
 
     fun sendMessage() = sendMessage(dispatchMode = null)
-    fun sendAlternateMessage() = sendMessage(dispatchMode = if (uiState.value.sendPresentation.action == ComposerDispatchMode.STEER) ComposerDispatchMode.QUEUE else ComposerDispatchMode.STEER)
+    fun sendAlternateMessage(onOpenBoard: (() -> Unit)? = null, onOpenThread: ((String) -> Unit)? = null) = sendMessage(
+        dispatchMode = if (uiState.value.sendPresentation.action == ComposerDispatchMode.STEER) ComposerDispatchMode.QUEUE else ComposerDispatchMode.STEER,
+        onOpenBoard = onOpenBoard, onOpenThread = onOpenThread,
+    )
 
     /** Intercepts local GOAT slash commands before reserving a send slot and dispatches with [dispatchMode]. */
     fun sendMessage(
@@ -555,17 +558,16 @@ class ThreadViewModel(
             if (intercept !is ComposerSendIntercept.Clear) clearDraftTextPreservingAttachments()
             when (intercept) {
                 ComposerSendIntercept.Status -> openStatusSheet()
-                ComposerSendIntercept.Board -> if (onOpenBoard != null) onOpenBoard() else showFeedback("Thread board opened.")
+                ComposerSendIntercept.Board -> if (onOpenBoard != null) onOpenBoard() else showFeedback(ThreadContextUsageCopy.boardUnavailable())
                 ComposerSendIntercept.Fork -> runForkAction(onOpenThread)
                 ComposerSendIntercept.Clear -> runClearAction(clearAttachments = false)
                 ComposerSendIntercept.Usage -> if (onOpenUsage != null) {
                     onOpenUsage()
                 } else {
-                    openStatusSheet()
+                    openStatusSheet(ThreadContextUsageCopy.usageLoading())
                     launchGuarded("Could not load usage summary.") {
-                        loadCompactUsageSummaryForStatus(coreClient)?.let { summary ->
-                            chrome.update { it.copy(statusUsageSummary = summary) }
-                        }
+                        val summary = loadCompactUsageSummaryForStatus(coreClient) ?: ThreadContextUsageCopy.usageUnavailable()
+                        chrome.update { it.copy(statusUsageSummary = summary) }
                     }
                 }
                 is ComposerSendIntercept.Feedback -> if (onSubmitFeedback != null) {

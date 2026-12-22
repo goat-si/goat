@@ -11,18 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -50,12 +44,10 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.threads.ChatApprovalBinding
-import si.goat.mobile.features.threads.CheckpointRestoreResult
 import si.goat.mobile.features.threads.CodexHookStateUpdateSpec
 import si.goat.mobile.features.threads.CodexHooksRequestSpec
 import si.goat.mobile.features.threads.ExtendedThreadOperationsClient
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
-import si.goat.mobile.features.threads.ThreadLocationResult
 
 data class CodexHookItem(
     val hookId: String,
@@ -96,13 +88,9 @@ data class DesktopAppSummary(
 )
 
 data class ThreadExtendedControlsUiState(
-    val checkpointPlan: CheckpointRestoreResult? = null,
-    val plannedCheckpointId: String? = null,
-    val lastRedoId: String? = null,
     val codexHooks: List<CodexHookItem> = emptyList(),
     val codexHooksStatus: String? = null,
     val codexHooksMessage: String? = null,
-    val locatedMachine: ThreadLocationResult? = null,
     val lastArtifactRender: ArtifactRenderSession? = null,
     val desktopApps: List<DesktopAppSummary> = emptyList(),
     val desktopAppsUnavailableReason: String? = null,
@@ -245,70 +233,8 @@ internal class ThreadExtendedControlsController(
     val state: StateFlow<ThreadExtendedControlsUiState> = _state.asStateFlow()
     private var hooksGen = 0L
     private var appsGen = 0L
-    private var locateGen = 0L
-    private var checkpointGen = 0L
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
-
-    fun previewCheckpointRestore(checkpointId: String) {
-        val ops = extendedOps ?: return
-        val gen = ++checkpointGen
-        runOp("checkpoint_preview") {
-            when (val res = ops.checkpointRestore(threadId, checkpointId, dryRun = true, expectedPlanHash = null)) {
-                is CoreValueResult.Success -> if (gen == checkpointGen) _state.update {
-                    it.copy(
-                        checkpointPlan = res.value,
-                        plannedCheckpointId = checkpointId,
-                        errorMessage = null,
-                        statusMessage = if (isKo()) "체크포인트 복원 미리보기가 준비되었습니다." else "Checkpoint restore plan ready.",
-                    )
-                }
-                is CoreValueResult.Failure -> if (gen == checkpointGen) setFailure(res)
-            }
-        }
-    }
-
-    fun confirmCheckpointRestore(checkpointId: String) {
-        val ops = extendedOps ?: return
-        val cur = _state.value
-        val planHash = cur.checkpointPlan?.planHash
-        if (planHash == null || cur.plannedCheckpointId != checkpointId) {
-            setError(if (isKo()) "먼저 이 체크포인트의 복원 미리보기를 실행하세요." else "Run dry-run preview for this checkpoint before restoring.")
-            return
-        }
-        val gen = ++checkpointGen
-        runOp("checkpoint_restore") {
-            when (val res = ops.checkpointRestore(threadId, checkpointId, dryRun = false, expectedPlanHash = planHash)) {
-                is CoreValueResult.Success -> if (gen == checkpointGen) _state.update {
-                    it.copy(
-                        checkpointPlan = res.value,
-                        plannedCheckpointId = null,
-                        lastRedoId = res.value.redoId ?: it.lastRedoId,
-                        errorMessage = null,
-                        statusMessage = if (isKo()) "체크포인트를 복원했습니다." else "Checkpoint restored.",
-                    )
-                }
-                is CoreValueResult.Failure -> if (gen == checkpointGen) setFailure(res)
-            }
-        }
-    }
-
-    fun redoLastCheckpoint() {
-        val ops = extendedOps ?: return
-        val redoId = _state.value.lastRedoId ?: return
-        runOp("checkpoint_redo") {
-            when (val res = ops.checkpointRedo(threadId, redoId)) {
-                is CoreValueResult.Success -> _state.update {
-                    it.copy(
-                        lastRedoId = res.value.redoId,
-                        errorMessage = null,
-                        statusMessage = if (isKo()) "체크포인트 복원을 다시 적용했습니다." else "Checkpoint redo applied.",
-                    )
-                }
-                is CoreValueResult.Failure -> setFailure(res)
-            }
-        }
-    }
 
     fun loadCodexHooks(forceRefresh: Boolean = false) {
         val ops = extendedOps ?: return
@@ -385,27 +311,6 @@ internal class ThreadExtendedControlsController(
         }
         runOp("send_chat_approval:${binding.requestId}") {
             applyActionResult(actions.sendChatApproval(threadId, text, binding), "Approval reply sent.", "승인 응답을 보냈습니다.")
-        }
-    }
-
-    fun locateThread() {
-        val ops = extendedOps ?: return
-        val gen = ++locateGen
-        runOp("locate_thread") {
-            when (val res = ops.locateThread(environmentId, threadId)) {
-                is CoreValueResult.Success -> if (gen == locateGen) _state.update { it.copy(locatedMachine = res.value, errorMessage = null) }
-                is CoreValueResult.Failure -> if (gen == locateGen) setFailure(res)
-            }
-        }
-    }
-
-    fun openLocatedMachine() {
-        val ops = extendedOps ?: return
-        val loc = _state.value.locatedMachine ?: return
-        val nodeId = loc.machineNodeId?.takeIf { it.isNotBlank() } ?: return
-        val name = loc.machineName?.takeIf { it.isNotBlank() } ?: nodeId
-        runOp("open_machine:$nodeId") {
-            applyActionResult(ops.openMachine(environmentId, nodeId, name), "Opened machine $name.", "$name 머신을 열었습니다.")
         }
     }
 
@@ -523,19 +428,13 @@ private fun ExtendedControlCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun ThreadExtendedControlsUi(
     state: ThreadExtendedControlsUiState,
-    checkpointId: String = "turn:1",
     targetRunId: String? = null,
     pendingChatApproval: ChatApprovalBinding? = null,
-    onPreviewCheckpoint: (String) -> Unit,
-    onConfirmCheckpoint: (String) -> Unit,
-    onRedoCheckpoint: () -> Unit,
     onRefreshHooks: () -> Unit,
     onToggleHook: (hookId: String, enabled: Boolean) -> Unit,
     onRewindBranch: (targetRunId: String, newText: String?) -> Unit,
     onPreCompactFork: () -> Unit,
     onSendChatApproval: (text: String, binding: ChatApprovalBinding) -> Unit,
-    onLocateThread: () -> Unit,
-    onOpenLocatedMachine: () -> Unit,
     onLoadDesktopApps: () -> Unit,
     artifactIdToPreview: String? = null,
     onOpenArtifactRender: ((String) -> Unit)? = null,
@@ -543,7 +442,6 @@ internal fun ThreadExtendedControlsUi(
 ) {
     val colors = GoatTheme.colors
     val ko = rememberThreadControlsKorean()
-    var confirmRestoreDialog by remember { mutableStateOf(false) }
     val pillTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -552,28 +450,13 @@ internal fun ThreadExtendedControlsUi(
 
         ExtendedControlCard {
             Text(
-                text = if (ko) "체크포인트 및 브랜치" else "Checkpoints & Branch",
+                text = if (ko) "브랜치" else "Branch",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
             )
-            state.checkpointPlan?.let { plan ->
-                Text(
-                    text = if (ko) "계획 (${plan.status}): 생성 ${plan.created} · 수정 ${plan.modified} · 삭제 ${plan.deleted}"
-                    else "Plan (${plan.status}): +${plan.created} ~${plan.modified} -${plan.deleted}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
-            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AutomationPillButton(if (ko) "복원 미리보기" else "Preview restore", { onPreviewCheckpoint(checkpointId) }, pillTouch, enabled = !state.busy)
-                if (state.checkpointPlan?.planHash != null && state.plannedCheckpointId == checkpointId) {
-                    AutomationPillButton(if (ko) "복원 실행" else "Restore", { confirmRestoreDialog = true }, pillTouch, destructive = true, enabled = !state.busy)
-                }
-                if (state.lastRedoId != null) {
-                    AutomationPillButton(if (ko) "다시 실행" else "Redo", onRedoCheckpoint, pillTouch, enabled = !state.busy)
-                }
                 if (!targetRunId.isNullOrBlank()) {
                     AutomationPillButton(if (ko) "브랜치 되돌리기" else "Rewind branch", { onRewindBranch(targetRunId, null) }, pillTouch, enabled = !state.busy)
                 }
@@ -622,24 +505,13 @@ internal fun ThreadExtendedControlsUi(
 
         ExtendedControlCard {
             Text(
-                text = if (ko) "호스트 위치 및 데스크톱 앱" else "Host location & Desktop apps",
+                text = if (ko) "데스크톱 앱" else "Desktop apps",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
             )
-            state.locatedMachine?.let { loc ->
-                Text(
-                    text = if (ko) "위치: ${loc.machineName ?: loc.machineNodeId ?: "-"}" else "Located on: ${loc.machineName ?: loc.machineNodeId ?: "-"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
-            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AutomationPillButton(if (ko) "스레드 위치 찾기" else "Locate thread", onLocateThread, pillTouch, enabled = !state.busy)
-                if (state.locatedMachine?.machineNodeId != null) {
-                    AutomationPillButton(if (ko) "머신 열기" else "Open machine", onOpenLocatedMachine, pillTouch, enabled = !state.busy)
-                }
                 AutomationPillButton(if (ko) "앱 목록" else "Desktop apps", onLoadDesktopApps, pillTouch, enabled = !state.busy)
                 if (!artifactIdToPreview.isNullOrBlank() && onOpenArtifactRender != null) {
                     AutomationPillButton(if (ko) "아티팩트 열기" else "Open artifact", { onOpenArtifactRender(artifactIdToPreview) }, pillTouch, enabled = !state.busy)
@@ -667,27 +539,5 @@ internal fun ThreadExtendedControlsUi(
                 )
             }
         }
-    }
-
-    if (confirmRestoreDialog) {
-        AlertDialog(
-            onDismissRequest = { confirmRestoreDialog = false },
-            containerColor = colors.card,
-            tonalElevation = 0.dp,
-            titleContentColor = colors.foreground,
-            textContentColor = colors.foregroundMuted,
-            title = { Text(if (ko) "체크포인트로 복원할까요?" else "Restore checkpoint?") },
-            text = { Text(if (ko) "작업 트리를 체크포인트 $checkpointId 상태로 되돌립니다." else "Restore workspace files to checkpoint $checkpointId?") },
-            confirmButton = {
-                TextButton(modifier = pillTouch, onClick = { confirmRestoreDialog = false; onConfirmCheckpoint(checkpointId) }) {
-                    Text(if (ko) "복원" else "Restore", color = colors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(modifier = pillTouch, onClick = { confirmRestoreDialog = false }) {
-                    Text(if (ko) "취소" else "Cancel", color = colors.foreground)
-                }
-            },
-        )
     }
 }

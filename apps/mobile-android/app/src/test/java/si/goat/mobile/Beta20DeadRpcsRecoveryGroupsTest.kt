@@ -936,24 +936,6 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             onOpenThread = { openedForkId = it },
         )
 
-        controller.previewCheckpointRestore("turn:3")
-        advanceUntilIdle()
-        assertEquals("a".repeat(64), controller.state.value.checkpointPlan?.planHash)
-        assertEquals("turn:3", controller.state.value.plannedCheckpointId)
-
-        // Confirming a different checkpointId than the previewed plan must fail closed.
-        controller.confirmCheckpointRestore("turn:4")
-        advanceUntilIdle()
-        assertNotNull(controller.state.value.errorMessage)
-        assertFalse(extOps.calls.any { it.startsWith("checkpoint_restore:") && it.contains(":false:") })
-
-        controller.confirmCheckpointRestore("turn:3")
-        advanceUntilIdle()
-        assertEquals("c".repeat(64), controller.state.value.lastRedoId)
-
-        controller.redoLastCheckpoint()
-        advanceUntilIdle()
-
         controller.loadCodexHooks()
         advanceUntilIdle()
         assertEquals(2, controller.state.value.codexHooks.size)
@@ -972,10 +954,6 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             text = "Approved",
             binding = ChatApprovalBinding("req_1", "hash_1", 2L, 1799999999000L),
         )
-        controller.locateThread()
-        advanceUntilIdle()
-        assertEquals("node_mac_studio", controller.state.value.locatedMachine?.machineNodeId)
-        controller.openLocatedMachine()
         advanceUntilIdle()
 
         controller.openArtifactRender("art_${"a".repeat(32)}", version = 2)
@@ -987,13 +965,8 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         assertEquals("/api/artifacts/render/tok_1/index.html", controller.state.value.lastArtifactRender?.renderUrl)
         assertEquals(1, controller.state.value.desktopApps.size)
         assertEquals("/api/assets/tok_icon/icon.png", controller.state.value.resolvedSurfaceIcons[validIconHash])
-        assertTrue(extOps.calls.any { it.startsWith("checkpoint_restore:") && it.contains(":true:") })
-        assertTrue(extOps.calls.any { it.startsWith("checkpoint_restore:") && it.contains(":false:") })
-        assertTrue(extOps.calls.any { it.startsWith("checkpoint_redo:") })
         assertTrue(extOps.calls.any { it == "codex_hooks:List" })
         assertTrue(extOps.calls.any { it == "codex_hooks:Update" })
-        assertTrue(extOps.calls.any { it.startsWith("locate_thread:") })
-        assertTrue(extOps.calls.any { it.startsWith("open_machine:node_mac_studio") })
         assertTrue(extActions.calls.any { it.startsWith("rewind_branch:") })
         assertTrue(extActions.calls.any { it.startsWith("pre_compact_fork:") })
         assertTrue(extActions.calls.any { it.startsWith("send_chat_approval:") })
@@ -1001,20 +974,19 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         val uiTexts = composeAndCollectTexts {
             ThreadExtendedControlsUi(
                 state = controller.state.value,
-                onPreviewCheckpoint = {},
-                onConfirmCheckpoint = {},
-                onRedoCheckpoint = {},
                 onRefreshHooks = {},
                 onToggleHook = { _, _ -> },
                 onRewindBranch = { _, _ -> },
                 onPreCompactFork = {},
                 onSendChatApproval = { _, _ -> },
-                onLocateThread = {},
-                onOpenLocatedMachine = {},
                 onLoadDesktopApps = {},
             )
         }
-        assertTrue("Expected checkpoint label in $uiTexts", uiTexts.any { it.contains("Checkpoint", ignoreCase = true) })
+        assertTrue("Expected the branch card in $uiTexts", uiTexts.any { it == "Branch" })
+        assertFalse(
+            "Restore, redo and locate are refused from a phone: $uiTexts",
+            uiTexts.any { t -> listOf("restore", "redo", "locate").any { t.contains(it, ignoreCase = true) } },
+        )
     }
 
     @Test

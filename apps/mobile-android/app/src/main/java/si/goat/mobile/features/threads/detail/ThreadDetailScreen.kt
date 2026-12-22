@@ -209,7 +209,6 @@ fun ThreadDetailScreen(
     val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, rawId)
     ThreadBoardBindingSync(viewModel = viewModel, wave11f = wave11f)
     var showComputerUseHistory by remember(coreClient, threadKey) { mutableStateOf(false) }
-    var revertCheckpointTurn by remember(coreClient, threadKey) { mutableStateOf<Int?>(null) }
     val onOpenComputerUseHistory = remember(coreClient, threadKey) { { showComputerUseHistory = true } }
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadKey) { LazyListState() }
@@ -283,7 +282,6 @@ fun ThreadDetailScreen(
             onSavePlanToWorkspace = { relPath, md ->
                 saveProposedPlanToWorkspaceRpc(coreClient, environmentId, rawId, workspaceRoot.orEmpty(), relPath, md)
             },
-            onRevertCheckpoint = if (controlCoordinator.isAvailable) { { _, turn -> revertCheckpointTurn = turn } } else null,
             checkpointTurnByRunId = actionSlice.checkpointTurnByRunId,
             canOperateThread = actionSlice.canOperateThread,
             workspaceRoot = workspaceRoot,
@@ -304,6 +302,7 @@ fun ThreadDetailScreen(
     }
 
     ThreadModelPickerSlot(viewModel = viewModel)
+    ThreadStatusSheetSlot(viewModel, coreClient, threadKey, branchDispatcher)
 
     Column(
         modifier = modifier
@@ -324,7 +323,6 @@ fun ThreadDetailScreen(
             onOpenThread = resolvedOnOpenThread,
             destinations = destinations,
             onOpenComputerUseHistory = onOpenComputerUseHistory,
-            onRequestRevertCheckpoint = { turn -> revertCheckpointTurn = turn },
         )
         Wave11FAutomationStripSlot(wave11f)
 
@@ -354,15 +352,6 @@ fun ThreadDetailScreen(
         )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
-    revertCheckpointTurn?.let { turn ->
-        ThreadCheckpointRevertDialog(
-            targetTurn = turn,
-            onRevertWithFiles = { controlCoordinator.revertCheckpoint(restoreFiles = true, turn = turn) },
-            onRevertConversationOnly = { controlCoordinator.revertCheckpoint(restoreFiles = false, turn = turn) },
-            onUndoLastRevert = { controlCoordinator.revertCheckpoint(restoreFiles = true, undo = true) },
-            onDismiss = { revertCheckpointTurn = null },
-        )
-    }
     if (showComputerUseHistory) {
         ThreadComputerUseHistorySlot(
             viewModel = viewModel,
@@ -655,7 +644,22 @@ private fun ThreadComposerSection(
         ThreadLiveVoiceOverlayCard(controller = liveVoice, onDismiss = { liveVoiceOpen = false })
     }
 
+    val send = remember(viewModel, wave11f, onOpenThread) {
+        { viewModel.sendMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread) }
+    }
+    val sendAlternate = remember(viewModel, wave11f, onOpenThread) {
+        { viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread) }
+    }
+    val context = LocalContext.current
+    val pasteScope = rememberCoroutineScope()
+    val pasteController = remember(context, coreClient, viewModel) {
+        ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
+    }
+
     ThreadQueueStripSlot(
+        coreClient = coreClient,
+        isRunning = state.isStreaming,
+        onFeedback = viewModel::showFeedback,
         outbox = state.outbox,
         heldTurnId = feedSlice.heldTurnId,
         canOperateThread = feedSlice.canOperateThread,
@@ -664,7 +668,8 @@ private fun ThreadComposerSection(
     )
 
     ThreadComposerBar(
-        state = state, onDraftChange = viewModel::updateDraftText, onSend = viewModel::sendMessage, onAlternateSend = viewModel::sendAlternateMessage,
+        state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
+        onPasteImageUris = pasteController::paste,
         onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
         attachButton = {
             ComposerAttachmentMenuButton(
@@ -683,7 +688,7 @@ private fun ThreadComposerSection(
                 onRemove = viewModel::removeAttachment,
             )
         },
-        dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
+        dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
         dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
         sendAllowed = feedSlice.canOperateThread,
         hasPendingApproval = feedSlice.hasPendingApproval,
