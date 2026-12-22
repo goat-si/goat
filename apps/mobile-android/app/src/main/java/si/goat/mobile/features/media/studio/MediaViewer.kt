@@ -59,6 +59,7 @@ import si.goat.mobile.core.media.MediaCapabilitiesResponse
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaKind
 import si.goat.mobile.core.media.MediaLibraryItem
+import si.goat.mobile.features.richcontent.media.LightStatusBarIcons
 
 /**
  * Fullscreen Media viewer ported 1:1 from
@@ -129,6 +130,7 @@ fun MediaViewerOverlay(
     val chromeAlpha = (1f - abs(dismissDragY) / with(density) { 120.dp.toPx() }).coerceIn(0f, 1f)
     val stageScale = 1f - MediaStudioMotion.DISMISS_MAX_SCALE_DROP * dragProgress
 
+    LightStatusBarIcons()
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier

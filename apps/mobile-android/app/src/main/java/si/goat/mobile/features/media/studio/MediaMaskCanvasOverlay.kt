@@ -70,6 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.media.LightStatusBarIcons
 
 /**
  * Fullscreen interactive Media Studio inpainting mask painter with Brush, Eraser,
@@ -94,6 +95,7 @@ internal fun MediaMaskCanvasOverlay(
     }
 
     BackHandler(enabled = !saving, onBack = onCancel)
+    LightStatusBarIcons()
 
     Box(
         modifier = Modifier
