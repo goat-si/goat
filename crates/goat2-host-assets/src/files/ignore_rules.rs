@@ -15,9 +15,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use goat2_host_kit::coalesce::BlockingCoalescer;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
@@ -135,6 +136,8 @@ pub(super) fn run_read(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(test)]
+    super::git_probe::starting(command);
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
     // writer and the reads run outside it.
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).ok()?;
@@ -189,7 +192,7 @@ pub(super) fn run_read(
 /// The repository settings this module needs, asked of git itself so includes, `GIT_CONFIG_GLOBAL`,
 /// `extensions.worktreeConfig` and every other config rule apply exactly as for `check-ignore`.
 #[derive(Debug, Clone)]
-struct Settings {
+pub(super) struct Settings {
     ignore_case: bool,
     hash_len: usize,
     excludes_file: Option<PathBuf>,
@@ -274,19 +277,36 @@ fn config_stamps(workdir: &Path) -> Vec<Option<Stamp>> {
 
 type CachedSettings = (Instant, Vec<Option<Stamp>>, Option<Settings>);
 
+/// Listings that find nothing cached for a repository or a folder share one question to git.
+pub(super) static SETTINGS_READS: LazyLock<BlockingCoalescer<PathBuf, Option<Settings>>> =
+    LazyLock::new(Default::default);
+pub(super) static TOP_READS: LazyLock<BlockingCoalescer<PathBuf, Option<PathBuf>>> =
+    LazyLock::new(Default::default);
+
+static SETTINGS: LazyLock<Mutex<HashMap<PathBuf, CachedSettings>>> =
+    LazyLock::new(Default::default);
+
+/// The settings kept for `workdir`, while they are fresh and its config files are unchanged.
+fn kept_settings(workdir: &Path, stamps: &[Option<Stamp>]) -> Option<Option<Settings>> {
+    let kept = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, seen, settings) = kept.get(workdir)?;
+    (at.elapsed() < SETTINGS_TTL && seen == stamps).then(|| settings.clone())
+}
+
 fn settings(workdir: &Path) -> Option<Settings> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, CachedSettings>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let stamps = config_stamps(workdir);
-    if let Some((at, seen, s)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(workdir)
-        && at.elapsed() < SETTINGS_TTL
-        && *seen == stamps
-    {
-        return s.clone();
+    if let Some(kept) = kept_settings(workdir, &config_stamps(workdir)) {
+        return kept;
     }
+    // The listing before this one in the queue may have asked git already.
+    SETTINGS_READS.run_blocking(workdir.to_path_buf(), || {
+        let stamps = config_stamps(workdir);
+        kept_settings(workdir, &stamps).unwrap_or_else(|| ask_settings(workdir, stamps))
+    })
+}
+
+fn ask_settings(workdir: &Path, stamps: Vec<Option<Stamp>>) -> Option<Settings> {
     let fresh = query_settings(workdir);
-    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     if map.len() >= 256 {
         map.clear();
     }
@@ -324,38 +344,41 @@ impl Repo {
     /// filesystem boundaries and safe.directory decide exactly as for `check-ignore`.
     /// Cached per folder for 10 s; `None` without a repository or without git (v1: no labels).
     pub(crate) fn discover(start: &Path) -> Option<Self> {
-        type Cached = (Instant, Option<PathBuf>);
-        static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, Cached>>> =
-            std::sync::OnceLock::new();
-        let cache = CACHE.get_or_init(Default::default);
-        let known = cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(start)
-            .filter(|(at, _)| at.elapsed() < SETTINGS_TTL)
-            .map(|(_, top)| top.clone());
-        let top = match known {
-            Some(top) => top,
-            None => {
-                let top = run_git(start, &["rev-parse", "--show-toplevel"], None)
-                    .filter(|(code, _)| *code == 0)
-                    .map(|(_, out)| {
-                        String::from_utf8_lossy(&out)
-                            .trim_end_matches(['\n', '\r'])
-                            .to_owned()
-                    })
-                    .filter(|top| !top.is_empty())
-                    .and_then(|top| std::fs::canonicalize(top).ok());
-                let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
-                if map.len() >= 256 {
-                    map.clear();
-                }
-                map.insert(start.to_path_buf(), (Instant::now(), top.clone()));
-                top
-            }
-        };
+        let top = kept_top(start).unwrap_or_else(|| {
+            TOP_READS.run_blocking(start.to_path_buf(), || {
+                kept_top(start).unwrap_or_else(|| ask_top(start))
+            })
+        });
         Self::open(&top?)
     }
+}
+
+type CachedTop = (Instant, Option<PathBuf>);
+static TOPS: LazyLock<Mutex<HashMap<PathBuf, CachedTop>>> = LazyLock::new(Default::default);
+
+/// The top folder kept for `start` while it is fresh (`Some(None)`: no repository).
+fn kept_top(start: &Path) -> Option<Option<PathBuf>> {
+    let kept = TOPS.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, top) = kept.get(start)?;
+    (at.elapsed() < SETTINGS_TTL).then(|| top.clone())
+}
+
+fn ask_top(start: &Path) -> Option<PathBuf> {
+    let top = run_git(start, &["rev-parse", "--show-toplevel"], None)
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, out)| {
+            String::from_utf8_lossy(&out)
+                .trim_end_matches(['\n', '\r'])
+                .to_owned()
+        })
+        .filter(|top| !top.is_empty())
+        .and_then(|top| std::fs::canonicalize(top).ok());
+    let mut map = TOPS.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 256 {
+        map.clear();
+    }
+    map.insert(start.to_path_buf(), (Instant::now(), top.clone()));
+    top
 }
 
 /// The paths of a git index (`DIRC` versions 2-4), sorted as git stores them.
