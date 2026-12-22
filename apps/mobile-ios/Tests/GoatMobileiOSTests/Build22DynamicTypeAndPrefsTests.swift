@@ -284,6 +284,65 @@ final class Build22DynamicTypeAndPrefsTests: XCTestCase {
         XCTAssertEqual(ThreadToolVisibilityPreference.zenAnswerIDs(settled), ["steer-answer", "writing"])
     }
 
+    func testOmittedHistoryCanStillBeLoadedInEveryMode() {
+        let state = ThreadFeedState()
+        let settings = SettingsThreadBehaviorPageModel(preferences: preferences)
+        let marker = Self.activity("deferred-work:r1:0", .dynamicTool, 1, deferred: true)
+        let feed = Self.resolved(
+            [Self.message("user", .user, 0), marker, Self.message("final", .assistant, 5, phase: .finalAnswer)], status: .completed
+        )
+        for mode in SettingsToolCallVisibility.allCases {
+            settings.selectToolCall(mode.rawValue)
+            let loads = state.rows(for: feed).contains { row in
+                if case .runFold(let fold) = row { fold.loadsDeferredWork } else { false }
+            }
+            XCTAssertTrue(loads, "\(mode)")
+        }
+    }
+
+    func testZenDoesNotFoldWhatItKeeps() {
+        let state = ThreadFeedState()
+        SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("zen")
+        let entries = [
+            Self.message("ask", .user, 0), Self.message("early", .assistant, 1, phase: .commentary),
+            Self.activity("warning", .error, 2, lifecycle: .idle), Self.message("steer", .user, 3, intent: .steer),
+            Self.message("steer-answer", .assistant, 4, phase: .commentary), Self.message("final", .assistant, 5, phase: .finalAnswer),
+        ]
+        let settled = state.rows(for: Self.resolved(entries, status: .completed))
+        XCTAssertEqual(Self.messageIDs(settled), ["ask", "steer", "steer-answer", "final"])
+        XCTAssertTrue(Self.activityIDs(settled).contains("warning"))
+        let working = state.rows(for: Self.resolved(entries, status: .running))
+        XCTAssertFalse((settled + working).contains { if case .runFold = $0 { true } else { false } }, "RN zen has no folds")
+    }
+
+    func testZenShowsAReplyOpenedFromSearch() {
+        let state = ThreadFeedState()
+        SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("zen")
+        XCTAssertFalse(Self.messageIDs(state.rows(for: Self.feed())).contains("interim"))
+        state.revealedMessageID = "interim"
+        XCTAssertEqual(Self.messageIDs(state.rows(for: Self.feed())), ["user", "interim", "final"])
+    }
+
+    func testRowsAreNotRebuiltWhenNothingChanged() {
+        let state = ThreadFeedState()
+        SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("zen")
+        let first = state.rows(for: Self.feed())
+        XCTAssertEqual(state.rows(for: Self.feed()), first)
+        XCTAssertEqual(state.perfRowsComputeCount, 1)
+    }
+
+    func testZenNamesWhatTheAgentIsWritingNow() {
+        let state = ThreadFeedState()
+        SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("zen")
+        let rows = state.rows(for: Self.resolved([
+            Self.message("ask", .user, 0),
+            Self.message("now", .assistant, 1, phase: .commentary, body: "Checking the build. Then the tests."),
+            Self.activity("run", .commandExecution, 2),
+        ], status: .running))
+        guard case .thinking(_, let label)? = rows.last else { return XCTFail("The live row is last") }
+        XCTAssertEqual(label, "Checking the build.")
+    }
+
     func testHiddenToolsKeepTheirArtifactsUnderTheAnswer() throws {
         let state = ThreadFeedState()
         SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("hideAll")
@@ -337,6 +396,44 @@ final class Build22DynamicTypeAndPrefsTests: XCTestCase {
         Set(rows.flatMap { row -> [String] in
             if case .workLog(let model) = row { model.rows.map(\.activity.id) } else { [] }
         })
+    }
+
+    private static func messageIDs(_ rows: [ThreadFeedRow]) -> [String] {
+        rows.compactMap { if case .message(let message) = $0 { message.id } else { nil } }
+    }
+
+    private static func message(
+        _ id: String, _ role: ThreadMessageRole, _ second: Double, phase: ThreadFeedAnswerPhase? = nil,
+        intent: ThreadFeedInputIntent = .normal, body: String? = nil
+    ) -> ThreadFeedSourceEntry {
+        .message(ThreadFeedMessage(
+            item: ThreadMessageItem(id: id, role: role, authorLabel: "", body: body ?? id, timestampLabel: "", isStreaming: false),
+            runID: "r1", intent: intent, phase: phase, createdAt: Date(timeIntervalSince1970: 1_000 + second)
+        ))
+    }
+
+    private static func activity(
+        _ id: String, _ kind: ThreadFeedItemKind, _ second: Double, lifecycle: ThreadFeedLifecycle = .completed, deferred: Bool = false
+    ) -> ThreadFeedSourceEntry {
+        .activity(ThreadFeedActivity(
+            id: id, createdAt: Date(timeIntervalSince1970: 1_000 + second), runID: "r1", kind: kind, lifecycle: lifecycle,
+            label: id, deferredWork: deferred
+        ))
+    }
+
+    private static func resolved(_ entries: [ThreadFeedSourceEntry], status: ThreadFeedRunStatus) -> ThreadFeedSourceResolver.Resolved {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let running = status == .running
+        return ThreadFeedSourceResolver.Resolved(
+            source: ThreadFeedSource(
+                entries: entries,
+                latestRun: ThreadFeedRun(
+                    runID: "r1", status: status, startedAt: start, completedAt: running ? nil : start.addingTimeInterval(9)
+                ),
+                activeWorkStartedAt: running ? start : nil
+            ),
+            timingKnown: true
+        )
     }
 
     /// A stopped run, so the presenter prints each activity instead of folding them.

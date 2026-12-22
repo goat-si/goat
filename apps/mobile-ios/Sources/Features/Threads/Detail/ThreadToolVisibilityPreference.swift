@@ -10,16 +10,21 @@ enum ThreadToolVisibilityPreference {
     static func rows(
         for resolved: ThreadFeedSourceResolver.Resolved,
         disclosure: ThreadFeedDisclosure,
-        visibility: SettingsToolCallVisibility
+        visibility: SettingsToolCallVisibility,
+        revealedMessageID: String? = nil
     ) -> [ThreadFeedRow] {
+        var disclosure = disclosure
+        disclosure.foldsRuns = visibility != .zen
         func present(_ source: ThreadFeedSource) -> [ThreadFeedRow] {
             ThreadFeedPresenter.rows(for: source, disclosure: disclosure, timingKnown: resolved.timingKnown)
         }
-        let shown = filter(resolved.source, visibility: visibility)
+        let shown = filter(resolved.source, visibility: visibility, revealedMessageID: revealedMessageID)
         guard shown.entries.count != resolved.source.entries.count else { return present(resolved.source) }
+        let preview = visibility == .zen ? liveAnswerPreview(resolved.source) : nil
         var wholeFeed: [String: ThreadFeedMessageRow] = [:]
         for case .message(let row) in present(resolved.source) { wholeFeed[row.id] = row }
         return present(shown).map { row in
+            if case .thinking(let id, "Thinking") = row, let preview { return .thinking(id: id, label: preview) }
             guard case .message(var message) = row, message.showsAssistantMeta, let whole = wholeFeed[message.id] else {
                 return row
             }
@@ -29,9 +34,30 @@ enum ThreadToolVisibilityPreference {
         }
     }
 
-    static func filter(_ source: ThreadFeedSource, visibility: SettingsToolCallVisibility) -> ThreadFeedSource {
+    /// RN `liveAnswerPreview`: in Zen the live row reads the latest line the agent wrote or thought in the open response.
+    static func liveAnswerPreview(_ source: ThreadFeedSource) -> String? {
+        for entry in source.entries.reversed() {
+            let text: String?
+            switch entry {
+            case .message(let message) where message.item.role == .user && message.intent != .steer: return nil
+            case .activity(let activity) where activity.kind == .notification: return nil
+            case .message(let message): text = message.item.role == .assistant ? message.item.body : nil
+            case .activity(let activity): text = activity.kind == .reasoning ? activity.detail : nil
+            case .item: text = nil
+            }
+            let line = ThreadWorkLogText.compact(ThreadWorkLogText.liveThoughtLine(text ?? ""))
+            if !line.isEmpty { return line }
+        }
+        return nil
+    }
+
+    /// `revealedMessageID` is a reply the reader opened from a search, which Zen then shows.
+    static func filter(
+        _ source: ThreadFeedSource, visibility: SettingsToolCallVisibility, revealedMessageID: String? = nil
+    ) -> ThreadFeedSource {
         guard visibility != .showAll else { return source }
-        let answers = visibility == .zen ? zenAnswerIDs(source) : []
+        var answers = visibility == .zen ? zenAnswerIDs(source) : []
+        if let revealedMessageID { answers.insert(revealedMessageID) }
         return ThreadFeedSource(
             entries: source.entries.filter { entry in
                 switch entry {
@@ -50,6 +76,8 @@ enum ThreadToolVisibilityPreference {
     /// RN `workEntryHiddenByToolCallVisibility` (`packages/client-runtime/src/work-log/presentation.ts:447-462`) and
     /// `zenKeepsActivity`.
     static func hides(_ activity: ThreadFeedActivity, visibility: SettingsToolCallVisibility) -> Bool {
+        // The marker for omitted history is no tool call: opening its fold loads that history.
+        if activity.deferredWork { return false }
         if visibility == .zen {
             let kept = activity.isProminent || activity.questionAnswer != nil || activity.kind == .compaction
                 || activity.kind == .handoff || activity.kind == .notification
