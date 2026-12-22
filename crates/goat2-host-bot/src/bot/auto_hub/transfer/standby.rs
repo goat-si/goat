@@ -2,6 +2,7 @@
 //! `hubStandbyReplication`, off by default). Off, the owner writes under its live lease alone: no
 //! verified copy exists, so no other machine can take the Hub over until a person moves it.
 use super::*;
+use crate::api::WsHost as _;
 
 /// How long a move whose copy keeps failing may hold bot writes before it is called off.
 const MOVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);

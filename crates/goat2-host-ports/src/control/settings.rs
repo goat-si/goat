@@ -272,7 +272,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 59] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 61] = [
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",

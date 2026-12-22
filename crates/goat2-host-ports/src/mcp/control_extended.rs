@@ -461,7 +461,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 59] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
