@@ -154,14 +154,14 @@ struct GoatBotOlderHistoryHeaderView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text(MobileFeatureL10n.string(.botLoadingEarlierMessages, locale: effectiveLocale))
+                    Text(BotL10n.loadingEarlierMessages(effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 .padding(.vertical, 10)
             } else if viewModel.olderHistoryError != nil {
                 Button(action: onLoadOlder) {
-                    Text(MobileFeatureL10n.string(.botOlderHistoryRetry, locale: effectiveLocale))
+                    Text(BotL10n.earlierMessagesFailed(effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.danger.color)
                         .padding(.horizontal, 12)
@@ -170,7 +170,7 @@ struct GoatBotOlderHistoryHeaderView: View {
                 .buttonStyle(.plain)
             } else {
                 Button(action: onLoadOlder) {
-                    Text(MobileFeatureL10n.string(.botLoadEarlierMessages, locale: effectiveLocale))
+                    Text(BotL10n.loadEarlierMessages(effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 12)

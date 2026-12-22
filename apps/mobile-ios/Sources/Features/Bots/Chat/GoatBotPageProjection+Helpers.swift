@@ -377,7 +377,7 @@ extension GoatBotPageProjection {
         }
         let detail = nonEmpty(itemObj?["prompt"]) ?? nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"]) ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["summary"]) ?? nonEmpty(obj["text"])
         let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
-        let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? "Approval required"
+        let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? ""
         return GoatBotApproval(
             requestID: reqID, threadTitle: title, requestKind: requestKind, detail: detail, reason: reason,
             options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate, mayOfferSession: false

@@ -184,8 +184,23 @@ extension Build24BotsTests {
         ))
         XCTAssertEqual(
             model.homeWorkItems.first { $0.thread.title == "Work" }?.activityEntries.map(\.text),
-            [MobileFeatureL10n.string(.threadsUntitled, locale: GoatL10n.activeLocale)]
+            [BotL10n.untitledThread(GoatL10n.activeLocale)]
         )
+        XCTAssertEqual(BotL10n.threadTitle("Untitled thread", Locale(identifier: "ja")), "無題のスレッド", "The list's English stand-in")
+        XCTAssertEqual(BotL10n.threadTitle("Fix audio", Locale(identifier: "ja")), "Fix audio")
+    }
+
+    /// A failed send is sorted by the words of its error, and those must not change with the app's language.
+    func testAFailedSendIsSortedTheSameInEveryLanguage() {
+        let before = GoatL10n.activeLocale
+        defer { GoatL10n.setActiveLocale(before) }
+        let gone = GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
+        for language in GoatSupportedLocale.allCases {
+            let locale = Locale(identifier: language.rawValue)
+            GoatL10n.setActiveLocale(locale)
+            XCTAssertEqual(GoatBotFullViewModel.classifySendFailure(gone).1, .preparing, language.rawValue)
+            XCTAssertEqual(GoatBotFullViewModel.message(for: gone), BotL10n.botUnavailable(locale))
+        }
     }
 
     func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {

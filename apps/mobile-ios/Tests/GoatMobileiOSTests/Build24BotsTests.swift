@@ -101,6 +101,24 @@ final class Build24BotsTests: XCTestCase {
         XCTAssertEqual(sends.first?.files, ["photo"])
     }
 
+    /// What became of a message has already happened, so it counts even when it cannot be saved.
+    func testAFailureThatCannotBeSavedStillOffersRetry() throws {
+        let folder = temporaryFolder(), files = FileManager.default
+        defer {
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? files.removeItem(at: folder)
+        }
+        let store = GoatBotOutboxFileBackend(folder: folder)
+        _ = try store.apply(.submit(GoatBotOutboxRecord(
+            clientKey: "local-1", text: "Hi", createdAt: "", bot: .init(environmentId: "env-1", threadId: "chat"), serviceBotID: "env-1::helper"
+        )), environmentID: "env-1")
+        _ = try store.apply(.beginNext(threadID: "chat"), environmentID: "env-1")
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        _ = try? store.apply(.failed(clientKey: "local-1", failure: "connection"), environmentID: "env-1")
+        XCTAssertEqual(try store.view(environmentID: "env-1").entries.map(\.state), [.failed])
+        XCTAssertThrowsError(try store.apply(.discard(clientKey: "local-1"), environmentID: "env-1"), "A choice that is not saved did not happen")
+    }
+
     // MARK: - Calls through the shipping app's wrappers
 
     /// The app hands every screen a gated client around a deferred one around the live one.
@@ -224,6 +242,8 @@ final class Build24BotsTests: XCTestCase {
             let locale = Locale(identifier: language.rawValue)
             return [GoatBotLivePhase.thinking, .working, .wrappingUp].map { $0.localizedLabel(locale: locale) }
                 + [BotL10n.files(locale), BotL10n.findInConversation(locale), BotL10n.closeFind(locale), BotL10n.botUnavailable(locale)]
+                + [BotL10n.untitledThread(locale), BotL10n.loadEarlierMessages(locale), BotL10n.loadingEarlierMessages(locale)]
+                + [BotL10n.earlierMessagesFailed(locale), BotL10n.sendQueuedDenied(locale), BotL10n.pairToManageRoutines("Studio", locale)]
         }
         for language in GoatSupportedLocale.allCases where language != .en {
             for (word, english) in zip(words(language), words(.en)) { XCTAssertNotEqual(word, english, language.rawValue) }

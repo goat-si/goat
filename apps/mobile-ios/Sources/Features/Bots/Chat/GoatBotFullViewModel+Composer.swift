@@ -220,7 +220,8 @@ extension GoatBotFullViewModel {
         if case GoatCoreError.environmentOffline = error {
             return (nil, .connection)
         }
-        let lowered = Self.message(for: error).lowercased()
+        // The error's own words, before any translation.
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }

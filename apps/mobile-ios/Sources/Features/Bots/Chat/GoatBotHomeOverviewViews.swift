@@ -315,9 +315,7 @@ struct GoatBotHomeWorkSectionView: View {
         let dotColor: Color = isRunning
             ? palette.foreground.color
             : (GoatBotHomeWorkItem(thread: thread).isWaiting ? palette.warning.color : palette.iconMuted.color)
-        let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
-            : thread.title
+        let title = BotL10n.threadTitle(thread.title, effectiveLocale)
         return Button {
             openThread(thread)
         } label: {

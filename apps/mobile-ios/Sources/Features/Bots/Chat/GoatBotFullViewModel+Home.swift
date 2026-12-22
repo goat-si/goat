@@ -520,8 +520,7 @@ extension GoatBotFullViewModel {
             let activity: [GoatBotHomeWorkItem.ActivityEntry] = children.map { child in
                 GoatBotHomeWorkItem.ActivityEntry(
                     id: child.id,
-                    text: child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? MobileFeatureL10n.string(.threadsUntitled, locale: GoatL10n.activeLocale) : child.title,
+                    text: BotL10n.threadTitle(child.title, GoatL10n.activeLocale),
                     actorLabel: child.machineName.isEmpty ? "Bot" : child.machineName,
                     at: child.updatedAt
                 )

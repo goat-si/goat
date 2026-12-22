@@ -80,9 +80,7 @@ struct GoatBotHomeWorkDetailsView: View {
                                         ? palette.foreground.color : palette.iconMuted.color)
                                     .frame(width: 6, height: 6)
                                     .accessibilityHidden(true)
-                                Text(child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
-                                    : child.title)
+                                Text(BotL10n.threadTitle(child.title, effectiveLocale))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                                     .lineLimit(1)

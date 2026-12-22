@@ -146,7 +146,7 @@ extension LiveGoatCoreClient {
         }
         if target.remoteMachine != nil {
             let label = botSettingsDisplayName(for: target.botEnvironmentID, record: state.records[target.botEnvironmentID])
-            throw GoatCoreError.rpcFailure(message: "Pair directly with \(label) to review bot proposals.")
+            throw GoatCoreError.rpcFailure(message: BotL10n.pairToReviewProposals(label, GoatL10n.activeLocale))
         }
         return target.transportEnvironmentID
     }
@@ -261,7 +261,7 @@ extension LiveGoatCoreClient {
               state.records[target.botEnvironmentID] != nil,
               state.statuses[target.botEnvironmentID] == .online else {
             let label = botSettingsDisplayName(for: target.botEnvironmentID, record: state.records[target.botEnvironmentID])
-            throw GoatCoreError.rpcFailure(message: "Pair directly with \(label) to preview bot files.")
+            throw GoatCoreError.rpcFailure(message: BotL10n.pairToPreviewFiles(label, GoatL10n.activeLocale))
         }
         let envID = target.botEnvironmentID
         _ = try requireConnectedBotSettingsEnvironment(envID)
