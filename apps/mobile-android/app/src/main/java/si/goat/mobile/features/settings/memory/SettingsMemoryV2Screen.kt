@@ -343,6 +343,12 @@ internal fun SettingsMemoryV2Screen(
                         }
                     }
                 } else {
+                    // The host refuses `memory_revert_run` from a phone (phone_policy.rs MemoryRevertRun).
+                    if (state.memoryV2HistoryRuns.any { it.revertible && it.revertedBy == null }) {
+                        item(key = "history-revert-desktop-only") {
+                            Text("To revert a run, use GOAT Desktop.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                        }
+                    }
                     items(state.memoryV2HistoryRuns, key = { it.runId }) { run ->
                         Surface(
                             shape = RoundedCornerShape(GoatRadius.InsetSection),
@@ -363,14 +369,6 @@ internal fun SettingsMemoryV2Screen(
                                         style = GoatTokens.TabularNumericStyle,
                                         color = colors.foregroundMuted,
                                     )
-                                }
-                                if (run.revertible && run.revertedBy == null) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.revertMemoryHistoryRun(activeEnvId, run.runId) },
-                                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                    ) {
-                                        Text("Revert", color = colors.foreground)
-                                    }
                                 }
                             }
                         }

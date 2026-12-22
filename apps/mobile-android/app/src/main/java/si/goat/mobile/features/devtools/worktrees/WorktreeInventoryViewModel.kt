@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.devtools.CoreValueResult
 
+/** A removal waiting for the person's answer; [force] is the second question, after the host found unsaved work. */
+data class WorktreeRemovalPrompt(val row: WorktreeInventoryRow, val force: Boolean)
+
 data class WorktreeInventoryUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
@@ -17,6 +20,9 @@ data class WorktreeInventoryUiState(
     val filter: WorktreeInventoryFilter = WorktreeInventoryFilter.ALL,
     val threadWorkspaceStatus: ThreadWorkspaceStatus? = null,
     val isLoadingWorkspaceStatus: Boolean = false,
+    val removalPrompt: WorktreeRemovalPrompt? = null,
+    val removingPath: String? = null,
+    val removalErrors: Map<String, String> = emptyMap(),
 ) {
     val visibleWorktrees: List<WorktreeInventoryRow>
         get() {
@@ -30,7 +36,7 @@ data class WorktreeInventoryUiState(
         }
 }
 
-/** ViewModel backing [WorktreeInventoryScreen] (`list_worktrees` + `get_thread_workspace_status`). */
+/** ViewModel backing [WorktreeInventoryScreen] (`list_worktrees`, `get_thread_workspace_status`, `remove_worktree`). */
 class WorktreeInventoryViewModel(
     private val hostCalls: WorktreeInventoryHostCalls,
     private val environmentId: String? = null,
@@ -65,6 +71,47 @@ class WorktreeInventoryViewModel(
                 }
                 is CoreValueResult.Success -> _uiState.update {
                     it.copy(isLoading = false, errorMessage = null, inventory = res.value)
+                }
+            }
+        }
+    }
+
+    fun requestRemoval(row: WorktreeInventoryRow) {
+        if (!row.removable || _uiState.value.removingPath != null) return
+        _uiState.update { it.copy(removalPrompt = WorktreeRemovalPrompt(row, force = false)) }
+    }
+
+    fun dismissRemoval() {
+        _uiState.update { it.copy(removalPrompt = null) }
+    }
+
+    /** Removes the prompted worktree. Unsaved work asks once more; any other refusal stays on its row (web parity). */
+    fun confirmRemoval() {
+        val prompt = _uiState.value.removalPrompt ?: return
+        if (_uiState.value.removingPath != null) return
+        val path = prompt.row.path
+        _uiState.update { it.copy(removalPrompt = null, removingPath = path, removalErrors = it.removalErrors - path) }
+        activeScope.launch {
+            val res = try {
+                hostCalls.removeWorktree(environmentId, path, prompt.force)
+            } finally {
+                _uiState.update { it.copy(removingPath = null) }
+            }
+            when (res) {
+                is CoreValueResult.Success -> {
+                    if (res.value.removed) {
+                        _uiState.update { state ->
+                            state.copy(inventory = state.inventory?.let { inv -> inv.copy(worktrees = inv.worktrees.filterNot { it.path == path }) })
+                        }
+                    }
+                    load()
+                }
+                is CoreValueResult.Failure -> if (res.errorCode == WorktreeInventoryHostCalls.REASON_UNSAVED_WORK && !prompt.force) {
+                    _uiState.update { it.copy(removalPrompt = prompt.copy(force = true)) }
+                } else {
+                    _uiState.update { it.copy(removalErrors = it.removalErrors + (path to res.message)) }
+                    // A lost answer can hide a finished removal, so read the list again.
+                    if (res.isUnavailable) load()
                 }
             }
         }

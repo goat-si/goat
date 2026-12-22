@@ -12,6 +12,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.push.postSettingsTest
 import si.goat.mobile.core.push.prepareAlertPermission
+import si.goat.mobile.core.rpc.HostHttpErrorBody
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -235,10 +236,8 @@ internal class LiveSettingsSuiteService(
         else http.performDeviceHttpPost(transportEnv ?: envId, path, body?.toString() ?: "{}")
         return when (res) {
             is CoreValueResult.Success -> 200 to res.value
-            is CoreValueResult.Failure -> {
-                val code = HTTP_STATUS_REGEX.find(res.message)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: if (res.isUnavailable) 503 else 500
-                code to JSONObject().put("error", res.message).toString()
-            }
+            is CoreValueResult.Failure -> HostHttpErrorBody.decode(res)
+                ?: ((HTTP_STATUS_REGEX.find(res.message)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: if (res.isUnavailable) 503 else 500) to JSONObject().put("error", res.message).toString())
         }
     }
 
@@ -290,6 +289,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
+        TemporaryWebSessionAlerts.bind(runtime.frames.temporaryWebSessionAlertsByEnv)
         val envId = targetEnvironmentId()
         val tasks = mutableListOf<SettingsScheduledTask>()
         if (envId != null && runtime.isConnected(envId)) {
@@ -593,35 +593,37 @@ internal class LiveSettingsSuiteService(
         val root = runCatching { JSONObject(raw) }.getOrNull()
         val hostLabel = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == envId }?.name.orEmpty()
         val runningCount = runtime.workspaceFlow.value.threads.count { it.isRunning }
-        if (status == 409 || status == 504) {
-            cachedAccountState = (cachedAccountState ?: buildSnapshotImpl().account).copy(deletionInFlight = true)
+        val prior = cachedAccountState ?: buildSnapshotImpl().account
+        val steps = LiveSettingsSuiteParsers.parseDeletionSteps(root?.optJSONArray("steps"))
+        if (status == 504 || (status == 409 && root?.optString("error") != "no_account_to_delete")) {
+            cachedAccountState = prior.copy(deletionInFlight = true, deletionSteps = steps.ifEmpty { prior.deletionSteps })
             return M4CResult.Success(buildSnapshotImpl())
         }
-        if (status !in 200..299 && root?.optBoolean("deletionPending", false) != true) {
-            if (status in setOf(500, 502, 503) && root?.has("deletionPending") != true) {
+        val pending = root?.optBoolean("deletionPending", false) == true
+        val statusObj = root?.optJSONObject("status")
+        if (status !in 200..299 && (!pending || statusObj == null)) {
+            if (status in setOf(500, 502, 503) && statusObj == null) {
                 performHostHttp(envId, "GET", "/api/account/status")?.takeIf { it.first in 200..299 }?.let { probe ->
                     runCatching { JSONObject(probe.second) }.getOrNull()?.let { probeRoot ->
                         val probed = LiveSettingsSuiteParsers.parseAccountStatus(probeRoot, hostLabel, runningCount)
                         if (probed.deletionPending || (!probed.signedIn && !probed.meshBound)) {
-                            cachedAccountState = probed.copy(signedIn = false, deleted = !probed.deletionPending, deletionPending = probed.deletionPending, deletionInFlight = false)
+                            cachedAccountState = probed.copy(signedIn = false, deleted = !probed.deletionPending, deletionPending = probed.deletionPending, deletionInFlight = false, deletionSteps = steps.ifEmpty { prior.deletionSteps })
                             accountStatusError = null
                             return M4CResult.Success(buildSnapshotImpl())
                         }
                     }
                 }
             }
-            return M4CResult.Failure(
-                if (status == 503) M4CServiceError.Offline(LiveSettingsSuiteParsers.extractHttpError(raw, "Could not reach your paired computer."))
+            if (!pending) return M4CResult.Failure(
+                if (status == 503 && root?.has("deletionPending") != true) M4CServiceError.Offline(LiveSettingsSuiteParsers.extractHttpError(raw, "Could not reach your paired computer."))
                 else M4CServiceError.ValidationFailed(LiveSettingsSuiteParsers.extractHttpError(raw, "Could not finish deleting your account. Please try again.")),
             )
         }
         val deleted = root?.optBoolean("deleted", false) == true || root?.optBoolean("completed", false) == true
-        val pending = root?.optBoolean("deletionPending", false) == true
-        val statusObj = root?.optJSONObject("status")
-        cachedAccountState = (statusObj?.let { LiveSettingsSuiteParsers.parseAccountStatus(it, hostLabel, runningCount) } ?: cachedAccountState ?: buildSnapshotImpl().account).copy(
+        cachedAccountState = (statusObj?.let { LiveSettingsSuiteParsers.parseAccountStatus(it, hostLabel, runningCount) } ?: prior).copy(
             signedIn = if (deleted || pending) false else statusObj?.optBoolean("authenticated", false) ?: false,
             deleted = deleted, deletionPending = pending, deletionInFlight = false,
-            deletionSteps = LiveSettingsSuiteParsers.parseDeletionSteps(root?.optJSONArray("steps")),
+            deletionSteps = steps,
             partialWarnings = LiveSettingsSuiteParsers.parseDeletionSteps(root?.optJSONArray("partialWarnings")),
             statusLoaded = true, statusError = null,
         )
@@ -630,16 +632,17 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun revokeWebSession(sessionId: String) =
-        revokeWebSessionsBody(JSONObject().put("sessionId", sessionId), "Could not revoke web session.") { list -> list.filterNot { it.sessionId == sessionId } }
+        revokeWebSessionsBody(TemporaryWebSessionAlerts.environmentOf(sessionId) ?: targetEnvironmentId(), JSONObject().put("sessionId", sessionId), "Could not revoke web session.") { it == sessionId }
 
     override suspend fun revokeAllWebSessions() =
-        revokeWebSessionsBody(JSONObject().put("all", true), "Could not revoke web sessions.") { emptyList() }
+        revokeWebSessionsBody(targetEnvironmentId(), JSONObject().put("all", true), "Could not revoke web sessions.") { true }
 
-    private suspend fun revokeWebSessionsBody(body: JSONObject, errorFallback: String, updateList: (List<SettingsWebSession>) -> List<SettingsWebSession>) =
-        postAccountHttp(targetEnvironmentId(), "/api/account/web-sessions/revoke", body, { errorFallback }) { raw ->
+    private suspend fun revokeWebSessionsBody(envId: String?, body: JSONObject, errorFallback: String, revoked: (String) -> Boolean) =
+        postAccountHttp(envId, "/api/account/web-sessions/revoke", body, { errorFallback }) { raw ->
             val isPendingRevoke = runCatching { JSONObject(raw) }.getOrNull()?.optString("status") == "pending_revoke"
             pendingWebSessionRevokeNotice = isPendingRevoke
-            cachedWebSessions = updateList(cachedWebSessions)
+            cachedWebSessions = cachedWebSessions.filterNot { revoked(it.sessionId) }
+            if (!isPendingRevoke) TemporaryWebSessionAlerts.retire(envId, revoked)
             if (isPendingRevoke) M4CResult.Success(buildSnapshotImpl()) else loadSnapshot()
         }
 
