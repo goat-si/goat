@@ -8,7 +8,7 @@ type Translate = (key: WebTranslationKey, vars?: Readonly<Record<string, string 
 /** Whole seconds as a short label: under a minute through the locale ("4초"), else "1:05". */
 export function formatMediaSecondsLabel(totalSeconds: number, t: Translate): string {
   const seconds = Math.max(0, Math.round(totalSeconds));
-  if (seconds < 60) return t("mediaGen.duration.seconds", { seconds });
+  if (seconds < 60) return t("mediaGen.studio.seconds", { seconds });
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
 

@@ -2,7 +2,7 @@
 // library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
 // and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
 // It renders in the workspace's thread.stage slot (slot-features/media-studio/manifest.ts), which hands it the frame.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
 import * as P from "../../paper/parts.tsx";
 import { useWebT } from "../../i18n/index.ts";
@@ -15,7 +15,6 @@ import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton } from "./MediaGa
 import { MediaLightbox } from "../../media-gen/MediaLightbox.tsx";
 import { toastManager } from "../../components/ui/toast";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
-import { MediaProvidersPanel } from "./MediaProvidersPanel.tsx";
 import {
   ChoiceChips,
   COUNT_OPTIONS,
@@ -34,6 +33,8 @@ import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
 
 const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter);
+// Opened on demand from the Providers button, so it stays out of the studio's first chunk (manifest chunkGzipMax).
+const MediaProvidersPanel = lazy(() => import("./MediaProvidersPanel.tsx").then((m) => ({ default: m.MediaProvidersPanel })));
 
 const FILTER_LABEL = {
   all: "mediaGen.filter.all",
@@ -186,7 +187,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
         <div className="ms-side-section" data-media-side-section={isVideo ? "length" : "count"}>
           <span className="ms-side-label">{isVideo ? t("mediaGen.studio.length") : t("mediaGen.studio.count")}</span>
           {isVideo ? (
-            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={studio.options.durationSeconds} format={(s) => s + "s"} onPick={(s) => studio.patch({ durationSeconds: s })} />
+            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={studio.options.durationSeconds} format={(s) => t("mediaGen.studio.seconds", { seconds: s })} onPick={(s) => studio.patch({ durationSeconds: s })} />
           ) : (
             <ChoiceChips label={t("mediaGen.studio.count")} options={COUNT_OPTIONS} value={draft.count} format={(n) => "×" + n} onPick={(n) => studio.patch({ count: n })} />
           )}
@@ -324,13 +325,15 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
             />
           )}
           {!noHost && sidebarHidden && sheetOpen ? (
-            <OptionsSheet label={t("mediaGen.nav")} onClose={closeSheet}>
+            <OptionsSheet label={t("mediaGen.studio.options")} onClose={closeSheet}>
               {sideNav}
             </OptionsSheet>
           ) : null}
         </div>
         {!noHost && providersOpen && studio.providers.length > 0 ? (
-          <MediaProvidersPanel studio={studio} onClose={() => setProvidersOpen(false)} />
+          <Suspense fallback={null}>
+            <MediaProvidersPanel studio={studio} onClose={() => setProvidersOpen(false)} />
+          </Suspense>
         ) : null}
       </div>
       <input

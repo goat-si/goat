@@ -846,6 +846,81 @@ html.dark .ms-capsule {
   }
 }
 
+/*
+ * Touch: on a phone-width bar or with a coarse pointer, every chip, Generate and the sheet's Close answer a 44px
+ * target (N2). A chip keeps its drawn size and gets a taller invisible hit area; the scrolling row lends it room
+ * with padding it takes back with a negative margin, so the bar keeps its height.
+ */
+@container (max-width: 420px) {
+  .ms-capsule-chips {
+    margin-block: -10px;
+    padding-block: 10px;
+  }
+
+  .ms-chip {
+    position: relative;
+  }
+
+  .ms-chip::after {
+    bottom: calc(50% - 22px);
+    content: "";
+    left: -2px;
+    position: absolute;
+    right: -2px;
+    top: calc(50% - 22px);
+  }
+
+  .ms-capsule-foot {
+    row-gap: 12px;
+  }
+
+  .ms-capsule-foot .ms-generate {
+    height: 44px;
+  }
+}
+
+@media (pointer: coarse) {
+  .ms-capsule-chips {
+    margin-block: -10px;
+    padding-block: 10px;
+  }
+
+  .ms-chip {
+    position: relative;
+  }
+
+  .ms-chip::after {
+    bottom: calc(50% - 22px);
+    content: "";
+    left: -2px;
+    position: absolute;
+    right: -2px;
+    top: calc(50% - 22px);
+  }
+
+  .ms-capsule-foot {
+    row-gap: 12px;
+  }
+
+  .ms-capsule-foot .ms-generate {
+    height: 44px;
+  }
+}
+
+/* The model-switch notice floats just above the bar, so the bar keeps its height when it appears (N1). */
+.ms-hint[data-media-switch-notice] {
+  background: var(--goat2-overlay-surface, var(--surface-popover));
+  border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
+  border-radius: 8px;
+  bottom: calc(100% + 6px);
+  box-shadow: var(--goat2-overlay-shadow);
+  left: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  position: absolute;
+  z-index: 2;
+}
+
 /* Options sheet (no sidebar in the frame): opaque, over the stage, the sidebar's content in one scroll. */
 .ms-sheet-scrim {
   background: var(--goat2-backdrop, var(--surface-shell));
@@ -893,7 +968,15 @@ html.dark .ms-capsule {
   display: inline-flex;
   height: 28px;
   justify-content: center;
+  position: relative;
   width: 28px;
+}
+
+/* Drawn at 28px, answers a 44px touch target (N2). */
+.ms-sheet-close::after {
+  content: "";
+  inset: -8px;
+  position: absolute;
 }
 
 .ms-sheet-close:hover {
@@ -909,6 +992,16 @@ html.dark .ms-capsule {
 .ms-sheet .ms-side {
   flex: 1 1 auto;
   padding-top: 4px;
+}
+
+/* The sheet's scroll comes to rest on a section start, so no section label is left cut at its top edge (N4). */
+.ms-sheet .ms-side {
+  scroll-padding-top: 4px;
+  scroll-snap-type: y proximity;
+}
+
+.ms-sheet .ms-side-section {
+  scroll-snap-align: start;
 }
 
 .ms-sheet .ms-side > .ms-side-title {
@@ -958,16 +1051,18 @@ html.dark .ms-capsule {
 }
 
 /* An option the model offers no choices for keeps its chip, dimmed and inert (still focusable for its hint). */
+/* Fainter ink, still readable (at least 3:1 on the bar and the sidebar, N10): it says what the model does. */
 .ms-chip[aria-disabled="true"],
 .ms-pill[aria-disabled="true"] {
+  color: var(--fg-faint);
   cursor: default;
-  opacity: 0.45;
+  opacity: 0.75;
 }
 
 .ms-chip[aria-disabled="true"]:hover,
 .ms-pill[aria-disabled="true"]:hover {
   background: transparent;
-  color: var(--fg-muted);
+  color: var(--fg-faint);
 }
 
 .ms-chip[aria-disabled="true"]:active,
@@ -1108,6 +1203,7 @@ html.dark .ms-capsule {
   bottom: calc(100% + 8px);
   box-shadow: var(--goat2-overlay-shadow);
   box-sizing: border-box;
+  left: 0;
   max-height: 320px;
   max-width: 100%;
   min-width: min(220px, 100%);
@@ -1348,6 +1444,12 @@ html.dark .ms-capsule {
   border-color: var(--border-bevel-inner);
   box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
   color: var(--fg-primary);
+}
+
+/* Two rows of shape slots are always reserved, so the sections under Size stay put when the model changes (N5). */
+.ms-side .ms-ratios {
+  grid-auto-rows: 44px;
+  min-height: 92px;
 }
 
 .ms-ratios {

@@ -152,6 +152,6 @@ PR2 (`goat2_media_opts_2_client`) is merged into this branch, so the inspector r
 - N8: the running card's option line wraps to two lines instead of cutting off the quality.
 - N2: at 600 px or narrower, or with a coarse pointer, tile, lightbox and inspector buttons are at least 44 px each way;
   the Chromium test measures them at 390 px.
-- N9 (PR4 part): media lengths and elapsed times read through the locale (`mediaGen.duration.seconds`: "4초", "4s",
+- N9 (PR4 part): media lengths and elapsed times read through the locale (`mediaGen.studio.seconds`, shared with PR3: "4초", "4s",
   "4 s"); a minute or more stays m:ss. The too-large sentence ends in 해요체. The error sentences, 제공자, 모양 and the
   picker strings are PR3's (lane U).

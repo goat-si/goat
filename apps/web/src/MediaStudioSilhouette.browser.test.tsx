@@ -61,6 +61,35 @@ async function mountStudio(width: number) {
   };
 }
 
+function rgba(value: string): [number, number, number, number] {
+  const parts = value.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
+}
+
+function luminance([r, g, b]: readonly number[]): number {
+  const lin = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r ?? 0) + 0.7152 * lin(g ?? 0) + 0.0722 * lin(b ?? 0);
+}
+
+/** The text's contrast after its own opacity, against the nearest opaque background behind it. */
+function contrastOnBackground(el: HTMLElement): number {
+  let node: HTMLElement | null = el;
+  let bg: [number, number, number, number] = [255, 255, 255, 1];
+  while (node) {
+    const c = rgba(getComputedStyle(node).backgroundColor);
+    if (c[3] >= 0.99) {
+      bg = c;
+      break;
+    }
+    node = node.parentElement;
+  }
+  const fg = rgba(getComputedStyle(el).color);
+  const alpha = fg[3] * Number(getComputedStyle(el).opacity);
+  const mixed = [0, 1, 2].map((i) => (fg[i] ?? 0) * alpha + (bg[i] ?? 0) * (1 - alpha));
+  const [a, b] = [luminance(mixed), luminance(bg)];
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
 const chipSlots = (host: HTMLElement) =>
   [...host.querySelectorAll<HTMLElement>("[data-media-prompt-bar] [data-media-chip]")].map((chip) => chip.dataset.mediaChip);
 
@@ -94,6 +123,8 @@ describe("Media Studio silhouette", () => {
         expect(chip.getAttribute("aria-disabled")).toBe("true");
         expect(chip.textContent).toBe("Auto");
         expect(Number(getComputedStyle(chip).opacity)).toBeLessThan(1);
+        // Dimmed, still readable: at least 3:1 against what it sits on (N10).
+        expect(contrastOnBackground(chip)).toBeGreaterThanOrEqual(3);
         // Inert: pressing it opens no option menu.
         await act(async () => chip.click());
         expect(host.querySelector(".ms-menu")).toBeNull();
@@ -107,6 +138,26 @@ describe("Media Studio silhouette", () => {
         expect(dimmed!.getAttribute("aria-label")).toContain("Set by the model");
         expect(el!.textContent).not.toContain("Set by the model");
       }
+    } finally {
+      await studio.unmount();
+    }
+  });
+
+  it("keeps the sections under Size in place across models, and the bar's height when the switch notice shows", async () => {
+    const studio = await mountStudio(1280);
+    try {
+      const { host } = studio;
+      const qualityTop = () => Math.round(host.querySelector<HTMLElement>('[data-media-sidebar] [data-media-side-section="quality"]')!.getBoundingClientRect().top);
+      const barHeight = () => Math.round(host.querySelector<HTMLElement>("[data-media-prompt-bar]")!.getBoundingClientRect().height);
+      await pickModel(host, "grok-test");
+      const many = qualityTop();
+      await act(async () => host.querySelector<HTMLElement>('[data-media-sidebar] [data-media-ratio="3:2"]')!.click());
+      const before = barHeight();
+      await pickModel(host, "gpt-image-test");
+      expect(qualityTop()).toBe(many);
+      // 3:2 is not offered here, so the switch says what changed, floating above the bar.
+      await expect.poll(() => host.querySelector("[data-media-switch-notice]")).not.toBeNull();
+      expect(barHeight()).toBe(before);
     } finally {
       await studio.unmount();
     }
