@@ -52,6 +52,9 @@ enum ChatFeedTailPlacement: Equatable, Sendable {
         return gap > slack ? .aboveEmptySpace : .settled
     }
 
+    /// Nothing newer is waiting below the viewport.
+    var isAtEnd: Bool { self == .settled || self == .aboveEmptySpace }
+
     /// Whether a feed at rest has to be brought back. A reader who scrolled up has left the end on purpose.
     func isStranded(following: Bool, pastEnd: Bool) -> Bool {
         switch self {
@@ -72,21 +75,27 @@ struct ChatFeedTailStabilizer: Equatable, Sendable {
     /// Two frames at 60 Hz: enough for the scroll to lay out and report its geometry.
     static let sampleIntervalMs: UInt64 = 32
     static let maxCorrections = 5
+    /// About two seconds. A longer reply starts a new follow with its next change.
+    static let maxSamples = 60
     static let stableSamplesNeeded = 2
 
     enum Step: Equatable, Sendable { case wait, scrollToRow(fromEnd: Int), scrollToEnd, finished }
 
     private(set) var corrections = 0
+    private var samples = 0
     private var stableSamples = 0
     private var missedSamples = 0
     private var movedUp = false
 
     /// The next move, one sample after the last one. `grew`: rows changed since then.
     mutating func step(_ tail: ChatFeedTailPlacement, grew: Bool = false) -> Step {
+        samples += 1
+        // A move up always gets its way back down, whatever the sample count.
         if movedUp {
             movedUp = false
             return .scrollToEnd
         }
+        guard samples <= Self.maxSamples else { return .finished }
         if tail == .settled {
             missedSamples = 0
             // Following a reply that stays in view costs no correction.
@@ -105,6 +114,37 @@ struct ChatFeedTailStabilizer: Equatable, Sendable {
         guard tail == .missing || (tail == .aboveEmptySpace && corrections > 1) else { return .scrollToEnd }
         movedUp = true
         return .scrollToRow(fromEnd: 2 << (2 * corrections))
+    }
+
+    /// Runs after a scroll to the end until the last row is on screen, the tries are used up or `mayMove` says no.
+    /// `takeGrowth` tells whether rows changed since it was last asked. `move` scrolls to the row that many places from
+    /// the end, or to the end itself for nil.
+    @MainActor
+    static func follow(
+        tail: @MainActor () -> ChatFeedTailPlacement,
+        takeGrowth: @MainActor () -> Bool = { false },
+        mayMove: @MainActor () -> Bool,
+        move: @MainActor (_ rowFromEnd: Int?) -> Void
+    ) async {
+        var stabilizer = ChatFeedTailStabilizer()
+        // Growth since the last scroll to the end, kept through the samples that only wait.
+        var grew = false
+        while true {
+            try? await Task.sleep(for: .milliseconds(sampleIntervalMs))
+            guard !Task.isCancelled, mayMove() else { return }
+            grew = takeGrowth() || grew
+            switch stabilizer.step(tail(), grew: grew) {
+            case .wait: continue
+            case .scrollToRow(let fromEnd): move(fromEnd)
+            case .scrollToEnd:
+                grew = false
+                move(nil)
+            case .finished:
+                // Growth reported while giving up would otherwise wait for the next change.
+                if grew { move(nil) }
+                return
+            }
+        }
     }
 }
 
@@ -134,6 +174,31 @@ final class ChatFeedTail {
         #else
         return pastEnd ? .aboveEmptySpace : .settled
         #endif
+    }
+}
+
+extension ThreadFeedScrollTracker {
+    var tailPlacement: ChatFeedTailPlacement {
+        tail.placement(contentFits: lastState?.contentFits ?? false, pastEnd: lastState?.pastEnd ?? false)
+    }
+
+    /// The reader sees empty space where the newest row should be. A finger, a bounce and a fold in progress keep their
+    /// own offset.
+    func isStranded(disclosing: Bool) -> Bool {
+        guard let lastState, isOnScreen, !userScrolling, !disclosing else { return false }
+        return tailPlacement.isStranded(following: endFollow.isFollowing, pastEnd: lastState.pastEnd)
+    }
+
+    /// The animation can end before the feed reports its new offset, so where the reader ended up is read here. A jump to
+    /// the newest row meanwhile has already cleared `userScrolling`.
+    func animatedScrollEnded() {
+        guard userScrolling, !tailPlacement.isAtEnd else { return }
+        endFollow.geometryChanged(nearBottom: false, userScrolling: true)
+    }
+
+    func takeGrowth() -> Bool {
+        defer { grewWhileFollowing = false }
+        return grewWhileFollowing
     }
 }
 

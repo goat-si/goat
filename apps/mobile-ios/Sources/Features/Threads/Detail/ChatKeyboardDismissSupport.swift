@@ -104,7 +104,10 @@ enum ChatKeyboardDismisser {
     /// Resigns the focused field directly. UIKit commits a half-typed Hangul syllable as the field lets go, so the draft
     /// keeps every letter.
     static func dismiss(scope: ChatKeyboardDismissScope) {
-        let focused = UIResponder.goatCurrentFirstResponder()
+        dismiss(UIResponder.goatCurrentFirstResponder(), scope: scope)
+    }
+
+    static func dismiss(_ focused: UIResponder?, scope: ChatKeyboardDismissScope) {
         guard ChatKeyboardDismissPolicy.shouldResign(owner: owner(of: focused), scope: scope) else { return }
         focused?.resignFirstResponder()
     }

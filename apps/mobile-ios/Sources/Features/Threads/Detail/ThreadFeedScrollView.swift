@@ -183,9 +183,11 @@ public struct ThreadFeedScrollView: View {
                 }
                 if scrollTracker.endFollow.isSettling { scheduleLandingSettle() }
             }
-            .onScrollPhaseChange { _, phase in
+            .onScrollPhaseChange { old, phase in
+                if old == .animating { scrollTracker.animatedScrollEnded() }
                 viewModel.updateScrollDragging(phase == .interacting)
-                scrollTracker.userScrolling = phase == .interacting || phase == .decelerating
+                // `.animating` is the reader too (a VoiceOver page): the feed's own scrolls never animate.
+                scrollTracker.userScrolling = phase == .interacting || phase == .decelerating || phase == .animating
                 if phase == .interacting {
                     scrollTracker.endFollow.userScrollBegan()
                     scrollTracker.cancelLandingTasks()
@@ -381,6 +383,10 @@ public struct ThreadFeedScrollView: View {
     /// Empty space fills the viewport (`ChatFeedEnd`): bring the newest row back. Never during a touch, a bounce or a fold.
     private func recoverIfStranded(proxy: ScrollViewProxy) {
         guard !staticRendering, scrollTracker.isStranded(disclosing: disclosureSettling) else { return }
+        if scrollTracker.endFollow.isHoldingReveal, let match = scrolledRowID, currentRows.contains(where: { $0.id == match }) {
+            proxy.scrollTo(match, anchor: .bottom)
+            return
+        }
         scheduleCoalescedScrollToBottom(proxy: proxy)
     }
 
@@ -401,6 +407,7 @@ public struct ThreadFeedScrollView: View {
     private func scheduleCoalescedScrollToBottom(proxy: ScrollViewProxy, explicitJump: Bool = false) {
         if explicitJump {
             disclosureSettling = false
+            scrollTracker.userScrolling = false
             scrollTracker.settleTask?.cancel()
             scrollTracker.settleTask = nil
             scrollTracker.cancelPendingBottomFollow()
@@ -416,26 +423,33 @@ public struct ThreadFeedScrollView: View {
             } else {
                 try? await Task.sleep(for: .milliseconds(ThreadFeedScrollTracker.bottomFollowCoalesceIntervalMs))
             }
-            var stabilizer = ChatFeedTailStabilizer()
-            var step = ChatFeedTailStabilizer.Step.scrollToEnd
-            while step != .finished {
-                guard !Task.isCancelled, scrollTracker.shouldExecuteBottomFollow(explicitJump: explicitJump, disclosing: disclosureSettling)
-                    || scrollTracker.isStranded(disclosing: disclosureSettling), scrollTracker.isOnScreen else { return }
-                if step != .wait {
-                    if step == .scrollToEnd { scrollTracker.grewWhileFollowing = false }
-                    let rows = viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0)) } ?? []
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        if case .scrollToRow(let fromEnd) = step, let row = rows.suffix(fromEnd).first {
-                            proxy.scrollTo(row.id, anchor: .top)
-                        } else {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(ChatFeedTailStabilizer.sampleIntervalMs))
-                step = stabilizer.step(scrollTracker.tailPlacement, grew: scrollTracker.grewWhileFollowing)
+            let mayMove: @MainActor () -> Bool = {
+                scrollTracker.isOnScreen && (scrollTracker.isStranded(disclosing: disclosureSettling)
+                    || scrollTracker.shouldExecuteBottomFollow(explicitJump: explicitJump, disclosing: disclosureSettling))
+            }
+            guard !Task.isCancelled, mayMove() else { return }
+            scrollTracker.grewWhileFollowing = false
+            scrollToEnd(proxy: proxy)
+            await ChatFeedTailStabilizer.follow(
+                tail: { scrollTracker.tailPlacement }, takeGrowth: { scrollTracker.takeGrowth() }, mayMove: mayMove,
+                move: { scrollToEnd(proxy: proxy, viaRowFromEnd: $0) }
+            )
+        }
+    }
+
+    private var currentRows: [ThreadFeedRow] {
+        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0)) } ?? []
+    }
+
+    private func scrollToEnd(proxy: ScrollViewProxy, viaRowFromEnd fromEnd: Int? = nil) {
+        let rows = currentRows
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if let fromEnd, let row = rows.suffix(fromEnd).first {
+                proxy.scrollTo(row.id, anchor: .top)
+            } else {
+                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
             }
         }
     }
@@ -587,17 +601,6 @@ final class ThreadFeedScrollTracker {
         guard endFollow.isFollowing else { return false }
         if explicitJump { return true }
         return !disclosing && !userScrolling
-    }
-
-    var tailPlacement: ChatFeedTailPlacement {
-        tail.placement(contentFits: lastState?.contentFits ?? false, pastEnd: lastState?.pastEnd ?? false)
-    }
-
-    /// The reader sees empty space where the newest row should be. A finger, a bounce and a fold in progress keep their
-    /// own offset.
-    func isStranded(disclosing: Bool) -> Bool {
-        guard let lastState, isOnScreen, !userScrolling, !disclosing else { return false }
-        return tailPlacement.isStranded(following: endFollow.isFollowing, pastEnd: lastState.pastEnd)
     }
 
     func cancelPendingBottomFollow() {

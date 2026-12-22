@@ -269,12 +269,20 @@ public enum MarkdownTableColumnLayout {
     public static let maxColumnWidth: CGFloat = 220
 
     public static func columnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
+        displayedColumnWidths(
+            headers: headers.map { MarkdownTableCellLineBreaks.normalized($0) },
+            rows: rows.map { $0.map { MarkdownTableCellLineBreaks.normalized($0) } }
+        )
+    }
+
+    /// Widths for cells as they are drawn, their line breaks already in place.
+    static func displayedColumnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
         guard !headers.isEmpty else { return [] }
-        var widths = headers.map { estimateWidth(MarkdownTableCellLineBreaks.normalized($0), isHeader: true) }
+        var widths = headers.map { estimateWidth($0, isHeader: true) }
         for row in rows {
             for col in 0..<headers.count {
                 let text = col < row.count ? row[col] : ""
-                let w = estimateWidth(MarkdownTableCellLineBreaks.normalized(text), isHeader: false)
+                let w = estimateWidth(text, isHeader: false)
                 if w > widths[col] {
                     widths[col] = w
                 }
@@ -362,6 +370,19 @@ enum MarkdownTableCellLineBreaks {
     static func spans(source: String, parsed: [MarkdownInlineSpan]?) -> [MarkdownInlineSpan]? {
         guard contains(source) else { return nil }
         return normalized(parsed ?? RustRichMarkdownBridge.parseInlineSpansCached(source))
+    }
+
+    /// A cell's text as drawn. Text from the Rust core has lost its backticks, so only the spans know what is code there.
+    static func displayText(source: String, parsed: [MarkdownInlineSpan]?) -> String {
+        guard contains(source) else { return source }
+        guard let parsed else { return normalized(source) }
+        return normalized(parsed).map { span in
+            switch span {
+            case .text(let value), .bold(let value), .italic(let value), .boldItalic(let value), .strikethrough(let value),
+                 .inlineCode(let value), .inlineMath(let value): value
+            case .link(let label, _), .boldLink(let label, _), .threadReference(let label, _): label
+            }
+        }.joined()
     }
 
     private static func closingRun(in text: Substring, length: Int) -> String.Index? {
@@ -527,6 +548,29 @@ private struct ThreadMarkdownTableView: View {
         }
     }
 
+    private func headerSpans(_ column: Int) -> [MarkdownInlineSpan]? {
+        guard let spans = precomputedCellSpans?.headerSpans, column < spans.count else { return nil }
+        return spans[column]
+    }
+
+    private func rowSpans(_ row: Int, _ column: Int) -> [MarkdownInlineSpan]? {
+        guard let spans = precomputedCellSpans?.rowSpans, row < spans.count, column < spans[row].count else { return nil }
+        return spans[row][column]
+    }
+
+    private var columnWidths: [CGFloat] {
+        MarkdownTableColumnLayout.displayedColumnWidths(
+            headers: headers.enumerated().map { column, source in
+                MarkdownTableCellLineBreaks.displayText(source: source, parsed: headerSpans(column))
+            },
+            rows: rows.enumerated().map { row, cells in
+                cells.enumerated().map { column, source in
+                    MarkdownTableCellLineBreaks.displayText(source: source, parsed: rowSpans(row, column))
+                }
+            }
+        )
+    }
+
     private func cellText(_ source: String, parsed: [MarkdownInlineSpan]?, font: Font) -> AttributedString {
         if let spans = MarkdownTableCellLineBreaks.spans(source: source, parsed: parsed) ?? parsed {
             return ThreadInlineMarkdownRenderer.attributedString(
@@ -548,8 +592,7 @@ private struct ThreadMarkdownTableView: View {
     private func tableRows(widths: [CGFloat]) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
-                let parsed = precomputedCellSpans.flatMap { colIndex < $0.headerSpans.count ? $0.headerSpans[colIndex] : nil }
-                Text(cellText(header, parsed: parsed, font: GoatTokens.Typography.caption.weight(.semibold)))
+                Text(cellText(header, parsed: headerSpans(colIndex), font: GoatTokens.Typography.caption.weight(.semibold)))
                 .multilineTextAlignment(textAlignment(for: colIndex))
                 .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                 .padding(.horizontal, 10)
@@ -563,11 +606,7 @@ private struct ThreadMarkdownTableView: View {
             HStack(alignment: .top, spacing: 0) {
                 ForEach(0..<headers.count, id: \.self) { colIndex in
                     let cell = colIndex < row.count ? row[colIndex] : ""
-                    let parsed = precomputedCellSpans.flatMap { spans in
-                        rowIndex < spans.rowSpans.count && colIndex < spans.rowSpans[rowIndex].count
-                            ? spans.rowSpans[rowIndex][colIndex] : nil
-                    }
-                    Text(cellText(cell, parsed: parsed, font: GoatTokens.Typography.caption))
+                    Text(cellText(cell, parsed: rowSpans(rowIndex, colIndex), font: GoatTokens.Typography.caption))
                     .multilineTextAlignment(textAlignment(for: colIndex))
                     .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                     .padding(.horizontal, 10)
@@ -590,7 +629,7 @@ private struct ThreadMarkdownTableView: View {
                 .textSelection(.enabled)
         } else {
             let cornerRadius: CGFloat = insideBorderedSurface ? 8 : 10
-            let widths = MarkdownTableColumnLayout.columnWidths(headers: headers, rows: rows)
+            let widths = columnWidths
             ScrollView(.horizontal, showsIndicators: false) {
                 if totalCells <= Self.maxEagerCells {
                     VStack(alignment: .leading, spacing: 0) { tableRows(widths: widths) }

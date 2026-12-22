@@ -140,6 +140,60 @@ final class Build22LiveUXKeyboardScrollTableTests: XCTestCase {
         XCTAssertFalse(tracker.shouldExecuteBottomFollow(explicitJump: false, disclosing: false))
     }
 
+    /// A VoiceOver page moves the feed with no finger on it.
+    func testAReaderTakenAwayByAnAnimatedScrollIsNotPulledBack() throws {
+        XCTAssertTrue(try Self.code("Threads/Detail/ThreadFeedScrollView.swift").contains("|| phase == .animating"))
+        let tracker = ThreadFeedScrollTracker()
+        _ = tracker.endFollow.begin(key: ThreadFeedEndFollow.landingKey(threadID: "t", hasRows: true))
+        tracker.userScrolling = true
+        tracker.handleGeometryChange(Self.state(offset: 0, content: 9_000, container: 800))
+        tracker.userScrolling = false
+        XCTAssertFalse(tracker.isStranded(disclosing: false), "the last row is far below, and that is where they left it")
+
+        var anchor = GoatBotFeedAnchorState()
+        let top = GoatBotFeedScrollGeometry.measure(offsetY: 0, containerHeight: 800, contentHeight: 9_000, insetBottom: 0)
+        let measured = GoatBotFeedScrollGeometry.measure(offsetY: 0, containerHeight: 800, contentHeight: 9_600, insetBottom: 0)
+        anchor.animatedScrollBegan()
+        XCTAssertFalse(anchor.handleGeometryChange(old: nil, new: top))
+        XCTAssertFalse(anchor.isFollowingBottom)
+        anchor.animatedScrollEnded(atEnd: false)
+        XCTAssertFalse(anchor.handleGeometryChange(old: top, new: measured), "rows measured on the way do not pull it back")
+
+        anchor = GoatBotFeedAnchorState()
+        _ = anchor.handleGeometryChange(old: nil, new: top)
+        anchor.animatedScrollBegan()
+        XCTAssertTrue(anchor.isAnimatedScroll, "the offset was reported before the animation")
+        anchor.animatedScrollEnded(atEnd: false)
+        XCTAssertFalse(anchor.handleGeometryChange(old: top, new: measured), "and no report came during it")
+    }
+
+    func testThePillsAnimatedJumpKeepsFollowingToTheNewestRow() {
+        var anchor = GoatBotFeedAnchorState()
+        anchor.releaseBottomFollowForJump()
+        anchor.isFollowingBottom = true
+        anchor.animatedScrollBegan()
+        let onTheWay = GoatBotFeedScrollGeometry.measure(offsetY: 4_000, containerHeight: 800, contentHeight: 9_000, insetBottom: 0)
+        XCTAssertTrue(anchor.handleGeometryChange(old: nil, new: onTheWay), "rows measured on the way down do not stop it short")
+        XCTAssertTrue(anchor.isFollowingBottom)
+
+        anchor.releaseBottomFollowForJump()
+        anchor.animatedScrollBegan()
+        XCTAssertFalse(anchor.handleGeometryChange(old: nil, new: onTheWay), "a jump up to the first unread row")
+        XCTAssertFalse(anchor.isFollowingBottom)
+    }
+
+    func testAMatchHeldByFindIsNotLeftForTheEndFromPastTheEnd() {
+        var anchor = GoatBotFeedAnchorState()
+        let jump = anchor.beginProgrammaticJump()
+        anchor.finishProgrammaticJump(generation: jump)
+        let pastEnd = GoatBotFeedScrollGeometry.measure(offsetY: 5_000, containerHeight: 800, contentHeight: 3_000, insetBottom: 0)
+        XCTAssertFalse(anchor.handleGeometryChange(old: nil, new: pastEnd))
+        XCTAssertFalse(anchor.isFollowingBottom)
+        let atEnd = GoatBotFeedScrollGeometry.measure(offsetY: 2_200, containerHeight: 800, contentHeight: 3_000, insetBottom: 0)
+        _ = anchor.handleGeometryChange(old: pastEnd, new: atEnd)
+        XCTAssertTrue(anchor.isFollowingBottom, "the real end resumes following")
+    }
+
     func testAFoldInProgressIsNotPulledToTheEnd() {
         let tracker = ThreadFeedScrollTracker()
         tracker.handleGeometryChange(Self.state(offset: 5_000, content: 3_000, container: 800))
@@ -182,6 +236,37 @@ final class Build22LiveUXKeyboardScrollTableTests: XCTestCase {
             XCTAssertLessThan(steps, 20)
             XCTAssertEqual(stabilizer.corrections, ChatFeedTailStabilizer.maxCorrections)
         }
+    }
+
+    func testAFollowThatNeverSettlesStillEnds() {
+        var stabilizer = ChatFeedTailStabilizer()
+        var steps = 0
+        while stabilizer.step(steps.isMultiple(of: 2) ? .settled : .belowViewport) != .finished, steps < 1_000 { steps += 1 }
+        XCTAssertLessThanOrEqual(steps, ChatFeedTailStabilizer.maxSamples)
+    }
+
+    func testRowsThatArriveWhileAFollowGivesUpAreStillReached() async {
+        var moves: [Int?] = []
+        await ChatFeedTailStabilizer.follow(tail: { .belowViewport }, takeGrowth: { true }, mayMove: { true }, move: { moves.append($0) })
+        XCTAssertEqual(moves, Array(repeating: nil, count: ChatFeedTailStabilizer.maxCorrections + 1), "one last scroll to the end")
+
+        // Growth seen on a sample that only waits, right before the last one.
+        moves = []
+        var samples = 0
+        await ChatFeedTailStabilizer.follow(
+            tail: { .belowViewport }, takeGrowth: { samples += 1; return samples == 2 * ChatFeedTailStabilizer.maxCorrections + 1 },
+            mayMove: { true }, move: { moves.append($0) }
+        )
+        XCTAssertEqual(moves.count, ChatFeedTailStabilizer.maxCorrections + 1)
+    }
+
+    func testTheSampleLimitNeverLeavesTheFeedOnAnEarlierRow() {
+        var stabilizer = ChatFeedTailStabilizer()
+        for _ in 0..<(ChatFeedTailStabilizer.maxSamples - 2) { _ = stabilizer.step(.settled, grew: true) }
+        XCTAssertEqual(stabilizer.step(.missing), .wait)
+        guard case .scrollToRow = stabilizer.step(.missing) else { return XCTFail("the last sample moves up") }
+        XCTAssertEqual(stabilizer.step(.missing), .scrollToEnd)
+        XCTAssertEqual(stabilizer.step(.missing), .finished)
     }
 
     func testWhatTheReaderSeesDecidesWhetherAFeedIsStranded() {
@@ -229,6 +314,35 @@ final class Build22LiveUXKeyboardScrollTableTests: XCTestCase {
             [.bold("x"), .text("\n"), .inlineCode("<br>")]
         )
     }
+
+    /// The Rust core's cell text has no backticks left, so its code is measured from the spans.
+    func testACodeCellIsMeasuredAsItIsDrawn() {
+        let code: [MarkdownInlineSpan] = [.inlineCode("<br> or <br/> tag")]
+        XCTAssertEqual(MarkdownTableCellLineBreaks.displayText(source: "<br> or <br/> tag", parsed: code), "<br> or <br/> tag")
+        XCTAssertEqual(MarkdownTableCellLineBreaks.displayText(source: "a<br>b", parsed: [.text("a<br>b")]), "a\nb")
+        XCTAssertEqual(MarkdownTableCellLineBreaks.displayText(source: "a<br>`<br>`", parsed: nil), "a\n`<br>`")
+    }
+
+    #if canImport(UIKit)
+    func testATapTakesFocusFromTheRightField() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ComposerKeyTextView()
+        let answer = UITextField()
+        for field in [composer, answer] as [UIView] { window.rootViewController?.view.addSubview(field) }
+
+        XCTAssertTrue(composer.becomeFirstResponder())
+        ChatKeyboardDismisser.dismiss(composer, scope: .composerOnly)
+        XCTAssertFalse(composer.isFirstResponder)
+        XCTAssertTrue(answer.becomeFirstResponder())
+        ChatKeyboardDismisser.dismiss(answer, scope: .composerOnly)
+        XCTAssertTrue(answer.isFirstResponder, "a thread leaves Find and a card's answer alone")
+        ChatKeyboardDismisser.dismiss(answer, scope: .anyInput)
+        XCTAssertFalse(answer.isFirstResponder)
+    }
+    #endif
 
     // The tests below use only API that Build 21 already had, so they also run against it.
 
@@ -295,18 +409,45 @@ final class Build22LiveUXKeyboardScrollTableTests: XCTestCase {
     func testABotChatStrandedBelowItsLastRowComesBack() async throws {
         let host = await BotHost.make()
         defer { host.close() }
-        host.spin(0.8)
+        try await host.settle(0.8)
         let scroll = try XCTUnwrap(host.scrollView)
         scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y + 600), animated: false)
-        host.spin(0.8)
+        try await host.settle(0.8)
         XCTAssertLessThanOrEqual(host.pastEnd, 4, "the chat stays in empty space. \(host.summary)")
         XCTAssertTrue(host.showsRowsNearTheEnd, "the viewport is blank")
+    }
+
+    func testAnAnimatedScrollToTheTopStaysThere() async throws {
+        let thread = ThreadHost(seed: 9)
+        thread.fill()
+        try await thread.settle(1)
+        try await assertTheTopHolds(thread, "thread")
+        thread.close()
+        let bot = await BotHost.make()
+        defer { bot.close() }
+        try await bot.settle(1)
+        try await assertTheTopHolds(bot, "bot chat")
+    }
+
+    /// UIKit starts the animation here but has no screen to advance it, so the test moves the offset itself.
+    private func assertTheTopHolds(_ host: FeedHost, _ name: String) async throws {
+        let scroll = try XCTUnwrap(host.scrollView)
+        let start = scroll.contentOffset.y
+        XCTAssertGreaterThan(start, 150, "\(name) opens at its end. \(host.summary)")
+        scroll.setContentOffset(.zero, animated: true)
+        for step in 1...8 {
+            scroll.contentOffset.y = start * (1 - CGFloat(step) / 8)
+            try await host.settle(0.03)
+        }
+        scroll.delegate?.scrollViewDidEndScrollingAnimation?(scroll)
+        try await host.settle(1)
+        XCTAssertLessThan(scroll.contentOffset.y, start / 2, "\(name) went back to its end. \(host.summary)")
     }
 
     func testTheBotFeedWatchesTapsAndLeavesTheComposerAlone() async throws {
         let host = await BotHost.make()
         defer { host.close() }
-        host.spin(0.5)
+        try await host.settle(0.5)
         let marker = try XCTUnwrap(host.first(ThreadFeedTapRecognizer.MarkerView.self), "nothing watches taps on the bot feed")
         let taps = try XCTUnwrap(marker.coordinator)
         let feed = try XCTUnwrap(host.scrollView)
@@ -352,6 +493,12 @@ private class FeedHost {
     }
 
     func spin(_ seconds: TimeInterval) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
+
+    /// The same wait for an async test: its main-actor job has to suspend, or no other main-actor task can run.
+    func settle(_ seconds: TimeInterval) async throws {
+        // discipline-allow: test-fixed-sleep real UIKit layout and scrolling; no child process or deadline
+        try await Task.sleep(for: .seconds(seconds))
+    }
 
     func resize(height: CGFloat) { window.rootViewController?.view.frame.size.height = height }
 
@@ -486,6 +633,7 @@ private final class BotHost: FeedHost {
                 createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(Double(index) * 60)
             )
         }
+        viewModel.rebuildFeed()
         let host = BotHost()
         host.show(GoatBotChatView(viewModel: viewModel).environment(\.goatPalette, .light))
         return host
