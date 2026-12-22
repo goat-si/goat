@@ -118,6 +118,11 @@ struct GoatBotLiveVoicePresentationModifier: ViewModifier {
 struct GoatBotModelPickerSheetHost: View {
     let viewModel: GoatBotFullViewModel
 
+    private var favorites: ComposerFavoritesSource? {
+        guard let client = viewModel.liveVoiceClient as? any GoatCoreClientProtocol, let machineID = viewModel.bot?.machineID else { return nil }
+        return ComposerFavoritesSource(client: client, environmentID: machineID)
+    }
+
     var body: some View {
         let state = viewModel.activeModelState ?? viewModel.bot?.modelState
         let models = state?.availableModels ?? []
@@ -127,7 +132,8 @@ struct GoatBotModelPickerSheetHost: View {
             currentConfig: config,
             initialStage: .effort,
             canUpdateRuntime: state?.canUpdateRuntime ?? false,
-            mode: .twoStage
+            mode: .twoStage,
+            favorites: favorites
         ) { nextConfig in
             viewModel.updateModel(nextConfig)
         }
