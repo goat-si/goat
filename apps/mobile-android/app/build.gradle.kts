@@ -163,8 +163,8 @@ val wave20RequiredUniFfiExports = listOf(
     "func_file_change_extract_file_patch",
     "func_file_change_parse_inline_diff_json",
 )
-// Every export Wave 21-R (#7025) added. The app calls none of them directly yet, but its adapters use types that changed
-// with them, so older bindings do not compile and an older library does not match.
+// Every export Wave 21-R (#7025) added. The app calls only sanitize_assistant_reply so far, but its adapters use types that
+// changed with them, so older bindings do not compile and an older library does not match.
 val wave21RequiredUniFfiExports = listOf(
     "constructor_artifactstorehandle_open_with_shell_cache",
     "constructor_botsessionstorehandle_open_with_shell_cache",

@@ -1,7 +1,7 @@
 # Android native Beta .21: integration of 21 slices
 
-Branch `pr/android-native-beta21`, based on `goat2` 16bcaf1156. Phase 1 joins the 16 leaf branches
-`goat2_android_b21_*` (21 slices). Phase 2 waits for the Wave 21-R Rust exports on `goat2`.
+Branch `pr/android-native-beta21`, based on `goat2`. Phase 1 joins the 16 leaf branches `goat2_android_b21_*` (21 slices) on
+16bcaf1156. Phase 2 merges the Wave 21-R Rust client (#7025, 49053c179e) and ships the beta.
 
 ## Decisions
 
@@ -33,6 +33,15 @@ Branch `pr/android-native-beta21`, based on `goat2` 16bcaf1156. Phase 1 joins th
 - `RichContentSharingBackgroundTest` was order-dependent: `FileProvider` keeps folders in a static map while Robolectric gives each
   test a new cache folder. `resetFileProviderFolders` clears it. A probe that shares twice failed without it and passed with it.
 
+## Wave 21-R in the app
+
+- Three Rust types changed, so the app did not compile against the new bindings, which the stub build in CI cannot show:
+  `FfiConversationFindException.HostRejected`, `HOLD_PENDING_SUPERSEDED_TARGET` and the record `file_change_extract_file_patch`
+  returns. The Kotlin contracts carry the new values.
+- `verifyGoatNativeFfiArtifacts` now also requires the 55 exports #7025 added.
+- Rust no longer hides a reply that starts with `[SILENT]` and an echo but then answers. Thread replies, Copy and Read now show
+  only the answer (`sanitize_assistant_reply`). The other 54 exports have no caller in the app yet.
+
 ## Proofs (observed 2026-12-22, code of the commit that adds this line)
 
 - `:app:testPreviewDebugUnitTest` with its isolated Compose task, two full runs: 3850 tests, 0 failed, 12 skipped each.
@@ -46,4 +55,4 @@ Branch `pr/android-native-beta21`, based on `goat2` 16bcaf1156. Phase 1 joins th
 - A thread relayed from another machine still lists the paired machine's devices in the full device view.
 - The member bot editor shows a Pool Hub profile without `instructions` as empty instead of unknown.
 - The seven new translations were checked for keys, placeholders and escaping. No native speaker has read them.
-- NOT RUN: dev, devCutover and production unit tests, native `.so` and UniFFI builds, release build, emulator.
+- NOT RUN: dev, devCutover and production unit tests. The release build and the emulator check are in the pull request.

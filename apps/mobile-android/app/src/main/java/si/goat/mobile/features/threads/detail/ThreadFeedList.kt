@@ -463,7 +463,7 @@ private fun ThreadFeedRowView(
                     if (suppressedSettled) return
                     val footer = if (row.showsAssistantMeta) {
                         val sanitizedResponse = remember(row.responseText) {
-                            ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
+                            ThreadRemoteReportsParser.visibleAssistantReply(row.responseText, streaming = false)
                         }
                         ThreadAssistantFooter(
                             onCopy = { onCopy(row.key, sanitizedResponse) },
@@ -490,7 +490,7 @@ private fun ThreadFeedRowView(
                         TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId)
                     }
                     val sanitizedForActions = remember(row.responseText, item.body) {
-                        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText.ifBlank { item.body })
+                        ThreadRemoteReportsParser.visibleAssistantReply(row.responseText.ifBlank { item.body }, streaming = false)
                     }
                     ThreadAssistantMessageRow(
                         item = item,

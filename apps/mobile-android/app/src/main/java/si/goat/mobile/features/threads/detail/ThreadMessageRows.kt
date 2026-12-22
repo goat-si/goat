@@ -345,7 +345,7 @@ private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
         }
     }
     if (suppressed) return
-    val markdown = remember(raw) { ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(raw) }
+    val markdown = remember(raw, item.isStreaming) { ThreadRemoteReportsParser.visibleAssistantReply(raw, item.isStreaming) }
     if (markdown.isNotBlank()) {
         val parent = checkNotNull(LocalRichContentScope.current)
         val scope = remember(parent, item.isStreaming) { parent.forReply(item.isStreaming) }

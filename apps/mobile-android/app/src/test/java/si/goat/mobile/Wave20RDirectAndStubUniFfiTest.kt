@@ -9,6 +9,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import si.goat.mobile.core.ffi.*
 import java.io.File
+import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 
 /**
  * Wave 20-R shims: the export list comes from the Rust sources, so a new, renamed or removed export fails here until
@@ -186,6 +188,15 @@ class Wave20RDirectAndStubUniFfiTest {
         assertUnavailable(composer.composerExtractGoatContextForDisplay("a"))
         assertNull(composer.composerCollapseGoatContextForDraft("a"))
         assertNull(composer.composerStripGoatContextEnvelope("a"))
+    }
+
+    @Test
+    fun aSilentMarkerAndEchoBeforeAnAnswerAreNotShownInAThread() {
+        assumeTrue(nativeLoaded)
+        val reply = "[SILENT]\nuser\n<USER_REQUEST>\ncheck the build\n</USER_REQUEST>\n\nThe build is green."
+        assertFalse(Beta18NoReplySuppression.isSuppressedSettledAssistant(reply))
+        assertEquals("The build is green.", ThreadRemoteReportsParser.visibleAssistantReply(reply, streaming = false).trim())
+        assertEquals("Plain answer.", ThreadRemoteReportsParser.visibleAssistantReply("Plain answer.", streaming = true))
     }
 
     @Test

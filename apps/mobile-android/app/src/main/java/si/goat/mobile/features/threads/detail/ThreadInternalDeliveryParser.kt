@@ -145,6 +145,10 @@ object ThreadRemoteReportsParser {
         return ThreadRemoteReportsMessage(reports, sanitizeLeakedProtocolTags(outsideParts.joinToString("\n")))
     }
 
+    /** The text of a reply a person sees: without a silent marker and leaked echo before the answer, and without leaked tags. */
+    fun visibleAssistantReply(text: String, streaming: Boolean): String =
+        sanitizeLeakedProtocolTags(DirectWave19RoutingAndDeliveryUniFfi.sanitizeAssistantReply(text, streaming) ?: text)
+
     /** Strips leaked `<remote_reports>`, `<USER_REQUEST>`, and `<ADDITIONAL_METADATA>` blocks outside code fences. */
     fun sanitizeLeakedProtocolTags(text: String): String {
         if (!ThreadMessageParseCache.containsProtocolTagToken(text)) return text
