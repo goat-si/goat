@@ -38,6 +38,7 @@ public struct MermaidDiagramView: View {
     @State private var didCopy: Bool = false
     @State private var expandedDiagram: URL?
     @State private var isSVGFullscreenPresented: Bool = false
+    @State private var generatedSlotID: String = UUID().uuidString
     @State private var measuredWidth: CGFloat?
     @State private var directionPreference: MermaidDirectionPreference
     @State private var peleResult: MermaidPeleRenderResult?
@@ -76,6 +77,13 @@ public struct MermaidDiagramView: View {
             measuredWidth: measuredWidth,
             isCompactHorizontalSizeClass: isCompactHorizontalSizeClass
         )
+    }
+
+    private var effectiveSlotID: String {
+        if let slotID, !slotID.isEmpty {
+            return slotID
+        }
+        return "mermaid-svg:\(generatedSlotID)"
     }
 
     private var activePeleResult: MermaidPeleRenderResult? {
@@ -130,7 +138,7 @@ public struct MermaidDiagramView: View {
                 .frame(height: GoatTokens.Layout.hairlineWidth)
 
             Group {
-                if showSource {
+                if showSource && canToggleSource {
                     sourceCodeView
                 } else if let svgFragment = themedSVGFragment {
                     svgDiagramPreview(
@@ -182,9 +190,17 @@ public struct MermaidDiagramView: View {
             peleRenderedSource = source
             peleResult = rendered
         }
+        .onChange(of: source) { _, _ in
+            showSource = false
+            didCopy = false
+            isSVGFullscreenPresented = false
+        }
         .sheet(isPresented: $isSVGFullscreenPresented) {
-            if let svgFragment = themedSVGFragment {
-                svgFullscreenSheet(fragment: svgFragment, diagramType: effectiveDiagramType)
+            MermaidSVGFullscreenSheet(
+                fragment: themedSVGFragment,
+                diagramType: effectiveDiagramType
+            ) {
+                isSVGFullscreenPresented = false
             }
         }
         .accessibilityElement(children: .contain)
@@ -289,51 +305,26 @@ public struct MermaidDiagramView: View {
         rawSVG: String?,
         diagramType: MermaidDiagramType
     ) -> some View {
-        LiveHtmlWebView(
+        let slotKey = effectiveSlotID
+        return LiveHtmlWebView(
             fragment: fragment,
             mode: .svg,
             chromeStyle: .embedded,
             title: "Mermaid · \(diagramType.displayName)",
-            slotID: slotID,
+            slotID: slotKey,
             minHeight: 88,
             maxHeight: 480,
             fullscreen: false
         )
         .simultaneousGesture(
             TapGesture().onEnded {
+                guard Self.shouldTriggerSVGTapExpand(
+                    slotID: slotKey,
+                    isSlotActive: LiveHtmlWebViewPoolCoordinator.shared.isActive(slotID: slotKey)
+                ) else { return }
                 triggerExpand(diagramType: diagramType, rawSVG: rawSVG)
             }
         )
-        .accessibilityHint("Opens the diagram full screen")
-    }
-
-    private func svgFullscreenSheet(fragment: String, diagramType: MermaidDiagramType) -> some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
-        let title = "Mermaid · \(diagramType.displayName)"
-        return NavigationStack {
-            LiveHtmlWebView(
-                fragment: fragment,
-                mode: .svg,
-                chromeStyle: .embedded,
-                title: title,
-                fullscreen: true
-            )
-            .background(palette.screen.color.ignoresSafeArea())
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isKorean ? "완료" : "Done") {
-                        isSVGFullscreenPresented = false
-                    }
-                    .accessibilityLabel(isKorean ? "\(title) 닫기" : "Close \(title)")
-                }
-            }
-        }
-        .presentationSizing(.page)
     }
 
     private func directionToggleButton(
@@ -698,6 +689,10 @@ public struct MermaidDiagramView: View {
         let targetLongest = min(max(longest, 320), 1_024)
         let scale = targetLongest / longest
         return max(48, floor(safeW * scale))
+    }
+
+    nonisolated static func shouldTriggerSVGTapExpand(slotID: String, isSlotActive: Bool) -> Bool {
+        !slotID.isEmpty && isSlotActive
     }
 
     nonisolated static func resolvedDiagramType(

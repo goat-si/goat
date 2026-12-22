@@ -407,7 +407,7 @@ public final class MermaidPeleEngine: @unchecked Sendable {
             return svg
         }
 
-        let sanitizedTheme = theme.mapValues { sanitizeAttributeValue($0) }
+        let sanitizedTheme = theme.mapValues { sanitizeThemeTokenValue($0) }
         let rootTag = String(svg[rootRange])
         let declared = extractRootStyleDeclarations(from: rootTag)
 
@@ -451,7 +451,7 @@ public final class MermaidPeleEngine: @unchecked Sendable {
         }()
 
         let rawFontFamily = declared["font-family"] ?? sanitizedTheme["--pele-font"] ?? "sans-serif"
-        let fontFamily = sanitizeAttributeValue(resolve(rawFontFamily).replacingOccurrences(of: "\"", with: "'"))
+        let fontFamily = escapeXMLAttributeValue(resolve(rawFontFamily).replacingOccurrences(of: "\"", with: "'"))
 
         var strippedRoot = rootTag
         if let styleRegex = styleAttrRegex {
@@ -464,7 +464,7 @@ public final class MermaidPeleEngine: @unchecked Sendable {
         var resolvedRoot = resolveAttributes(in: strippedRoot, resolver: { resolve($0) })
         var rootInjected = #" font-family="\#(fontFamily)" font-size="\#(fontSize)""#
         if let rawColor = declared["color"] {
-            let resolvedColor = sanitizeAttributeValue(resolve(rawColor))
+            let resolvedColor = escapeXMLAttributeValue(resolve(rawColor))
             if !resolvedColor.isEmpty {
                 rootInjected += #" color="\#(resolvedColor)""#
             }
@@ -500,7 +500,7 @@ public final class MermaidPeleEngine: @unchecked Sendable {
             .split(whereSeparator: { $0.isWhitespace || $0 == "," })
             .map(String.init)
         guard box.count == 4 else { return svg }
-        let safeColor = sanitizeAttributeValue(color)
+        let safeColor = escapeXMLAttributeValue(sanitizeThemeTokenValue(color))
         let rect = #"<rect x="\#(box[0])" y="\#(box[1])" width="\#(box[2])" height="\#(box[3])" fill="\#(safeColor)"/>"#
         return rootTag + rect + svg[rootRange.upperBound...]
     }
@@ -552,7 +552,7 @@ public final class MermaidPeleEngine: @unchecked Sendable {
                    let numRange = Range(pxMatch.range(at: 1), in: resolved) {
                     resolved = String(resolved[numRange])
                 }
-                output.append(" \(name)=\"\(sanitizeAttributeValue(resolved))\"")
+                output.append(" \(name)=\"\(escapeXMLAttributeValue(resolved))\"")
             }
             cursor = fullRange.upperBound
         }
@@ -576,7 +576,7 @@ public final class MermaidPeleEngine: @unchecked Sendable {
             output.append(contentsOf: fragment[cursor..<fullRange.lowerBound])
             let prefix = fragment[prefixRange]
             let rawValue = String(fragment[valueRange])
-            let resolved = rawValue.contains("var(") ? sanitizeAttributeValue(resolver(rawValue)) : rawValue
+            let resolved = rawValue.contains("var(") ? escapeXMLAttributeValue(resolver(rawValue)) : rawValue
             output.append(contentsOf: prefix)
             output.append(resolved)
             output.append("\"")
@@ -591,8 +591,17 @@ public final class MermaidPeleEngine: @unchecked Sendable {
         return regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
     }
 
-    private static func sanitizeAttributeValue(_ value: String) -> String {
+    /// Strips CSS-breaking characters (`;{}<>`) from theme token values before resolution while
+    /// preserving quotes so `font-family` can convert `"` to `'` (RN `mermaidSvg.ts:18` parity).
+    private static func sanitizeThemeTokenValue(_ value: String) -> String {
         LiveHtmlSecurityPolicy.sanitizeCSSValue(value)
+    }
+
+    /// Escapes XML attribute delimiters once at emit time without stripping `;` from XML entities.
+    private static func escapeXMLAttributeValue(_ value: String) -> String {
+        value
             .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 }

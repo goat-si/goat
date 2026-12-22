@@ -365,6 +365,21 @@ final class Build21MermaidAll33TypesTests: XCTestCase {
 
         let withBg = MermaidPeleEngine.withDiagramBackground(themed, color: GoatColorPalette.dark.card.hexString)
         XCTAssertTrue(withBg.contains(#"<rect x="0" y="0" width="120" height="40" fill="\#(GoatColorPalette.dark.card.hexString)"/>"#))
+
+        // Quoted font-family and existing XML entities must never suffer double-sanitization.
+        let quotedThemeSVG = """
+        <svg viewBox="0 0 120 40" style="--_fg:var(--pele-fg,#111);font:14px sans-serif;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)"><g data-note="A &amp; B var(--_fg)" style="rx:4px"></g></svg>
+        """
+        var customTheme = MermaidThemeVariables.variables(for: .light)
+        customTheme["--pele-font"] = "\"Helvetica Neue\", sans-serif"
+        let customThemed = MermaidPeleEngine.mermaidSvgForNative(quotedThemeSVG, theme: customTheme)
+        XCTAssertTrue(customThemed.contains(#"font-family="'Helvetica Neue', sans-serif""#))
+        XCTAssertFalse(customThemed.contains("&quotHelvetica"))
+        XCTAssertTrue(customThemed.contains(#"data-note="A &amp; B \#(GoatColorPalette.light.foreground.hexString)""#))
+
+        // Tap-to-expand must be gated on active LRU slot so evicted Restore taps never hijack fullscreen.
+        XCTAssertTrue(MermaidDiagramView.shouldTriggerSVGTapExpand(slotID: "mermaid-svg:1", isSlotActive: true))
+        XCTAssertFalse(MermaidDiagramView.shouldTriggerSVGTapExpand(slotID: "mermaid-svg:1", isSlotActive: false))
     }
 
     // MARK: - 5. Bounded LRU Cache & Concurrency
