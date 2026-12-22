@@ -118,6 +118,8 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - `await tab.analyze()` returns page url/origin/title, navigation timing (TTFB, DOMContentLoaded, load), API
   endpoints grouped by host and path (REST, GraphQL, WebSocket), failed requests, console error count, DOM and frame
   counts, localStorage/sessionStorage key names (never values) and the active emulation.
+- An attached Chrome tab records from the agent's first action or read on it, and again after its debugger was
+  detached: `recordedSince` says when (epoch milliseconds). Reload the page to record its load.
 - After a secret fill on a page, network, wsFrames and analyze answer `redaction_refused` until the page navigates
   to a new document or closes.
 
@@ -137,10 +139,11 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   it read is refused afterwards.
 - `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
   answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait. Only
-  `state: "completed"` has a file. Programs (`.exe`, `.sh`, `.dmg`, ...) and files over 100 MiB are never kept. The
-  headless browser answers those with `state: "blocked_executable"` or `"too_large"` and removes its files when the tab
-  closes, so copy what you need first. In an attached Chrome tab the download is only seen while a wait runs: start the
-  wait together with the click (`Promise.all`).
+  `state: "completed"` has a file. The headless browser never keeps programs (`.exe`, `.sh`, `.dmg`, ...) or files over
+  100 MiB, answers those with `state: "blocked_executable"` or `"too_large"` and removes its files when the tab
+  closes, so copy what you need first. In an attached Chrome tab the file is the person's own and stays where Chrome
+  saved it (a program is answered without its path), and the download is only seen while a wait runs: start the wait
+  together with the click (`Promise.all`).
 - `await screen.openTab({ url, profileId: "work" })` opens the tab in a browser profile the person already set up;
   `{ url, incognito: true }` opens a throwaway in-memory profile of that tab alone: two incognito tabs share no cookie
   or storage, and its data is wiped when it closes. The desktop confirms the profile before the page loads and closes

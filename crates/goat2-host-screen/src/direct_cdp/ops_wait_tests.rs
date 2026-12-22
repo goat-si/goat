@@ -77,3 +77,22 @@ async fn waits_and_verifies_against_a_real_page() {
     );
     port.shutdown().await;
 }
+
+/// A sandboxed frame of the page's own origin runs in a process of its own, and the tab's session never
+/// hears its document finish.
+#[tokio::test]
+async fn network_idle_is_met_on_a_page_with_a_sandboxed_frame_of_its_own_origin() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path| {
+        let body = match path {
+            "/" => r#"<p>outer</p><iframe sandbox="allow-scripts" src="/inner"></iframe>"#,
+            _ => "<p>inner</p>",
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let idle = json!({"op": "wait_for", "tabRef": tab, "condition": {"loadState": "networkIdle"}, "timeoutMs": 8000});
+    assert_eq!(ok_parts(send(&port, idle).await).1.unwrap()["met"], true);
+    port.shutdown().await;
+}

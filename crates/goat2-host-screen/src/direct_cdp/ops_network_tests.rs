@@ -1,6 +1,10 @@
 use super::*;
 use crate::direct_cdp::network_record::scrub_preview;
+use crate::direct_cdp::security_fetch_webauthn_tests::{
+    RecordingTransport, insert_tab, make_test_browser,
+};
 use crate::direct_cdp::test_support::*;
+use crate::direct_cdp::transport::CdpTarget;
 use futures_util::{SinkExt as _, StreamExt as _};
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite::Message;
@@ -197,4 +201,46 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
         }
     }
     port.shutdown().await;
+}
+
+/// The extension drops an attached Chrome tab's network events until the host asks for them: every read
+/// and every networkIdle wait asks first, and none answers when that fails.
+#[tokio::test]
+async fn an_attached_tab_is_asked_for_its_network_events_before_it_is_read() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), Vec::new()).await;
+    insert_tab(&browser, &ctx, "https://app.example/");
+    browser.with_tab("tab-1", |t| t.external_tab_id = Some(7));
+    let handle = TabHandle {
+        browser: browser.clone(),
+        tab_id: "tab-1".to_owned(),
+        session_id: "sess-1".to_owned(),
+        external_tab_id: Some(7),
+        request_id: "req-1".to_owned(),
+        deadline: Instant::now() + std::time::Duration::from_secs(20),
+    };
+    ensure_recording(&handle).await.unwrap();
+    let (target, method, params) = transport.recorded().pop().unwrap();
+    assert_eq!(target, CdpTarget::chrome_tab(7, None));
+    assert_eq!(method, "Network.enable");
+    assert_eq!(params["maxTotalBufferSize"], 0);
+    assert!(
+        browser
+            .with_tab("tab-1", |t| t.network.recorded_since())
+            .flatten()
+            .is_some()
+    );
+
+    let fail = "Network.enable".to_owned();
+    transport.fail_methods.lock().unwrap().push(fail);
+    let request = |value: Value| value.as_object().unwrap().clone();
+    for op in ["network", "ws_frames", "export_har", "analyze"] {
+        let reply = run(&handle, op, &request(json!({"query": {}}))).await;
+        assert_eq!(reply, refused("unavailable"), "{op}");
+    }
+    let idle = request(json!({"condition": {"loadState": "networkIdle"}, "timeoutMs": 1000}));
+    for op in ["wait_for", "verify_state"] {
+        let reply = crate::direct_cdp::ops_wait::run(&handle, op, &idle).await;
+        assert_eq!(reply, refused("unavailable"), "{op}");
+    }
 }

@@ -37,3 +37,36 @@ which contains `78084f57a0`.
 - A preview cut in the middle of a secret no longer matches that secret. The end of a cut text is checked for the
   beginning of a known value before it is masked.
 - No production file may pass 1000 lines.
+
+## Review round 1
+
+An independent reviewer read `1ddbf12d87` and found no P0 and two P1. Both are fixed, with these P2 and P3 notes.
+
+- P1, `networkIdle` was never met on a page with a sandboxed frame of its own origin. Chrome moves that frame to its
+  own process, and the tab's session hears its document start and never end. Requests of a frame stop counting
+  when the frame leaves the tab's process. The real-page test
+  `network_idle_is_met_on_a_page_with_a_sandboxed_frame_of_its_own_origin` fails with that line switched off
+  (`left: Bool(false) right: true`) and passes with it.
+- P1, an attached Chrome tab answered network reads from an empty record, because the extension passes network events on
+  only after the host sends `Network.enable`. Reads, `networkIdle` and the agent's actions now send it first. Reads and
+  `networkIdle` are refused (`unavailable`) when it fails. `recordedSince` tells when the record of such a tab begins.
+- Attached Chrome tabs: a used-up or cleared route switches interception off, a frame whose URL is unknown is never
+  routed, and a page of this computer keeps reaching this computer while it is routed.
+- Download filters see the masked name and URL, replaced cookie values stay masked in the record,
+  `waitForFunction` masks values seen earlier on the page, and a route answer that times out is followed by a plain
+  continue.
+- An open dialog is answered first. Nothing is sent to an attached tab ahead of it.
+
+Left as they are: a tab's private download folder is removed while the browser state is locked, so it is always
+gone when the tab is. A popup opened by `target="_blank"` may miss adoption, which the base commit does too.
+
+## Verification
+
+Windows, Chrome 159.
+
+- `cargo test -p goat2-host-screen`: 849 passed, 0 failed, 1 ignored (needs a signed-in browser).
+- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
+- `cargo test -p goat2-host-skills -p goat2-host-mcp-catalog`: 0 failed.
+- The own-address test failed on the empty Windows list and passes with `GetAdaptersAddresses`.
+- NOT RUN: Unix build and tests. CI covers them.
+- NOT RUN: an attached Chrome tab through the real extension. Its paths are tested with a recorded transport.

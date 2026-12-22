@@ -184,8 +184,12 @@ pub(super) fn handle_with_target(
         }
         "Page.frameDetached" => {
             if let Some(frame) = str_at(params, "/frameId") {
+                let tab = tab_of_session(browser, session);
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
+                if let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) {
+                    entry.network.frame_left(frame);
+                }
             }
         }
         "Page.frameNavigated" => on_frame_navigated(browser, session, params),
@@ -279,6 +283,7 @@ pub(super) fn handle_with_target(
                         let page = super::network_record::PageFacts {
                             main_frame_id: &t.main_frame_id,
                             url: &t.url,
+                            frame_sessions: &t.frame_sessions,
                             external: t.external_tab_id.is_some(),
                         };
                         let at = chrono::Utc::now().timestamp_millis();
@@ -383,6 +388,16 @@ fn guard_allows(
             let attached_page = entry
                 .filter(|t| t.external_tab_id.is_some())
                 .map(|t| t.url.clone());
+            // Chrome let an attached page of this computer reach this computer before anything was
+            // intercepted; the guard still asks that the page itself is one.
+            let egress = match attached_page.as_deref() {
+                Some(page) if super::fetch_fence::is_explicit_loopback_http_url(page) => {
+                    super::egress::EgressOptions {
+                        allow_loopback: true,
+                    }
+                }
+                _ => browser.egress,
+            };
             let context = entry
                 .map(|t| t.context.clone())
                 .or_else(|| context_id.and_then(|id| state.contexts.get(&id).cloned()));
@@ -415,12 +430,7 @@ fn guard_allows(
                         parent_frame_url: effective_parent,
                         previous_hop: previous.as_deref(),
                     };
-                    guard::allow_paused(
-                        &paused,
-                        &(browser.policy)(),
-                        browser.egress,
-                        &context.grants,
-                    )
+                    guard::allow_paused(&paused, &(browser.policy)(), egress, &context.grants)
                 }
                 _ => false,
             };
@@ -510,6 +520,18 @@ fn on_attached(
             entry
                 .frame_sessions
                 .insert(target_id.clone(), child.clone());
+            entry.network.frame_left(&target_id);
+            // A frame older than the attach of a Chrome tab never reports its navigation: its URL is
+            // named here, for the guard and the routes.
+            if entry.external_tab_id.is_some()
+                && let Some(url) = str_at(params, "/targetInfo/url").filter(|u| !u.is_empty())
+            {
+                state
+                    .frames
+                    .url
+                    .entry(target_id.clone())
+                    .or_insert_with(|| url.to_owned());
+            }
         }
         state.sessions.insert(
             child.clone(),

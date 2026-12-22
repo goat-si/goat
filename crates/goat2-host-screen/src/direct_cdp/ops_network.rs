@@ -14,6 +14,7 @@ use goat2_contracts::screen_relay::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use tokio::time::Instant;
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
@@ -27,6 +28,26 @@ const MIN_CUT_CHARS: usize = 4;
 const HAR_REDACTED: &str = "[redacted]";
 const SITE_PROBE_FN: &str = include_str!("js/site_probe.js");
 
+/// How long an attached Chrome tab may take to turn its network events on.
+const RECORD_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// An attached Chrome tab passes its network events on only after this, and only until its debugger
+/// detaches, so every read and every networkIdle wait asks again. A headless tab always records.
+pub(crate) async fn ensure_recording(handle: &TabHandle) -> Result<(), Value> {
+    if handle.external_tab_id.is_none() {
+        return Ok(());
+    }
+    // No response body is ever buffered.
+    let buffers = json!({"maxTotalBufferSize": 0, "maxResourceBufferSize": 0});
+    handle
+        .cdp_until("Network.enable", buffers, Instant::now() + RECORD_BUDGET)
+        .await
+        .map_err(|_| refused("unavailable"))?;
+    let at = chrono::Utc::now().timestamp_millis();
+    handle.with_tab(|t| t.network.recording_started(at, Instant::now()));
+    Ok(())
+}
+
 /// Masks reply text with every value the tab holds now (cookies and sensitive fields) or held before.
 pub(crate) struct ReplyMask {
     redactor: Option<DynamicSecretRedactor>,
@@ -39,6 +60,8 @@ impl ReplyMask {
     pub(crate) async fn read(handle: &TabHandle) -> Option<Self> {
         let mut values = super::ops::known_secrets(handle).await?;
         values.extend(super::ops::seen_secrets(handle)?);
+        // A cookie may have been replaced since an entry that echoes it was recorded.
+        values.extend(handle.with_tab(|t| t.network.cookie_values().cloned().collect::<Vec<_>>())?);
         Some(Self::new(values))
     }
 
@@ -93,6 +116,9 @@ impl ReplyMask {
 /// Serves one record read.
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
     let query = request.get("query").cloned().unwrap_or_else(|| json!({}));
+    if let Err(refusal) = ensure_recording(handle).await {
+        return refusal;
+    }
     let Some(mask) = ReplyMask::read(handle).await else {
         // A dialog blocks the page, so its fields cannot be read: nothing can be masked.
         return refused("redaction_refused");
@@ -123,6 +149,8 @@ struct Record {
     http: Vec<HttpEntry>,
     ws: Vec<WsEntry>,
     dropped: (u64, u64),
+    /// Set for an attached Chrome tab: what came before is not in the record.
+    since: Option<i64>,
 }
 
 impl Record {
@@ -131,6 +159,7 @@ impl Record {
             http: t.network.http().cloned().collect(),
             ws: t.network.ws().cloned().collect(),
             dropped: t.network.dropped(),
+            since: t.network.recorded_since(),
         })?;
         for entry in &mut record.http {
             entry.url = mask.text(&entry.url);
@@ -190,10 +219,9 @@ fn network(record: &Record, query: &ScreenTabNetworkQuery, mask: &ReplyMask) -> 
             && (query.failed_only != Some(true) || e.is_failure())
     });
     let entries = picked.iter().map(|e| http_json(e, mask)).collect();
-    fit(
-        entries,
-        |entries, cut| json!({"entries": entries, "matched": matched, "dropped": record.dropped.0, "truncated": cut}),
-    )
+    fit(entries, |entries, cut| {
+        listing(entries, matched, record.dropped.0, cut, record.since)
+    })
 }
 
 fn ws_frames(record: &Record, query: &ScreenTabWsQuery, mask: &ReplyMask) -> Value {
@@ -206,10 +234,22 @@ fn ws_frames(record: &Record, query: &ScreenTabWsQuery, mask: &ReplyMask) -> Val
             && direction.is_none_or(|d| e.direction == Some(d))
     });
     let entries = picked.iter().map(|e| ws_json(e, mask)).collect();
-    fit(
-        entries,
-        |entries, cut| json!({"entries": entries, "matched": matched, "dropped": record.dropped.1, "truncated": cut}),
-    )
+    fit(entries, |entries, cut| {
+        listing(entries, matched, record.dropped.1, cut, record.since)
+    })
+}
+
+fn listing(
+    entries: &[Value],
+    matched: usize,
+    dropped: u64,
+    cut: bool,
+    since: Option<i64>,
+) -> Value {
+    let mut out =
+        json!({"entries": entries, "matched": matched, "dropped": dropped, "truncated": cut});
+    put(&mut out, "recordedSince", since.map(Value::from));
+    out
 }
 
 fn put(out: &mut Value, key: &str, value: Option<Value>) {
@@ -274,7 +314,7 @@ fn export_har(record: &Record, query: &ScreenTabHarQuery, mask: &ReplyMask) -> V
     });
     let entries = picked.iter().map(|e| har_entry(e, mask)).collect();
     fit(entries, |entries, cut| {
-        json!({
+        let mut out = json!({
             "har": {"log": {
                 "version": "1.2",
                 "creator": {"name": "GOAT", "version": env!("CARGO_PKG_VERSION")},
@@ -285,7 +325,9 @@ fn export_har(record: &Record, query: &ScreenTabHarQuery, mask: &ReplyMask) -> V
             "matched": matched,
             "dropped": record.dropped.0,
             "truncated": cut,
-        })
+        });
+        put(&mut out, "recordedSince", record.since.map(Value::from));
+        out
     })
 }
 
@@ -536,6 +578,7 @@ async fn analyze(handle: &TabHandle, record: &Record, mask: &ReplyMask) -> Value
         "emulation": emulation,
     });
     put(&mut value, "probeSkipped", probe.err().map(Value::from));
+    put(&mut value, "recordedSince", record.since.map(Value::from));
     if !fits_value_budget(&value) {
         return refused("unavailable");
     }

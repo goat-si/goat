@@ -532,6 +532,14 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
 
 /// Runs one wait op.
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
+    // Without its requests a tab would always look idle.
+    if request
+        .get("condition")
+        .is_some_and(|c| c["loadState"] == "networkIdle")
+        && let Err(refusal) = super::ops_network::ensure_recording(handle).await
+    {
+        return refusal;
+    }
     match op {
         "verify_state" => {
             let Some(condition) = parse_condition(request.get("condition")) else {

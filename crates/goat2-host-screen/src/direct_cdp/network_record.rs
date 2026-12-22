@@ -26,6 +26,10 @@ const MAX_HEADER_NAMES: usize = 32;
 const MAX_HEADER_VALUE_CHARS: usize = 256;
 const MAX_MIME_CHARS: usize = 128;
 const MAX_ERROR_CHARS: usize = 200;
+/// Cookie values remembered after they were replaced, so older entries that echo them stay masked.
+const MAX_COOKIE_VALUES: usize = 512;
+/// Shorter values are common words and flags, and longer ones are over the browser's own limit.
+const COOKIE_VALUE_BYTES: std::ops::RangeInclusive<usize> = 6..=4_096;
 /// How long no counted request may start, end or be open before the network is idle.
 const QUIET_WINDOW: Duration = Duration::from_millis(500);
 /// JSON payloads up to this size are parsed and redacted by key.
@@ -68,6 +72,8 @@ static JWT: LazyLock<Regex> =
 pub(crate) struct PageFacts<'a> {
     pub(crate) main_frame_id: &'a str,
     pub(crate) url: &'a str,
+    /// Frames of other processes: their requests end on sessions of their own.
+    pub(crate) frame_sessions: &'a HashMap<String, String>,
     /// An attached Chrome tab: its main frame's real id is not known.
     pub(crate) external: bool,
 }
@@ -130,6 +136,7 @@ struct Tracked {
     seq: u64,
     start_mono: Option<f64>,
     loader_id: String,
+    frame_id: String,
     /// Counts for networkIdle.
     counted: bool,
 }
@@ -145,6 +152,9 @@ pub(crate) struct NetworkRecorder {
     tracked: HashMap<String, Tracked>,
     sockets: VecDeque<(String, String)>,
     last_activity: Option<Instant>,
+    cookie_values: VecDeque<String>,
+    /// When an attached Chrome tab's record began (epoch milliseconds); a headless tab's is complete.
+    recorded_since: Option<i64>,
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -309,7 +319,9 @@ fn without_fragment(url: &str) -> &str {
 /// Whether a request holds networkIdle back: a page load or data request of the main frame or the
 /// page's own origin. Worker requests name no frame; streams, media, pings and preflights are noise.
 fn counts_for_idle(params: &Value, page: &PageFacts<'_>) -> bool {
-    let Some(frame) = text(params, "/frameId").filter(|f| !f.is_empty()) else {
+    let Some(frame) =
+        text(params, "/frameId").filter(|f| !f.is_empty() && !page.frame_sessions.contains_key(*f))
+    else {
         return false;
     };
     let Some(url) = text(params, "/request/url").filter(|u| u.starts_with("http")) else {
@@ -366,8 +378,35 @@ impl NetworkRecorder {
         self.last_activity = Some(now);
     }
 
-    /// The main frame shows a new document: requests of older documents stop counting (the browser
-    /// may drop them without an event).
+    /// Every cookie value the tab sent or received, current or not.
+    pub(crate) fn cookie_values(&self) -> impl Iterator<Item = &String> {
+        self.cookie_values.iter()
+    }
+
+    pub(crate) fn recorded_since(&self) -> Option<i64> {
+        self.recorded_since
+    }
+
+    /// The extension passes an attached Chrome tab's events on from now.
+    pub(crate) fn recording_started(&mut self, at: i64, now: Instant) {
+        if self.recorded_since.is_none() {
+            self.recorded_since = Some(at);
+            self.touch(now);
+        }
+    }
+
+    /// The frame runs in a process of its own now, or is gone: the tab's session never hears how the
+    /// requests it made here end.
+    pub(crate) fn frame_left(&mut self, frame_id: &str) {
+        for tracked in self.tracked.values_mut() {
+            if tracked.frame_id == frame_id {
+                tracked.counted = false;
+            }
+        }
+    }
+
+    /// The main frame shows a new document, or the session ended (None): requests of older documents
+    /// stop counting (the browser may drop them without an event).
     pub(crate) fn document_changed(&mut self, loader_id: Option<&str>, now: Instant) {
         for tracked in self.tracked.values_mut() {
             if Some(tracked.loader_id.as_str()) != loader_id {
@@ -467,8 +506,40 @@ impl NetworkRecorder {
                     entry.canceled = canceled;
                 }
             }
+            "Network.requestWillBeSentExtraInfo" => {
+                for sent in params["associatedCookies"].as_array().into_iter().flatten() {
+                    self.remember_cookie(text(sent, "/cookie/value").unwrap_or_default());
+                }
+            }
+            "Network.responseReceivedExtraInfo" => {
+                let headers = params["headers"].as_object();
+                for (_, value) in headers
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                {
+                    // One header line per cookie: name=value; attributes.
+                    for line in value.as_str().unwrap_or_default().lines() {
+                        let pair = line.split(';').next().unwrap_or_default();
+                        let value = pair.split_once('=').map_or("", |(_, value)| value);
+                        self.remember_cookie(value.trim());
+                    }
+                }
+            }
             _ => self.record_socket(method, id, params, at),
         }
+    }
+
+    fn remember_cookie(&mut self, value: &str) {
+        if !COOKIE_VALUE_BYTES.contains(&value.len())
+            || self.cookie_values.iter().any(|known| known == value)
+        {
+            return;
+        }
+        if self.cookie_values.len() >= MAX_COOKIE_VALUES {
+            self.cookie_values.pop_front();
+        }
+        self.cookie_values.push_back(value.to_owned());
     }
 
     fn request_started(
@@ -527,6 +598,7 @@ impl NetworkRecorder {
                 seq,
                 start_mono: params.get("timestamp").and_then(Value::as_f64),
                 loader_id: text(params, "/loaderId").unwrap_or_default().to_owned(),
+                frame_id: text(params, "/frameId").unwrap_or_default().to_owned(),
                 counted,
             },
         );

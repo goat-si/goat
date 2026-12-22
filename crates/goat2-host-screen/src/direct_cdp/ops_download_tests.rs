@@ -165,10 +165,10 @@ async fn an_attached_tabs_download_is_noted_from_the_extensions_reports() {
         },
     );
     observed("1", "goat-downloads/s/report.csv", "in_progress");
+    let mask = ReplyMask::new(vec!["report-7".to_owned()]);
     let find = |name: Option<&str>, url: Option<&str>| {
-        browser
-            .with_tab("tab-1", |t| t.downloads.finished(name, url))
-            .flatten()
+        let finished = browser.with_tab("tab-1", |t| t.downloads.finished())?;
+        finished.into_iter().find(|d| d.is_wanted(name, url, &mask))
     };
     assert!(find(None, None).is_none(), "still running");
     let saved = std::env::temp_dir()
@@ -176,6 +176,10 @@ async fn an_attached_tabs_download_is_noted_from_the_extensions_reports() {
         .join("report.csv");
     observed("1", &saved.to_string_lossy(), "complete");
     observed("2", "tool.exe", "complete");
+    observed("3", "my report-7.csv", "complete");
+    // A filter for a masked value finds nothing: it cannot be used to guess one.
+    assert!(find(Some("report-7"), None).is_none());
+    assert!(find(Some("my "), None).is_some());
     let report = find(Some("REPORT"), Some("/export")).unwrap();
     assert_eq!(report.url, "https://app.example/export?key=");
     assert_eq!(

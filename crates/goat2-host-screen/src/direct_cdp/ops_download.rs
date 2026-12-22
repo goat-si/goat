@@ -194,20 +194,30 @@ impl TabDownloads {
         evicted
     }
 
-    /// The oldest finished download since the latest action that no wait answered yet.
-    fn finished(&self, filename: Option<&str>, url: Option<&str>) -> Option<Download> {
-        let filename = filename.map(str::to_lowercase);
+    /// The finished downloads since the latest action that no wait answered yet, oldest first.
+    fn finished(&self) -> Vec<Download> {
         self.records
             .iter()
             .filter(|d| d.state != DownloadState::Running && !d.answered)
             .filter(|d| self.action_started.is_none_or(|at| d.started >= at))
-            .filter(|d| {
-                filename
-                    .as_deref()
-                    .is_none_or(|f| d.filename.to_lowercase().contains(f))
-            })
-            .find(|d| url.is_none_or(|u| d.url.contains(u)))
             .cloned()
+            .collect()
+    }
+}
+
+impl Download {
+    /// The file name as a reply shows it.
+    fn shown_name(&self, mask: &ReplyMask) -> String {
+        mask.text(&crate::secrets::redact::redact_text(&self.filename))
+    }
+
+    /// Whether the filters of a wait pick this download. They see what a reply shows, so a miss never
+    /// tells anything about a hidden value.
+    fn is_wanted(&self, filename: Option<&str>, url: Option<&str>, mask: &ReplyMask) -> bool {
+        filename.is_none_or(|wanted| {
+            let shown = self.shown_name(mask).to_lowercase();
+            shown.contains(&wanted.to_lowercase())
+        }) && url.is_none_or(|wanted| mask.text(&self.url).contains(wanted))
     }
 }
 
@@ -613,7 +623,7 @@ pub(crate) async fn wait(handle: &TabHandle, request: &Map<String, Value>) -> Va
     loop {
         let Some((found, changed, held)) = handle.with_tab(|t| {
             (
-                t.downloads.finished(filename, url),
+                t.downloads.finished(),
                 t.changed.clone(),
                 t.live.active
                     || matches!(
@@ -627,13 +637,20 @@ pub(crate) async fn wait(handle: &TabHandle, request: &Map<String, Value>) -> Va
         if held {
             return refused("user_in_control");
         }
-        if let Some(found) = found {
+        if !found.is_empty() {
             // The page may be busy (a dialog, a navigation): its values are asked for until time is up.
             match ReplyMask::read(handle).await {
-                Some(mask) => match answer(handle, found, &mask).await {
-                    Some(reply) => return reply,
-                    None => continue,
-                },
+                Some(mask) => {
+                    let wanted = found
+                        .into_iter()
+                        .find(|d| d.is_wanted(filename, url, &mask));
+                    if let Some(wanted) = wanted {
+                        match answer(handle, wanted, &mask).await {
+                            Some(reply) => return reply,
+                            None => continue,
+                        }
+                    }
+                }
                 None if Instant::now() >= until => return refused("redaction_refused"),
                 None => {}
             }
@@ -664,7 +681,7 @@ async fn answer(handle: &TabHandle, download: Download, mask: &ReplyMask) -> Opt
             (!std::mem::replace(&mut known.answered, true)).then_some(())
         })
         .flatten()?;
-    let shown_name = mask.text(&crate::secrets::redact::redact_text(&download.filename));
+    let shown_name = download.shown_name(mask);
     let mut path = download.path.clone();
     if shown_name != download.filename
         && let (Some(folder), Some(from)) = (&download.folder, &download.path)

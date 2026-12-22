@@ -14,7 +14,7 @@
 use super::browser::{Browser, SessionRole, State};
 use super::outcome::{dispatched_ok, refused};
 use super::tab::{Controller, TabEntry, TabHandle};
-use super::transport::{CdpError, CdpTarget};
+use super::transport::CdpTarget;
 use base64::Engine as _;
 use goat2_contracts::screen_relay::{
     ScreenTabRouteAction, ScreenTabRouteErrorReason, ScreenTabRoutePattern, ScreenTabRouteSpec,
@@ -115,6 +115,10 @@ pub(crate) struct TabRoutes {
     /// Changes when every held request must go on.
     release: watch::Sender<u64>,
     expires: Option<Instant>,
+    /// An attached Chrome tab intercepts for its routes (a headless tab always does, for the guard).
+    intercepting: bool,
+    /// One switch of an attached tab's interception at a time, so an older "off" never lands on a new route.
+    switching: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for TabRoutes {
@@ -124,6 +128,8 @@ impl Default for TabRoutes {
             held: 0,
             release: watch::Sender::new(0),
             expires: None,
+            intercepting: false,
+            switching: Arc::default(),
         }
     }
 }
@@ -138,6 +144,12 @@ impl TabRoutes {
         self.routes.clear();
         self.expires = None;
         self.release.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// The debugger session is gone, and its interception with it.
+    pub(crate) fn session_ended(&mut self) {
+        self.clear();
+        self.intercepting = false;
     }
 
     fn add(&mut self, spec: ScreenTabRouteSpec, expires: Instant) {
@@ -197,18 +209,19 @@ pub(crate) struct Matched {
     release: watch::Receiver<u64>,
 }
 
-fn routed_tab<'a>(state: &'a mut State, session: &str) -> Option<&'a mut TabEntry> {
-    let tab = match state.sessions.get(session)? {
-        SessionRole::Tab(tab) => tab.clone(),
+/// The tab a session's requests are routed for, and whether the session is a frame's of its own.
+fn routed_tab<'a>(state: &'a mut State, session: &str) -> Option<(&'a mut TabEntry, bool)> {
+    let (tab, is_frame) = match state.sessions.get(session)? {
+        SessionRole::Tab(tab) => (tab.clone(), false),
         // A frame of another process under the tab; workers are never routed.
         SessionRole::Child {
             tab: Some(tab),
             worker_url: None,
             ..
-        } => tab.clone(),
+        } => (tab.clone(), true),
         SessionRole::Child { .. } => return None,
     };
-    state.tabs.get_mut(&tab)
+    Some((state.tabs.get_mut(&tab)?, is_frame))
 }
 
 /// The route for a request the guard allowed, or None when it goes on untouched. Only requests paused
@@ -219,7 +232,7 @@ pub(crate) fn claim(browser: &Browser, session: &str, params: &Value) -> Option<
     let frame_url = params["frameId"]
         .as_str()
         .and_then(|f| state.frames.url.get(f).cloned());
-    let tab = routed_tab(&mut state, session)?;
+    let (tab, is_frame) = routed_tab(&mut state, session)?;
     if tab.routes.routes.is_empty() {
         return None;
     }
@@ -231,6 +244,8 @@ pub(crate) fn claim(browser: &Browser, session: &str, params: &Value) -> Option<
         || is_untouchable(url)
         || is_untouchable_page(&tab.url)
         || frame_url.as_deref().is_some_and(is_untouchable_page)
+        // A frame of another site that nothing is known about may be a sign-in frame.
+        || (is_frame && frame_url.is_none() && tab.external_tab_id.is_some())
     {
         return None;
     }
@@ -373,17 +388,64 @@ pub(crate) async fn answer(
                 json!({"requestId": id, "errorReason": "BlockedByClient"}),
             )
             .await;
+            stop_if_unused(browser, &matched.tab_id, target).await;
             return;
         }
     }
     if let Some((method, command)) = command(&matched.action, params)
-        && !matches!(send(method, command).await, Err(CdpError::Protocol { .. }))
+        && send(method, command).await.is_ok()
     {
+        // The route's own answer reached the browser.
+    } else {
+        // A plain continue, or the route's answer failed. When it did arrive after all, or the page
+        // dropped the request, this one finds nothing.
+        let _ = send("Fetch.continueRequest", json!({"requestId": id})).await;
+    }
+    // Its last use may have taken the tab's last route.
+    stop_if_unused(browser, &matched.tab_id, target).await;
+}
+
+/// Ends an attached Chrome tab's interception once no route needs it. Headless tabs keep the guard's.
+pub(crate) async fn stop_if_unused(browser: &Browser, tab_id: &str, target: &CdpTarget) -> bool {
+    let Some(switching) = browser.with_tab(tab_id, |t| t.routes.switching.clone()) else {
+        return true;
+    };
+    let _switching = switching.lock().await;
+    let unused = browser.with_tab(tab_id, |t| {
+        let unused = t.routes.intercepting && t.routes.len() == 0 && t.routes.held == 0;
+        if unused {
+            t.routes.intercepting = false;
+        }
+        unused
+    });
+    if unused != Some(true) {
+        return true;
+    }
+    // Interception belongs to the page's own session, whichever frame's request was the last.
+    let page = CdpTarget {
+        external_tab_id: target.external_tab_id,
+        session_id: None,
+    };
+    let until = Instant::now() + ANSWER_BUDGET;
+    let stopped = browser
+        .call_target(&page, "Fetch.disable", json!({}), until)
+        .await
+        .is_ok();
+    if !stopped {
+        // The next paused request or unroute asks again.
+        browser.with_tab(tab_id, |t| t.routes.intercepting = true);
+    }
+    stopped
+}
+
+/// The same for callers that must not wait for the browser.
+pub(crate) fn stop_if_unused_soon(handle: &TabHandle) {
+    if handle.external_tab_id.is_none() {
         return;
     }
-    // A plain continue, or the browser refused the route's answer (the page may also have dropped the
-    // request, and then this answer finds nothing).
-    let _ = send("Fetch.continueRequest", json!({"requestId": id})).await;
+    let (browser, tab_id) = (handle.browser.clone(), handle.tab_id.clone());
+    let target = handle.target();
+    tokio::spawn(async move { stop_if_unused(&browser, &tab_id, &target).await });
 }
 
 /// Switches interception on for the tab's routes. Headless tabs keep the guard's own pattern.
@@ -403,34 +465,45 @@ async fn arm(handle: &TabHandle, patterns: Value) -> Result<(), Value> {
         })
 }
 
+/// Before an action on an attached Chrome tab: its requests are recorded, and its routes still hold. The
+/// extension may have detached and attached again since, which drops both without a word. Best effort:
+/// the action itself reports a tab that cannot be reached.
+pub(crate) async fn prepare_attached(handle: &TabHandle, op: &str) {
+    // An open dialog pauses the page: nothing may hold up its answer.
+    let dialog = handle.with_tab(|t| t.dialog.is_some()) != Some(false);
+    if handle.external_tab_id.is_none() || dialog || op == "dialog" {
+        return;
+    }
+    let _ = super::ops_network::ensure_recording(handle).await;
+    if matches!(op, "route" | "unroute") {
+        return;
+    }
+    let Some(switching) = handle.with_tab(|t| t.routes.switching.clone()) else {
+        return;
+    };
+    let _switching = switching.lock().await;
+    let patterns = handle.with_tab(|t| (t.routes.len() > 0).then(|| t.routes.patterns()));
+    if let Some(Some(patterns)) = patterns {
+        let _ = arm(handle, patterns).await;
+    }
+}
+
 /// Drops the tab's routes at `expires`, unless a later route moved the date.
 fn drop_at(handle: &TabHandle, expires: Instant) {
     let browser = Arc::downgrade(&handle.browser);
     let tab_id = handle.tab_id.clone();
     let target = handle.target();
-    let external = handle.external_tab_id.is_some();
     tokio::spawn(async move {
         tokio::time::sleep_until(expires).await;
         let Some(browser) = browser.upgrade() else {
             return;
         };
-        let cleared = browser.with_tab(&tab_id, |t| {
-            let due = t.routes.expires == Some(expires);
-            if due {
+        browser.with_tab(&tab_id, |t| {
+            if t.routes.expires == Some(expires) {
                 t.routes.clear();
             }
-            due
         });
-        if external && cleared == Some(true) {
-            let _ = browser
-                .call_target(
-                    &target,
-                    "Fetch.disable",
-                    json!({}),
-                    Instant::now() + ANSWER_BUDGET,
-                )
-                .await;
-        }
+        stop_if_unused(&browser, &tab_id, &target).await;
     });
 }
 
@@ -446,6 +519,21 @@ pub(crate) async fn route(handle: &TabHandle, request: &Map<String, Value>) -> V
     if crate::screen::route_host_blocked(spec.pattern.as_str()) {
         return refused("blocked_host");
     }
+    let Some((switching, page)) = handle.with_tab(|t| (t.routes.switching.clone(), t.url.clone()))
+    else {
+        return refused("tab_closed");
+    };
+    // Interception puts an attached Chrome page under the egress guard: a page the guard would not open
+    // (a private address) would lose its own requests.
+    let attached = super::egress::EgressOptions {
+        allow_loopback: true,
+    };
+    if handle.external_tab_id.is_some()
+        && !super::egress::is_allowed_navigation_url(&page, attached)
+    {
+        return refused("blocked_host");
+    }
+    let _switching = switching.lock().await;
     let Some((count, patterns)) = handle.with_tab(|t| (t.routes.len(), t.routes.patterns())) else {
         return refused("tab_closed");
     };
@@ -456,7 +544,10 @@ pub(crate) async fn route(handle: &TabHandle, request: &Map<String, Value>) -> V
     if let Some(list) = patterns.as_array_mut() {
         list.push(json!({"urlPattern": spec.pattern.as_str(), "requestStage": "Request"}));
     }
+    handle.with_tab(|t| t.routes.intercepting = t.external_tab_id.is_some());
     if let Err(refusal) = arm(handle, patterns).await {
+        // The browser may have switched it on all the same.
+        stop_if_unused_soon(handle);
         return refusal;
     }
     let expires = (handle.deadline + DEADLINE_GRACE).min(Instant::now() + MAX_LIFETIME);
@@ -475,7 +566,10 @@ pub(crate) async fn route(handle: &TabHandle, request: &Map<String, Value>) -> V
     });
     match added {
         None => refused("tab_closed"),
-        Some(None) => refused("user_in_control"),
+        Some(None) => {
+            stop_if_unused_soon(handle);
+            refused("user_in_control")
+        }
         Some(Some(count)) => {
             drop_at(handle, expires);
             dispatched_ok(&handle.request_id, Some(json!({"routes": count})))
@@ -492,30 +586,32 @@ pub(crate) async fn unroute(handle: &TabHandle, request: &Map<String, Value>) ->
             None => return refused("params_not_allowed"),
         },
     };
-    let Some((before, count, patterns)) = handle.with_tab(|t| {
-        let before = t.routes.len();
+    let Some((count, patterns, switching)) = handle.with_tab(|t| {
         if let Some(pattern) = &pattern {
             t.routes.routes.retain(|r| r.pattern != pattern.as_str());
         }
         if pattern.is_none() || t.routes.len() == 0 {
             t.routes.clear();
         }
-        (before, t.routes.len(), t.routes.patterns())
+        (
+            t.routes.len(),
+            t.routes.patterns(),
+            t.routes.switching.clone(),
+        )
     }) else {
         return refused("tab_closed");
     };
     let mut value = json!({"routes": count});
     // An attached tab stops intercepting what no route needs. The routes are gone either way, and a
     // request that still pauses goes on.
-    if handle.external_tab_id.is_some() && before > 0 {
-        let stopped = if count == 0 {
-            handle.cdp("Fetch.disable", json!({})).await.is_ok()
-        } else {
-            arm(handle, patterns).await.is_ok()
-        };
-        if !stopped {
-            value["clearPending"] = json!(true);
-        }
+    let settled = if count == 0 {
+        stop_if_unused(&handle.browser, &handle.tab_id, &handle.target()).await
+    } else {
+        let _switching = switching.lock().await;
+        handle.external_tab_id.is_none() || arm(handle, patterns).await.is_ok()
+    };
+    if !settled {
+        value["clearPending"] = json!(true);
     }
     dispatched_ok(&handle.request_id, Some(value))
 }

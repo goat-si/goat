@@ -150,15 +150,22 @@ async fn met(
     result: &Value,
     polls: u64,
 ) -> Option<Value> {
-    let Some(after) = snapshot(handle).await else {
+    let (Some(after), Some(seen)) = (
+        snapshot(handle).await,
+        super::super::ops::seen_secrets(handle),
+    ) else {
         return Some(refused("redaction_refused"));
     };
     if handle.with_tab(|t| t.doc_generation)? != document {
         return None;
     }
+    let seen = DynamicSecrets {
+        cookies: Vec::new(),
+        sensitive_values: seen,
+    };
     let mut value = result["value"].clone();
     let cut = super::super::redact::redact_unknown_value(&mut value);
-    if let Some(redactor) = DynamicSecretRedactor::new(&merge(before, &after)) {
+    if let Some(redactor) = DynamicSecretRedactor::new(&merge(&merge(before, &after), &seen)) {
         redactor.redact_value(&mut value);
     }
     let reply = json!({"status": "met", "met": true, "value": value, "polls": polls});

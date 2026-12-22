@@ -570,6 +570,9 @@ impl DirectCdpTabPort {
             request_id: request_id.to_owned(),
             deadline,
         };
+        if effecting && !matches!(op, "claim" | "keep") {
+            super::ops_routes::prepare_attached(&handle, op).await;
+        }
         let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
         if matches!(op, "observe" | "screenshot")
             && result.get("kind").and_then(Value::as_str) == Some("ok")

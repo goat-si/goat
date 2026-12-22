@@ -261,6 +261,7 @@ async fn take_control(handle: &TabHandle) -> Value {
     if held.is_none() {
         return refused("tab_closed");
     }
+    super::ops_routes::stop_if_unused_soon(handle);
     let (width, height) = viewport(handle).await;
     ok_value(
         json!({"viewportWidth": width, "viewportHeight": height}),

@@ -371,3 +371,113 @@ async fn routes_are_capped_refuse_sign_in_hosts_and_end_when_a_person_takes_the_
     );
     port.shutdown().await;
 }
+
+fn attached_handle(browser: &Arc<Browser>) -> TabHandle {
+    browser.with_tab("tab-1", |t| t.external_tab_id = Some(7));
+    TabHandle {
+        browser: browser.clone(),
+        tab_id: "tab-1".to_owned(),
+        session_id: "sess-1".to_owned(),
+        external_tab_id: Some(7),
+        request_id: "req-1".to_owned(),
+        deadline: Instant::now() + Duration::from_secs(30),
+    }
+}
+
+fn route_request(value: Value) -> Map<String, Value> {
+    Map::from_iter([("route".to_owned(), value)])
+}
+
+fn pause_attached(browser: &Arc<Browser>, session: Option<&str>, params: Value) {
+    handle_transport_event(
+        browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(7, session.map(str::to_owned)),
+            method: "Fetch.requestPaused".to_owned(),
+            params,
+        },
+    );
+}
+
+/// An attached Chrome tab is intercepted only while a route needs it: a used-up route, a takeover and
+/// unroute all switch it off, on the page's own session.
+#[tokio::test]
+async fn an_attached_tab_is_intercepted_only_while_it_has_routes() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), Vec::new()).await;
+    insert_tab(&browser, &ctx, "http://localhost:3000/");
+    let handle = attached_handle(&browser);
+    let switches = || -> Vec<String> {
+        let calls = transport.recorded().into_iter();
+        calls
+            .filter(|(_, method, _)| matches!(method.as_str(), "Fetch.enable" | "Fetch.disable"))
+            .map(|(target, method, _)| {
+                assert_eq!(target, CdpTarget::chrome_tab(7, None));
+                method
+            })
+            .collect()
+    };
+    let once = json!({"pattern": "*", "times": 1, "action": {"kind": "fulfill", "status": 200, "body": "mock"}});
+    route(&handle, &route_request(once)).await;
+    assert_eq!(switches(), ["Fetch.enable"]);
+    // A page of this computer keeps reaching this computer.
+    let local = paused("local", "http://localhost:3000/api", "main-frame-1");
+    pause_attached(&browser, None, local);
+    assert!(eventually(|| async { switches().len() == 2 }).await);
+    assert_eq!(switches()[1], "Fetch.disable");
+    assert_eq!(answers(&transport, "local")[0].0, "Fetch.fulfillRequest");
+
+    let keep = json!({"pattern": "*", "action": {"kind": "abort"}});
+    route(&handle, &route_request(keep.clone())).await;
+    browser.with_tab("tab-1", |t| t.routes.clear());
+    stop_if_unused_soon(&handle);
+    assert!(eventually(|| async { switches().len() == 4 }).await);
+    assert_eq!(switches()[3], "Fetch.disable");
+
+    route(&handle, &route_request(keep)).await;
+    unroute(&handle, &Map::new()).await;
+    unroute(&handle, &Map::new()).await;
+    assert_eq!(switches()[4..], ["Fetch.enable", "Fetch.disable"]);
+}
+
+/// A frame that was there before the attach may be a sign-in frame: until its URL is known its requests
+/// go on untouched.
+#[tokio::test]
+async fn requests_of_an_unknown_frame_of_an_attached_tab_are_never_routed() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), Vec::new()).await;
+    insert_tab(&browser, &ctx, "https://app.example/");
+    let handle = attached_handle(&browser);
+    let attach = |session: &str, frame: &str, url: &str| {
+        handle_transport_event(
+            &browser,
+            TransportEvent::Cdp {
+                target: CdpTarget::chrome_tab(7, None),
+                method: "Target.attachedToTarget".to_owned(),
+                params: json!({"sessionId": session, "waitingForDebugger": false,
+                    "targetInfo": {"targetId": frame, "type": "iframe", "url": url}}),
+            },
+        );
+    };
+    attach("s-unknown", "f-unknown", "");
+    attach("s-idp", "f-idp", "https://accounts.google.com/embed");
+    attach("s-widget", "f-widget", "https://widget.example/");
+    let all = json!({"pattern": "*", "action": {"kind": "abort"}});
+    route(&handle, &route_request(all)).await;
+    for name in ["unknown", "idp", "widget"] {
+        let request = paused(name, "https://api.example/x", &format!("f-{name}"));
+        pause_attached(&browser, Some(&format!("s-{name}")), request);
+    }
+    assert!(
+        eventually(|| async {
+            ["unknown", "idp", "widget"]
+                .iter()
+                .all(|id| !answers(&transport, id).is_empty())
+        })
+        .await
+    );
+    let method = |id: &str| answers(&transport, id)[0].0.clone();
+    assert_eq!(method("unknown"), "Fetch.continueRequest");
+    assert_eq!(method("idp"), "Fetch.continueRequest");
+    assert_eq!(method("widget"), "Fetch.failRequest");
+}

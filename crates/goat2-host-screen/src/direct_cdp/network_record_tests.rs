@@ -1,21 +1,26 @@
 use super::*;
 
-const PAGE: PageFacts<'static> = PageFacts {
-    main_frame_id: "main",
-    url: "https://app.example/home",
-    external: false,
-};
+const PAGE_URL: &str = "https://app.example/home";
+
+fn page(frame_sessions: &HashMap<String, String>) -> PageFacts<'_> {
+    PageFacts {
+        main_frame_id: "main",
+        url: PAGE_URL,
+        frame_sessions,
+        external: false,
+    }
+}
 
 fn request(id: &str, url: &str, frame: &str, kind: &str) -> Value {
     json!({
-        "requestId": id, "loaderId": "doc-1", "documentURL": PAGE.url, "frameId": frame,
+        "requestId": id, "loaderId": "doc-1", "documentURL": PAGE_URL, "frameId": frame,
         "type": kind, "timestamp": 10.0,
         "request": {"url": url, "method": "GET", "headers": {}},
     })
 }
 
 fn feed(recorder: &mut NetworkRecorder, method: &str, params: &Value, now: Instant) {
-    recorder.record(method, params, &PAGE, 1_000, now);
+    recorder.record(method, params, &page(&HashMap::new()), 1_000, now);
 }
 
 #[test]
@@ -148,6 +153,54 @@ fn network_idle_needs_a_quiet_half_second_after_the_last_request() {
         recorder.touch(later(2_000));
         assert!(!recorder.is_quiet(later(2_100)));
     }
+}
+
+/// A sandboxed frame of the page's own origin moves to a process of its own while its document loads: the
+/// tab's session hears the start of that request and never its end.
+#[test]
+fn a_frame_that_leaves_the_process_takes_its_open_requests_along() {
+    let start = Instant::now();
+    let much_later = start + Duration::from_secs(60);
+    let mut recorder = NetworkRecorder::default();
+    let inner = request("f", "https://app.example/inner", "child", "Document");
+    feed(&mut recorder, "Network.requestWillBeSent", &inner, start);
+    recorder.frame_left("another");
+    assert!(!recorder.is_quiet(much_later));
+    recorder.frame_left("child");
+    assert!(recorder.is_quiet(much_later));
+    // It navigates again: the start may still be reported here.
+    let sessions = HashMap::from([("child".to_owned(), "s".to_owned())]);
+    let again = request("g", "https://app.example/inner", "child", "Document");
+    recorder.record(
+        "Network.requestWillBeSent",
+        &again,
+        &page(&sessions),
+        1_000,
+        start,
+    );
+    assert!(recorder.is_quiet(much_later));
+}
+
+#[test]
+fn cookie_values_are_remembered_after_they_are_replaced() {
+    let mut recorder = NetworkRecorder::default();
+    let now = Instant::now();
+    let sent = json!({"requestId": "r", "associatedCookies": [{"cookie": {"name": "sid", "value": "first-value"}}]});
+    feed(
+        &mut recorder,
+        "Network.requestWillBeSentExtraInfo",
+        &sent,
+        now,
+    );
+    let set = json!({"requestId": "r", "headers": {"set-cookie": "sid=second=value; Path=/\nflag=1; Secure"}});
+    feed(
+        &mut recorder,
+        "Network.responseReceivedExtraInfo",
+        &set,
+        now,
+    );
+    let known: Vec<_> = recorder.cookie_values().cloned().collect();
+    assert_eq!(known, ["first-value", "second=value"]);
 }
 
 #[test]
