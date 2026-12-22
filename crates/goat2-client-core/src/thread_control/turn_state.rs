@@ -41,7 +41,8 @@ impl RunStopSignal {
 /// A Stop pressed on this device that the card may not show yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalStopRequest {
-    /// None when Stop was pressed before the run had an id.
+    /// None when Stop was pressed before the run had an id. It then counts only until a run id is
+    /// known: set the id here once the person's Stop is known to be for that run.
     pub run_id: Option<String>,
     pub requested_at_ms: i64,
 }
@@ -86,7 +87,7 @@ pub struct RunStopState {
     pub background: bool,
     /// Only this device knows of the Stop so far.
     pub is_local: bool,
-    /// Offer Force stop, for run_id.
+    /// Offer Force stop, for run_id. Only once the host says the agent did not answer.
     pub can_force_stop: bool,
     /// Whether the Stop button takes another press.
     pub can_request_stop: bool,
@@ -115,21 +116,24 @@ pub fn resolve_run_stop(input: &RunStopInput) -> Option<RunStopState> {
                 && stop.unresponsive_at.is_some()
                 && input.has_pending_background_work != Some(false))
     });
-    let local = input.local_stop.as_ref().filter(|stop| {
-        (active.is_some() || input.thread_busy)
-            && (stop.run_id.is_none() || active.is_none() || stop.run_id.as_deref() == active)
-    });
+    let local = input
+        .local_stop
+        .as_ref()
+        .filter(|stop| match (stop.run_id.as_deref(), active) {
+            (stopped, Some(active)) => stopped == Some(active),
+            (_, None) => input.thread_busy,
+        });
     let run_id = match (host, local) {
         (Some(stop), _) => Some(stop.run_id.clone()),
-        (None, Some(stop)) => stop.run_id.clone().or_else(|| input.active_run_id.clone()),
+        (None, Some(stop)) => stop.run_id.clone(),
         (None, None) => return None,
     };
     // A local Stop only adds its timeout to a host Stop for the same run.
     let deadline = local
         .filter(|stop| host.is_none() || stop.run_id == run_id)
         .map(|stop| stop.requested_at_ms.saturating_add(STOP_UNRESPONSIVE_MS));
-    let unresponsive = host.is_some_and(|stop| stop.unresponsive_at.is_some())
-        || deadline.is_some_and(|deadline| input.now_ms >= deadline);
+    let host_gave_up = host.is_some_and(|stop| stop.unresponsive_at.is_some());
+    let unresponsive = host_gave_up || deadline.is_some_and(|deadline| input.now_ms >= deadline);
     let supported = force_stop_supported(
         input.driver.as_deref(),
         input.is_cloud_task,
@@ -147,7 +151,7 @@ pub fn resolve_run_stop(input: &RunStopInput) -> Option<RunStopState> {
             "Stopping…"
         }
         .to_owned(),
-        can_force_stop: unresponsive && input.can_force_stop && supported && run_id.is_some(),
+        can_force_stop: host_gave_up && input.can_force_stop && supported,
         can_request_stop: unresponsive,
         background: host.is_some_and(|stop| active != Some(stop.run_id.as_str())),
         is_local: host.is_none(),

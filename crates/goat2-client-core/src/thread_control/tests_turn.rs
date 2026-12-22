@@ -139,6 +139,8 @@ fn a_local_stop_shows_at_once_and_times_out_after_ten_seconds() {
     let stop = resolve_run_stop(&late).expect("unresponsive");
     assert_eq!(stop.phase, RunStopPhase::Unresponsive);
     assert_eq!(stop.recheck_at_ms, None);
+    // Only the host's word that the agent did not answer offers Force stop.
+    assert!(!stop.can_force_stop && stop.can_request_stop);
     // The host's own word that the Stop is pending does not hide the timeout.
     let both = RunStopInput {
         host_stop: Some(host_stop("r1", false, false)),
@@ -146,7 +148,7 @@ fn a_local_stop_shows_at_once_and_times_out_after_ten_seconds() {
     };
     let stop = resolve_run_stop(&both).expect("unresponsive");
     assert_eq!(stop.phase, RunStopPhase::Unresponsive);
-    assert!(!stop.is_local);
+    assert!(!stop.is_local && !stop.can_force_stop);
     // Another run started, or the thread is idle again.
     for active in [Some("r2".to_owned()), None] {
         let gone = RunStopInput {
@@ -166,6 +168,12 @@ fn a_local_stop_shows_at_once_and_times_out_after_ten_seconds() {
         ..input
     };
     assert_eq!(resolve_run_stop(&early).expect("early").run_id, None);
+    // It says nothing about a run that shows up later.
+    let later = RunStopInput {
+        active_run_id: Some("r2".to_owned()),
+        ..early
+    };
+    assert_eq!(resolve_run_stop(&later), None);
 }
 
 #[test]
@@ -531,6 +539,73 @@ fn a_compact_command_counts_before_the_provider_reports_it() {
             .compaction
             .is_none()
     );
+}
+
+#[test]
+fn a_reset_drops_live_items_and_a_checkpoint_keeps_them() {
+    let steers = |events: &[&str]| projector(events).snapshot().turn.can_promote_to_steer;
+    let running = r#"{"type":"item_started","item":{"id":"k1","runId":"r1","type":"compaction","status":"running"}}"#;
+    let checkpoint =
+        r#"{"type":"checkpoint","fold":{"activeRunId":"r1","activeRunReachedEngine":true}}"#;
+    assert!(!steers(&[STARTED, ACCEPTED, running, checkpoint]));
+    // After a reset the host sends every running item again, so an old one is not kept.
+    let reset = r#"{"type":"thread_reset"}"#;
+    assert!(steers(&[STARTED, ACCEPTED, running, reset, checkpoint]));
+    assert!(!steers(&[STARTED, ACCEPTED, reset, checkpoint, running]));
+}
+
+#[test]
+fn frames_of_another_run_change_nothing_in_this_one() {
+    let started = r#"{"type":"item_started","item":{"id":"c1","runId":"RUN","type":"command_execution","status":"running"}}"#;
+    let silent =
+        card(r#","providerWait":{"state":"silent","runId":"r1","since":"2026-12-04T10:00:00Z"}"#);
+    let turn = |run: &str| {
+        projector(&[STARTED, ACCEPTED, &silent, &started.replace("RUN", run)])
+            .snapshot()
+            .turn
+    };
+    assert!(turn("r1").provider_wait.is_none());
+    assert_eq!(turn("r1").provider_starting_label, None);
+    assert!(turn("r0").provider_wait.is_some());
+    assert!(turn("r0").provider_starting_label.is_some());
+    // A frame can arrive before the line that starts its run.
+    let early = projector(&[&started.replace("RUN", "r1"), STARTED]);
+    assert_eq!(early.snapshot().turn.provider_starting_label, None);
+}
+
+#[test]
+fn a_provider_switch_forgets_the_old_driver() {
+    let mut p = projector(&[&card("")]);
+    p.apply_event_json(r#"{"type":"provider.switched","contextHandoffId":"h"}"#)
+        .expect("switched");
+    p.apply_event_json(STARTED).expect("started");
+    let local = LocalTurnInput {
+        driver: Some("claudeAgent".to_owned()),
+        ..LocalTurnInput::default()
+    };
+    let label = |p: &ThreadControlFoldProjector| p.turn_control(&local).provider_starting_label;
+    assert_eq!(label(&p).as_deref(), Some("Starting Claude"));
+    p.apply_event_json(&card("")).expect("card");
+    assert_eq!(label(&p).as_deref(), Some("Starting Codex"));
+    p.apply_event_json(
+        r#"{"type":"card_updated","card":{"id":"t","activeRunId":"r1","engineRef":null}}"#,
+    )
+    .expect("card");
+    assert_eq!(label(&p).as_deref(), Some("Starting Claude"));
+}
+
+#[test]
+fn only_the_message_that_starts_a_turn_makes_it_a_compaction() {
+    let message = |intent: &str| {
+        let item = format!(
+            r#"{{"type":"item.completed","runId":"r1","item":{{"id":"u","type":"user_message","inputIntent":"{intent}","text":"/compact","attachments":[],"status":"completed"}}}}"#
+        );
+        projector(&[STARTED, &item]).snapshot().turn.compaction
+    };
+    assert!(message("turn_start").is_some());
+    assert!(message("queued_turn").is_some());
+    assert!(message("steer").is_none());
+    assert!(message("promoted_queued_to_steer").is_none());
 }
 
 #[test]

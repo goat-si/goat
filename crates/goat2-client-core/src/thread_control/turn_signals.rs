@@ -70,10 +70,9 @@ impl TurnSignals {
             self.host_can_promote = card.get("canPromoteToSteer").and_then(Value::as_bool);
         }
         self.read_follow_up_mode(card);
-        if let Some(driver) =
-            object("engineRef").and_then(|engine| json_str_trimmed(engine, "driver"))
-        {
-            self.driver = Some(driver);
+        // A full card always names the engine session, or null when the thread has none.
+        if card.contains_key("engineRef") {
+            self.driver = object("engineRef").and_then(|engine| json_str_trimmed(engine, "driver"));
         }
     }
 
@@ -139,6 +138,9 @@ impl TurnSignals {
             "text_append" | "text.append" => self.turn_seen |= self.started_run_id.is_some(),
             "item.started" | "item_started" => self.item(event, false),
             "item.completed" | "item_completed" => self.item(event, true),
+            "provider.switched" | "provider_switched" => self.driver = None,
+            // The host replays the thread and then sends every running item again.
+            "thread_reset" => self.end_run(),
             "session.cleared" | "session_cleared" => {
                 self.end_run();
                 self.compaction = None;
@@ -230,7 +232,11 @@ impl TurnSignals {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
-            if of_started_run && is_plain_compact(text, extras, self.driver.as_deref()) {
+            let steered = json_str_trimmed(item, "inputIntent").is_some_and(|intent| {
+                matches!(intent.as_str(), "steer" | "promoted_queued_to_steer")
+            });
+            if of_started_run && !steered && is_plain_compact(text, extras, self.driver.as_deref())
+            {
                 self.compact_run_id.clone_from(&self.started_run_id);
             }
             return;
@@ -250,10 +256,11 @@ impl TurnSignals {
     }
 
     /// A tool or other item of the run is running. Provider retry rows do not count.
-    fn item_running(&self) -> bool {
-        self.running_items
-            .values()
-            .any(|item| !matches!(item.kind.as_str(), "error" | "user_message"))
+    fn item_running(&self, active_run_id: Option<&str>) -> bool {
+        self.running_items.values().any(|item| {
+            (item.run_id.is_none() || item.run_id.as_deref() == active_run_id)
+                && !matches!(item.kind.as_str(), "error" | "user_message")
+        })
     }
 
     pub(crate) fn state(&self, fold: &FoldFacts<'_>, local: &LocalTurnInput) -> TurnControlState {
@@ -332,7 +339,9 @@ impl TurnSignals {
                 .provider_wait
                 .as_ref()
                 .filter(|_| !fold.fenced)
-                .and_then(|wait| wait.present(self.item_running(), local.last_activity_at_ms)),
+                .and_then(|wait| {
+                    wait.present(self.item_running(active), local.last_activity_at_ms)
+                }),
             compaction: if command_waits_for_its_item {
                 Some(compaction_state("running", None, None))
             } else {

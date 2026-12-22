@@ -53,7 +53,7 @@ impl From<FfiRunStopSignal> for RunStopSignal {
 /// A Stop pressed on this device that the card may not show yet.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLocalStopRequest {
-    /// None when Stop was pressed before the run had an id.
+    /// None when Stop was pressed before the run had an id. It counts until a run id is known.
     pub run_id: Option<String>,
     pub requested_at_ms: i64,
 }
@@ -128,7 +128,7 @@ pub struct FfiRunStopState {
     pub background: bool,
     /// Only this device knows of the Stop so far.
     pub is_local: bool,
-    /// Offer Force stop, for run_id.
+    /// Offer Force stop, for run_id. Only once the host says the agent did not answer.
     pub can_force_stop: bool,
     /// Whether the Stop button takes another press.
     pub can_request_stop: bool,
