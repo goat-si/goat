@@ -58,9 +58,19 @@ Linux, targeted crates only.
   - clearing without the cursor rule: the later cursor was saved.
   - after the review, on `f647e39aba`: a hub's cursor survived clearing a machine behind it, `hot-shell:v1` was deleted, and 12
     rows of 1 MB were not credited to their machine.
-- `cargo test -p goat2-client-cache -p goat2-client-core -p goat2-client-ffi`: 1293 passed, 0 failed (with `umask 022`).
+- `cargo test -p goat2-client-cache -p goat2-client-core -p goat2-client-ffi` with `umask 022`: on `1c99906597` 1293 passed, 0 failed.
+  On `d5250e51c4` 1292 passed, 2 failed. Both are timing races that the baseline has as well. Alternating runs of the same
+  tests, 150 each:
+
+  | Test | `ecf48e4289` | `d5250e51c4` |
+  |---|---|---|
+  | `background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed` | 1 failed | 0 failed |
+  | `shutdown_ends_a_held_call_and_refuses_every_later_one` | 9 failed | 13 failed |
 - `cargo clippy` for the same crates with `--all-targets -- -D warnings`: clean.
 - `check-discipline.ts` and `check-ratchets.ts`: 0 findings, and passed (134 of 134 files over 1000 lines).
+
+- Independent review: round 1 on `f647e39aba` failed with one P1, round 2 on `1c99906597` passed with no P0 or P1. `d5250e51c4` applies the
+  two follow-ups of round 2 and was not reviewed again.
 
 ## Open Gaps
 
