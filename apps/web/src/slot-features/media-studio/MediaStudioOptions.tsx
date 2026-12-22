@@ -24,6 +24,7 @@ import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaI
 import { HintButton } from "../../media-gen/HintButton.tsx";
 import { formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "../../media-gen/studio.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
+import { observeResize } from "../../uiHelpersEntry.ts";
 import type { MediaStudioController, MediaStudioSwitchNotice } from "./useMediaStudioController.ts";
 
 type T = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -164,37 +165,36 @@ function ModeIcon({ mode }: { readonly mode: MediaStudioMode }) {
   return <MediaImageIcon className="size-3.5" />;
 }
 
+/**
+ * Ref callback: when a label too long for three equal segments (German Bearbeiten) would overflow, the group gets
+ * data-compact and all three drop their icon together; it comes back once the group is wide enough again.
+ */
+function fitModeSegments(group: HTMLDivElement | null): (() => void) | undefined {
+  if (!group) return undefined;
+  let needed = 0;
+  const check = () => {
+    if (group.getAttribute("data-compact") !== "true") {
+      if (group.scrollWidth > group.clientWidth + 1) {
+        needed = group.scrollWidth;
+        group.setAttribute("data-compact", "true");
+      }
+    } else if (needed > 0 && group.clientWidth >= needed) {
+      group.removeAttribute("data-compact");
+    }
+  };
+  check();
+  return observeResize(group, check);
+}
+
 export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode; readonly onChange: OptionPick<MediaStudioMode> }) {
   const t = useWebT();
-  const [group, setGroup] = useState<HTMLDivElement | null>(null);
-  const [compact, setCompact] = useState(false);
-  // ratchet-allow react-effect-hooks -- the three mode segments drop their icons together when a long label (German Bearbeiten) would not fit.
-  useEffect(() => {
-    if (!group || typeof ResizeObserver === "undefined") return;
-    let needed = 0;
-    const check = () => {
-      if (group.dataset.compact !== "true") {
-        if (group.scrollWidth > group.clientWidth + 1) {
-          needed = group.scrollWidth;
-          setCompact(true);
-        }
-      } else if (needed > 0 && group.clientWidth >= needed) {
-        setCompact(false);
-      }
-    };
-    check();
-    const observer = new ResizeObserver(check);
-    observer.observe(group);
-    return () => observer.disconnect();
-  }, [group]);
   return (
     <div
-      ref={setGroup}
+      ref={fitModeSegments}
       className="ms-seg"
       role="radiogroup"
       aria-label={t("mediaGen.studio.mode")}
       data-media-mode-picker=""
-      data-compact={compact ? "true" : undefined}
       onKeyDown={radioGroupKeys(MEDIA_STUDIO_MODES, mode, onChange)}
     >
       {MEDIA_STUDIO_MODES.map((m, i) => (

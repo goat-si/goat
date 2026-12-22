@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { mediaAspect, mediaModelKey, mediaModelRouteKind } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { modShortcutLabel } from "../../ui-state/shortcuts.ts";
+import { observeResize } from "../../uiHelpersEntry.ts";
 import { ChevronDownIcon, KeyIcon, RatioGlyph, SparkleIcon } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
 import {
@@ -57,6 +58,22 @@ function UnavailableChip({ chip, label }: { readonly chip: "size" | "quality" | 
   );
 }
 
+/** Ref callback: the chip row marks the side that has more chips to scroll to, for its edge fade (cleanup on unmount). */
+function trackChipOverflow(row: HTMLDivElement | null): (() => void) | undefined {
+  if (!row) return undefined;
+  const update = () => {
+    row.setAttribute("data-overflow-start", row.scrollLeft > 1 ? "true" : "false");
+    row.setAttribute("data-overflow-end", row.scrollLeft + row.clientWidth < row.scrollWidth - 1 ? "true" : "false");
+  };
+  update();
+  row.addEventListener("scroll", update, { passive: true });
+  const stop = observeResize(row, update);
+  return () => {
+    row.removeEventListener("scroll", update);
+    stop();
+  };
+}
+
 export function MediaPromptBar({
   studio,
   onConnectKey,
@@ -82,7 +99,6 @@ export function MediaPromptBar({
   const [menu, setMenu] = useState<Menu | null>(null);
   const [issue, setIssue] = useState<string | null>(null);
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const [chipRow, setChipRow] = useState<HTMLDivElement | null>(null);
   const prompt = useRef<HTMLTextAreaElement | null>(null);
   const chips = useRef(new Map<Menu, HTMLElement>());
   const focusNonce = useMediaStudioFocusNonce();
@@ -119,23 +135,6 @@ export function MediaPromptBar({
     chips.current.get(m)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     setMenu((cur) => (cur === m ? null : m));
   };
-  // ratchet-allow react-effect-hooks -- the chip row shows an edge fade on the side that has more chips to scroll to.
-  useEffect(() => {
-    const row = chipRow;
-    if (!row) return;
-    const update = () => {
-      row.setAttribute("data-overflow-start", row.scrollLeft > 1 ? "true" : "false");
-      row.setAttribute("data-overflow-end", row.scrollLeft + row.clientWidth < row.scrollWidth - 1 ? "true" : "false");
-    };
-    update();
-    row.addEventListener("scroll", update, { passive: true });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(row);
-    return () => {
-      row.removeEventListener("scroll", update);
-      observer?.disconnect();
-    };
-  }, [chipRow]);
   /** A click (or Enter) on a single-choice menu closes it; an arrow-key move keeps it open. */
   const picked = (keyboard: boolean) => {
     if (!keyboard) closeMenu(true);
@@ -245,7 +244,7 @@ export function MediaPromptBar({
                 <ChevronDownIcon className="size-3 ms-chip-chevron" />
               </button>
           ) : null}
-          <div className="ms-capsule-chips" ref={setChipRow}>
+          <div className="ms-capsule-chips" ref={trackChipOverflow}>
             <button type="button" ref={chipRef("mode")} className="ms-chip" aria-expanded={menu === "mode"} onClick={() => toggle("mode")} data-media-chip="mode">
               {t(modeLabelKey(draft.mode))}
               <ChevronDownIcon className="size-3 ms-chip-chevron" />
