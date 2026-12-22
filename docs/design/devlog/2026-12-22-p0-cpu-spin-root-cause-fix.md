@@ -86,7 +86,7 @@ Renderer: no idle animation or render loop found in the code.
 | C4 | (as built: an accepted or inbound session ends the park; our own next dial then waits for the next round, at most 5 minutes, while the peer's session already syncs) A sync round says who asked, through the debounce. Only a person clears a wait, also for "sync all". A machine that answered "disabled" is parked by `member_gen`, apart from the per-connection backoff, and tried once per hour. It leaves the park when it connects to us for memory, joins again, our setting changes, or a person asks. | 10 reconnects of a disabled machine: 1 dial |
 | C5 | Backoff to 60 s for the unlinked probe, reset by an offline-to-online change, an inbound stream or a new observer | 10 minutes against a refusing machine: bounded probes |
 | C6 | The transport reports each peer once as unreachable, every 5 minutes with duration and count, and once as recovered. The openraft heartbeat and replication warnings for the same failures go to debug. Errors stay. | A dead peer for 60 s gives one line |
-| D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 2 s for `goat2-raft`, because the Raft side paces itself. A remembered relay counts as failed at once. Direct addresses are always tried. | 10 dials in 3 s cause at most two upgrades per relay |
+| D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 1 s for `goat2-raft`: the two waits add up, and the relay restart sweep elected in 18 of 960 runs at 2 s and in none at 1 s. A remembered relay counts as failed at once. Direct addresses are always tried. | 10 dials in 3 s cause at most two upgrades per relay |
 | D2 | At most 16 relay handshakes at once **per relay**, so a dead relay delays only itself. Uplinks are exempt. | A burst of 100 dials never exceeds the limit; a dead relay does not delay a healthy one |
 | D3 | A renewed uplink pushes only to members whose last push failed or is older than the current record set | Renewing with everyone up to date pushes nothing; a member that missed a revoke still gets it |
 | E1 | `ThreadPaths` resolves each thread folder once per pass, off the async workers. The check right before a removal still builds a fresh context and resolves again. | A scan with last-used times resolves each folder at most twice, with the same holders |
@@ -167,6 +167,9 @@ Raft, a machine that is off (relay timings):
 - In that 10 minute run (3 voters, 3 learners) the term does not change, the leader keeps its lease and writes commit.
 - Relay restart sweep, 12 heartbeat phases with writes active: no election up to 6.5 s (relay) and 2.2 s (direct), with
   the gate off and on. Past that both elect about equally often (relay 7 s: 5 against 6 of 144; direct 2.8 s: 43 against 39).
+- The same relay restarts with a stand-in for Pen's 1 s offline memory in front of the dialer: 0 elections in 960 runs, gate
+  off and on. A machine that returns unannounced is reached after 2 s (voter) or 12 to 15 s (learner); an announced one after
+  0.2 s. A learner that is back 8.5 to 12 s into its 20 s admission is admitted after 10.6 to 14.6 s.
 
 Memory sync and probe:
 
@@ -222,7 +225,10 @@ for the whole branch. Blocking findings, all fixed with a failing test first:
 - git: a viewer's queued read could cost a turn its checkpoint.
 - Memory sync: a machine that had turned sync on again could stay parked when one round failed.
 
-The review of the whole branch passed with 0 P0 and 0 P1.
+The review of the whole branch passed with 0 P0 and 0 P1. Its four small findings in the code were fixed before the merge.
+
+The flaky test `a_run_stopped_after_editing_files_keeps_its_turn_diff` (failed about half of its runs on the baseline) is
+fixed too: its fake engine ended the turn by itself.
 
 ### Test runs
 
