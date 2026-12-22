@@ -12,14 +12,15 @@ use tokio::io::DuplexStream;
 /// `network` as it is, or behind `StreamTransport::gated`.
 pub enum Network<T: ControlTransport> {
     Plain(Arc<T>),
-    Gated(StreamTransport<Lines<T>>),
+    Gated(Box<StreamTransport<Lines<T>>>),
 }
 
 impl<T: ControlTransport> Network<T> {
     /// Gated when the calling file ("module_path!()") runs as a module of tests/gated.rs.
     pub fn new(network: Arc<T>, timings: ControlTimings, module: &str) -> Arc<Self> {
         Arc::new(if module.contains("::") {
-            Self::Gated(StreamTransport::gated(Lines(network), timings, |_| {}))
+            let lines = StreamTransport::gated(Lines(network), timings, |_| {});
+            Self::Gated(Box::new(lines))
         } else {
             Self::Plain(network)
         })

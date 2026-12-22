@@ -294,14 +294,14 @@ async fn a_dial_outlives_the_append_that_started_it() {
 async fn an_append_dials_beside_a_hung_dial_older_than_its_deadline() {
     let rig = rig();
     rig.transport.set_peers(&voter());
-    let _ = rig.send(append(1)).await;
+    drop(rig.send(append(1)).await);
     let _first = rig.script.next();
     pass(Duration::from_secs(1)).await;
-    let _ = rig.send(append(1)).await;
+    drop(rig.send(append(1)).await);
     assert_eq!(rig.script.dials(), 1, "a young dial is shared");
     pass(Duration::from_secs(2)).await;
     let call = rig.send(append(1)).await;
-    let _ = rig.send(append(1)).await;
+    drop(rig.send(append(1)).await);
     assert_eq!(rig.script.dials(), 2, "the second one is shared too");
     rig.script.next().send(Ok(healthy())).unwrap();
     assert!(call.await.unwrap().unwrap().is_ok());
@@ -312,7 +312,7 @@ async fn a_dial_ends_at_the_limit_of_the_peers_role() {
     for (roles, limit) in [(voter(), 4), (learner(), 8)] {
         let rig = rig();
         rig.transport.set_peers(&roles);
-        let _ = rig.send(append(1)).await;
+        drop(rig.send(append(1)).await);
         let hung = rig.script.next();
         pass(Duration::from_millis(limit * 1_000 - 10)).await;
         assert!(!hung.is_closed(), "{limit} s");
@@ -326,7 +326,7 @@ async fn a_dial_ends_at_the_limit_of_the_peers_role() {
 async fn an_append_that_joined_a_hung_dial_dials_when_it_ends() {
     let rig = rig();
     rig.transport.set_peers(&voter());
-    let _ = rig.send(append(1)).await;
+    drop(rig.send(append(1)).await);
     let _hung = rig.script.next();
     pass(Duration::from_millis(2_200)).await;
     let joined = rig.send(append(1)).await;

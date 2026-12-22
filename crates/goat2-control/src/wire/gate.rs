@@ -3,8 +3,8 @@
 //! openraft sends a heartbeat and a replication attempt to every member for as long as this node
 //! leads, and gives each a deadline shorter than a slow dial. Without a memory every one of them
 //! dials a machine that is off, for days, and a dial slower than one deadline never completes.
-//! Here a dial runs on its own task, shared by the calls that need it, and after
-//! failures the next append or snapshot call is refused as `Unreachable` until a wait ends.
+//! Here a dial runs on its own task, shared by the calls that need it, and after failures the next
+//! append or snapshot call is refused as `Unreachable` until a wait ends.
 //!
 //! Safety. Votes, leadership transfers, proposals and watches never wait and never join a dial an
 //! append started. Silence counts from the first failure of a streak, and only an answered request
@@ -259,12 +259,12 @@ impl PeerState {
         let Some((started, newest)) = newest else {
             return (PACED.start, true);
         };
-        let urgent_silence = Duration::from_millis(timings.leaderless_ms());
+        let failover = Duration::from_millis(timings.leaderless_ms());
         let may_campaign = self.role != Role::Learner
             && self
                 .streak
                 .as_ref()
-                .is_none_or(|streak| streak.since.elapsed() <= urgent_silence);
+                .is_none_or(|streak| streak.since.elapsed() <= failover);
         let deadline = Duration::from_millis(timings.heartbeat_ms * 3 / 4);
         match free {
             Some(free) if may_campaign && started.elapsed() >= deadline => (free, true),
@@ -403,7 +403,7 @@ impl<D: Dialer> Gate<D> {
         };
         {
             let mut state = peer.lock();
-            if state.term != term {
+            if state.term < term {
                 state.term = term;
                 state.answered();
             }
