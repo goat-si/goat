@@ -36,7 +36,7 @@ import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.bots.chat.GoatBotTaskPeek
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
-import si.goat.mobile.features.bots.chat.GoatBotWorkTask
+import si.goat.mobile.features.bots.work.LiveBotWorkTasks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
@@ -84,7 +84,7 @@ internal class LiveGoatBotFullService(
     private val activeScopedThreadFlow = MutableStateFlow<String?>(null)
 
     @Volatile private var cachedNotes: List<GoatBotMemoryNote> = emptyList()
-    @Volatile private var cachedWorkTasks: List<GoatBotWorkTask> = emptyList()
+    private val work = LiveBotWorkTasks()
     @Volatile private var cachedRoutines: List<GoatBotRoutine> = emptyList()
     @Volatile private var cachedProposals: List<GoatBotProposal> = emptyList()
     @Volatile private var cachedLibraryFiles: List<GoatBotLibraryFile> = emptyList()
@@ -333,7 +333,7 @@ internal class LiveGoatBotFullService(
                 val threadDeferred = rawTid?.let { async { ensureThreadLoaded(route, it, forceReadPage) } }
                 if (directHubEnv == null) {
                     cachedNotes = emptyList()
-                    cachedWorkTasks = emptyList()
+                    work.clear()
                     cachedRoutines = emptyList()
                     cachedProposals = emptyList()
                     cachedLibraryFiles = emptyList()
@@ -348,7 +348,7 @@ internal class LiveGoatBotFullService(
                     val filesDeferred = async { LiveGoatBotFilesClient.listBotFiles(route, runtime, ::freshCid) }
                     threadDeferred?.await()
                     (notesDeferred.await() as? CoreValueResult.Success)?.let { cachedNotes = LiveGoatBotFullSupport.parseNotes(it.value) }
-                    (workDeferred.await() as? CoreValueResult.Success)?.let { cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(si.goat.mobile.features.bots.work.LiveBotWorkBridge.withRows(it.value), directHubEnv) }
+                    (workDeferred.await() as? CoreValueResult.Success)?.let { work.listed(it.value, directHubEnv) }
                     (schedDeferred.await() as? CoreValueResult.Success)?.let {
                         cachedRoutines = LiveGoatBotFullSupport.parseRoutines(it.value, sessionAdapter, directHubEnv)
                     }
@@ -423,8 +423,8 @@ internal class LiveGoatBotFullService(
             clearDeferred = { pendingDeferredSwitch = null },
         )
         val hasMore = scopedKey?.let { hasMoreHistoryByThread[it] } == true
-        val botKey = resolvedBotId(route, profile).also { si.goat.mobile.features.bots.work.LiveBotWorkBridge.publish(runtime, route.effectiveEnvId, directHubEnv, it, scopedKey) }
-        val activeWork = LiveGoatBotFullSupport.buildActiveWork(cachedWorkTasks, ws.threads, botKey, rawTid, route.effectiveEnvId)
+        val botKey = resolvedBotId(route, profile).also { work.update(runtime, route.effectiveEnvId, directHubEnv, it, scopedKey) }
+        val activeWork = LiveGoatBotFullSupport.buildActiveWork(work.tasks, ws.threads, botKey, rawTid, route.effectiveEnvId)
         return GoatBotFullSnapshot(
             botName = profile?.entry?.name ?: botSummary?.name ?: "GOAT Bot",
             machineName = host?.name ?: ws.activeEnvironmentName ?: "Host",
@@ -450,7 +450,7 @@ internal class LiveGoatBotFullService(
             computersCount = ws.hosts.size,
             hiddenSuggestions = hiddenSuggestions.toSet(),
             taskSearchSupported = true,
-            workTasks = cachedWorkTasks,
+            workTasks = work.tasks,
             hasMoreHistory = hasMore,
             chatTabs = openTabs,
             activeChatTabId = activeTabId,

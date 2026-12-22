@@ -223,6 +223,7 @@ internal class BotWorkStallAndApiController(
     private var liveRows: JSONArray? = null
     private var liveRowsGen = 0L
     private val handledStalls = HashSet<String>()
+    private var failedStall: String? = null
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
 
@@ -248,7 +249,14 @@ internal class BotWorkStallAndApiController(
 
     private fun publishStalls() {
         val open = stalledRows.map(::withNoticedRun).filterNot { stallKey(it) in handledStalls }
-        _state.update { it.copy(stalledItems = open) }
+        // An error belongs to the stall it is about, and leaves with it.
+        val errorStays = failedStall != null && open.any { stallKey(it) == failedStall }
+        _state.update { it.copy(stalledItems = open, actionError = it.actionError.takeIf { errorStays }) }
+    }
+
+    private fun failAction(item: StalledBotWorkItem, message: String) {
+        failedStall = stallKey(item)
+        _state.update { it.copy(actionError = message) }
     }
 
     /**
@@ -387,17 +395,15 @@ internal class BotWorkStallAndApiController(
                         _state.update { it.copy(statusMessage = if (isKo()) "계속 기다리도록 설정했습니다." else "Continuing to wait on worker.") }
                     }
                     is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = res.message) }
-                    is CoreActionResult.Unavailable -> _state.update { it.copy(actionError = res.reason) }
+                    is CoreActionResult.Unavailable -> failAction(item, res.reason)
                     // not_found: the worker moved on or ended, so nothing is left to decide (BotStallDock.tsx act).
                     is CoreActionResult.Rejected ->
-                        if (res.reason == "not_found") markHandled(item) else _state.update { it.copy(actionError = res.message) }
+                        if (res.reason == "not_found") markHandled(item) else failAction(item, res.message)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
-                _state.update {
-                    it.copy(actionError = if (isKo()) "대기 연장 요청에 실패했습니다." else "Could not extend wait.")
-                }
+                failAction(item, if (isKo()) "대기 연장 요청에 실패했습니다." else "Could not extend wait.")
             } finally {
                 _state.update { it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId) }
             }
@@ -422,17 +428,15 @@ internal class BotWorkStallAndApiController(
                         _state.update { it.copy(statusMessage = if (isKo()) "멈춘 작업을 중지했습니다." else "Stopped stalled work.") }
                     }
                     is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = res.message) }
-                    is CoreActionResult.Unavailable -> _state.update { it.copy(actionError = res.reason) }
+                    is CoreActionResult.Unavailable -> failAction(item, res.reason)
                     // not_found: the worker moved on or ended, so nothing is left to decide (BotStallDock.tsx act).
                     is CoreActionResult.Rejected ->
-                        if (res.reason == "not_found") markHandled(item) else _state.update { it.copy(actionError = res.message) }
+                        if (res.reason == "not_found") markHandled(item) else failAction(item, res.message)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
-                _state.update {
-                    it.copy(actionError = if (isKo()) "작업 중지에 실패했습니다." else "Could not stop stalled work.")
-                }
+                failAction(item, if (isKo()) "작업 중지에 실패했습니다." else "Could not stop stalled work.")
             } finally {
                 _state.update { it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId) }
             }

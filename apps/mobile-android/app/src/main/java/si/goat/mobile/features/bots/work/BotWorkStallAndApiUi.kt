@@ -273,7 +273,7 @@ private fun StalledWorkRow(
     val colors = GoatTheme.colors
     val hasRunId = !item.runId.isNullOrBlank()
     val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
-    val lastActivity = remember(item.lastActivityAt, ko) { stallTimeLabel(item.lastActivityAt, ko) }
+    val lastActivity = remember(item.lastActivityAt, ko) { stallTimeLabel(item.lastActivityAt, if (ko) Locale.KOREA else Locale.getDefault()) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,10 +326,10 @@ private fun StalledWorkRow(
 }
 
 /** The host's RFC 3339 time as a short local date and time; the raw text when it cannot be read. */
-private fun stallTimeLabel(raw: String, ko: Boolean): String {
+internal fun stallTimeLabel(raw: String, locale: Locale): String {
     val atMs = LiveGoatCoreClientProjections.parseRfc3339Ms(raw) ?: return raw
     return DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
-        .withLocale(if (ko) Locale.KOREA else Locale.getDefault())
+        .withLocale(locale)
         .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))
 }
 

@@ -49,6 +49,7 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.bots.work.BotStallNotice
@@ -348,11 +349,78 @@ class Beta21BotsWiringTest {
         assertEquals(setOf("status", "list_attempts"), sent("bot_api").map { it.getJSONObject("request").getString("op") }.toSet())
     }
 
+    private fun workTasks() = viewModel.uiState.value.snapshot!!.workTasks
+
+    private fun workFrame(vararg rows: JSONObject) {
+        val all = JSONArray().also { array -> rows.forEach(array::put) }
+        emit(JSONObject().put("type", "bot_work_changed").put("subId", "cards-1").put("botId", "goat").put("rows", all))
+        idle(20)
+    }
+
     @Test
-    fun a6_homeWorkListReadsTheHostsBotWorkArray() {
+    fun a6_homeWorkListAndFooterFollowLiveRowsAfterTheChatOpened() {
         workRows.put(workRow("working"))
         openChat()
-        assertEquals(listOf("Nightly indexer"), viewModel.uiState.value.snapshot!!.workTasks.map { it.title })
+        assertEquals(listOf("Nightly indexer"), workTasks().map { it.title })
+        assertEquals(1, viewModel.uiState.value.snapshot!!.activeWork.size)
+
+        workFrame(workRow("no_progress"))
+        assertEquals("Stalled", workTasks().single().statusLabel)
+
+        workFrame(workRow("done"))
+        assertEquals(GoatBotWorkSection.FINISHED, workTasks().single().section)
+        assertTrue("Finished work is not background work", viewModel.uiState.value.snapshot!!.activeWork.isEmpty())
+
+        viewModel.pullRefresh()
+        idle(30)
+        assertEquals("An older list answer does not replace live rows", GoatBotWorkSection.FINISHED, workTasks().single().section)
+    }
+
+    @Test
+    fun a6_workWaitingForThePersonIsListedAsWaiting() {
+        workRows.put(workRow("waiting_for_you"))
+        openChat()
+        assertEquals(GoatBotWorkSection.WAITING, workTasks().single().section)
+        assertTrue(viewModel.uiState.value.snapshot!!.activeWork.isEmpty())
+        workFrame(workRow("waiting_for_you"))
+        assertEquals(GoatBotWorkSection.WAITING, workTasks().single().section)
+    }
+
+    @Test
+    fun a6_homeWorkRowsShowLocalTimeAndOnlyOtherMachines() {
+        openChat()
+        workerCard()
+        val hostName = viewModel.uiState.value.snapshot!!.machineName
+        workFrame(
+            workRow("working").put("machine", hostName),
+            workRow("working").put("workKey", "far").put("threadId", "thr-far").put("title", "Far work").put("machine", "Linux box"),
+        )
+        val (near, far) = workTasks()
+        assertFalse("Raw host time: ${near.lastActivityLabel}", STALLED_AT in near.lastActivityLabel || near.lastActivityLabel.isEmpty())
+        assertTrue(near.remoteHosts.isEmpty())
+        assertEquals("thr-w1", near.ownThread?.threadId)
+        assertEquals(listOf("Linux box"), far.remoteHosts)
+        assertNull("The bot's host does not have this thread", far.ownThread)
+    }
+
+    @Test
+    fun a6_aFailedWaitIsNotShownUnderALaterStall() = runTest {
+        val failing = object : ThreadExtendedActionsClient {
+            override suspend fun waitOnStalledWork(workerThreadId: String, runId: String, lastActivityAt: String): CoreActionResult =
+                CoreActionResult.Rejected("Host is busy")
+        }
+        val work = BotWorkStallAndApiController("goat", "env-1", failing, null, this)
+        val first = BotStallNotice("thr-w1", "run-w1", STALLED_AT)
+        work.applyLive(BotWorkLiveEntry("env-1", JSONArray().put(workRow("no_progress")), mapOf("thr-w1" to first)))
+        work.waitOnStalledWork(work.state.value.stalledItems.single())
+        advanceUntilIdle()
+        assertEquals("Host is busy", work.state.value.actionError)
+
+        val later = "2026-12-22T03:00:00.000Z"
+        val second = BotStallNotice("thr-w1", "run-w2", later)
+        work.applyLive(BotWorkLiveEntry("env-1", JSONArray().put(workRow("no_progress").put("since", later)), mapOf("thr-w1" to second)))
+        assertEquals("run-w2", work.state.value.stalledItems.single().runId)
+        assertNull(work.state.value.actionError)
     }
 
     // ---- A-19: image paste ----
