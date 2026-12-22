@@ -5,6 +5,9 @@ import XCTest
 /// Build 24, lane 1: the bot screens on a real window, pressed with real events.
 #if os(macOS)
 extension Build24BotsTests {
+    /// A Mac with Reduce Motion on, as CI runners can be, keeps faces and dots still.
+    private static var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     // MARK: - Tapping a face
 
     func testEveryPartOfAPinnedFaceOpensTheBot() throws {
@@ -17,7 +20,7 @@ extension Build24BotsTests {
                 size: CGSize(width: 112, height: 110)
             )
             defer { screen.close() }
-            XCTAssertEqual(BotFaceMotionArbiter.shared.owner != nil, activity != .offline, "A bot that is away holds still")
+            XCTAssertEqual(BotFaceMotionArbiter.shared.owner != nil, activity != .offline && !Self.reducesMotion, "A bot that is away holds still")
             // The middle of the 66pt face, its four corners, and the gap above the name.
             let points = [(56, 33), (26, 3), (86, 3), (26, 63), (86, 63), (56, 71)].map { CGPoint(x: $0.0, y: $0.1) }
             for (index, point) in points.enumerated() {
@@ -67,6 +70,9 @@ extension Build24BotsTests {
         let phase = Build24Phase()
         let screen = Build24Window(Build24PulseScreen(phase: phase), size: CGSize(width: 300, height: 60))
         defer { screen.close() }
+        guard !Self.reducesMotion else {
+            return XCTAssertFalse(screen.changes(within: 1.5), "Reduce Motion keeps it still while the app is open")
+        }
         XCTAssertTrue(screen.changes(within: 1.5), "It pulses while the app is open")
         phase.value = .inactive
         screen.turn()

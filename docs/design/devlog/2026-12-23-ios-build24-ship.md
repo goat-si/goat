@@ -51,9 +51,20 @@ On 1dec724f72, with goat2 merged:
 - `swift test` on the release Mac, with each test in its own process: 5,101 XCTest tests, 22 failed. Swift Testing 871 passed.
   - 17 ended in a crash. All 10 crash reports that were written stop in the Date comparisons >= and <= (Open Gaps 1).
   - 3 failed while eight tests ran at once and passed three times out of three alone.
-  - 2 fail every time on that Mac: testTheWorkDotStopsWhenTheAppGoesAway and
-    testStreamingFallbackMatchesLockedPreviewUntilFenceCloses. Both compare rendered pictures on macOS. They passed in the
-    integration run on another Mac. Nothing they draw has changed since, so the beta system is the likely cause. Not proven.
+  - 2 fail every time on that Mac. testStreamingFallbackMatchesLockedPreviewUntilFenceCloses passes in CI and on an iOS
+    Simulator, so only that Mac is affected. For testTheWorkDotStopsWhenTheAppGoesAway see Open Gaps 3.
+- iOS Simulator 27.0 with the Rust core rebuilt from the merged sources: 2,080 tests, the same 13 failed. The classes that crashed
+  on the macOS beta were included, and none of them failed.
+- Release Dev variant with that core, paired to an isolated seeded host: three taps on the GOAT face opened the chat three times.
+  Bots, Threads and thread detail in Light and Dark, no crash.
+
+The Native iOS job on af3a14586f: 5,101 tests, 85 skipped, 4 tests failed. Swift Testing 871 passed. No app code changed for them.
+
+- testEveryPartOfAPinnedFaceOpensTheBot and testTheWorkDotStopsWhenTheAppGoesAway expect motion. Nothing moved on the runner, as in
+  Build 23, where Reduce Motion was the likely reason. Both now check the behaviour for either setting.
+- testP0_1E_HomeOnlyIncludeRemoteNoRedundantFleetSubAndPush1Coalesce and testReviewCommentIsNeverSentWhileConnected read what was
+  sent too early. When the drain queue registers a socket before the test's hello does, that queue sends the first frames while
+  the test goes on. Both now wait for the queue. With a delay added at that point both failed as in CI, and passed once fixed.
 
 ## Open Gaps
 
@@ -63,8 +74,11 @@ On 1dec724f72, with goat2 merged:
    write these comparisons with < and >, which every system has.
 2. Build 24 does not know the delivery mode that #7053 added to the Proactive Bot settings. Saving those settings from Build 24
    sends them without it. What a newer host then does was not tested. The next build has the fix.
-3. The 13 tests above still need test data that works with the Rust core linked.
-4. The Native iOS job has a limit of 20 minutes, and the build and tests alone take about 19.
+3. On macOS 27.2 beta the dot of the active work pill in a bot chat keeps pulsing after the app goes inactive, once it has
+   started. Measured for 7.5 s. The integration Mac passed the same test. Not checked on an iPhone. It costs battery and breaks
+   nothing else. Code: Sources/Features/Bots/Chat/GoatBotLiveStatusViews.swift, setPulse.
+4. The 13 tests above still need test data that works with the Rust core linked.
+5. The Native iOS job has a limit of 20 minutes, and the build and tests alone take about 19.
 
 NOT RUN: a physical phone, real machines, the full test suite with the Rust core, sending an edited message or a fork, and formulas
 and diagrams on screen in the Release app.
