@@ -171,6 +171,9 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
             payloadJSON: #"{"text":"still queued"}"#,
             attachmentPaths: []
         )
+        // The store reports its own writes; without this the client keeps its "outbox is empty" answer.
+        bridge.triggerWake(with: NativeChangeBatch(changes: [.outboxChanged(environmentID: "env-mbp", scopeID: "")], hasMore: false))
+        await client.waitForDrainIdle()
 
         let ids = ["env-mbp::thr-queued", "env-mbp::thr-unread-1", "env-mbp::thr-woke-2"]
         let lifeBefore = try await client.loadThreadListLifecycle(threadIDs: ids)

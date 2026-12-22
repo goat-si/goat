@@ -62,6 +62,8 @@ final class LiveTF5BTerminalsFilesTests: XCTestCase {
             enableNetworkMonitor: false
         )
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        for m in machines.dropFirst() { _ = try await client.reconnectMachine(id: m.envID) }
         let envByNode = Dictionary(uniqueKeysWithValues: machines.map { ($0.nodeID, $0.envID) })
         var socketsByEnv: [String: String] = [:]
         for opened in bridge.openedSockets {

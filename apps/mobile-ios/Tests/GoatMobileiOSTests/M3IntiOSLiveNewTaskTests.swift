@@ -428,8 +428,6 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
             case "create_project":
                 // Real flattened ProjectCreateResult
                 return (true, #"{"projectCreated":{"id":"proj-new","title":"fresh-app","workspaceRoot":"/Users/jun/fresh-app","pinnedAt":"2026-12-19T12:00:00Z"}}"#, nil)
-            case "clone_project":
-                return (true, #"{"projectCloneStarted":{"snapshot":{"projectId":"proj-clone-1"}}}"#, nil)
             default:
                 return (true, "{}", nil)
             }
@@ -452,11 +450,19 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
             // Expected
         }
 
-        // clone_project omits empty title; delete_project passes force: true
-        _ = try await pm.startProjectClone(environmentID: "env-mbp", projectID: "p", title: "   ", remoteURL: "https://github.com/goat-si/x.git", destinationPath: "/tmp/x")
-        let cloneParams = decodeJSON(try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "clone_project" })?.paramsJSON))
-        XCTAssertNil(cloneParams["title"])
+        // The host's phone policy keeps cloning on desktop, so the phone refuses and sends nothing.
+        do {
+            _ = try await pm.startProjectClone(environmentID: "env-mbp", projectID: "p", title: "   ", remoteURL: "https://github.com/goat-si/x.git", destinationPath: "/tmp/x")
+            XCTFail("Cloning from a phone must be refused")
+        } catch {
+            XCTAssertEqual(
+                error as? GoatCoreError,
+                .rpcFailure(message: "Cloning repositories is only available from GOAT on desktop or web.")
+            )
+        }
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "clone_project" })
 
+        // delete_project passes force: true
         try await pm.remove(groupID: "env-mbp:proj-new")
         let delParams = decodeJSON(try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "delete_project" })?.paramsJSON))
         XCTAssertEqual(delParams["force"] as? Bool, true)

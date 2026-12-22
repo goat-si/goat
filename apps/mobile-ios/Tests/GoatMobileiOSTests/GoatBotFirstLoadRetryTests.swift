@@ -16,7 +16,7 @@ final class GoatBotFirstLoadRetryTests: XCTestCase {
 
         await service.setError("listBots", nil)
         viewModel.retry()
-        await viewModel.loadTask?.value
+        await viewModel.startTask?.value
         await viewModel.loadTask?.value
 
         let listed = await service.count("listBots")
@@ -32,7 +32,7 @@ final class GoatBotFirstLoadRetryTests: XCTestCase {
         await viewModel.start()
         await service.setError("listBots", GoatBotServiceError.failed("Still offline"))
         viewModel.retry()
-        await viewModel.loadTask?.value
+        await viewModel.startTask?.value
         XCTAssertEqual(viewModel.loadPhase, .failed("Still offline"))
         XCTAssertNil(viewModel.bot)
     }
