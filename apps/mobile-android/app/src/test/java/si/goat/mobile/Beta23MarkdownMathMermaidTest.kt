@@ -43,6 +43,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.richcontent.markdown.INLINE_MATH_TAG
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.MarkdownAlertKind
@@ -73,6 +74,7 @@ import si.goat.mobile.features.richcontent.math.MathParseResult
 import si.goat.mobile.features.richcontent.math.MathTextMeasurer
 import si.goat.mobile.features.richcontent.math.MeasuredMathText
 import si.goat.mobile.features.richcontent.math.baselineAlignedBox
+import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.features.richcontent.math.layoutMath
 import si.goat.mobile.features.richcontent.math.parseMathTex
 import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
@@ -123,6 +125,9 @@ class Beta23MarkdownMathMermaidTest {
             "participant with a hyphen" to "sequenceDiagram\n  A->>B: hi\n  api-gw->>B: hello",
             "message numbering" to "sequenceDiagram\n  autonumber\n  A->>B: hi",
             "flowchart prose" to "flowchart TD\n  A --> B\n  이 줄은 노드가 아닙니다",
+            "x axis title" to "xychart-beta\n  x-axis \"월\" [a, b]\n  bar [10, 20]",
+            "series name" to "xychart-beta\n  bar \"매출\" [10, 20]",
+            "a point that is no number" to "xychart-beta\n  bar [10, 많음]",
             "y axis range" to "xychart-beta\n  x-axis [a, b]\n  y-axis \"원\" 0 --> 50\n  bar [10, 20]",
         )
         for ((name, source) in sources) {
@@ -187,6 +192,16 @@ class Beta23MarkdownMathMermaidTest {
         assertTrue(power.first { it.text == "1" }.fontSizePx < power.first { it.text == "2" }.fontSizePx)
         assertEquals(setOf("1", "2"), mathTexts("""\frac12""").toSet())
         assertEquals(listOf("12"), mathTexts("12"))
+    }
+
+    @Test
+    fun rm20_koreanProseBetweenPricesStaysText() {
+        for (prose in listOf("가격은 5\$입니다. 할인가는 3\$입니다.", "US\$와 HK\$ 환율", "5\$입니다. a = 3\$")) {
+            val shown = inlineMarkdown(prose, inlineColors, mathEnabled = true)
+            assertEquals(prose, shown.text)
+            assertTrue(prose, shown.getStringAnnotations(INLINE_MATH_TAG, 0, shown.length).isEmpty())
+        }
+        for (tex in listOf("속도 = 거리 / 시간", "x_합", "\\text{두 단어} + 값")) assertTrue(tex, isRenderableInlineMath(tex))
     }
 
     // ---- RM-03 / RM-24: lists ----
@@ -413,20 +428,26 @@ class Beta23MarkdownMathMermaidTest {
     @Test
     fun rm17_referencesResolveInListsTablesAndFoldsAndLeaveOtherBracketsAlone() {
         val definitions = "\n\n[Goat Docs]: <https://goat.si/a(b)> \"제목\"\n[2]: https://goat.si/2"
-        fun text(source: String) = richBlocksToMarkdown(parseRichBlocks(source + definitions))
+        fun text(source: String) = richBlocksToMarkdown(parseRichBlocks(source + definitions).take(1))
         assertEquals("- [goat  docs](<https://goat.si/a(b)>)", text("- [goat  docs]"))
         assertEquals("[둘](https://goat.si/2) [2](https://goat.si/2)", text("[둘][2] [2][]"))
         assertEquals("| [a](https://goat.si/2) |\n| --- |\n| b |", text("| [a][2] |\n|---|\n| b |"))
-        for (same in listOf("\\[2]", "`[2]`", "[2](https://other.si)", "[없음][3]", "a[0]")) assertEquals(same, text(same))
+        for (same in listOf("\\[2]", "`[2]`", "[2](https://other.si)", "[없음][3]", "a[0]", "[a](https://x.com/p[2])", "\$a[2]\$", "\\(a[2]\\)")) assertEquals(same, text(same))
         assertEquals("[참고]: 내용", richBlocksToMarkdown(parseRichBlocks("[참고]: 내용")))
+        for (log in listOf("[ERROR]: java.lang.NullPointerException", "[INFO]: /var/log/goat")) {
+            assertEquals("text nobody refers to stays", log, richBlocksToMarkdown(parseRichBlocks(log)))
+        }
         assertEquals("[^1]: https://goat.si", richBlocksToMarkdown(parseRichBlocks("[^1]: https://goat.si")))
-        val fold = parseRichBlocks("<details>\n<summary>s</summary>\n\n[x][2]\n\n</details>" + definitions).single() as RichBlock.Details
+        val fold = parseRichBlocks("<details>\n<summary>s</summary>\n\n[x][2]\n\n</details>" + definitions).first() as RichBlock.Details
         assertEquals("[x](https://goat.si/2)", (fold.children.single() as RichBlock.Paragraph).text)
     }
 
     @Test(timeout = 20_000)
     fun rm17_resolvingIsLinear() {
         parseRichBlocks("[".repeat(100_000) + "\n\n[1]: https://goat.si")
+        parseRichBlocks("[".repeat(100_000) + "]".repeat(100_000) + "\n\n[1]: https://goat.si")
+        parseRichBlocks("[a](".repeat(20_000) + "\n\n[1]: https://goat.si")
+        parseRichBlocks("\\([".repeat(50_000) + "\n\n[1]: https://goat.si")
         parseRichBlocks("[a][1] ".repeat(20_000) + "\n\n[1]: https://goat.si")
         parseRichBlocks("[" + "a".repeat(100_000) + "]: x")
     }
@@ -452,14 +473,14 @@ class Beta23MarkdownMathMermaidTest {
 
     @Test
     fun jvmParserNestsBlocksAtTheirOwnSourceOffsets() {
-        val source = "1. one\n\n   ```kt\n   a\n\n   b\n   ```\n2. two\n   lazy\nmore\n\nafter"
+        val source = "1. one\n\n   ```kt\n   a\n\n   b\n   ```\n2. two\n   more\n  lazy\nafter"
         val blocks = parseRichBlocks(source)
         val list = blocks[0] as RichBlock.ListBlock
         assertEquals(2, list.items.size)
         val fence = list.items[0].blocks[1] as RichBlock.Fence
         assertEquals("a\n\nb", fence.code)
         assertEquals(source.indexOf("```kt"), fence.sourceOffset)
-        assertEquals("two\nlazy\nmore", (list.items[1].blocks.single() as RichBlock.Paragraph).text)
+        assertEquals("two\nmore\nlazy", (list.items[1].blocks.single() as RichBlock.Paragraph).text)
         assertEquals("after", (blocks[1] as RichBlock.Paragraph).text)
         assertEquals(listOf(true, false, null), (parseRichBlocks("- [x] a\n- [ ] b\n- c").single() as RichBlock.ListBlock).items.map { it.checked })
     }

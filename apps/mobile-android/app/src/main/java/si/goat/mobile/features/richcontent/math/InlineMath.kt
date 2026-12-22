@@ -53,7 +53,32 @@ fun matchInlineMath(text: String, start: Int): InlineMathSpan? {
 }
 
 /** Whether [tex] is inside the native math subset, so an inline span renders as math instead of staying text. */
-fun isRenderableInlineMath(tex: String): Boolean = parseMathTex(tex, display = false) is MathParseResult.Supported
+fun isRenderableInlineMath(tex: String): Boolean =
+    !readsAsProse(tex) && parseMathTex(tex, display = false) is MathParseResult.Supported
+
+/**
+ * Text between two prices (`5$입니다. 할인가는 3$입니다`) looks like a formula of Korean letters. A formula with letters
+ * outside ASCII has a TeX command, a script or an equals sign. Without a command it holds neither a sentence end nor two
+ * words side by side.
+ */
+private fun readsAsProse(tex: String): Boolean {
+    if ('\\' in tex || tex.none { it.code >= 0x80 && it.isLetter() }) return false
+    if (tex.none { it == '^' || it == '_' || it == '=' }) return true
+    var previous = ' '
+    var spaced = false
+    for (char in tex) {
+        if (char.isWhitespace()) {
+            spaced = true
+            continue
+        }
+        if (spaced && previous in ".!?") return true
+        val words = spaced && previous.isLetterOrDigit() && char.isLetterOrDigit()
+        if (words && (previous.code >= 0x80 || char.code >= 0x80)) return true
+        previous = char
+        spaced = false
+    }
+    return false
+}
 
 /** A placeholder [height] tall whose formula starts [top] below its upper edge. */
 internal data class InlineMathBox(val height: Float, val top: Float)

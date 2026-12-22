@@ -414,10 +414,9 @@ private fun parseList(
             }
             if (indentOf(line) >= marker.contentColumn) {
                 content += dropColumns(lines[i], marker.contentColumn)
-            } else if (content.last().first.isBlank() || startsBlock(line)) {
+            } else if (content.last().first.isBlank() || indentOf(line) < 2 || startsBlock(line)) {
                 break
             } else {
-                // A paragraph goes on without its indent.
                 content += dropColumns(lines[i], indentOf(line))
             }
             i++

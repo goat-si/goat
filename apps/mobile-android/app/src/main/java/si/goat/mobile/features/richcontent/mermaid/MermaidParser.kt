@@ -36,7 +36,12 @@ object MermaidParser {
     )
 
     private val PARTICIPANT_REGEX =
-        Regex("""^(?:create\s+)?(?:participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$""", RegexOption.IGNORE_CASE)
+        Regex("""^(?:create\s+)?(?:participant|actor)\s+(\S.*)$""", RegexOption.IGNORE_CASE)
+
+    private val ALIAS_REGEX = Regex("""\sas\s""", RegexOption.IGNORE_CASE)
+
+    /** A title or a series name between the keyword and the list is not drawn natively. */
+    private val XY_LIST_REGEX = Regex("""^(?:x-axis|bar|line)\s*\[[^\[\]]*]$""", RegexOption.IGNORE_CASE)
 
     private val STATE_EDGE_REGEX =
         Regex("""^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$""")
@@ -361,7 +366,9 @@ object MermaidParser {
 
             val declared = PARTICIPANT_REGEX.matchEntire(line)
             if (declared != null) {
-                val id = declared.groupValues[1].trim()
+                val rest = declared.groupValues[1]
+                val alias = ALIAS_REGEX.find(rest)
+                val id = rest.substring(0, alias?.range?.first ?: rest.length).trim()
                 if (id.contains("@{")) return unsupportedLine(line)
                 if (!addParticipant(id)) {
                     return MermaidParseResult.Error(
@@ -369,7 +376,7 @@ object MermaidParser {
                         listOf(MAX_MERMAID_NODES),
                     )
                 }
-                val label = MermaidTextMeasure.normalizeLabel(declared.groupValues[2]).replace('\n', ' ')
+                val label = MermaidTextMeasure.normalizeLabel(alias?.let { rest.substring(it.range.last + 1) }.orEmpty()).replace('\n', ' ')
                 if (label.isNotEmpty()) participantLabels[id] = label
                 continue
             }
@@ -674,6 +681,7 @@ object MermaidParser {
 
         for (line in lines) {
             val lower = line.lowercase()
+            if (!lower.startsWith("title ") && !XY_LIST_REGEX.matches(line)) return unsupportedLine(line)
             when {
                 lower.startsWith("title ") -> {
                     title = line.drop(6).trim('"', '\'', ' ')
@@ -691,10 +699,9 @@ object MermaidParser {
                 }
                 lower.startsWith("bar") || lower.startsWith("line") -> {
                     val kind = if (lower.startsWith("bar")) MermaidXYSeriesKind.BAR else MermaidXYSeriesKind.LINE
-                    val values = extractBracketList(line)
-                        ?.mapNotNull { it.trim().toDoubleOrNull() }
-                        ?.filter { it.isFinite() }
-                        .orEmpty()
+                    val points = extractBracketList(line).orEmpty()
+                    val values = points.mapNotNull { it.trim().toDoubleOrNull() }.filter { it.isFinite() }
+                    if (values.size != points.size) return unsupportedLine(line)
                     if (values.isNotEmpty()) {
                         if (exceedsNodeBudget(totalPoints, additionalNodes = values.size)) {
                             return MermaidParseResult.Error(
