@@ -95,3 +95,39 @@ async fn a_menu_choice_follows_the_chat_send_rule() {
     assert_eq!(choose("Se", "prefix").unwrap_err(), "permission_denied");
     assert!(choose("Mute", "exact").is_ok());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_picture_after_a_person_used_the_window_places_nothing() {
+    let rig = FreezeRig::start(10, false).await;
+    let context = startup_ctx_from(bound_ctx());
+    let key = CuaAppEngine::bound_key(&context).unwrap();
+    let picture = async || {
+        rig.engine
+            .call(context.clone(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("screenshot");
+        rig.engine.inner.lock().await.bound[&key].frames_outdated
+    };
+    assert!(!picture().await, "nobody touched the window");
+    note_person(&rig.engine, super::super::input_log::InputKind::Pointer);
+    assert!(picture().await, "the person may have scrolled it");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_drop_down_nothing_identifies_is_refused() {
+    let rig = FreezeRig::start(10, false).await;
+    let context = startup_ctx_from(bound_ctx());
+    let key = CuaAppEngine::bound_key(&context).unwrap();
+    let mut inner = rig.engine.inner.lock().await;
+    let bound = inner.bound.get_mut(&key).unwrap();
+    for element in bound.elements_by_token.as_mut().unwrap().values_mut() {
+        element.role = "AXPopUpButton".into();
+        element.identifier.clear();
+        element.non_value_label.clear();
+    }
+    let args = json!({"elementRef": rig.button, "title": "Red"});
+    let refused = CuaAppEngine::option_params(&mut inner, &context, &key, &args).unwrap_err();
+    assert_eq!(refused.code(), "invalid_target");
+}

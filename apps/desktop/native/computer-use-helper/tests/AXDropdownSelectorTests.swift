@@ -149,6 +149,13 @@ enum AXDropdownSelectorTests {
       "titles that cannot be read are never guessed from",
       S.select("Gr", match: .prefix, on: unread).status == "control_not_actionable" && !unread.open)
 
+    let refilled = FakeDropdown(["Red", "Green"], value: "Red")
+    refilled.itemPress = .moved
+    check(
+      "an option that moved is reported as not chosen",
+      S.select("Green", match: .exact, on: refilled) == .init(status: "option_not_found")
+        && !refilled.open && refilled.value == "Red")
+
     let row = AXDropdownIdentity(identifier: "row-3", label: "Sound", value: "On")
     check("the same control matches", row.matches(identifier: "row-3", labels: ["sound"], value: "On"))
     check("another row does not", !row.matches(identifier: "row-4", labels: ["Sound"], value: "On"))

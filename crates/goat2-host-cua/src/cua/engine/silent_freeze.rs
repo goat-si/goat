@@ -330,7 +330,9 @@ impl CuaAppEngine {
         };
         // That read retired the tokens behind the agent's references.
         if let Some(bound) = Self::bound_key(ctx).and_then(|key| inner.bound.get_mut(&key)) {
-            let carried = carried_tokens(bound.rows.as_deref().unwrap_or(&[]), &now.rows);
+            // A cut or filtered read cannot show that a row was the only one of its kind.
+            let whole = bound.rows.as_deref().filter(|_| bound.full_rows.is_some());
+            let carried = carried_tokens(whole.unwrap_or(&[]), &now.rows);
             bound.carry_tokens(&carried);
             if let Some(seen) = inner.observations.get_mut(&ctx.thread) {
                 seen.index.carry_tokens(&bound.target_id, &carried);
@@ -357,15 +359,24 @@ impl CuaAppEngine {
         if std::env::var(ESCALATION_ENV).is_ok_and(|v| v.trim() == "0") {
             return Ok(false);
         }
+        // bring_to_front ends every lease of the run. This recovery is one step: it keeps no lease on
+        // this window, which had none (may_watch checks that), and takes none from the others.
+        self.drain_revocations(inner);
+        let of_run =
+            |lease: &(ThreadId, RunId, u64)| lease.0 == ctx.thread && lease.1 == ctx.run_id;
+        let others: Vec<_> = inner
+            .foreground_window_leases
+            .iter()
+            .filter(|lease| of_run(lease))
+            .cloned()
+            .collect();
         let raised = self
             .input(inner, ctx, "bring_to_front", &json!({}), None)
             .await;
-        // The recovery is one step and keeps no lease. The window had none: may_watch checks that.
-        inner.foreground_window_leases.remove(&(
-            ctx.thread.clone(),
-            ctx.run_id.clone(),
-            key.window_id,
-        ));
+        inner
+            .foreground_window_leases
+            .retain(|lease| !of_run(lease));
+        inner.foreground_window_leases.extend(others);
         match raised {
             Ok(reply) if reply.effect.may_have_landed() => {}
             Err(error) if error.effect().may_have_landed() => {

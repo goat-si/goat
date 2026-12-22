@@ -456,7 +456,17 @@ impl CuaAppEngine {
                 Ok(reply)
             }
             AppMethod::Screenshot => {
+                let used_by_person = self
+                    .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
+                    .is_err();
                 let reply = self.observe(inner, &ctx, &args, true).await?;
+                // A picture lets input go on after a person used the window, but places nothing anew.
+                if used_by_person
+                    && let Some(bound) =
+                        Self::bound_key(&ctx).and_then(|key| inner.bound.get_mut(&key))
+                {
+                    bound.frames_outdated = true;
+                }
                 self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
                 Ok(reply)
             }

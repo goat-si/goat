@@ -241,46 +241,27 @@ pub fn recover_element(
     None
 }
 
-/// Where each token of an earlier read of a window went in a later one. A driver retires every token
-/// when it reads the window again. Rows that are the same in order pair by place; otherwise a row
-/// pairs only when it is the one match in both reads. A token without a certain match is left out.
+/// Where each token of an earlier whole read of a window went in a later one. A driver retires every
+/// token when it reads the window again. A row pairs only when it is the one match in both reads.
+/// Rows that look alike, such as the Delete buttons of a list, are left out: their place proves
+/// nothing, because the list can move without another row, name or number changing.
 pub fn carried_tokens(before: &[DesktopRow], after: &[DesktopRow]) -> HashMap<String, String> {
-    let alike = |a: &DesktopRow, b: &DesktopRow| {
-        a.role == b.role
-            && a.id == b.id
-            && a.name == b.name
-            && a.index == b.index
-            && a.parent == b.parent
+    let candidates = |rows: &[DesktopRow]| -> Vec<RecoveryCandidate> {
+        rows.iter()
+            .map(|row| RecoveryCandidate {
+                driver_token: row.driver_token.clone(),
+                fingerprint: fingerprint_from_row(row, rows, None, None),
+            })
+            .collect()
     };
-    let mut carried = HashMap::new();
-    if before.len() == after.len() && before.iter().zip(after).all(|(a, b)| alike(a, b)) {
-        carried.extend(
-            before
-                .iter()
-                .zip(after)
-                .map(|(a, b)| (a.driver_token.clone(), b.driver_token.clone())),
-        );
-    } else {
-        let candidates = |rows: &[DesktopRow]| -> Vec<RecoveryCandidate> {
-            rows.iter()
-                .map(|row| RecoveryCandidate {
-                    driver_token: row.driver_token.clone(),
-                    fingerprint: fingerprint_from_row(row, rows, None, None),
-                })
-                .collect()
-        };
-        let (old, new) = (candidates(before), candidates(after));
-        for row in &old {
+    let (old, new) = (candidates(before), candidates(after));
+    old.iter()
+        .filter_map(|row| {
             let only = |rows: &[RecoveryCandidate]| recover_element(&row.fingerprint, rows, true);
-            if only(&old).is_some_and(|own| own.driver_token == row.driver_token)
-                && let Some(now) = only(&new)
-            {
-                carried.insert(row.driver_token.clone(), now.driver_token);
-            }
-        }
-    }
-    carried.retain(|old, new| !old.is_empty() && !new.is_empty());
-    carried
+            only(&old).filter(|own| own.driver_token == row.driver_token)?;
+            Some((row.driver_token.clone(), only(&new)?.driver_token))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -289,33 +270,37 @@ mod tests {
 
     fn row(index: usize, token: &str, name: &str) -> DesktopRow {
         DesktopRow {
-            role: "AXButton".into(),
+            role: if index == 0 { "AXWindow" } else { "AXButton" }.into(),
             name: name.into(),
             driver_token: token.into(),
             index: Some(index),
+            parent: (index > 0).then_some(0),
             ..DesktopRow::default()
         }
     }
 
     #[test]
     fn tokens_carry_over_only_to_a_certain_match() {
-        let before = [
-            row(0, "a", "Delete"),
-            row(1, "b", "Delete"),
-            row(2, "c", "Save"),
+        let list = |prefix: &str| {
+            ["Doc", "Delete", "Delete", "Delete", "Add"]
+                .iter()
+                .enumerate()
+                .map(|(i, name)| row(i, &format!("{prefix}{i}"), name))
+                .collect::<Vec<_>>()
+        };
+        // Row one was deleted and another scrolled in: every row still looks the same.
+        let carried = carried_tokens(&list("old"), &list("new"));
+        let certain = HashMap::from([("old4".to_owned(), "new4".to_owned())]);
+        assert_eq!(carried, certain, "only Add, and no Delete");
+        // Only one Delete is left, and nothing says which it was.
+        let left = [
+            row(0, "w", "Doc"),
+            row(1, "x", "Delete"),
+            row(2, "z", "Add"),
         ];
-        let same = [
-            row(0, "x", "Delete"),
-            row(1, "y", "Delete"),
-            row(2, "z", "Save"),
-        ];
-        let carried = carried_tokens(&before, &same);
-        assert_eq!((carried["a"].as_str(), carried["b"].as_str()), ("x", "y"));
-        assert_eq!(carried["c"], "z");
-        // One Delete is gone, and nothing says which.
-        let fewer = [row(0, "x", "Delete"), row(1, "z", "Save")];
-        assert!(!carried_tokens(&before, &fewer).contains_key("a"));
-        assert!(!carried_tokens(&before, &fewer).contains_key("b"));
+        let carried = carried_tokens(&list("old"), &left);
+        assert!((1..4).all(|i| !carried.contains_key(&format!("old{i}"))));
+        assert_eq!(carried["old4"], "z");
     }
 
     fn cand(

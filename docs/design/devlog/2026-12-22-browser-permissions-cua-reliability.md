@@ -17,10 +17,11 @@ Base: goat2 at 0d6a765007. Class C3. Two plan audits before the build found eigh
   foreground control is already approved, the host raises the window once first, and the write is then reported as
   unverifiable because raising a window repaints it. CUA_SILENT_FREEZE_ESCALATION=0 turns the raise off. Batched keys
   to a covered window go one at a time so each is watched. The driver gives every element a new token when it reads a
-  window, so the host moves the agent's references to the new tokens where the match is certain.
+  window, so the host moves the agent's references to the new tokens when a row is the only match in both reads. Rows
+  that look alike, such as the Delete buttons of a list, stay stale.
 - **macOS helper.** Each Accessibility request has a wall clock limit (1.5 s). Three stuck requests for one app, or
   sixteen in total, refuse more until they return. app.selectOption chooses a drop-down option and reads it back. It is
-  refused after any other input until the window is observed again, and the helper checks the control's identifier,
+  refused after any other input, a person's included, until the window is observed again, and the helper checks the control's identifier,
   label and value as well as its place. In chat apps it cannot choose an option that sends.
 - **Windows.** The parent of the driver's state folder is checked for other accounts' change rights and both folders are
   held until the driver answers. Settling uses the driver's own events when it offers them.
@@ -48,7 +49,11 @@ Base: goat2 at 0d6a765007. Class C3. Two plan audits before the build found eigh
 - Camera, microphone and location grants a person gave earlier still apply in agent tabs. The spec did not list them.
 - A person's click or key press in an agent tab counts as theirs for up to 3 seconds, so a remembered clipboard grant
   works in that time.
-- A reference without a certain match after the detector's read is refused as stale until the next observe.
+- A reference without a certain match after the detector's read is refused as stale until the next observe. After a
+  filtered or cut observe no reference is moved.
+- The drop-down helper cannot cancel a menu that has not appeared yet, so a very late one can stay open. Its time limit
+  starts when it takes the request, and an emergency stop does not interrupt a choice under way.
+- No test drives app.selectOption against a latched window, because the test driver has no helper.
 - main.swift still makes a few direct Accessibility calls for the focused secure field check, outside the new limit.
 
 ## Verification
@@ -57,16 +62,17 @@ Run on macOS (arm64). Each command exited 0.
 
 | Check | Result |
 |---|---|
-| cargo test --locked -p goat2-host-cua | 1,068 passed |
+| cargo test --locked -p goat2-host-cua | 1,070 passed |
 | cargo test --locked -p goat2-screen-cell | 191 passed |
 | cargo test --locked -p goat2-host-screen -p goat2-host-mcp-catalog -p goat2-host-skills | 995 passed |
 | cargo test --locked -p goat2-engine-api --lib private_fs | 7 passed |
 | node --test on BrowserPermissions, Manager, ScreenTabOps and ScreenTabSecurity | 59 passed |
-| scripts/test-computer-use-helper.sh | passed, with 16 watchdog and 31 drop-down checks and 0 private symbols |
+| scripts/test-computer-use-helper.sh | passed, with 16 watchdog and 32 drop-down checks and 0 private symbols |
 | cargo check --target x86_64-pc-windows-msvc -p goat2-engine-api --tests | passed |
 | Clippy on the six touched crates, cargo fmt, layer checks, pnpm check:ratchets, pnpm -r typecheck | passed |
 
-The stale drop-down, carried reference, unbatched key and chat send tests were each run with their protection removed,
+The tests for stale drop-downs, carried references, unbatched keys, chat sends, a person's input, kept foreground
+leases and unidentified drop-downs were each run with their protection removed,
 and each failed. The goat2-host-screen upload guard test needs a TMPDIR outside /var/folders on this Mac. That test and
 its code are unchanged here.
 
@@ -76,6 +82,11 @@ A review of the first five commits found one blocker. app.selectOption could cha
 scroll, because the helper found the control by role and place only. That is fixed, along with the smaller findings on
 recovery proof, retired tokens, settle time, batched keys, the helper's time limit, unreadable titles and chat sends.
 The rest are under Open points.
+
+The second review found one blocker in those fixes. Carried references were paired by place when two reads looked the
+same, so a list that moved could turn the reference for one row's Delete button into another's. Pairing by place is
+gone, and a test replays that list. Two smaller findings are fixed too: recovery keeps the run's foreground leases on
+other windows, and a person's input makes the last read too old for app.selectOption.
 
 NOT RUN:
 

@@ -8,7 +8,11 @@ import Foundation
 
 enum AXDropdownMatch: String { case exact, prefix }
 
-enum AXDropdownAction { case done, unsupported, failed }
+enum AXDropdownAction {
+  case done, unsupported, failed
+  /// Nothing was pressed: the option at that place is another one now.
+  case moved
+}
 
 enum AXDropdownPick: Equatable {
   case option(Int)
@@ -130,8 +134,11 @@ enum AXDropdownSelector {
       port.cancelMenu()
       return AXDropdownResult(status: "timed_out", recoveryAttempted: recovered)
     }
-    if port.pressOption(index, title: title) == .unsupported {
-      _ = port.pickOption(index, title: title)
+    var action = port.pressOption(index, title: title)
+    if action == .unsupported { action = port.pickOption(index, title: title) }
+    if action == .moved {
+      port.cancelMenu()
+      return AXDropdownResult(status: "option_not_found", recoveryAttempted: recovered)
     }
     if !waitForMenu(port, open: false) { port.cancelMenu() }
     let after = port.shownValue()
@@ -271,7 +278,7 @@ final class AXLiveDropdown: AXDropdownPort {
   private func perform(_ index: Int, _ title: String, _ action: String) -> AXDropdownAction {
     guard let items = items(), items.indices.contains(index),
       Self.string(items[index], kAXTitleAttribute) == title
-    else { return .failed }
+    else { return .moved }
     return Self.action(AXIPC.perform(items[index], action))
   }
 

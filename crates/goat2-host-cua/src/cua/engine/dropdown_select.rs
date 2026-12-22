@@ -377,6 +377,17 @@ impl CuaAppEngine {
             .find(|row| row.driver_token == token)
             .and_then(|row| row.text.as_deref())
             .unwrap_or("");
+        if [&element.identifier, &element.non_value_label]
+            .iter()
+            .all(|text| text.trim().is_empty())
+            && shown.trim().is_empty()
+        {
+            return Err(refused(
+                "invalid_target",
+                "That control has no identifier, label or value to tell it from another; nothing was sent.",
+                "Use app.setValue(target, title) or click it instead.",
+            ));
+        }
         let frame = bound
             .frames
             .as_ref()

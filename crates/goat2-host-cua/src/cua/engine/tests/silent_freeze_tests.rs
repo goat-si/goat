@@ -24,6 +24,7 @@ impl FreezeRig {
             r#"
         import base64
         thawed = {thawed:?}
+        picture = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=")
         if name == "list_windows":
             box = lambda w: {{"x":0,"y":0,"width":w,"height":400}}
             send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"windows":[
@@ -32,9 +33,8 @@ impl FreezeRig {
             ]}})}})
             handled = True
         elif name == "get_window_state" and args.get("display_only"):
-            pixel = b"B" if os.path.exists(thawed) else b"A"
-            png = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (4).to_bytes(4,"big") + (4).to_bytes(4,"big") + pixel * 8
-            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"pid":42,"window_id":7,"display_only":True}},
+            png = picture + (b"B" if os.path.exists(thawed) else b"")
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"pid":42,"window_id":7,"display_only":True,"screenshot_width":1,"screenshot_height":1,"window_bounds":{{"x":0,"y":0,"width":500,"height":400}}}},
                 [{{"type":"text","text":"ok"}},{{"type":"image","mimeType":"image/png","data":base64.b64encode(png).decode()}}])}})
             handled = True
         elif name == "get_window_state":
@@ -44,13 +44,14 @@ impl FreezeRig {
             send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{{"x":0,"y":0,"width":500,"height":400}},
+                "screenshot_width":1,"screenshot_height":1,
                 "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
                 "elements_complete":True,"snapshot_id":"snap-1",
                 "elements":[
                     {{"element_index":0,"element_token":f"t0-{{reads}}","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
                     {{"element_index":1,"element_token":f"t1-{{reads}}","parent_index":0,"role":"AXButton","label":"Save","identifier":"save","actions":["AXPress"],"frame":{{"x":20,"y":20,"w":80,"h":30}}}}
                 ]
-            }})}})
+            }}, [{{"type":"image","mimeType":"image/png","data":base64.b64encode(picture).decode()}}] if args.get("include_screenshot") else None)}})
             handled = True
         elif name == "click" and args.get("element_token") != "t1-%d" % globals()["reads"]:
             send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"stale_element_token","effect":"refused"}})}})
@@ -144,6 +145,10 @@ async fn an_approved_recovery_thaws_the_window_once() {
     rig.desk
         .foreground_allowed
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    let other = (bound_ctx().thread, bound_ctx().run_id, 99);
+    let mut inner = rig.engine.inner.lock().await;
+    inner.foreground_window_leases.insert(other.clone());
+    drop(inner);
     rig.click().await.expect("counted");
     let recovered = rig.click().await.expect("the recovery brought the window back");
     assert_eq!(recovered.value["foregroundEscalationAttempted"], true);
@@ -151,7 +156,11 @@ async fn an_approved_recovery_thaws_the_window_once() {
     assert_eq!(recovered.effect, Effect::Unknown);
     assert_eq!((rig.sent("click"), rig.sent("bring_to_front")), (2, 1));
     let inner = rig.engine.inner.lock().await;
-    assert!(inner.foreground_window_leases.is_empty(), "the recovery keeps no foreground lease");
+    assert_eq!(
+        inner.foreground_window_leases,
+        HashSet::from([other]),
+        "the recovery keeps no lease on this window and takes none from another"
+    );
 }
 
 #[cfg(unix)]
