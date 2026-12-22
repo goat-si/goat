@@ -13,7 +13,7 @@ import si.goat.mobile.features.threads.agents.SubagentEntry
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.agents.SubagentRoster
 import si.goat.mobile.features.threads.agents.SubagentStatus
-import si.goat.mobile.features.threads.agents.TurnRun
+import si.goat.mobile.features.threads.agents.buildTurnRunsFromChronological
 import java.util.Locale
 
 /**
@@ -576,20 +576,9 @@ internal fun deriveThreadSubagentPill(
     if (itemsNewestFirst.isEmpty()) return null
     val chronological = itemsNewestFirst.asReversed()
     val byId = LinkedHashMap<String, SubagentEntry>()
-    val firstTsByRun = HashMap<String, Long>()
-    val streamingRuns = HashSet<String>()
-    val orderedItemRuns = LinkedHashSet<String>()
 
     for (item in chronological) {
         val rid = item.runId?.trim()?.takeIf { it.isNotEmpty() }
-        if (rid != null) {
-            orderedItemRuns.add(rid)
-            item.createdAtEpochMs?.let { ts ->
-                val prev = firstTsByRun[rid]
-                if (prev == null || ts < prev) firstTsByRun[rid] = ts
-            }
-            if (item.isStreaming) streamingRuns.add(rid)
-        }
         val payload = item.subagent ?: continue
         val prev = byId[payload.subagentId]
         val ts = payload.completedAtEpochMs ?: payload.startedAtEpochMs ?: item.createdAtEpochMs ?: 0L
@@ -620,33 +609,10 @@ internal fun deriveThreadSubagentPill(
     }
     if (byId.isEmpty()) return null
 
-    val runs = ArrayList<TurnRun>(maxOf(runBoundaries.size, orderedItemRuns.size))
-    val seenRuns = HashSet<String>()
-    runBoundaries.forEachIndexed { idx, boundary ->
-        val rid = boundary.runId.trim().takeIf { it.isNotEmpty() } ?: return@forEachIndexed
-        if (!seenRuns.add(rid)) return@forEachIndexed
-        val open = boundary.finishedAtEpochMs == null && (isStreaming || rid in streamingRuns)
-        runs.add(
-            TurnRun(
-                id = rid,
-                ordinal = idx,
-                startedAtMs = boundary.startedAtEpochMs ?: firstTsByRun[rid] ?: (idx + 1).toLong(),
-                active = open,
-            ),
-        )
-    }
-    val remainingRuns = orderedItemRuns.filter { it !in seenRuns }
-    remainingRuns.forEachIndexed { offset, rid ->
-        val ordinal = runs.size
-        val isLast = offset == remainingRuns.lastIndex && runBoundaries.isEmpty()
-        runs.add(
-            TurnRun(
-                id = rid,
-                ordinal = ordinal,
-                startedAtMs = firstTsByRun[rid] ?: (ordinal + 1).toLong(),
-                active = rid in streamingRuns || (isLast && isStreaming),
-            ),
-        )
-    }
+    val runs = buildTurnRunsFromChronological(
+        runBoundaries = runBoundaries,
+        chronologicalItems = chronological,
+        isStreaming = isStreaming,
+    )
     return SubagentRoster.pillSegment(SubagentRoster.derive(runs, byId.values.toList()))
 }

@@ -97,7 +97,12 @@ fun isSubagentExcludedFromThreadsList(meta: ThreadListItemMetadata?): Boolean {
         return true
     }
     if (launchedVia == "delegate_task" && !meta.isRemoteDelegatedChild) {
-        return true
+        val launcherEnv = meta.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val isCrossMachine = launcherEnv != null &&
+            meta.environmentId.isNotBlank() &&
+            launcherEnv != meta.environmentId.trim()
+        if (!isCrossMachine) return true
     }
     return false
 }

@@ -233,7 +233,7 @@ private fun SubagentMemberRow(
         else -> colors.foregroundMuted
     }
     val statusLabel = subagentStatusLabel(agent.status)
-    val openableChild = if (onOpenChildThread != null) agent.childThreadId else null
+    val openableChild = agent.childThreadId?.takeIf { it.isNotBlank() && onOpenChildThread != null }
 
     Row(
         modifier = Modifier

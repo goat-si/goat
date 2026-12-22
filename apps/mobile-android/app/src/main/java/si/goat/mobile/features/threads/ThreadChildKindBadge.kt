@@ -50,10 +50,9 @@ fun threadChildKindLabelRes(kind: ThreadChildKind): Int = when (kind) {
  * Compact, WCAG AA verified semantic pill distinguishing **Subagent** (서브에이전트) from
  * **Subthread** (하위 스레드) and **Side chat** (사이드 챗).
  *
- * Uses one consistent icon + tint + label language across all three mobile surfaces:
- * 1. Threads List expanded child rows (`ThreadsRowMetaComponents.kt`)
- * 2. Thread Detail Agents / Children sheet (`ThreadAgentsSheet.kt`)
- * 3. Thread Detail inline child/launch cards (`TurnThreadCardsView.kt`, `ThreadWorkLogRows.kt`, `ThreadSubagentGroupView.kt`)
+ * Retained as a reusable badge component; per RN/Web parity (Beta .20), Home Threads List rows,
+ * `ThreadAgentsSheet`, inline `TurnThreadCards`, and inline subagent rows stay clean and do not
+ * render redundant kind pills.
  */
 @Composable
 fun ThreadChildKindBadge(

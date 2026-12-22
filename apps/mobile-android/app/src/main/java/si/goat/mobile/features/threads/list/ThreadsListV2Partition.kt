@@ -92,7 +92,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         input.threads.filter { thread ->
             val meta = metaMap[thread.id]
             (searching || thread.id !in excludedIds) &&
-                (!isSubagentExcludedFromThreadsList(meta) || meta?.isCodingBotWork == true) &&
+                (!isSubagentExcludedFromThreadsList(meta) || meta?.isCodingBotWork == true || meta?.botWorkKind == "coding") &&
                 isListable(thread, meta, searching) &&
                 threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
                 threadMatchesProject(thread, input.selectedProjectKey)
@@ -149,7 +149,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: continue
         val ownerEnvHint = if (!meta?.directParentThreadId.isNullOrBlank()) {
-            thread.environmentId.trim()
+            subEnv.ifBlank { thread.environmentId.trim() }
         } else {
             meta?.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: meta?.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }

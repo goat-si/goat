@@ -295,12 +295,11 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
         ThreadFeedSubagentStatus.COMPLETED -> colors.statusOnline
         else -> if (agent.status.isActive) colors.attention else colors.foregroundTertiary
     }
-    val child = agent.childThreadId
-    val openable = child != null && onOpenChild != null
+    val openableChild = agent.childThreadId?.takeIf { it.isNotBlank() && onOpenChild != null }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .workLogPressable(onTap = if (openable) ({ onOpenChild!!(child!!) }) else null, onLongPress = null)
+            .workLogPressable(onTap = openableChild?.let { id -> { onOpenChild?.invoke(id) } }, onLongPress = null)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -327,7 +326,7 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
                     Text("·", style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted)
                     Text(agent.statusLabel, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = dot)
                 }
-                if (openable) {
+                if (openableChild != null) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
