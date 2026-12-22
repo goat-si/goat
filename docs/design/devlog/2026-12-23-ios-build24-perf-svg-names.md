@@ -22,7 +22,6 @@ UX-06, UX-13, UX-14, UX-15, and two problems found on Build 23 with a real fleet
 - The decision list reads the inbox list the connection already has. A connection without one asks again
   with acceptParts, because the host refuses lists over 8 MiB otherwise.
 - Remote SVGs are limited to 2 MB and 60 seconds, sent without cookies, and drawn by ThreadSafeSVG.
-- Remote .ico links draw natively too, because a server can return a scripted SVG there.
 - A reply mounts one stack of thread cards. Titles come from the listed thread first.
 - A board member is named by its thread title, then its alias, then a short id.
 
@@ -46,6 +45,8 @@ targets are not installed on this machine).
 
 ## Open follow-ups (P2)
 
+- Remote .ico links still open in FileWebPreview, which runs scripts. A server could return a scripted SVG
+  there. The brief covered .svg links only.
 - These one-second timers still ignore the app state: ThreadWorktreeSetupCardView, ThreadGitProgressOverlay,
   ThreadAgentsRouteScreen, ComposerConnectionNotice.
 - Visible swipe button labels in ThreadRowActions and the load-earlier rows in ThreadFeedRowView are English
