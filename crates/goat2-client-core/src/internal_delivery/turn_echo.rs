@@ -219,7 +219,8 @@ pub(crate) fn classify_turn_echo(rest: &str, streaming: bool) -> TurnEcho {
 /// `packages/goat2-client/src/botNotifyDedup.ts`.
 fn classify_turn_echo_at(rest: &str, streaming: bool) -> (TurnEcho, Option<usize>) {
     let mut open_block: Option<&str> = None;
-    // Code fence inside the open block: a closing tag quoted in the code does not end the block.
+    // Code fence inside the open block: there a closing tag ends the block only at the start or end of a
+    // line, so one quoted in the code does not.
     let mut block_fence: Option<(char, usize)> = None;
     let mut after_role = false;
     let mut internal = false;
@@ -255,8 +256,11 @@ fn classify_turn_echo_at(rest: &str, streaming: bool) -> (TurnEcho, Option<usize
                 (Some((c, n)), Some((close, len))) if c == close && len >= n => block_fence = None,
                 _ => {}
             }
-            let close = find_close_tag(raw, name)
-                .filter(|_| !in_code || raw.trim_start().starts_with("</"));
+            let close = find_close_tag(raw, name).filter(|&end| {
+                !in_code
+                    || raw.trim_start().starts_with("</")
+                    || raw.get(end..).is_none_or(|tail| tail.trim().is_empty())
+            });
             if let Some(end) = close {
                 open_block = None;
                 block_fence = None;

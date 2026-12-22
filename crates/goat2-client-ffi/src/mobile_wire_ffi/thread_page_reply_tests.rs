@@ -145,3 +145,27 @@ fn mobile_wire_page_keeps_a_notification_that_says_more_than_the_reply() {
     );
     assert_eq!(texts(&page), ["OK", "OK, but the deploy FAILED"]);
 }
+
+#[test]
+fn mobile_wire_page_drops_a_notification_only_when_replies_cover_it() {
+    let shown = |lines: Value| {
+        let page = project(json!({"lines": lines}), json!({}));
+        texts(&page)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let failed = "Done.\nBut the deploy FAILED.";
+    assert_eq!(
+        shown(json!([assistant(1, "Done."), notified(2, failed)])),
+        ["Done.", failed]
+    );
+    assert_eq!(
+        shown(json!([
+            assistant(1, "First."),
+            assistant(2, "Second."),
+            notified(3, "First.\n\nSecond.")
+        ])),
+        ["First.", "Second."]
+    );
+}

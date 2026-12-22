@@ -263,4 +263,34 @@ fn internal_delivery_many_fences_in_blocks_scan_each_line_once() {
     assert_eq!(sanitize_assistant_reply(&unclosed, false), "End.");
     let open = "Start.\n<USER_REQUEST>\n".to_owned() + &"```\nx\n```\n".repeat(20_000);
     assert_eq!(sanitize_assistant_reply(&open, false), "Start.");
+    let closed = format!("{open}</USER_REQUEST>\nAnswer");
+    assert_eq!(sanitize_assistant_reply(&closed, false), "Start.\nAnswer");
+}
+
+#[test]
+fn internal_delivery_tag_after_a_bare_marker_is_held_while_streaming() {
+    let text = "NO_REPLY\n<ADDITIONAL_METADATA> The current local time is: 2026";
+    for (end, _) in text.char_indices().skip(1) {
+        assert!(
+            is_suppressed_assistant_message(&text[..end], true),
+            "{:?}",
+            &text[..end]
+        );
+    }
+    assert!(is_suppressed_assistant_message(text, true));
+}
+
+#[test]
+fn internal_delivery_answer_after_an_echo_keeps_its_own_tags_and_code() {
+    let quoted = "The leaked format is:\n<USER_REQUEST>...\nThat is the whole answer.";
+    let text = format!("NO_REPLY\n<user_input>x</user_input>\n{quoted}");
+    assert_eq!(sanitize_assistant_reply(&text, false), quoted);
+    let fenced = "NO_REPLY\n<USER_REQUEST>\n```\ncode\n```</USER_REQUEST>\nFinal answer.";
+    assert_eq!(sanitize_assistant_reply(fenced, false), "Final answer.");
+    assert!(!is_suppressed_assistant_message(fenced, false));
+    let direct = "Start.\n<USER_REQUEST>\n```\ncode\n```</USER_REQUEST>\nFinal answer.";
+    assert_eq!(
+        sanitize_assistant_reply(direct, false),
+        "Start.\nFinal answer."
+    );
 }

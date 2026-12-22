@@ -390,9 +390,7 @@ pub fn wire_project_thread_page_json(
                     && !trimmed.is_empty()
                     && let Some(ref rid) = effective_run_id
                     && let Some(replies) = prepass_state.completed_assistant_texts_by_run.get(rid)
-                    && replies
-                        .iter()
-                        .any(|r| r.starts_with(trimmed) || extends_by_lines(trimmed, r))
+                    && replies_cover(trimmed, replies)
                 {
                     continue;
                 }
@@ -602,10 +600,19 @@ pub fn wire_project_thread_page_json(
     })
 }
 
-/// Whether `text` is `reply` with more lines after it: the notification joins several replies.
-fn extends_by_lines(text: &str, reply: &str) -> bool {
-    text.strip_prefix(reply)
-        .is_some_and(|rest| rest.starts_with(['\n', '\r']))
+/// Whether the replies of a run already show all of a notification: one starts with it, or it is made of
+/// them in order.
+fn replies_cover(notification: &str, replies: &[String]) -> bool {
+    let mut rest = notification;
+    for reply in replies {
+        if reply.starts_with(notification) {
+            return true;
+        }
+        if let Some(after) = rest.strip_prefix(reply.as_str()) {
+            rest = after.trim_start();
+        }
+    }
+    rest.is_empty()
 }
 
 fn parse_options(raw: Option<&str>) -> Result<ThreadPageProjectOptions, FfiMobileWireError> {
