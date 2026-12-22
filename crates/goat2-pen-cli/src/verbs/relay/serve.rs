@@ -507,7 +507,7 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     } else {
         TlsMode::Plain
     };
-    let webhook = parse_webhook_flags(
+    let webhook_ingress = parse_webhook_flags(
         WebhookFlags {
             listen: fs.str("webhook-listen"),
             host: fs.str("webhook-host"),
@@ -519,8 +519,10 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
         !keys.is_empty() || keys_path.is_some(),
     )
     .map_err(bad)?;
-    let mut config = Config::default();
-    config.webhook_ingress = webhook;
+    let mut config = Config {
+        webhook_ingress,
+        ..Config::default()
+    };
     config.transport.public_origin = public_origin;
     config.transport.max_sockets = max_sockets as usize;
     config.transport.max_per_ip = max_per_ip as usize;

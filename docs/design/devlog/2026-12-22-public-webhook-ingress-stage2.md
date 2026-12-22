@@ -109,11 +109,53 @@ caller), S22 (unguarded recovery) and S23 (setting without a reader). No third a
 answers in code. Left open on purpose: mobile still shows the local address, because a change under `apps/mobile/src`
 needs a simulator capture this Linux VM cannot make.
 
+## Deviations from the plan
+
+- `hold` names the target Hub, so only that Hub can bind next. The plan let any node of the account bind.
+- A Hub registers a route on the relay whose public host the route was opened on, chosen among the connected relays.
+- Peer keys come from one fresh daemon snapshot per lookup, and a signing key must derive the node id beside it.
+- Three Stage 1 transfer tests changed with S21 and S22: recovery now waits while a binding is `Migrating`, and an owner's
+  abort releases the relay's hold first. The fence still stays whenever the relay can not confirm that release.
+- The transfer operations (export, stage, activate, abort) still have no caller outside their module and tests, as in
+  Stage 1. A live host runs their recovery only, so a person can not move a webhook yet.
+
+## Diff review
+
+One round by the plan's reviewer (Sonnet 5.6, high) on `f88490eb91`, read only: PASS, no P0, no P1. It agreed with the
+three changed tests. Fixed after it: the wire contract (`pen/protocol/CONTRACT.md`) and the test that did not reach the
+4 MiB window. That test now fails without the exemption. Open, not blocking:
+
+- P2: the relay's state file is synced but its folder is not, so a power loss could undo the last change.
+- P3: queued relay answers share the delivery frames' exemption from the per-socket cap; an address shown for a routine
+  never includes a separately declared URL secret; a deleted endpoint's route is revoked at the next route change or
+  reconnect, and the Hub answers `404` meanwhile; a transfer request stops at the first relay that times out; no
+  end-to-end test restarts the relay in the middle of a move.
+
 ## Verification proofs
 
-Phase 1 so far: `is_json_content_type` failed on `application/cloudevents+json` before the change and passes after it
-(`cargo test -p goat2-host-gateway bot_api`, 18 passed). The address rules pass in Rust (3 tests) and TypeScript (9
-tests) over one shared case file, and `cargo test -p goat2-contracts --test generated` passes (7).
+On the tree merged with `goat2` (`f88490eb91` and the fixes above), `CARGO_BUILD_JOBS` at most 2, `RUST_TEST_THREADS=2`:
 
-NOT RUN: every other row. `scripts/disk-preflight.sh` reports 239 GB free and refuses this VM because kache is
-not installed; lanes do not install shared tools, so builds here run without kache.
+| Check | Result |
+|---|---|
+| `cargo test -p goat2-contracts` | 966 passed |
+| `cargo test` of `goat2-pen-proto`, `-relay`, `-net`, `-cli` (lib and the listed integration tests) | passed, except 6 `login` tests of the CLI (below) |
+| `cargo test -p goat2-pen-node --lib` | 285 passed, 1 failed (below) |
+| `cargo test -p goat2-host-gateway -p goat2-secret-redaction -p goat2-mesh` | 453 passed |
+| `cargo test -p goat2-host-ports -p goat2-host-ws -p goat2-host-mcp-dispatch --lib` | 1850 passed |
+| `cargo test -p goat2-host-bot --lib` | 448 passed |
+| `cargo test -p goat2-host-scheduler --lib gateway_routine` | 10 passed |
+| `cargo check -p goat2-host --tests`, `cargo fmt --all -- --check` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` on the 13 touched crates | exit 0 |
+| `check-layers.py --manifests`, `pnpm check:ratchets`, `pnpm -r typecheck`, `check-web-i18n.ts` | exit 0; `host-core` 91429 of 91495, `goat2-host` 14325 of 14339 |
+| `pnpm --filter @goat2/web test src/settings/`, `@goat2/client` `webhookAddress` | 1044 and 8 passed |
+| Playwright `public-webhook-address`, `agent-browser-settings` | light and dark, 4 passed |
+
+End to end: `live_tests.rs` runs the served relay, a node uplink, the Hub adapter and SQLite together. A sender waits while
+another connection holds SQLite's write lock and gets `200` after the commit; a detached host is `503` with
+`Retry-After: 5`; a webhook moves between two Hubs with its address, after an abandoned first move. `webhook_attach.rs` runs
+the real daemon's control socket.
+
+NOT RUN: 6 `goat2-pen-cli` login tests, 1 `goat2-pen-node` account test and the Go parity suites. They build `pen/`, which
+needs Go 1.26, and this machine has 1.22. None covers code changed here.
+NOT RUN: `goat2-host` integration tests (type-checked only), a public listener on the internet, Windows and macOS.
+NOT RUN: `scripts/disk-preflight.sh` refuses this machine because kache is not installed (239 GB free); builds ran without it.

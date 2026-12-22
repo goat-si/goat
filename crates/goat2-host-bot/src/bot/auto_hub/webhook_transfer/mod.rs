@@ -30,8 +30,8 @@ use goat2_host_core::gateway::transfer::{SealedPublicRoute, StagedWebhookImport}
 use goat2_host_core::gateway::webhooks::WebhookSecret;
 use goat2_host_ports::scheduled_tasks::webhook_transfer::{
     activate_imported_webhook_task, import_webhook_task, lock_webhook_task_for_export,
-    owner_webhook_writes, release_webhook_task_lock, retire_transferred_webhook_task,
-    snapshot_webhook_task, webhook_task_transfer_lock,
+    owner_webhook_writes, release_webhook_task_lock, snapshot_webhook_task,
+    webhook_task_transfer_lock,
 };
 use goat2_pen_proto::identity;
 

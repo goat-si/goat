@@ -1,6 +1,5 @@
 //! The public webhook listener against a real relay: a node's uplink carries deliveries, answers and route requests.
 
-#[allow(dead_code)]
 mod p3a_support;
 
 use std::collections::HashMap;
@@ -40,11 +39,14 @@ struct Live {
 async fn live() -> Live {
     let dir = tempfile::tempdir().unwrap();
     let public = SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes();
-    let mut config = Config::default();
-    config.webhook_ingress = Some(WebhookListenerConfig {
+    let webhook_ingress = Some(WebhookListenerConfig {
         store_deadline_ms: 2000,
         ..WebhookListenerConfig::new(String::new(), HOST.into(), dir.path().join("routes.json"))
     });
+    let config = Config {
+        webhook_ingress,
+        ..Config::default()
+    };
     let wiring = Wiring {
         entitlements: Some(Arc::new(EntitlementVerifier {
             keys: HashMap::from([("k1".to_owned(), public.to_vec())]),
@@ -291,7 +293,6 @@ async fn full_size_deliveries_leave_a_client_session_open() {
     let open = hub.peer.msg().await;
     assert_eq!(open[0], wire::FRAME_OPEN);
     let sid = u32::from_le_bytes(open[1..5].try_into().unwrap());
-    // The node reads nothing: the session's own bytes stay just inside its share of the window.
     let answer = |payload: &[u8]| {
         let mut b = vec![wire::FRAME_DATA];
         b.extend_from_slice(&sid.to_le_bytes());
@@ -300,18 +301,22 @@ async fn full_size_deliveries_leave_a_client_session_open() {
     };
     hub.peer.send(&answer(b"hello")).await;
     client.msg().await;
-    let body = vec![b'x'; webhook::MAX_UPLINK_BODY_BYTES as usize];
-    for _ in 0..3 {
-        let sent = post(&live, body.clone());
-        let (id, delivery) = hub.delivery().await;
-        assert!(delivery.body_b64.len() > body.len());
-        // Unacknowledged until after the client spoke.
-        client.send(&[7; 1000]).await;
-        assert_eq!(hub.peer.msg().await[0], wire::FRAME_DATA);
-        hub.ack_bytes().await;
-        hub.say(id, stored()).await;
-        assert_eq!(sent.await.unwrap().0, 200);
+    // The node acknowledges nothing: this session's own bytes nearly fill what one session may use.
+    let chunk = vec![7; 64 << 10];
+    for _ in 0..62 {
+        client.send(&chunk).await;
+        assert_eq!(hub.peer.msg().await.len(), wire::HEADER_LEN + chunk.len());
     }
+    // One full-size delivery on top would pass the 4 MiB window if its bytes counted there.
+    let body = vec![b'x'; webhook::MAX_UPLINK_BODY_BYTES as usize];
+    let sent = post(&live, body.clone());
+    let (id, delivery) = hub.delivery().await;
+    assert!(delivery.body_b64.len() > body.len());
+    client.send(&[7; 1000]).await;
+    assert_eq!(hub.peer.msg().await.len(), wire::HEADER_LEN + 1000);
+    hub.ack_bytes().await;
+    hub.say(id, stored()).await;
+    assert_eq!(sent.await.unwrap().0, 200);
     assert!(!client.has_ended() && !hub.peer.has_ended());
 }
 
