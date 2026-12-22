@@ -10,6 +10,7 @@ use goat2_contracts::{
     Actor, CreationSource, InputAccepted, InputId, InputMode, InputSource, InputSteering, LogEvent,
     RunId, RunStarted, RuntimeMode, ThreadId, ThreadKind,
 };
+use goat2_host_core::store::ThreadStore as _;
 use goat2_host_core::test_store::{Counting, filler};
 
 use super::pen2_cross_thread_tests::{
@@ -126,6 +127,61 @@ async fn thread_send_learns_who_started_the_run_from_the_new_lines_off_the_async
         "the second send read {} lines",
         second.1
     );
+}
+
+/// The check reads the log ahead, then waits for the capability fence. What is written in between
+/// counts: here an agent steers the run while a policy write holds the fence.
+#[tokio::test]
+async fn a_line_written_between_the_read_ahead_and_the_fenced_check_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, store) = open(dir.path()).await;
+    host.secrets_state()
+        .memory()
+        .set_peer_access(Some(full_access_peer_table(WIN_NODE, HUB_NODE)));
+    let thread = create_remote_launched(
+        &host,
+        "thr_launched",
+        ThreadKind::User,
+        RuntimeMode::FullAccess,
+        None,
+        RemoteWorkKind::Launch,
+        true,
+        true,
+    );
+    let caller = live_person_run(&host, &thread);
+    let run = caller.run_id.clone();
+    assert!(owner_interactive_remote_launch_cross_thread(&host, &thread, &run).await);
+
+    let policy_write = host.secrets_state().memory().send_fence_pause().await;
+    assert!(policy_write.is_some());
+    let views = host.bot_state().run_origins().views();
+    let before = views.calls();
+    let check = tokio::spawn({
+        let (host, thread, run) = (host.clone(), thread.clone(), run.clone());
+        async move { owner_interactive_remote_launch_cross_thread(&host, &thread, &run).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while views.calls() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the read ahead");
+    // Waits until that call is over: it holds the view while it reads.
+    assert!(views.retained(&thread).0 > 0);
+    let mut agent = person("in_agent");
+    agent.from = InputSource::System;
+    agent.starts_run = false;
+    let steer = LogEvent::InputSteering(InputSteering {
+        input_id: agent.input_id.clone(),
+        run_id: run,
+    });
+    store
+        .append(&thread, vec![LogEvent::InputAccepted(agent), steer])
+        .unwrap();
+    assert!(!check.is_finished(), "the check waits for the fence");
+    drop(policy_write);
+    assert!(!check.await.unwrap(), "the agent's steer was not seen");
 }
 
 #[tokio::test]

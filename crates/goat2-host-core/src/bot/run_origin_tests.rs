@@ -492,9 +492,125 @@ fn a_damaged_segment_refuses_until_the_log_was_read_intact() {
         .append(&thread(), vec![agent("s"), steering("s", "r")])
         .unwrap();
     assert_eq!(viewed(&warm, &store, &run), (true, false));
-    // A question the view cannot answer goes to the damaged log, and refuses.
     std::fs::write(&segment, intact).unwrap();
     assert_eq!(viewed(&cold, &store, &run), whole(&store, &run));
+}
+
+/// Overwrites the start of the hot file's line `back` lines before its last, in place.
+fn damage_hot_line(dir: &Path, back: usize) {
+    use std::io::{Seek, SeekFrom, Write};
+    let path = dir
+        .join("threads")
+        .join(thread().as_str())
+        .join("goat.jsonl");
+    let raw = std::fs::read(&path).unwrap();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain((1..raw.len()).filter(|at| raw[at - 1] == b'\n'))
+        .collect();
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    let start = starts[starts.len() - 1 - back];
+    file.seek(SeekFrom::Start(start as u64)).unwrap();
+    file.write_all(b"####").unwrap();
+}
+
+/// The same rule in the hot file: a warm view reads its last line and what follows, so damage before
+/// that line does not refuse, and damage to that line does.
+#[test]
+fn a_damaged_hot_line_refuses_a_cold_view_and_the_last_line_every_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), u64::MAX);
+    let run = long_log(&store, 100);
+    let warm = RunOrigins::default();
+    assert_eq!(viewed(&warm, &store, &run), (true, true));
+    damage_hot_line(dir.path(), 3);
+    assert_eq!(whole(&store, &run), (false, false));
+    assert_eq!(viewed(&RunOrigins::default(), &store, &run), (false, false));
+    assert_eq!(viewed(&warm, &store, &run), (true, true));
+    damage_hot_line(dir.path(), 0);
+    assert_eq!(viewed(&warm, &store, &run), (false, false));
+}
+
+/// The events of an old run were dropped, so a question about it reads the log whole. When that log
+/// is damaged at that moment the answer is an error, which the callers refuse on.
+#[test]
+fn a_question_the_view_cannot_answer_refuses_on_a_damaged_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), 64 * 1024);
+    store.create(&thread(), created()).unwrap();
+    let old = RunId::new("old");
+    let mut events = turn(person("a"), "old");
+    events.push(done("old"));
+    store.append(&thread(), events).unwrap();
+    store.append(&thread(), many_runs(0, 400)).unwrap();
+    store.append(&thread(), turn(person("b"), "live")).unwrap();
+    let live = RunId::new("live");
+    let origins = RunOrigins::default();
+    assert_eq!(viewed(&origins, &store, &live), (true, true));
+    store.take_read();
+    assert_eq!(viewed(&origins, &store, &old), (true, true));
+    assert!(
+        store.take_read() > 2 * 1_600,
+        "each check read the log whole"
+    );
+    std::fs::write(segments(dir.path()).remove(0), b"not a segment").unwrap();
+    assert_eq!(viewed(&origins, &store, &live), (true, true));
+    assert_eq!(whole(&store, &old), (false, false));
+    assert!(origins.started_by_person(&store, &thread(), &old).is_err());
+    assert!(origins.driven_by_person(&store, &thread(), &old).is_err());
+}
+
+/// Two callers at once on a view nobody read yet: one reads the log, both get the answer.
+#[test]
+fn two_callers_at_once_share_one_whole_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), 64 * 1024);
+    let run = long_log(&store, 3_000);
+    let lines = usize::try_from(store.last_seq(&thread()).unwrap()).unwrap();
+    let origins = RunOrigins::default();
+    store.take_read();
+    let together = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                together.wait();
+                for _ in 0..20 {
+                    assert_eq!(viewed(&origins, &store, &run), (true, true));
+                }
+            });
+        }
+    });
+    // The first check reads every line, each of the other 79 only the last.
+    assert_eq!(store.take_read(), lines + 79);
+}
+
+/// A view past its bound (thousands of inputs no run started) stays until another such view needs
+/// the place: the check that follows a read-ahead does not read the log again.
+#[test]
+fn the_newest_view_past_its_bound_is_kept_and_only_that_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), u64::MAX);
+    let origins = RunOrigins::default();
+    let (first, second) = (ThreadId::new("thr_first"), ThreadId::new("thr_second"));
+    for id in [&first, &second] {
+        store.create(id, created()).unwrap();
+        let waiting = (0..2 * crate::gate_log::MAX_HELD).map(|n| person(&format!("w{n}")));
+        store.append(id, waiting.collect()).unwrap();
+        store
+            .append(id, vec![person("a"), started("r", &["a"])])
+            .unwrap();
+    }
+    let read = |id: &ThreadId| {
+        store.take_read();
+        let run = RunId::new("r");
+        assert!(origins.driven_by_person(&store, id, &run).unwrap());
+        store.take_read()
+    };
+    let whole = 2 * crate::gate_log::MAX_HELD;
+    assert!(read(&first) > whole);
+    assert_eq!(read(&first), 1, "the view was kept");
+    assert!(read(&second) > whole);
+    assert_eq!(read(&second), 1);
+    assert!(read(&first) > whole, "only the newest is kept");
 }
 
 #[test]

@@ -4,6 +4,11 @@
 //! reads take one snapshot under the thread lock (the open hot file up to its head, and the sealed
 //! segments that belong to it) and then decode each segment once. The answer is the lines the pages
 //! give, in one state of the log: appends and compactions after the snapshot change nothing in it.
+//!
+//! Two answers differ from paging when lines are damaged. A read decodes no line of `goat.jsonl` at or
+//! before its cursor except the one that ends the scan, where a page went on to its full size, so
+//! damage further back goes unnoticed. And a bounded read can answer "exceeded" where a page met a
+//! damaged line first ([segment_after]). Neither returns a line that paging would not.
 
 use super::*;
 
@@ -293,7 +298,9 @@ fn segment_after(
                 },
             };
             damaged = Some(error);
-            // Only lines newer than the damage can still answer that the limits are exceeded.
+            // Lines collected before the damage no longer count: it is reported unless the newer lines
+            // alone exceed the limits. When the older ones exceeded them, this read ended before it got
+            // here and answered "exceeded", where paging back meets the damage first.
             out = Collected::new(limits);
             Ok(true)
         },

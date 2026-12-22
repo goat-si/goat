@@ -11,8 +11,8 @@
 //! of them (an older run, a run started a second time, an input accepted a second time) is decided
 //! from one whole read. A read error is returned and the callers refuse.
 //!
-//! As for the approval gates ([goat2_host_cua::gate_log]), a sealed segment damaged after the view
-//! read it no longer refuses the answer; one damaged before that does.
+//! As for the approval gates ([goat2_host_cua::gate_log]), a line damaged after the view read it no
+//! longer refuses the answer, unless it is the view's last line. Damage before that does.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -23,8 +23,8 @@ use goat2_host_store::{StoreResult, ThreadStore};
 
 use super::cross_thread::{is_person_driven_run, is_person_started_run};
 
-/// Dropped runs and inputs a view remembers. A view that dropped more is not kept, so its thread is
-/// read whole on every call and memory per thread stays bounded.
+/// Dropped runs and inputs a view remembers. Of the views that dropped more only the newest is kept,
+/// as of those that hold too many events, so memory stays bounded.
 const MAX_DROPPED: usize = 16 * 1024;
 
 /// Every accepted input (without its content), run start, steer and delivery.
@@ -65,6 +65,9 @@ impl RunOriginEvents {
 }
 
 impl Selector for RunOriginEvents {
+    /// The remote cross-thread check reads the log ahead and asks again under the capability fence.
+    const KEEP_NEWEST_LARGE: bool = true;
+
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent> {
         match event {
             LogEvent::InputAccepted(input) => {
@@ -147,5 +150,11 @@ impl RunOrigins {
             |selector, events| selector.covers(run, events),
             policy,
         )
+    }
+
+    /// The views themselves, for tests that count their calls or wait for one to end.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn views(&self) -> &LogViews<RunOriginEvents> {
+        &self.views
     }
 }

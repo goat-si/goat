@@ -1,6 +1,7 @@
 //! Redacted, branch-isolated thread history renderer for PR text generation (moved out of
 //! `goat2-host-core/src/git_text.rs`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -35,20 +36,35 @@ pub fn text_generation_route(
     settings: &SettingsStore,
 ) -> Option<ModelSelection> {
     let saved = settings.get().text_generation_model_selection;
-    let can_start = |id: &str| providers.factory_for_start(id).is_ok();
-    let listed: Option<Vec<String>> = providers.with_current(|list| {
-        let ids = list?.iter().map(|entry| entry.instance_id.to_string());
-        Some(ids.collect())
-    });
-    let Some(mut startable) = listed else {
-        return can_start(saved.instance_id.as_str()).then_some(saved);
-    };
-    // Asked with the list released (see [Providers::with_current]). An instance listed since then
-    // counts as not startable until the next call.
-    startable.retain(|id| can_start(id));
-    providers.with_current(|list| {
-        resolve_text_generation_route(&saved, list?, |id| startable.iter().any(|s| s == id))
-    })
+    // Asking whether an instance can start prepares its home folder, so only those the route depends
+    // on are asked. The resolver names them: every candidate for the default model, otherwise one
+    // after the other until one gives a route. They are asked with the list released (see
+    // [Providers::with_current]), and then the resolver runs again.
+    let ask_all = saved == goat2_contracts::default_text_generation_model_selection();
+    let mut asked: HashMap<String, bool> = HashMap::new();
+    loop {
+        let unknown = RefCell::new(Vec::new());
+        let can_start = |id: &str| {
+            asked.get(id).copied().unwrap_or_else(|| {
+                unknown.borrow_mut().push(id.to_owned());
+                false
+            })
+        };
+        let route = providers.with_current(|list| match list {
+            Some(list) => resolve_text_generation_route(&saved, list, can_start),
+            None => can_start(saved.instance_id.as_str()).then(|| saved.clone()),
+        });
+        let unknown = unknown.into_inner();
+        if unknown.is_empty() {
+            return route;
+        }
+        let next = if ask_all { unknown.len() } else { 1 };
+        for id in unknown.into_iter().take(next) {
+            asked
+                .entry(id)
+                .or_insert_with_key(|id| providers.factory_for_start(id).is_ok());
+        }
+    }
 }
 
 /// Executes a schema-validated background text-generation request for git/PR actions.

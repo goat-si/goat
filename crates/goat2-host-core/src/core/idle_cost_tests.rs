@@ -104,6 +104,48 @@ async fn host_status_copies_neither_the_cards_nor_the_providers() {
     assert_eq!(store.take_card_copies(), 0, "card set copies");
 }
 
+/// A pinned text model that can run answers alone: status does not prepare the home folder of any
+/// other instance. Without it the fallbacks are asked.
+#[tokio::test]
+async fn status_with_a_pinned_text_model_prepares_no_other_provider_home() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("provider-instances.json"),
+        serde_json::json!([
+            { "instanceId": "codex", "driver": "codex", "enabled": true },
+            { "instanceId": "codex-2", "driver": "codex", "enabled": true }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let (host, _store) = open(dir.path(), None);
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let listed = host
+        .providers_ready(Duration::from_secs(10))
+        .await
+        .expect("the first provider list");
+    assert!(listed.iter().any(|p| p.instance_id.as_str() == "codex-2"));
+    let pin = |instance: &str| {
+        let selection = goat2_contracts::ModelSelection {
+            instance_id: instance.into(),
+            model: "pinned-model".into(),
+            options: None,
+        };
+        host.inner
+            .settings
+            .update(|s| s.text_generation_model_selection = selection)
+            .unwrap();
+    };
+    let home = dir.path().join("provider-homes").join("codex-2");
+    pin("codex");
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(WsHost::host_status(&host).unwrap().git_text_generation);
+    assert!(!home.exists(), "status prepared a provider it did not need");
+    pin("gone");
+    assert!(crate::git_text::ready(&host), "a fallback answers");
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_expiry_timer_copies_no_card() {
     let dir = tempfile::tempdir().unwrap();

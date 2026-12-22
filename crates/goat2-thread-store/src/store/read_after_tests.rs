@@ -226,6 +226,16 @@ fn a_bounded_read_past_its_limit_does_not_report_older_damage() {
         read(usize::MAX),
         Err(StoreError::CorruptLog { .. })
     ));
+    // Newer damage, which paging meets first: more lines than the limit before it in the segment
+    // answer "exceeded" here, and an error by page. An unbounded read reports it either way.
+    let at = lines.len() - 3;
+    lines[at] = b"{damaged".to_vec();
+    reseal(&seg, &lines);
+    let hot = head(&store) - seg.last;
+    let limit = usize::try_from(hot).unwrap() + 100;
+    assert!(read(limit).unwrap().is_none());
+    assert!(paged(&store, seg.first).is_err());
+    assert!(read(usize::MAX).is_err());
 }
 
 #[test]
