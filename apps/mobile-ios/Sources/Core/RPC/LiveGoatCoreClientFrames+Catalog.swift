@@ -263,12 +263,15 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     @discardableResult
     func updateProviders(from root: [String: Any], environmentID: String) -> Bool {
-        guard let providers = root["providers"] as? [[String: Any]] else { return false }
+        guard let listed = root["providers"] as? [[String: Any]] else { return false }
+        // Providers that can run come first, so a new task and a model id two providers share never start on one that cannot.
+        let entries = listed.map { (entry: $0, availability: ComposerProviderAvailability(entry: $0)) }
+        let providers = entries.filter { $0.availability == .ready } + entries.filter { $0.availability != .ready }
         let targetEnv = Self.nonEmpty((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
         var models: [ComposerModelOption] = [], traits: [String: ComposerModelTraits] = [:]
         var instanceMap: [String: String] = [:], instancesByModel: [String: Set<String>] = [:], seen = Set<String>()
 
-        for provider in providers {
+        for (provider, availability) in providers {
             if let enabled = provider["enabled"] as? Bool, !enabled { continue }
             let instanceID = Self.nonEmpty(provider["instanceId"]) ?? Self.nonEmpty(provider["driver"]) ?? ""
             let driver = Self.nonEmpty(provider["driver"]) ?? instanceID
@@ -283,7 +286,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 let descriptors = LiveThreadEngineConfig.parseOptionDescriptors(from: caps)
                 let supportsReasoning = (caps?["supportsReasoning"] as? Bool) ?? (rawModel["supportsReasoningEffort"] as? Bool)
                     ?? descriptors.contains(where: ComposerProviderOptions.isReasoning)
-                let isDefault = (rawModel["isDefault"] as? Bool) ?? false
+                let isDefault = availability == .ready && (rawModel["isDefault"] as? Bool) ?? false
                 if !instanceID.isEmpty {
                     if instanceMap[slug] == nil { instanceMap[slug] = instanceID }
                     instancesByModel[slug, default: []].insert(instanceID)
@@ -294,9 +297,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     providerLabel: label, providerInstanceID: instanceID.isEmpty ? nil : instanceID,
                     supportsReasoningEffort: supportsReasoning, optionDescriptors: descriptors,
                     supportedRuntimeModes: supportedModes, showsInteractionModeToggle: showsToggle, isDefault: isDefault,
-                    subtitle: Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
+                    subtitle: availability.note(provider: label, locale: GoatL10n.activeLocale) ?? Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
-                    canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: (rawModel["isUnavailable"] as? Bool) ?? false
+                    canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false
                 )
                 models.append(option)
                 let mTraits = ComposerModelTraits(effortLevels: supportsReasoning ? ReasoningEffortLevel.allCases : [], defaultEffort: supportsReasoning ? .high : nil, isDefault: isDefault)
