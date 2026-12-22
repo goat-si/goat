@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.designsystem.components.DomainButton
 import si.goat.mobile.designsystem.components.DomainButtonTone
@@ -525,6 +526,18 @@ private fun ToolbarIconButton(
     }
 }
 
+/** The computer a link names, by id or by name. A name two computers share says nothing, so neither is guessed. */
+internal fun noteLinkDestination(environmentId: String, link: NoteThreadLink, hosts: List<HostConnectionSummary>): String? {
+    val host = link.host ?: return HostScopedThreadId.parse(link.threadId, environmentId).environmentId
+    return hosts.firstOrNull { it.id == host }?.id ?: hosts.filter { it.name == host }.singleOrNull()?.id
+}
+
+/** The workspace names threads by computer and thread id, while a note keeps the thread's own id. */
+internal fun noteLinkedThread(destination: String, threadId: String, threads: List<ThreadSummary>): ThreadSummary? {
+    val wanted = HostScopedThreadId.parse(threadId, destination)
+    return threads.firstOrNull { HostScopedThreadId.parse(it.id, it.environmentId.ifEmpty { destination }) == wanted }
+}
+
 /**
  * Linked thread card matching RN `NoteLinkedThread.tsx:14-61`.
  * Hides "Open thread" when destination is unknown or `Thread` is not registered in [LocalGoatNavigator].
@@ -538,14 +551,8 @@ internal fun NoteLinkedThreadCard(
 ) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    val destination = if (link.host == null) {
-        environmentId
-    } else {
-        hosts.find { it.name == link.host || it.id == link.host }?.id
-    }
-    val threadShell = destination?.let { dest ->
-        threads.find { it.id == link.threadId && (it.environmentId.isEmpty() || it.environmentId == dest) }
-    }
+    val destination = noteLinkDestination(environmentId, link, hosts)
+    val threadShell = destination?.let { noteLinkedThread(it, link.threadId, threads) }
     val presentation = noteThreadPresentation(link, threadShell?.title)
 
     Surface(
@@ -583,7 +590,7 @@ internal fun NoteLinkedThreadCard(
                     onClick = {
                         navigator.selectDetail(
                             GoatRoute.Thread(
-                                GoatThreadTarget.Existing(GoatThreadRef(destination, link.threadId)),
+                                GoatThreadTarget.Existing(GoatThreadRef(destination, HostScopedThreadId.parse(link.threadId, destination).threadId)),
                             ),
                         )
                     },

@@ -9,6 +9,7 @@ import java.util.Locale
 import si.goat.mobile.features.bots.GoatBotHostLink
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderReference
 import si.goat.mobile.features.threads.find.ConversationFindEntry
 import si.goat.mobile.features.threads.find.ConversationFindMatch
@@ -388,6 +389,12 @@ data class GoatBotFullSnapshot(
     val computersCount: Int? = null,
     /** Routines list loaded without error (`MobileBotWork.tsx:527`). */
     val routinesKnown: Boolean = true,
+    /** Why the routine list could not be read. The routines shown then are the last ones that were. */
+    val routinesError: String? = null,
+    /** A message written while the computer is away is kept on this phone and sent when it is back. */
+    val canQueueOffline: Boolean = false,
+    /** What a message does while a turn runs, from Settings. */
+    val followUpDefault: ComposerDispatchMode = ComposerDispatchMode.QUEUE,
     /** Suggested actions hidden on this device; null until read (`MobileBotSuggested.tsx:40,50`). */
     val hiddenSuggestions: Set<GoatBotSuggestionId>? = emptySet(),
     /** Host advertises `capabilities.goatBotTaskThreads` (`goatBotHomeMode.ts:89`). */

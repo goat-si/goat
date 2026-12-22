@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -113,6 +114,8 @@ data class GoatBotWorkTask(
     val activityPreview: List<GoatBotPeekActivityItem> = emptyList(),
     val summary: String? = null,
     val snoozed: Boolean = false,
+    /** The host's work state (BotWorkState) when it sent no label of its own; the row names it in the app's language. */
+    val state: String? = null,
 )
 
 /** One hit from `channel.searchBotTasks` (`MobileBotTaskSearch.tsx:95-116`). */
@@ -464,10 +467,14 @@ data class GoatBotFullUiState(
     val isResettingMemory: Boolean = false,
     val isResettingSession: Boolean = false,
     val isStoppingRun: Boolean = false,
+    /** How often Stop was pressed in this chat. */
+    val stopRequests: Int = 0,
     val draftOccupiedAlertVisible: Boolean = false,
     val modelPickerOpen: Boolean = false,
     val showsStopAction: Boolean = false,
     val composerMenuActions: List<GoatBotComposerMenuAction> = emptyList(),
+    /** Steer or Queue as picked in this chat; null follows Settings. */
+    val followUpChoice: ComposerDispatchMode? = null,
     val sendGeneration: Int = 0,
     val botFilesPhase: GoatBotFilesLoadPhase = GoatBotFilesLoadPhase.IDLE,
     val botFiles: List<GoatBotLibraryFile> = emptyList(),
@@ -598,7 +605,7 @@ internal fun renderGoatBotUiState(
     return state.copy(
         rows = nextRows,
         nowMillis = now,
-        canSubmit = chatReady &&
+        canSubmit = (chatReady || snap?.keepsUnsent(state.composerText, state.attachments.size) == true) &&
             GoatBotComposerRules.canSubmit(state.composerText, state.attachments.size, true),
         visibleRoutines = if (state.showAllRoutines) sorted else sorted.take(GoatBotRoutineFormat.VISIBLE_LIMIT),
         findMatchEntryIds = findMatchEntryIds,
