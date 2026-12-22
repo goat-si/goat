@@ -89,6 +89,10 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
     private var openedTabId: String?
     private var stopLog: [String] = []
     private var failsStop = false
+    private var resumeCalls = 0
+    private var failsResume = false
+    private var closedTabs: [String] = []
+    private var failsCloseTab = false
     private var releaseFailuresRemaining = 0
     private var releases = 0
     private var nextTabNumber = 3
@@ -149,9 +153,13 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
     public func recordedInputs() -> [RemoteBrowserRecordedInput] { inputs }
     public func navigations() -> [RemoteBrowserRecordedNavigation] { navigationLog }
     public func stopReasons() -> [String] { stopLog }
+    public func resumeCallCount() -> Int { resumeCalls }
+    public func closedTabIDs() -> [String] { closedTabs }
     public func releaseCount() -> Int { releases }
     public func lastOpenedTabId() -> String? { openedTabId }
     public func setFailsStop(_ fails: Bool) { failsStop = fails }
+    public func setFailsResume(_ fails: Bool) { failsResume = fails }
+    public func setFailsCloseTab(_ fails: Bool) { failsCloseTab = fails }
     public func setReleaseFailures(_ count: Int) { releaseFailuresRemaining = count }
     public func setPausesInput(_ pauses: Bool) { pausesInput = pauses }
     public func pausedInputCount() -> Int { pausedInputContinuations.count }
@@ -332,6 +340,29 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
         try requireOnline()
         if failsStop { throw RemoteBrowserServiceError.failed("") }
         stopLog.append(reason)
+    }
+
+    public func resumeBrowserControl(surface: RemoteBrowserSurface, threadId: String) async throws {
+        _ = threadId
+        surfaceCalls.record("resume", surface)
+        try requireOnline()
+        if failsResume {
+            throw RemoteBrowserServiceError.failed("Could not resume computer use.")
+        }
+        resumeCalls += 1
+        signalTestEvent()
+    }
+
+    public func closeTab(threadId: String, tabId: String) async throws {
+        _ = threadId
+        surfaceCalls.record("closeTab", .browser)
+        try requireOnline()
+        if failsCloseTab {
+            throw RemoteBrowserServiceError.failed("Could not close browser tab.")
+        }
+        closedTabs.append(tabId)
+        hostClosedTab(tabId)
+        signalTestEvent()
     }
 
     // MARK: Internals

@@ -42,9 +42,12 @@ public final class RemoteBrowserViewModel {
     public internal(set) var control: RemoteBrowserControlState?
     public internal(set) var isControlBusy = false
     public internal(set) var isStopping = false
+    public internal(set) var isResuming = false
+    public internal(set) var isClosingTab = false
     public internal(set) var isNavigating = false
     public internal(set) var isForeground = true
     public internal(set) var browserStoppedNotice: String?
+    public internal(set) var resumeFeedbackMessage: String?
     public internal(set) var errorMessage: String?
     public internal(set) var addressError: String?
     public var addressDraft = "" {
@@ -165,13 +168,54 @@ public final class RemoteBrowserViewModel {
 
     public var showsStop: Bool {
         loadState == .live && capabilities.computerUseStop && capabilities.canOperate && unavailableReason != .disconnected
-            && browserStoppedNotice == nil
+            && browserStoppedNotice == nil && streamUnavailableReason != .stopped
+    }
+
+    /// True whenever the browser or desktop live view is currently stopped and eligible for in-sheet Resume (`U-P2-2`).
+    public var isStopped: Bool {
+        browserStoppedNotice != nil || streamUnavailableReason == .stopped || unavailableReason == .stopped
+    }
+
+    /// In-sheet Resume button visibility when stopped and this phone can operate (`U-P2-2`).
+    public var showsResume: Bool {
+        loadState == .live && capabilities.canOperate && unavailableReason != .disconnected && isStopped
+    }
+
+    /// Visibility for the Close Tab control (`PHIL-04`: stays stable while closing instead of disappearing).
+    public var showsCloseActiveTab: Bool {
+        surface == .browser
+            && loadState == .live
+            && capabilities.liveControl
+            && capabilities.canOperate
+            && liveAccess == .watchAndControl
+            && activeTabId != nil
+            && unavailableReason != .disconnected
+    }
+
+    /// Whether tapping Close Tab is currently enabled (disabled while a close RPC is in flight).
+    public var canCloseActiveTab: Bool {
+        showsCloseActiveTab && !isClosingTab
+    }
+
+    /// True when the centered desktop stopped status view owns the single primary Resume CTA (`PHIL-01`).
+    public var showsDesktopStatusResume: Bool {
+        surface == .desktop && unavailableReason == .stopped && showsResume
+    }
+
+    /// True when the control dock owns the single primary Resume CTA (never duplicates `showsDesktopStatusResume`).
+    public var showsDockResume: Bool {
+        showsResume && !showsDesktopStatusResume
     }
 
     public var stopDisclosure: String? {
         guard showsStop else { return nil }
-        let machine = remoteMachineName ?? "this machine"
-        return "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. Resume on desktop."
+        return RemoteBrowserL10n.stopDisclosure(machineName: remoteMachineName)
+    }
+
+    /// Localized browser-stopped notice for the dock (matches in-sheet Resume availability instead of contradicting it).
+    public var displayBrowserStoppedNotice: String? {
+        guard surface == .browser, browserStoppedNotice != nil else { return nil }
+        return RemoteBrowserL10n.browserStoppedNotice(canResume: showsResume)
     }
 
     public var statusNotice: String? {

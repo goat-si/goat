@@ -57,6 +57,17 @@ public struct RemoteBrowserScreenView: View {
                         RemoteBrowserIconButton(symbol: "xmark", label: "Close browser", floating: true, action: onClose)
                     }
                     Spacer(minLength: 8)
+                    if viewModel.showsCloseActiveTab, !viewModel.showsTabMenu {
+                        RemoteBrowserIconButton(
+                            symbol: "xmark.square",
+                            label: viewModel.isClosingTab ? RemoteBrowserL10n.closingTabTitle() : RemoteBrowserL10n.closeTabTitle(),
+                            floating: true
+                        ) {
+                            Task { _ = await viewModel.closeActiveTab() }
+                        }
+                        .disabled(viewModel.isClosingTab)
+                        .opacity(viewModel.isClosingTab ? 0.5 : 1)
+                    }
                     if viewModel.showsTabMenu {
                         tabsMenu
                     }
@@ -78,6 +89,18 @@ public struct RemoteBrowserScreenView: View {
                 }
             }
             .pickerStyle(.inline)
+            if viewModel.showsCloseActiveTab {
+                Divider()
+                Button(role: .destructive) {
+                    Task { _ = await viewModel.closeActiveTab() }
+                } label: {
+                    Label(
+                        viewModel.isClosingTab ? RemoteBrowserL10n.closingTabTitle() : RemoteBrowserL10n.closeTabTitle(),
+                        systemImage: "xmark.square"
+                    )
+                }
+                .disabled(viewModel.isClosingTab)
+            }
         } label: {
             Image(systemName: "square.on.square")
                 .font(.body.weight(.medium))
@@ -170,8 +193,33 @@ public struct RemoteBrowserScreenView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
-            if viewModel.surface == .desktop, viewModel.unavailableReason == .stopped {
-                Text("Resume on desktop").font(.footnote).foregroundStyle(palette.foregroundMuted.color)
+            if viewModel.showsDesktopStatusResume {
+                Button {
+                    Task { _ = await viewModel.resumeComputerUse() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if viewModel.isResuming {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.primaryForeground.color)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(viewModel.isResuming ? RemoteBrowserL10n.resumingTitle() : RemoteBrowserL10n.resumeButtonTitle())
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.primaryForeground.color)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.primary.color, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isResuming)
+                .accessibilityLabel(RemoteBrowserL10n.resumeActionLabel(surface: viewModel.surface))
+                .padding(.top, 4)
             }
         }
         .padding(.horizontal, 24)

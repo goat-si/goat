@@ -29,6 +29,12 @@ struct RemoteBrowserControlDock: View {
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let feedback = viewModel.resumeFeedbackMessage {
+                Text(feedback)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(notices, id: \.self) { notice in
                 Text(notice)
                     .font(.footnote)
@@ -75,7 +81,7 @@ struct RemoteBrowserControlDock: View {
     }
 
     private var notices: [String] {
-        [viewModel.statusNotice, viewModel.stopDisclosure, viewModel.surface == .browser ? viewModel.browserStoppedNotice : nil].compactMap { $0 }
+        [viewModel.statusNotice, viewModel.stopDisclosure, viewModel.displayBrowserStoppedNotice].compactMap { $0 }
     }
 
     private var historyButtons: some View {
@@ -111,6 +117,34 @@ struct RemoteBrowserControlDock: View {
 
     private var controlButtons: some View {
         HStack(spacing: 8) {
+            if viewModel.showsDockResume {
+                Button {
+                    Task { _ = await viewModel.resumeComputerUse() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isResuming {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.primaryForeground.color)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(viewModel.isResuming ? RemoteBrowserL10n.resumingTitle() : RemoteBrowserL10n.resumeButtonTitle())
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.primaryForeground.color)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.primary.color, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isResuming)
+                .accessibilityLabel(RemoteBrowserL10n.resumeActionLabel(surface: viewModel.surface))
+                .fixedSize()
+            }
             if viewModel.showsStop {
                 Button {
                     Task { await viewModel.emergencyStop() }
