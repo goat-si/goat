@@ -57,3 +57,59 @@ Read in the code at the baseline (`crates/goat2-host-bot/src/bot/auto_hub/`):
   accept writes during that time.
 - Three voters of which only two are Hub members: no second receiver set exists, so a write during a copy is refused
   at once (as the background copy already did).
+
+## Review Findings
+
+Plan audit and diff review: one independent reviewer (\`claude-sonnet-5-6\`, high), two rounds.
+
+- Plan: GO-WITH-FIXES, 0 P0, 1 P1. A leader that is not the owner did not check board support before \`Prepare\`, so a move
+  to a member without a receipt could commit and never finish. Fixed in \`reserve(target)\`.
+- Diff: PASS, 0 P0, 0 P1. Its finding that a planned move could wait out an older retry delay was a regression of this
+  change and is fixed (the transfer is part of the retry key).
+
+Found while testing: \`gates\` keeps only a weak reference, so the retry delays from
+2026-12-21-host-cpu-autohub-livelock were dropped whenever no pass or write was running. The background delay never held
+between passes. \`tick\` now keeps the state alive with the host. The retry key uses the pending operation instead of the
+revision, because replacing a failed standby advances the revision and would otherwise restart the export at once.
+
+## Tests changed
+
+- \`auto_hub_follower_owner_can_write_without_the_leaders_application_rpc\` assumed every voter is a receiver. It now names
+  the offline voter as the standby itself, and still loses the reply that carries the replacement.
+- \`issue_6135_multivoter_timer_claim_must_have_a_free_seal\` asserted that writers are locked out during a claim's copy.
+  It now asserts the opposite.
+
+## Verification Proofs
+
+Red on \`ecf48e4289\` (tests only, production code unchanged), 4 of 4 failed:
+
+- \`auto_hub_flush_admits_bot_writes_while_a_receiver_is_slow\` and
+  \`auto_hub_timer_claim_admits_bot_writes_and_is_released_once\`: "a bot write waited for a slow receiver".
+- \`issue_6135_multivoter_timer_claim_must_have_a_free_seal\`: the exclusive guard was held during the copy.
+- \`auto_hub_copies_only_to_the_voter_quorum\` (3 voters, 3 learners): four receivers instead of one.
+
+\`auto_hub_stalled_receiver_delays_no_other_copy_and_gives_up\` needs the new test bound and has no red run on the baseline.
+Its backoff part failed until the weak reference was fixed.
+
+Green on the final code:
+
+- \`cargo test --locked -p goat2-host-bot --lib\`: 445 passed, 0 failed (contains every \`auto_hub\` test).
+- \`cargo clippy --all-targets --locked -- -D warnings\` for \`goat2-host-bot\` and \`goat2-host-core\`, \`cargo fmt --check\`.
+- \`pnpm check:ratchets\`, \`python3 scripts/check-layers.py --manifests\`, \`node scripts/check-discipline.ts\`.
+- MESH_RESULT
+
+NOT RUN: \`lane=full\` CI, the opt-in CI jobs, macOS and Windows, a real Hub with a 78 MB archive over a relay.
+NOT RUN: \`scripts/disk-preflight.sh\` refused the machine (no kache); disk was fine and the builds ran without it.
+NOT RUN: the \`cxc\` phase commands (not installed on this host); the phases are recorded here instead.
+
+## Open Gaps
+
+1. (P2) A proactive briefing whose copy is superseded by a bot message is dropped: \`proactive/checkpoint.rs\` keeps its
+   claim when \`seal\` fails. It already did, but a concurrent message used to wait. Next: release the claim on failure.
+2. (P2) A roster edit holds the roster lock through its copy, so messages are refused during it, as before.
+3. (P2) A revision certified by fewer standbys than the quorum count (a second one failed) stays usable; \`tick\` then
+   tries to add one. A learner is chosen before an offline voter. In both cases a surviving majority may hold no copy.
+4. (P2) No test covers the board refusal under a remote leader, the owner's \`Probe\` refusal during a claim, a target
+   without a receipt in the move list, or the timer race with a follower owner.
+5. (P3) The write guard is still held while peers are probed before a copy (about one election timeout per probe round).
+6. (P3) A holder that is offline longer than the settle time moves the copy to another computer.

@@ -463,8 +463,7 @@ pub(in crate::bot::auto_hub) async fn stalled_receiver(
         }
     }
 
-    // The bound ends the stalled copy. The healthy voter certifies the revision instead, and a
-    // timer claim that first meets the stalled receiver still seals.
+    // The bound ends the stalled copy, and the healthy voter certifies the revision instead.
     *g.stall.lock().unwrap() = Some(Duration::from_millis(300));
     timeout(Duration::from_secs(20), super::super::tests::clean(owner))
         .await

@@ -242,10 +242,20 @@ struct Gates {
     export: retry::Backoff<Roster>,
     /// The same for a late solo's own export (adoption.rs).
     solo: retry::Backoff<Roster>,
-    /// A failed background replication waits while the pending operation, the leader and the
-    /// online members stay as they were. The revision is left out: replacing a failed standby
-    /// advances it, and that must not restart the export at once.
-    background: retry::Backoff<(u64, u64, Option<String>, String, u64, BTreeSet<String>)>,
+    background: retry::Backoff<Attempt>,
+}
+
+/// A failed background replication waits while all of this stays as it was. The revision is left
+/// out: replacing a failed standby advances it, and that must not restart the export at once.
+#[derive(PartialEq)]
+struct Attempt {
+    generation: u64,
+    roster_revision: u64,
+    pending: Option<String>,
+    transfer: Option<HubTransfer>,
+    leader: String,
+    term: u64,
+    online: BTreeSet<String>,
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
@@ -562,14 +572,15 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         if settle(&v).await {
             v = View::read(host).await?;
         }
-        let key = (
-            v.hub.generation,
-            v.hub.roster_revision,
-            v.hub.dirty.as_ref().map(|d| d.operation.clone()),
-            v.leader.clone(),
-            v.term,
-            v.online.clone(),
-        );
+        let key = Attempt {
+            generation: v.hub.generation,
+            roster_revision: v.hub.roster_revision,
+            pending: v.hub.dirty.as_ref().map(|d| d.operation.clone()),
+            transfer: v.hub.transfer.clone(),
+            leader: v.leader.clone(),
+            term: v.term,
+            online: v.online.clone(),
+        };
         if let Some(error) = g.background.wait(&key) {
             return Err(error);
         }
