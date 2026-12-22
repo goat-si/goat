@@ -476,6 +476,32 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         XCTAssertNil(approval.error)
     }
 
+    /// Send tapped again while the first answer is on its way: one answer, and no "yes" in the chat.
+    func testASecondSendWhileAnsweringAddsNothing() async throws {
+        let (viewModel, host, approval) = try await approvalChat()
+        let rows = viewModel.rows.count
+        viewModel.composerText = "yes"
+        let first = approval.submit(viewModel)
+        let second = approval.submit(viewModel)
+        await first?.value
+        await second?.value
+        XCTAssertEqual(host.calls("send_chat_approval").count, 1)
+        XCTAssertEqual(viewModel.rows.count, rows)
+        XCTAssertEqual(viewModel.composerText, "")
+    }
+
+    /// A stall read earlier stays when its notice has left the newest page.
+    func testAnOlderStallStaysWhenANewOneIsRead() async throws {
+        let work = ScriptedWork()
+        let rows = [Self.workRow(), Self.workRow(threadID: "thr-w2", title: "Docs")].compactMap(BotWorkRowRecord.init(wire:))
+        await work.set(signals: GoatBotChatSignals.parse(pageJSON: Self.json(["lines": [Self.stallLine()]])))
+        let controller = await follow([BotWorkLiveState(rows: rows, stallAlerts: true)], work)
+        await controller.loadNotices(botID: "goat", chatID: Self.botThreadID)
+        await work.set(signals: GoatBotChatSignals.parse(pageJSON: Self.json(["lines": [Self.stallLine(threadID: "thr-w2", runID: "run-w2")]])))
+        await controller.loadNotices(botID: "goat", chatID: Self.botThreadID)
+        XCTAssertEqual(controller.currentStalls.map(\.runID), ["run-w1", "run-w2"])
+    }
+
     func testARefusedAnswerKeepsTheTextAndReleasesTheCard() async throws {
         let (viewModel, host, approval) = try await approvalChat()
         host.refuse("send_chat_approval", code: "chat_approval_changed", message: "Approval card changed; tap the card to review.")
