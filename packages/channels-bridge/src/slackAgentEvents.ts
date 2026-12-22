@@ -7,6 +7,7 @@ const SLACK_ID_RE = /^[A-Z0-9]{2,32}$/;
 const SLACK_TS_RE = /^\d{1,12}\.\d{1,9}$/;
 const MAX_SLACK_NAME_CHARS = 255;
 const MAX_SLACK_VALUE_CHARS = 2_000;
+// The bridge's own limit: the host's connection has none.
 const MAX_STREAMING_MESSAGES = 50;
 
 type EventFields = Partial<NormalizedInboundEvent>;

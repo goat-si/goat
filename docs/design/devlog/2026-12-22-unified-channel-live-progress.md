@@ -109,7 +109,7 @@ Class C4, because it adds to a public wire contract and deletes messages. Base `
 
 The author check exists because a server administrator can give the shared bot the right to delete anyone's messages. The strict id exists because a `..` path segment would turn the call into deleting the channel. The read needs `READ_MESSAGE_HISTORY`, which the invite requests. A server that took it away cannot use `delete_message`.
 
-**Slack Stop.** `agent_session_stopped` becomes an `inbound_event` with `kind` and `eventType` `agent_session_stopped`, `channelId`, optional `threadId` and `senderId`, `eventTs` (when the person pressed Stop) and `streamingMessageTs` (a list that may be empty). A malformed channel, thread or user drops the event, because a Stop without its thread could stop the wrong conversation.
+**Slack Stop.** `agent_session_stopped` becomes an `inbound_event` with `kind` and `eventType` `agent_session_stopped`, `channelId`, optional `threadId` and `senderId`, `eventTs` (when the person pressed Stop) and `streamingMessageTs` (a list that may be empty, at most 50 entries, which is the bridge's own limit). A malformed channel, thread or user drops the event, because a Stop without its thread could stop the wrong conversation.
 
 **Slack clicks.** The existing `kind: "interaction"` event of a `block_actions` payload gains `action_id` and `value` (names agreed with PR 2, spelled as Slack sends them), plus `eventType: "block_actions"`, `messageId`, `threadId`, `blockId`, `actionTs` and `senderTeamId`. The limits are those of `slack_native/agent_routing.rs`. The channel, user, message timestamp, action id, value (may be empty) and trigger id are required. If one is missing or malformed, or a thread or user workspace is present but malformed, none of the new fields are sent and the event stays as it is today. The `response_url`, message text and blocks are never forwarded. `senderTeamId` lets the host apply its rule for people from other workspaces.
 
@@ -125,13 +125,28 @@ The author check exists because a server administrator can give the shared bot t
 
 **Plan audit.** One independent read-only audit, "go with fixes", no P0 and one P1. The P1 was that a strict field list without `chat_id` would have refused every draft of the shared Telegram code. The text above is the corrected plan.
 
+**Proof.** On Linux with Node 22.24, without the pinned 26.12.1.
+
+| Check | Result |
+|---|---|
+| Package tests | 139 passed |
+| `liveProgress.test.ts` against the base source | 44 of 61 failed, before the last tests were added |
+| Eleven guards removed one at a time | Tests fail for each |
+| Unchanged suite, repeated | 4 of 16 runs failed in `auth.test.ts` |
+| Suite with the shared wait, repeated | 40 of 40 passed |
+| Typecheck, `pnpm lint:oxlint`, `check-ratchets.ts`, `check-surface-parity.ts`, `check-frontend.ts`, `check-discipline.ts origin/goat2 HEAD` | clean, 0 findings |
+
+- Independent diff review of `8e79143d3a`: PASS, no P0, P1 or P2. Its three P3 notes were fixed after it, in tests, one comment and this entry.
+- NOT RUN: calls to the real Telegram, Discord or Slack, and the bridge under `workerd` or deployed.
+- NOT RUN: Rust tests. No Rust file changed. That hosts ignore the new events was read in the source.
+
 | File | Change |
 |---|---|
 | `src/outbound.ts` | Draft method and the two delete actions |
 | `src/slackAgentEvents.ts` | New. Pure parsing of a Stop and a click |
 | `src/webhooks.ts` | Routes the Stop event and adds click details |
 | `src/types.ts` | One event kind and the new optional fields |
-| `src/liveProgress.test.ts` | New. Contract tests for every addition, refusal and old request |
+| `src/liveProgress.test.ts` | New. Contract tests for the additions and their refusals. The existing suites cover old requests |
 | `src/testing/harness.ts`, `src/auth.test.ts` | One `waitForCondition` that waits by time. 200 event-loop turns were too few in 4 of 16 runs of the unchanged suite |
 
 ## Plan

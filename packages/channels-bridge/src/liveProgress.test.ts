@@ -218,6 +218,19 @@ describe("Discord deletes", () => {
     expect(deletes()).toEqual([]);
   });
 
+  it("hides the bot token when Discord refuses the read", async () => {
+    discord(() => Response.json({ message: `Bad ${ctx.env.DISCORD_BOT_TOKEN}` }, { status: 401 }));
+    expect(await send("discord", target)).toMatchObject({ status: 401, body: { detail: "Bad [REDACTED]" } });
+    expect(deletes()).toEqual([]);
+  });
+
+  it("deletes nothing when the bridge does not know its own bot", async () => {
+    Object.assign(ctx.env, { DISCORD_CLIENT_ID: "" });
+    discord(() => Response.json(own));
+    expect(await send("discord", target)).toMatchObject({ status: 503, body: { error: "discord_unconfigured" } });
+    expect(deletes()).toEqual([]);
+  });
+
   it("passes on Discord's refusal of the delete itself", async () => {
     discord(
       () => Response.json(own),
@@ -344,6 +357,11 @@ describe("Slack Stop", () => {
     expect(only).not.toHaveProperty("senderId");
   });
 
+  it("keeps at most 50 streams", async () => {
+    await stop({ streaming_message_ts: Array.from({ length: 51 }, (_, i) => `1700000000.${i}`) });
+    expect(received()[0]?.streamingMessageTs).toHaveLength(50);
+  });
+
   it.each([
     ["channel", { channel: "../x" }],
     ["missing channel", { channel: undefined }],
@@ -455,5 +473,18 @@ describe("Slack button clicks", () => {
   ])("sends the event as before for %s", async (_name, change) => {
     await slack("interactions", { ...click, ...change });
     expect(received()).toEqual([{ ...bare, receivedAt: ctx.nowSec }]);
+  });
+
+  it.each([
+    ["user", { user: { id: "u-1" } }, { senderId: "u-1" }],
+    ["channel", { channel: { id: "c-1" } }, { channelId: "c-1" }],
+    [
+      "trigger",
+      { trigger_id: "t".repeat(256) },
+      { interactionId: "t".repeat(256), dedupKey: `slack:interaction:T0TEAM:${"t".repeat(256)}` },
+    ],
+  ])("sends the event as before for a malformed %s", async (_name, change, sent) => {
+    await slack("interactions", { ...click, ...change });
+    expect(received()).toEqual([{ ...bare, ...sent, receivedAt: ctx.nowSec }]);
   });
 });
