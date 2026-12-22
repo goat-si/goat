@@ -18,7 +18,40 @@ import {
 import type { MediaStudioGenerateRequest } from "./mediaStudioStore.ts";
 import { isMediaPixelSize, mediaModelOutputFormats, mediaStudioEffectiveOptions, mediaStudioShapes, withRememberedMediaStudioOptions, type MediaStudioOptionsMemory } from "./mediaStudioDraftOptions.ts";
 
-export * from "./mediaStudioDraftOptions.ts";
+// The option rules' public surface, named so a removed rule fails here: the web studio and mobile read these.
+export {
+  defaultMediaStudioFormat,
+  defaultMediaStudioQuality,
+  defaultMediaStudioTier,
+  isLargeMediaTier,
+  isMediaPixelSize,
+  MEDIA_STUDIO_OPTIONS_STORAGE_KEY,
+  mediaModelOutputFormats,
+  mediaModelOutputSizes,
+  mediaModelQualities,
+  mediaStudioEffectiveOptions,
+  mediaStudioExpectedOutput,
+  mediaStudioFormats,
+  mediaStudioRememberedOptions,
+  mediaStudioShapes,
+  mediaStudioSupportsTransparent,
+  mediaStudioTiers,
+  mediaTierMagnitude,
+  parseMediaStudioOptionsMemory,
+  rememberMediaStudioOptions,
+  serializeMediaStudioOptionsMemory,
+  withMediaStudioModel,
+  withMediaStudioShape,
+  withMediaStudioTransparent,
+  withRememberedMediaStudioOptions,
+  type MediaStudioEffectiveOptions,
+  type MediaStudioExpectedOutput,
+  type MediaStudioModelSwitch,
+  type MediaStudioOptionChange,
+  type MediaStudioOptionField,
+  type MediaStudioOptionsMemory,
+  type MediaStudioRememberedOptions,
+} from "./mediaStudioDraftOptions.ts";
 
 export type MediaStudioMode = "image" | "edit" | "video";
 
