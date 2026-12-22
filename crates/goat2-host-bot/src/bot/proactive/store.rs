@@ -19,7 +19,7 @@ mod delivery;
 mod ledger;
 mod pool;
 
-pub(crate) use delivery::{Delivered, Delivery, Recommendation};
+pub(crate) use delivery::{Delivered, Delivery, MAX_RECOMMENDATIONS, Recommendation};
 
 const SCHEMA_VERSION: i32 = 2;
 const MAX_AUDIT_ROWS: i64 = 200;
@@ -143,7 +143,8 @@ impl ProactiveStore {
     }
 
     fn connect(&self) -> Result<pool::Pooled, String> {
-        self.shared.checkout(|| Self::open_connection(&self.shared.path))
+        self.shared
+            .checkout(|| Self::open_connection(&self.shared.path))
     }
 
     fn open_connection(path: &Path) -> Result<Connection, String> {
@@ -270,7 +271,11 @@ impl ProactiveStore {
         )
         .map_err(|e| format!("init proactive schema failed: {e}"))?;
         // Schema 2: the message sent to the chat, its recommendations and whether it was appended.
-        for column in ["delivered_message_text", "recommendations_json", "delivery_state"] {
+        for column in [
+            "delivered_message_text",
+            "recommendations_json",
+            "delivery_state",
+        ] {
             let present = conn
                 .prepare("SELECT 1 FROM pragma_table_info('proactive_briefings') WHERE name = ?1")
                 .and_then(|mut q| q.exists([column]))
