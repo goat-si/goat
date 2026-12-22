@@ -153,3 +153,14 @@ tests that assumed the old markup.
   `react-effect-hooks-justified` 397/395. The check output had been cut after 8 lines. Fixed: the chip-row fade and
   the mode-segment fit check are ref callbacks with cleanup on `observeResize`. Full ratchets at d7019664e3: only
   `rust-file-lines-over-1000` 135/134 (lane H) fails.
+- Final pass (PR1 534af58502 merged into PR2, PR2 into PR3, no rebase):
+  - The host now records the real file format, so Reuse could bring back one the model does not list. PR2 c2514c15f0
+    restores a recorded format only when the item's model lists it, PR3 1ad938094c passes the item's model to Reuse
+    and names a format in the More chip only when it is the active choice. A web test checks that an unlisted format
+    is neither offered nor announced on a model switch.
+  - OpenAI pixel strings stay out of the Size choices when `outputSizes` is present (real host capabilities from
+    534af58502 on a scratch data dir).
+  - PR2 alone failed `ts-orphan-exports-and-stubs` 224/219: eight option rules had their only users in PR3. PR2
+    3ed4dc47e0 names the option rules the package exports instead of `export *`. Now 216/219.
+  - Full `pnpm check:ratchets` exits 0 on PR2 3ed4dc47e0 and on the merged PR3 head. Client 2744 tests, mobile media
+    40, web media unit 28 and browser 7, web and mobile typecheck, i18n 9 locales with 0 missing.
