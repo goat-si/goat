@@ -492,6 +492,8 @@ public final class GoatBotFullViewModel {
     /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
     public func retry() {
         banner = nil
+        // The person asked, so a failure is news again.
+        recovery.reset()
         guard bot != nil else {
             clearSyncRecovery()
             startTask?.cancel()

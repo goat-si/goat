@@ -44,6 +44,9 @@ final class GoatBotOutbox {
             hasCore = true
         }
         #endif
+        // The saved computers may still be unread, and then a missing one was not removed. Asked first: once they are read
+        // they stay read, and they join the list in the same step.
+        guard !live.hasPendingHydrationRetry else { return }
         keepOnly(paired: Set(live.lock.withLock { live.pairedMachines.keys }))
     }
 
@@ -203,11 +206,17 @@ final class GoatBotOutbox {
         return FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// A name for a copy of a picked file. The person's own name can be as long as a file name may be, so only its type is kept.
+    static func fileName(id: String, original: String) -> String {
+        let type = (original as NSString).pathExtension
+        return type.isEmpty || type.utf8.count > 16 ? id : "\(id).\(type)"
+    }
+
     /// The composer's copies sit in a temporary folder that the system may empty.
     private func keep(_ item: ComposerAttachmentItem, for key: String) throws -> GoatBotOutboxRecord.File {
         var path = item.localURI
         if let folder, let source = URL(string: item.localURI), source.isFileURL {
-            path = "files/\(key)/\(item.id)-\(source.lastPathComponent)"
+            path = "files/\(key)/" + Self.fileName(id: item.id, original: source.lastPathComponent)
             let copy = folder.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }

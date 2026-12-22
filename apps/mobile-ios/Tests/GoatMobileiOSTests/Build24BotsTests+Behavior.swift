@@ -22,6 +22,29 @@ extension Build24BotsTests {
         model.cancelAllTasks()
     }
 
+    /// Tapping the banner tries again. While the computer is still away it has to say so again.
+    func testTryingAgainKeepsSayingThatTheChatFails() async {
+        let calls = Build24ChatCalls()
+        let model = model(calls)
+        model.recovery.delay = { _ in .seconds(600) }
+        await model.loadChat(generation: model.generation)
+        XCTAssertNil(model.banner)
+        await calls.fail(100)
+        await model.loadChat(generation: model.generation)
+        XCTAssertNotNil(model.banner)
+        model.retry()
+        XCTAssertNil(model.banner)
+        await waitUntil("The second try says it too") { model.banner != nil }
+
+        await calls.fail(0)
+        await model.loadChat(generation: model.generation)
+        XCTAssertNil(model.banner)
+        await calls.fail(100)
+        await model.loadChat(generation: model.generation)
+        XCTAssertNotNil(model.banner, "The next outage is said even if the chat was silent in between")
+        model.cancelAllTasks()
+    }
+
     func testLeavingTheChatEndsItsRecovery() async throws {
         let calls = Build24ChatCalls(failures: 100)
         let model = model(calls)
@@ -147,14 +170,27 @@ extension Build24BotsTests {
 
     // MARK: - An untitled child (UX-16)
 
-    func testAnUntitledChildDoesNotShowItsID() throws {
-        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/Chat/GoatBotFullViewModel+Home.swift"), encoding: .utf8)
-        XCTAssertFalse(source.contains("? child.id"))
+    func testAnUntitledChildDoesNotShowItsID() {
+        func thread(_ id: String, title: String, parent: String) -> ThreadSummary {
+            ThreadSummary(
+                id: "env-1::\(id)", title: title, projectName: "goat", machineName: "Studio", previewText: "", runState: .running, unreadCount: 0,
+                isPinned: false, isArchived: false, isOwnedAgent: false, machineID: "env-1", status: .working, parentThreadID: "env-1::\(parent)"
+            )
+        }
+        let model = model(Build24ChatCalls())
+        model.syncWorkspaceContext(from: WorkspaceSnapshot(
+            accountInitials: "G", activeMachine: nil, machines: [], bots: [],
+            threads: [thread("work", title: "Work", parent: "chat"), thread("child", title: " ", parent: "work")], inboxItems: [], librarySections: []
+        ))
+        XCTAssertEqual(
+            model.homeWorkItems.first { $0.thread.title == "Work" }?.activityEntries.map(\.text),
+            [MobileFeatureL10n.string(.threadsUntitled, locale: GoatL10n.activeLocale)]
+        )
     }
 
     func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        // discipline-allow: test-fixed-sleep looks again until the condition holds, with a deadline
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
         let met = condition()
         XCTAssertTrue(met, what)
@@ -195,6 +231,7 @@ actor Build24ChatCalls: GoatBotClientCalls {
         return stream
     }
 
+    func fail(_ count: Int) { failures = count }
     func breakStream() { live.value?.finish(throwing: GoatCoreError.environmentOffline(environmentID: "env-1")) }
     func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {}
 }

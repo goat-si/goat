@@ -6,12 +6,13 @@ import Foundation
 final class GoatBotChatRecovery {
     /// The failures since the chat last loaded.
     private(set) var failures = 0
-    /// The failures before the last load. They count on when its live stream fails before it said anything.
+    /// The failures before the last load. The waits keep growing from them when its live stream fails before it said anything.
     private var earlierFailures = 0
     /// The banner this recovery put up, so that it takes only its own away.
     var banner: String?
     var delay: @Sendable (_ failures: Int) -> Duration = { GoatBotChatRecovery.delay(afterFailures: $0) }
-    var isFirstFailure: Bool { failures == 0 && earlierFailures == 0 }
+    /// Nothing failed since the chat last loaded, or since the person tried again.
+    var isFirstFailure: Bool { failures == 0 }
     private let wait = GoatBotViewModelTaskBox()
 
     /// 1, 2, 4 … 30 seconds.

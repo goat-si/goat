@@ -26,7 +26,7 @@ extension BotL10n {
 
     static func unpinBot(_ name: String, _ l: Locale) -> String {
         text(
-            l, en: "Unpin \(name)", de: "\(name) lösen", es: "Desfijar \(name)", fr: "Désépingler \(name)",
+            l, en: "Unpin \(name)", de: "\(name) loslösen", es: "Desfijar \(name)", fr: "Désépingler \(name)",
             ja: "\(name)のピン留めを解除", ko: "\(name) 고정 해제", ptBR: "Desafixar \(name)", ru: "Открепить \(name)",
             zh: "取消置顶 \(name)"
         )

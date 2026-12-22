@@ -69,8 +69,10 @@ final class Build24BotsTests: XCTestCase {
     // MARK: - Calls through the shipping app's wrappers
 
     /// The app hands every screen a gated client around a deferred one around the live one.
-    private func shippingClient(_ bridge: FakeNativeClientBridge) async throws -> (client: any GoatCoreClientProtocol, bootstrap: GoatAppBootstrap, folder: URL) {
-        let folder = temporaryFolder(), keychain = InMemoryKeychainForRealHub(), identity = GoatAppIdentity.dev
+    private func shippingClient(
+        _ bridge: FakeNativeClientBridge, keychain: Build24Keychain = Build24Keychain(), isLockedAtLaunch: Bool = false
+    ) async throws -> (client: any GoatCoreClientProtocol, bootstrap: GoatAppBootstrap, folder: URL) {
+        let folder = temporaryFolder(), identity = GoatAppIdentity.dev
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         NativePairedMachineStore(backend: keychain, accessGroup: identity.keychainAccessGroup).savePairedMachines([
             PersistedPairedMachineRecord(
@@ -83,6 +85,7 @@ final class Build24BotsTests: XCTestCase {
             taskRunner: NoopBackgroundTaskRunner(), keychainBackend: keychain, cacheDirectoryOverride: folder, bridgeFactory: { _, _, _ in bridge }
         )
         _ = await bootstrap.cutoverGate.awaitMigration(waitForUnlock: false)
+        keychain.isLocked.value = isLockedAtLaunch
         return (bootstrap.coreClient, bootstrap, folder)
     }
 
@@ -101,6 +104,59 @@ final class Build24BotsTests: XCTestCase {
             live.lock.withLock { live.connectionStatusByEnv["env-1"] = status }
             XCTAssertEqual(live.goatBotIsSyncing(machineID: "env-1"), status == .connecting)
             XCTAssertEqual(calls.goatBotIsSyncing(machineID: "env-1"), status == .connecting)
+        }
+    }
+
+    /// The outbox drops what a removed computer left behind, but a list that could not be read yet names no removed computer.
+    func testUnsentMessagesOutliveAnUnreadListOfComputersAndNotARemovedOne() async throws {
+        let keychain = Build24Keychain()
+        let (client, bootstrap, folder) = try await shippingClient(FakeNativeClientBridge(), keychain: keychain, isLockedAtLaunch: true)
+        let kept = temporaryFolder(), defaults = try XCTUnwrap(UserDefaults(suiteName: "build24-(UUID().uuidString)"))
+        defer { [folder, kept].forEach { try? FileManager.default.removeItem(at: $0) } }
+        _ = try? await (client as? any GoatBotClientCalls)?.goatBotList()
+        let live = try XCTUnwrap(bootstrap.existingLiveClientIfInitialized() as? LiveGoatCoreClient)
+        XCTAssertTrue(live.hasPendingHydrationRetry)
+
+        let outbox = GoatBotOutbox(folder: kept, defaults: defaults)
+        outbox.keepOnly(paired: ["env-1", "env-removed"])
+        for environmentID in ["env-1", "env-removed"] {
+            try outbox.submit(GoatBotOutboxRecord(
+                clientKey: "local-(environmentID)", text: "Later", createdAt: Date().ISO8601Format(),
+                bot: .init(environmentId: environmentID, threadId: "chat"), serviceBotID: "(environmentID)::helper"
+            ), attachments: [])
+        }
+        func waiting() -> [String] {
+            ["env-1", "env-removed"].filter { !outbox.entries(environmentID: $0, chatID: "chat").isEmpty }
+        }
+        // A computer paired while the saved ones are still unknown.
+        live.lock.withLock {
+            live.pairedMachines["env-new"] = PersistedPairedMachineRecord(
+                environmentID: "env-new", nodeID: "node-new", displayName: "New", remoteNoisePubB64: Data(repeating: 0x43, count: 32).base64EncodedString(),
+                relays: ["https://relay.goat.invalid"], direct: [], hostAddress: "", routeKindRaw: "pen_relay"
+            )
+            live.machineOrder.append("env-new")
+        }
+        outbox.attach(client)
+        XCTAssertEqual(waiting(), ["env-1", "env-removed"])
+
+        keychain.isLocked.value = false
+        live.retryMachineHydrationIfNeeded()
+        XCTAssertFalse(live.hasPendingHydrationRetry)
+        outbox.attach(client)
+        XCTAssertEqual(waiting(), ["env-1"], "The list is read, and one computer is not on it")
+    }
+
+    func testAPhotoWithALongNameIsKept() {
+        for name in [String(repeating: "a", count: 200) + ".jpg", String(repeating: "b", count: 251) + ".jpg", String(repeating: "c", count: 255)] {
+            let folder = temporaryFolder(), staging = temporaryFolder()
+            defer { [folder, staging].forEach { try? FileManager.default.removeItem(at: $0) } }
+            let chat = model(Build23BotCalls(), isConnected: false, outbox: GoatBotOutbox(folder: folder), staging: staging)
+            chat.stageData(Data("photo".utf8), fileName: name, mimeType: "image/jpeg", failureTitle: "")
+            XCTAssertNil(chat.attachmentAlert)
+            chat.composerText = "Look"
+            chat.send()
+            XCTAssertNil(chat.alert)
+            XCTAssertEqual(chat.rows.first?.attachments.map(\.name), [name], "The person's own name still shows")
         }
     }
 
@@ -132,6 +188,7 @@ final class Build24BotsTests: XCTestCase {
 
     private func firstSends(_ calls: Build23BotCalls) async -> [Build23BotCalls.Send] {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        // discipline-allow: test-fixed-sleep looks again until the condition holds, with a deadline
         while await calls.sends.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
         return await calls.sends
     }
@@ -169,4 +226,14 @@ final class Build24BotsTests: XCTestCase {
 private final class NoopBackgroundTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
     func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }
     func end(_ taskID: Int) {}
+}
+
+/// A Keychain that cannot be read while it is locked.
+final class Build24Keychain: KeychainStorageBackend, @unchecked Sendable {
+    let isLocked = Build24Box(false)
+    private let inner = InMemoryKeychainBackend()
+
+    func copyMatching(_ query: LegacyKeychainLookupQuery) -> KeychainLookupOutcome { isLocked.value ? .interactionNotAllowed : inner.copyMatching(query) }
+    func upsert(_ item: NativeKeychainWriteItem) -> OSStatus { inner.upsert(item) }
+    func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus { inner.delete(query) }
 }

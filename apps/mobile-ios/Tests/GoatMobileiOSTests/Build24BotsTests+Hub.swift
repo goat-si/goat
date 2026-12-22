@@ -70,10 +70,15 @@ extension Build24BotsTests {
             for try await event in stream { if case .snapshot(let snapshot) = event, !snapshot.rows.isEmpty { back.fulfill(); return } }
         }
         pages.fail(1)
-        client.notifyThreadChanged(environmentID: Self.home, rawThreadID: "bot-chat")
+        client.setConnectionRecoveryIntervalsForTesting(threadRetryBase: 0.02)
+        bridge.emitInboundFrame(
+            environmentID: Self.transport, socketID: try XCTUnwrap(client.lock.withLock { client.socketIDByEnv[Self.transport] }),
+            rawJSON: #"{"type":"error","subId":"sub-bot","code":"remote_unreachable","message":"Home is offline or unreachable"}"#
+        )
         await fulfillment(of: [back], timeout: 10)
         reader.cancel()
         XCTAssertEqual(pages.reads, 3)
+        XCTAssertEqual(subscriptions(bridge), 2, "The reload subscribes again")
     }
 
     /// The phone's own connection to the Hub dropped: the new one subscribes to the relayed chat again.

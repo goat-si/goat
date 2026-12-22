@@ -346,7 +346,7 @@ extension GoatBotFullViewModel {
             // Every bot chat stages into this folder, so a name counted per chat would overwrite another chat's file.
             let key = UUID().uuidString
             let safeName = name.replacingOccurrences(of: "/", with: "_")
-            let staged = folder.appendingPathComponent("\(key)-\(safeName)")
+            let staged = folder.appendingPathComponent(GoatBotOutbox.fileName(id: key, original: safeName))
             try data.write(to: staged, options: .atomic)
             attachments.append(
                 ComposerAttachmentItem(

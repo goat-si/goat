@@ -371,6 +371,8 @@ public struct GoatBotRouteScreen: View {
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
                 }
+                // A sheet does not take this from the chat below it.
+                .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
