@@ -447,11 +447,19 @@ internal fun diagnoseHostConnection(
             steps = listOf("Make sure GOAT is running on $host.", "If GOAT is running on $host, pair this phone with it again.")
             cause = "authentication"
         }
-        reason == "ERR_PEN_OVER_CAP" -> {
+        reason == "ERR_PEN_OVER_CAP" || reason == RELAY_BUSY -> {
             failedHop = PenHop.RELAY
             provenHops = true
             headline = "The relay is limiting connections to $host"
             steps = listOf("Wait a minute. GOAT retries on its own.", "On the same network, add a direct address for $host.")
+            cause = reason
+        }
+        reason == MACHINE_OFFLINE -> {
+            // The relay answered and said that the machine is not connected to it.
+            failedHop = PenHop.SERVER
+            provenHops = true
+            headline = "$host is offline"
+            steps = listOf("Turn on $host and connect it to the internet.", "Make sure GOAT is running on $host.")
             cause = reason
         }
         else -> {
@@ -504,7 +512,11 @@ private fun utcIso(epochMs: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm
     .apply { timeZone = TimeZone.getTimeZone("UTC") }
     .format(Date(epochMs))
 
-private val SAFE_CAUSE = Regex("[A-Za-z0-9_-]{1,64}")
+private val SAFE_CAUSE = Regex("[A-Za-z0-9_-]{1,64}|closed \\d{4}")
+
+/** The relay's own close codes, as the reconnect supervisor keeps them. */
+private const val MACHINE_OFFLINE = "closed 4404"
+private const val RELAY_BUSY = "closed 4429"
 
 private fun copyMark(result: ConnectionHopResult): String = when (result) {
     ConnectionHopResult.OK -> "ok"

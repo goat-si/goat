@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings.scheduledtasks
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,17 +45,30 @@ internal fun isScheduledTaskDictating(ownerKey: String): Boolean {
     return snapshot.ownerKey == ownerKey && snapshot.state.phase != VoicePhase.IDLE && snapshot.state.phase != VoicePhase.ERROR
 }
 
+/**
+ * The prompt a dictation writes into. The screen holds it, because the microphone is a list row: scrolling it away must
+ * not leave a running dictation without a place for its words.
+ */
+@Composable
+internal fun rememberScheduledTaskVoiceDraft(ownerKey: String, prompt: String, onPromptChange: (String) -> Unit): VoiceDraftBinding {
+    val registry = LocalGlobalVoiceInputRegistry.current
+    val draft = remember(ownerKey) { ScheduledTaskVoiceDraft(ownerKey) }
+    draft.sync(prompt, onPromptChange)
+    DisposableEffect(registry, draft) {
+        val unregister = registry.registerDraft(ownerKey, draft)
+        onDispose { unregister() }
+    }
+    return draft
+}
+
 @Composable
 internal fun ScheduledTaskDictation(
     ownerKey: String,
+    draft: VoiceDraftBinding,
     transcriber: VoiceTranscriber,
-    prompt: String,
     label: String,
     enabled: Boolean,
-    onPromptChange: (String) -> Unit,
 ) {
-    val draft = remember(ownerKey) { ScheduledTaskVoiceDraft(ownerKey) }
-    draft.sync(prompt, onPromptChange)
     VoiceInputBar(
         ownerKey = ownerKey,
         draft = draft,
@@ -62,7 +76,6 @@ internal fun ScheduledTaskDictation(
         transcriber = transcriber,
         label = label,
         disabled = !enabled,
-        unregisterDraftOnDispose = true,
         embedded = true,
     )
 }

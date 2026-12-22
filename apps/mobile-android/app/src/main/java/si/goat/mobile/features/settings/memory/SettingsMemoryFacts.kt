@@ -133,17 +133,29 @@ internal object SettingsMemoryFactsParsers {
 }
 
 /**
- * The latest `memory_status` by subscription. Library subscribes to other computers through the same connection, so
- * Settings reads only the entry of the subscription it opened itself ([SettingsMemoryCache.ensureSubscribed]).
+ * The latest `memory_status` of each computer. Library subscribes to other computers through the same connection, so
+ * Settings finds its own computer by the subscription it opened ([SettingsMemoryCache.ensureSubscribed]). A reconnect
+ * gives that subscription a new id, and the computer's own device id joins the old one to the new one.
  */
 internal object SettingsMemoryStatusStore {
-    private val _statusBySubId = MutableStateFlow<Map<String, SettingsMemoryStatus>>(emptyMap())
-    val statusBySubId: StateFlow<Map<String, SettingsMemoryStatus>> = _statusBySubId.asStateFlow()
+    internal data class Statuses(
+        private val deviceBySubId: Map<String, String> = emptyMap(),
+        private val statusByDevice: Map<String, SettingsMemoryStatus> = emptyMap(),
+    ) {
+        fun of(subId: String?): SettingsMemoryStatus? = subId?.let(deviceBySubId::get)?.let(statusByDevice::get)
+
+        fun with(subId: String, deviceId: String, status: SettingsMemoryStatus) =
+            Statuses(deviceBySubId + (subId to deviceId), statusByDevice + (deviceId to status))
+    }
+
+    private val _statuses = MutableStateFlow(Statuses())
+    val statuses: StateFlow<Statuses> = _statuses.asStateFlow()
     private val listener: (String, JSONObject) -> Unit = { _, frame ->
         val subId = frame.optString("subId")
         if (frame.optString("type") == "memory_status" && subId.isNotEmpty()) {
             frame.optJSONObject("status")?.let { status ->
-                _statusBySubId.update { it + (subId to SettingsMemoryFactsParsers.status(status)) }
+                val deviceId = status.optString("deviceId").ifEmpty { subId }
+                _statuses.update { it.with(subId, deviceId, SettingsMemoryFactsParsers.status(status)) }
             }
         }
     }
@@ -151,8 +163,6 @@ internal object SettingsMemoryStatusStore {
     fun attach() {
         HostLiveFeatureFrameBus.register(listener)
     }
-
-    fun forget(subId: String) = _statusBySubId.update { it - subId }
 }
 
 /** Memory facts and accepted settings changes that one settings service holds between loads. */
@@ -174,7 +184,6 @@ internal class SettingsMemoryCache {
         if (current?.first == socketId) return current.second
         val subId = subscribe() ?: return null
         subscriptionByEnv[environmentId] = socketId to subId
-        if (current != null && current.second != subId) SettingsMemoryStatusStore.forget(current.second)
         return subId
     }
 

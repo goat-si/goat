@@ -326,9 +326,14 @@ class Beta22SettingsFleetPairingTest {
         val facts = (service.loadMemoryFiles(ENV) as M4CResult.Success).value.memoryFactsByEnvironment.getValue(ENV)
         assertEquals(4, facts.promptSlots!!.single().truncatedChars)
         assertEquals("Vault", facts.sources!!.single().label)
-        bridge.emit("""{"type":"memory_status","subId":"${facts.statusSubId}","status":{"dreamPendingSessions":5}}""")
+        fun pending() = SettingsMemoryStatusStore.statuses.value.of(facts.statusSubId)?.dreamPendingSessions
+        bridge.emit("""{"type":"memory_status","subId":"${facts.statusSubId}","status":{"deviceId":"mac","dreamPendingSessions":5}}""")
         runCurrent()
-        assertEquals("A later status reaches the open page", 5, SettingsMemoryStatusStore.statusBySubId.value[facts.statusSubId]?.dreamPendingSessions)
+        assertEquals("A later status reaches the open page", 5, pending())
+        bridge.emit("""{"type":"memory_status","subId":"library-peer","status":{"deviceId":"linux","dreamPendingSessions":9}}""")
+        bridge.emit("""{"type":"memory_status","subId":"after-reconnect","status":{"deviceId":"mac","dreamPendingSessions":6}}""")
+        runCurrent()
+        assertEquals("The same computer under its new subscription, not another one", 6, pending())
         val status = SettingsMemoryFactsParsers.status(
             JSONObject("""{"dreamPendingSessions":2,"syncEnabled":true,"tombstoneCount":1,"sync":{"peers":[{"deviceId":"d","state":"caught_up"}]}}"""),
         )
@@ -414,6 +419,21 @@ class Beta22SettingsFleetPairingTest {
         }
         // While a redial runs, the reason of the last attempt stays instead of turning back into "Checking".
         assertEquals(DirectDiagnosisReason.MACHINE_UNREACHABLE, reason("transport_closed", state = SupervisorHostState.Connecting(2, "s", 0L)))
+    }
+
+    @Test
+    fun theRelaysCloseCodesNameTheFailedPart() {
+        fun diagnose(reason: String) = diagnoseHostConnection(
+            "Mac", ConnectionRouteKind.PEN_RELAY, refused = false, HostConnectionFailure(reason, attempts = 2, retryAtMs = null), dialFailure = null,
+        )!!
+        val offline = diagnose("closed 4404")
+        assertEquals("Mac is offline", offline.headline)
+        assertEquals(listOf(ConnectionHopResult.OK, ConnectionHopResult.OK, ConnectionHopResult.FAILED), offline.hops.map { it.result })
+        assertEquals("closed 4404", offline.facts.toMap()["Cause"])
+        val busy = diagnose("closed 4429")
+        assertEquals(listOf(ConnectionHopResult.OK, ConnectionHopResult.FAILED, ConnectionHopResult.UNCHECKED), busy.hops.map { it.result })
+        assertEquals("closed 4429", busy.facts.toMap()["Cause"])
+        assertEquals("A sentence from the host is never shown", "unknown", diagnose("closed 4404 by /Users/me").facts.toMap()["Cause"])
     }
 
     @Test

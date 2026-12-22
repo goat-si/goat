@@ -119,6 +119,9 @@ internal fun SettingsScheduledTaskEditorContent(
     var editMenuOpen by remember { mutableStateOf(false) }
     val dictationKey = scheduledTaskDictationKey(state.environmentId, state.draft?.task?.id)
     val dictating = transcriber != null && isScheduledTaskDictating(dictationKey)
+    val voiceDraft = rememberScheduledTaskVoiceDraft(dictationKey, state.draft?.prompt.orEmpty()) { prompt ->
+        viewModel.updateDraft { it.copy(prompt = prompt) }
+    }
 
     LaunchedEffect(state.saveCompletions) {
         if (state.saveCompletions > initialSaves) {
@@ -265,11 +268,10 @@ internal fun SettingsScheduledTaskEditorContent(
                                 Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterEnd) {
                                     ScheduledTaskDictation(
                                         ownerKey = dictationKey,
+                                        draft = voiceDraft,
                                         transcriber = transcriber,
-                                        prompt = draft.prompt,
                                         label = draft.title.ifBlank { title },
                                         enabled = state.canSave,
-                                        onPromptChange = { prompt -> viewModel.updateDraft { it.copy(prompt = prompt) } },
                                     )
                                 }
                             }
