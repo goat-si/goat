@@ -17,17 +17,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,21 +37,14 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatThemePaletteId
-import si.goat.mobile.designsystem.theme.GoatThemePalettes
+import si.goat.mobile.designsystem.theme.*
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.*
 import si.goat.mobile.features.settings.bot.*
-import si.goat.mobile.features.settings.machines.DefaultMachineOption
-import si.goat.mobile.features.settings.machines.DefaultMachineSection
-import si.goat.mobile.features.settings.machines.defaultMachineOptions
+import si.goat.mobile.features.settings.machines.*
 import si.goat.mobile.features.settings.pages.*
-import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
-import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
-import si.goat.mobile.features.settings.scheduledtasks.isGoatBotRoutine
+import si.goat.mobile.features.settings.scheduledtasks.*
 
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
