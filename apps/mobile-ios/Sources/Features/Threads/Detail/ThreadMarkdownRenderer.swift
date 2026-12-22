@@ -141,7 +141,7 @@ public struct ThreadMarkdownRendererView: View {
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: isStreamingFence, budget: genUiBudget, foldBlocks: foldBlocks)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
         let segments = ThreadMarkdownRendererSegments.splittingStandaloneVideos(
-            ThreadMarkdownProseGroupBuilder.group(blocks: blocks)
+            ThreadMarkdownProseGroupBuilder.group(blocks: blocks, inlineSpansByBlockID: rustDoc?.inlineSpansByBlockID ?? [:])
         )
 
         VStack(alignment: .leading, spacing: 8) {

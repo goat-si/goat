@@ -287,7 +287,12 @@ enum ThreadMarkdownProseGroupBuilder {
     /// Collapses consecutive text-selectable blocks into `.proseGroup` segments while keeping
     /// `.codeBlock`, `.table`, `.details`, `.mathBlock`, `.horizontalRule`, image-only paragraphs,
     /// and `::artifact-template` cards as standalone SwiftUI views between prose segments.
-    nonisolated static func group(blocks: [MarkdownBlock]) -> [ThreadMarkdownRenderSegment] {
+    ///
+    /// A paragraph with parsed spans is known to be text: its images are already in blocks of their own, and its text has
+    /// lost the backticks that mark code, so image syntax in it must not be drawn.
+    nonisolated static func group(
+        blocks: [MarkdownBlock], inlineSpansByBlockID: [Int: [MarkdownInlineSpan]] = [:]
+    ) -> [ThreadMarkdownRenderSegment] {
         guard !blocks.isEmpty else { return [] }
         var segments: [ThreadMarkdownRenderSegment] = []
         segments.reserveCapacity(blocks.count)
@@ -325,7 +330,8 @@ enum ThreadMarkdownProseGroupBuilder {
                 proseBuffer.append(.block(block))
 
             case .paragraph(let id, let text):
-                if let images = ThreadMarkdownImage.imagesOnly(in: text) {
+                let isParsedText = inlineSpansByBlockID[id] != nil
+                if !isParsedText, let images = ThreadMarkdownImage.imagesOnly(in: text) {
                     flushProse()
                     segments.append(.images(id: "images-\(id)", images: images))
                 } else if let templateSegments = ThreadArtifactTemplate.segments(in: text) {
@@ -340,7 +346,7 @@ enum ThreadMarkdownProseGroupBuilder {
                             segments.append(.artifactTemplate(id: "tpl-\(id)-\(offset)", template: template))
                         }
                     }
-                } else if !appendMixed(text, id: "b-\(id)") {
+                } else if isParsedText || !appendMixed(text, id: "b-\(id)") {
                     proseBuffer.append(.block(block))
                 }
 

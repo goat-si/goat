@@ -7,7 +7,7 @@ import Foundation
 /// drafts, and pairings, keys, drafts and the notes outbox live in the Keychain and in Application Support.
 struct GoatClientCacheStorage: Sendable {
     enum Location: CaseIterable, Sendable {
-        case penMedia, sentAttachments, workspaceMedia, mediaShare, workspaceAssets
+        case penMedia, sentAttachments, workspaceMedia, mediaShare, workspaceAssets, videoPosters
 
         var directoryName: String {
             switch self {
@@ -16,6 +16,7 @@ struct GoatClientCacheStorage: Sendable {
             case .workspaceMedia: "goat-workspace-media"
             case .mediaShare: "goat-media-share"
             case .workspaceAssets: "goat-workspace-assets"
+            case .videoPosters: "goat-video-posters"
             }
         }
     }
@@ -23,7 +24,7 @@ struct GoatClientCacheStorage: Sendable {
     struct Usage: Sendable, Equatable {
         /// Web responses and downloaded HTML, PDF and SVG previews.
         var renderBytes: Int64 = 0
-        /// Downloaded images, videos and shared copies.
+        /// Downloaded images, videos, video posters and shared copies.
         var mediaBytes: Int64 = 0
     }
 
@@ -40,10 +41,11 @@ struct GoatClientCacheStorage: Sendable {
     let imageCache: GoatImageCache
     let sentAttachmentCache: SentAttachmentByteCache
     let urlCaches: @Sendable () -> [URLCache]
+    var videoPosterCache: FileVideoPosterCache = .shared
 
     func directory(for location: Location) -> URL? {
         let root: URL? = switch location {
-        case .penMedia, .sentAttachments: cachesDirectory
+        case .penMedia, .sentAttachments, .videoPosters: cachesDirectory
         case .workspaceMedia, .mediaShare, .workspaceAssets: temporaryDirectory
         }
         return root?.appendingPathComponent(location.directoryName, isDirectory: true)
@@ -63,7 +65,7 @@ struct GoatClientCacheStorage: Sendable {
             case .mediaShare:
                 GoatCacheFiles.pruneTransient(directory)
                 usage.mediaBytes += GoatCacheFiles.byteCount(of: directory)
-            case .penMedia, .sentAttachments, .workspaceMedia:
+            case .penMedia, .sentAttachments, .workspaceMedia, .videoPosters:
                 usage.mediaBytes += GoatCacheFiles.byteCount(of: directory)
             }
         }
@@ -81,6 +83,9 @@ struct GoatClientCacheStorage: Sendable {
                 if imageCache.diskCache == nil { removeFiles(in: location) }
             case .sentAttachments:
                 await sentAttachmentCache.trimMemory()
+                removeFiles(in: location)
+            case .videoPosters:
+                videoPosterCache.trimMemory()
                 removeFiles(in: location)
             case .workspaceMedia, .mediaShare, .workspaceAssets:
                 removeFiles(in: location)
@@ -139,8 +144,9 @@ struct GoatClientCacheStorage: Sendable {
         return machineDirectory.appendingPathComponent(fileName)
     }
 
-    /// Deletes the media downloaded from a removed machine. Sent attachments are stored under a one-way hash that does
-    /// not say which machine they came from, so all of them go; the other machines' copies download again when shown.
+    /// Deletes the media downloaded from a removed machine. Sent attachments and video posters are stored under a one-way
+    /// hash that does not say which machine they came from, so all of them go; the other machines' copies are made again
+    /// when shown.
     func removeMachineFiles(environmentID: String) async {
         imageCache.purgeEnvironment(environmentID)
         for location in [Location.workspaceMedia, .mediaShare, .workspaceAssets] {
@@ -153,6 +159,8 @@ struct GoatClientCacheStorage: Sendable {
         }
         await sentAttachmentCache.trimMemory()
         removeFiles(in: .sentAttachments)
+        videoPosterCache.trimMemory()
+        removeFiles(in: .videoPosters)
         // Web responses and Media Studio thumbnails are stored by address, which does not name the machine either.
         for cache in urlCaches() {
             let before = cache.currentDiskUsage

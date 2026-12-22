@@ -211,11 +211,26 @@ final class Build23StorageMediaCacheTests: XCTestCase {
         )
         let doc = RustRichMarkdownDocumentDTO(blocks: [.init(id: 0, nodes: [.init(parent: nil, depth: 0, kind: .paragraph(text: text))])])
         let parsed = RustRichMarkdownBridge.project(document: doc, preserveSoftBreaks: true)
-        let drawn = ThreadMarkdownProseGroupBuilder.group(blocks: parsed.blocks).flatMap { segment -> [String] in
+        let drawn = ThreadMarkdownProseGroupBuilder.group(blocks: parsed.blocks, inlineSpansByBlockID: parsed.inlineSpansByBlockID).flatMap { segment -> [String] in
             if case .images(_, let images) = segment { return images.map(\.source) }
             return []
         }
         XCTAssertFalse(drawn.contains("https://example.test/x.png"))
+    }
+
+    func testAParagraphOfOnlyCodeThatLooksLikeAnImageIsNotDrawn() {
+        let code = "![a](https://example.test/x.png)"
+        let text = RustRichMarkdownTextDTO(
+            text: code,
+            runs: [.init(kind: .code, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 0, byteEnd: code.utf8.count)],
+            links: [], mathRanges: []
+        )
+        let doc = RustRichMarkdownDocumentDTO(blocks: [.init(id: 0, nodes: [.init(parent: nil, depth: 0, kind: .paragraph(text: text))])])
+        let parsed = RustRichMarkdownBridge.project(document: doc, preserveSoftBreaks: true)
+        XCTAssertEqual(
+            ThreadMarkdownProseGroupBuilder.group(blocks: parsed.blocks, inlineSpansByBlockID: parsed.inlineSpansByBlockID),
+            [.proseGroup(id: "prose-b-0", entries: [.block(.paragraph(id: 0, text: code))])]
+        )
     }
 
     func testDownloadThatEndsAfterItsMachineWasRemovedKeepsNoFile() async throws {
@@ -256,7 +271,7 @@ final class Build23StorageMediaCacheTests: XCTestCase {
     func testFileScreenAndViewerDrawTheAnimatedView() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/Features")
-        for file in ["DevTools/Files/FileScreen.swift", "Media/Viewer/ImageLightboxView.swift"] {
+        for file in ["DevTools/Files/FileScreen.swift", "Media/Viewer/ImageLightboxView.swift", "Threads/Detail/ThreadMarkdownImageSlot.swift"] {
             let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             XCTAssertTrue(source.contains("GoatAnimatedImageView(image:"), file)
             XCTAssertFalse(source.contains(".swiftUIImage"), file)
@@ -295,7 +310,7 @@ final class Build23StorageMediaCacheTests: XCTestCase {
         XCTAssertEqual(parsed.blocks.map(\.id), [4, -400_001, -400_002])
         XCTAssertEqual(parsed.inlineSpansByBlockID[4], [.text("Before")])
         XCTAssertEqual(parsed.inlineSpansByBlockID[-400_002], [.text("after")])
-        let segments = ThreadMarkdownProseGroupBuilder.group(blocks: parsed.blocks)
+        let segments = ThreadMarkdownProseGroupBuilder.group(blocks: parsed.blocks, inlineSpansByBlockID: parsed.inlineSpansByBlockID)
         XCTAssertEqual(segments.count, 3)
         guard case .images(_, let images) = segments[1] else { return XCTFail("the middle segment must draw the image") }
         XCTAssertEqual(images, [ThreadMarkdownImage(alt: "shot", source: "https://example.test/shot.png")])
@@ -347,11 +362,31 @@ final class Build23StorageMediaCacheTests: XCTestCase {
     }
 
     #if os(macOS)
-    /// Shows the view in a window and returns the distinct colours its top left pixel took.
+    /// 160x90, the shape of the feed's image frame. It turns from red to blue and back every 0.1 s.
+    private static func wideGIF() throws -> Data {
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, 2, nil))
+        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        for color in [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 0, blue: 1, alpha: 1)] {
+            let context = try XCTUnwrap(CGContext(
+                data: nil, width: 160, height: 90, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.setFillColor(color)
+            context.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+            CGImageDestinationAddImage(
+                destination, try XCTUnwrap(context.makeImage()),
+                [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary
+            )
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    /// Shows the view in a window and returns the distinct colours of one pixel, by default near its top left corner.
     @MainActor
-    private func topLeftColours(isPlaying: Bool) async throws -> Set<[UInt8]> {
-        let decoded = await GoatImageCache(diskCache: nil).decode(data: Self.gif)
-        let host = NSHostingView(rootView: GoatAnimatedImageView(image: try XCTUnwrap(decoded), isPlaying: isPlaying).frame(width: 40, height: 40))
+    private func topLeftColours(of view: some View, atCentre: Bool = false) async throws -> Set<[UInt8]> {
+        let host = NSHostingView(rootView: view.frame(width: 40, height: 40))
         host.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -364,7 +399,8 @@ final class Build23StorageMediaCacheTests: XCTestCase {
             try await Task.sleep(nanoseconds: 25_000_000)
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let pixel = try rgb(try XCTUnwrap(bitmap.cgImage), x: 2, y: 2)
+            let shown = try XCTUnwrap(bitmap.cgImage)
+            let pixel = try rgb(shown, x: atCentre ? shown.width / 2 : 2, y: atCentre ? shown.height / 2 : 2)
             // Only the dominant channel matters: the window's colour space shifts pure red and blue.
             seen.insert([pixel[0] > 150 ? 1 : 0, pixel[2] > 150 ? 1 : 0])
         }
@@ -373,10 +409,20 @@ final class Build23StorageMediaCacheTests: XCTestCase {
 
     @MainActor
     func testAnimatedImageViewPlaysAndCanBeHeld() async throws {
-        let playing = try await topLeftColours(isPlaying: true)
+        let decoded = await GoatImageCache(diskCache: nil).decode(data: Self.gif)
+        let image = try XCTUnwrap(decoded)
+        let playing = try await topLeftColours(of: GoatAnimatedImageView(image: image))
         XCTAssertTrue(playing.isSuperset(of: [[1, 0], [0, 1]]), "\(playing)")
-        let held = try await topLeftColours(isPlaying: false)
+        let held = try await topLeftColours(of: GoatAnimatedImageView(image: image, isPlaying: false))
         XCTAssertEqual(held.subtracting([[0, 0], [1, 1]]), [[1, 0]])
+    }
+
+    @MainActor
+    func testAnimatedGIFPlaysInTheThreadFeed() async throws {
+        let decoded = await GoatImageCache(diskCache: nil).decode(data: try Self.wideGIF())
+        let slot = ThreadMarkdownImageSlot(phase: .loaded(try XCTUnwrap(decoded)))
+        let colours = try await topLeftColours(of: slot, atCentre: true)
+        XCTAssertTrue(colours.isSuperset(of: [[1, 0], [0, 1]]), "\(colours)")
     }
     #endif
 
@@ -430,11 +476,25 @@ final class Build23StorageMediaCacheTests: XCTestCase {
 
         let before = try await client.loadLibrarySettings(identity: .preview, cacheStorage: storage).storage
         XCTAssertEqual(before.volatileRenderCacheBytes, 5000)
-        XCTAssertEqual(before.volatileMediaThumbnailBytes, 1000 + 2000 + 3000 + 4000)
-        XCTAssertEqual(LibraryStorageMapping.snapshot(from: before).payloadBytes, 15_000)
+        XCTAssertEqual(before.volatileMediaThumbnailBytes, 1000 + 2000 + 3000 + 4000 + 6000)
+        XCTAssertEqual(LibraryStorageMapping.snapshot(from: before).payloadBytes, 21_000)
         let after = try await client.clearVolatileCache(cacheStorage: storage)
         XCTAssertEqual(after.totalVolatileBytes, 0)
         for url in outside { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.path) }
+    }
+
+    func testVideoPostersAreMeasuredAndCleared() async throws {
+        let posters = try XCTUnwrap(FileVideoPosterCache.defaultDiskDirectory())
+        let (storage, root) = try makeStorage()
+        let poster = try write(1234, to: root.appendingPathComponent("Caches/\(posters.lastPathComponent)/poster.jpg"))
+        XCTAssertEqual(storage.measure(), .init(renderBytes: 0, mediaBytes: 1234))
+        await storage.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: poster.path))
+        XCTAssertEqual(storage.measure(), .init())
+        // A poster's file name is a hash that does not name its machine, so removing any machine deletes them all.
+        try write(1234, to: poster)
+        await storage.removeMachineFiles(environmentID: Self.envID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: poster.path))
     }
 
     func testClearReportsWhatCouldNotBeDeleted() async throws {

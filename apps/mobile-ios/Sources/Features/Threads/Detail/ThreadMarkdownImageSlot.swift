@@ -32,8 +32,7 @@ struct ThreadMarkdownImageSlot: View {
                 .background(ThreadRNFeedStyle.mdCodeBg(for: palette).color)
         case .loaded(let image):
             // A picture smaller than the frame keeps its own size.
-            image.swiftUIImage
-                .resizable()
+            GoatAnimatedImageView(image: image)
                 .scaledToFit()
                 .frame(maxWidth: image.pixelSize.width, maxHeight: image.pixelSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
