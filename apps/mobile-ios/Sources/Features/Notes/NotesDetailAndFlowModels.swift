@@ -381,6 +381,11 @@ public final class NoteDetailViewModel {
         }
     }
 
+    /// Cancel in the editor's toolbar.
+    public func cancelEditing() {
+        discardEdits()
+    }
+
     public func discardEdits() {
         mutationGeneration &+= 1
         body = savedBody

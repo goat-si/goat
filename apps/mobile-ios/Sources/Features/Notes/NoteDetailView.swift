@@ -102,7 +102,7 @@ public struct NoteDetailView: View {
                             if viewModel.isDirty {
                                 showDiscardConfirm = true
                             } else {
-                                viewModel.discardEdits()
+                                viewModel.cancelEditing()
                             }
                         }
                         .disabled(viewModel.isSaving)
@@ -113,7 +113,7 @@ public struct NoteDetailView: View {
         .alert(NotesL10n.unsavedNoteTitle(locale: effectiveLocale), isPresented: $showDiscardConfirm) {
             Button(NotesL10n.keepEditing(locale: effectiveLocale), role: .cancel) {}
             Button(NotesL10n.discardEdits(locale: effectiveLocale), role: .destructive) {
-                viewModel.discardEdits()
+                viewModel.cancelEditing()
                 undoHistory.reset(to: viewModel.body)
                 isPreviewingMarkdown = false
             }
