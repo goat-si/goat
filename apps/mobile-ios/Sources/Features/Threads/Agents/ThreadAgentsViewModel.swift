@@ -86,7 +86,7 @@ public final class ThreadAgentsViewModel {
         let title = agent.title ?? agent.prompt, driver = agent.driver
         return ThreadSubagentTranscriptModel(title: title, modelLabel: driver) { [client, environmentID, threadID] in
             let live = try await mobileLiveClient(client)
-            guard let item = live.subagentItem(environmentID: environmentID, threadID: threadID, subagentID: agent.id) else {
+            guard let item = try await live.subagentItem(environmentID: environmentID, threadID: threadID, subagentID: agent.id) else {
                 throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNoActivity(GoatL10n.activeLocale))
             }
             let scoped = HostScopedThreadID.parse(threadID) == nil && !environmentID.isEmpty

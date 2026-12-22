@@ -10,11 +10,11 @@ enum ThreadConversationL10n {
     static func continueWithoutSetup(_ locale: Locale) -> String { text("Continue without setup", "설정 없이 계속", locale) }
     static func workLocally(_ locale: Locale) -> String { text("Work locally", "로컬에서 작업", locale) }
     static func workLocallyHint(_ locale: Locale) -> String {
-        text("Stops the setup and works in the project folder", "설정을 멈추고 프로젝트 폴더에서 작업합니다", locale)
+        text("Stops the setup and starts a new thread in the project folder", "설정을 멈추고 프로젝트 폴더에서 새 스레드를 시작합니다", locale)
     }
     static var setupNotRetried: String { text("The computer did not start the setup again.", "컴퓨터가 설정을 다시 시작하지 않았습니다.", nil) }
-    static var workspaceNotChanged: String {
-        text("Could not switch to the project folder.", "프로젝트 폴더로 전환하지 못했습니다.", nil)
+    static var localThreadNotStarted: String {
+        text("Could not start a thread in the project folder.", "프로젝트 폴더에서 스레드를 시작하지 못했습니다.", nil)
     }
     static var cardCannotSend: String {
         text("This card cannot send a message right now.", "지금은 이 카드에서 메시지를 보낼 수 없습니다.", nil)

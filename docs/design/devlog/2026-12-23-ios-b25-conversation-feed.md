@@ -27,22 +27,33 @@ Base: 03779827608 (slow network lane).
 
 - **Skip only where the host accepts it.** `retry_preparation` refuses `skipSetup` for anything but a `setup_script` failure with
   `setupScriptApproval`, so the button appears only there. "Retry" follows `canRetry`.
-- **Work locally** cancels a running setup, changes the workspace to the project folder, then releases the queue, which the
-  cancel holds. The machine refuses the change until the setup has stopped. Those refusals are tried again for up to 15
-  seconds. The card stays with its reason until the queue is released.
+- **Work locally** cancels the setup and starts a new thread in the project folder with the waiting messages and their files,
+  as React Native does, then opens it. The machine cannot move the thread itself: without a ready worktree it has no folder
+  (`ThreadCard.resolved_cwd`), and `change_thread_workspace` refuses it. The files are read before the setup is cancelled.
+  A second try after a lost answer repeats the same command, so one thread starts. The old thread stays, with its message
+  held. The button is absent once the thread has work of its own. Android still calls `change_thread_workspace` here
+  (`ThreadFeedController.kt`), which the machine refuses. That needs its own fix.
 - **Diffs that do not wrap** sit in a sideways scroll view. A lazy stack in there builds every row at once, so that mode
   draws 400 rows and adds 800 per tap. Wrapped diffs use the lazy stack of the screen and need no limit.
 - **Labels** come from `packages/shared/src/goatMcpToolPresentation.ts` and
   `packages/contracts/src/agentSurface/registry.ts`. They are a copy (272 labels) and need an update when those files change.
 - **Reading aloud** leaves out code, diagrams and web addresses, uses a voice of the text's language, and stops when the
   thread's screen goes away.
-- **A card's message** is sent on its own. The draft and its attachments stay.
+- **A card's message** is sent on its own. The draft and its attachments stay. A tap during another send waits for it.
+- **Older agents.** The Agents sheet names every agent of the thread, so its work is looked up in older lines when the lines on
+  the phone do not hold it.
 
 ## Verification Proofs
 
 - The first nine tests of `Build25ConversationFeedTests` ran on the base first. All nine failed (29 assertions).
-- `Build25ConversationActionsTests` covers the actions and screens added after that. They use new types, so they do not
-  compile on the base. One of them, for a queue that could not be released, failed before its fix.
+- `Build25ConversationActionsTests` and `Build25WorkLocallyTests` cover the actions and screens added after that. They use new
+  types, so they do not compile on the base.
+- Independent review of 0de43b55f7, round 1: 1 P1, 2 P2, 1 P3. The P1 was Work locally moving the thread, which the machine
+  refuses. The first test had hidden it with a refusal of its own making. The new tests answer as the machine does. Both P2s
+  (a card tapped during a send lost its message, older agents could not be opened) are fixed with tests. The P3 stays: the
+  huge diff test measures time and not rows.
+- Renders in Light and Dark (`Build25ConversationRenderTests`) showed the calls of a Code Mode cell a second time as raw data.
+  Fixed with a test that failed first.
 - Full `swift test`: 5,174 tests, 85 skipped, 2 failures. The base has the same two: `testTheWorkDotStopsWhenTheAppGoesAway` and
   `testTheThreadsTabShowsNoMadeUpFace`.
 - `swift build --build-tests`: no warnings.

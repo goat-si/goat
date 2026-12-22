@@ -73,69 +73,6 @@ final class Build25ConversationActionsTests: XCTestCase {
         XCTAssertTrue((screen.workspaceActions.failure?.message ?? "").contains("Only a failed workspace preparation"))
     }
 
-    // MARK: RP-05
-
-    func testWorkLocallyCancelsWaitsAndReleasesTheQueue() async throws {
-        let host = try await SlowNetHost()
-        let screen = await screen(host, lines: [SlowNetHost.message(1, "Fix the login", user: true)])
-        let setup = ThreadWorktreeSetupController()
-        setup.applySnapshot(WorktreeSetupSnapshot(
-            threadID: SlowNetHost.threadID, phase: .running, startedAt: Date(), endedAt: nil, branch: nil, baseRef: nil, worktreePath: nil,
-            setupScript: nil, stages: WorktreeSetupLogic.preparingStages, error: nil, sequence: 1
-        ))
-        let refusals = Refusals(2)
-        host.bridge.inner.rpcResponder = { method, _ in
-            // The machine is still stopping the setup.
-            if method == "change_thread_workspace", refusals.takeOne() { return (false, nil, "Stop the thread before changing its worktree.") }
-            return (true, "{}", nil)
-        }
-        await screen.workLocally(cancelling: setup)
-        XCTAssertNil(screen.workspaceActions.failure)
-        XCTAssertTrue(screen.workspaceActions.leftWorktree)
-        let steps = host.bridge.sent.map(\.kind).filter { ["cancel_worktree_setup", "change_thread_workspace", "resume_queue"].contains($0) }
-        XCTAssertEqual(steps, ["cancel_worktree_setup", "change_thread_workspace", "change_thread_workspace", "change_thread_workspace", "resume_queue"])
-        let change = try XCTUnwrap(sent(host, "change_thread_workspace").last)
-        XCTAssertEqual((change.value("workspaceStrategy") as? [String: Any])?["type"] as? String, "root")
-    }
-
-    func testTheCardStaysWhenTheQueueCouldNotBeReleased() async throws {
-        let host = try await SlowNetHost()
-        let screen = await screen(host, lines: [SlowNetHost.message(1, "Fix the login", user: true)])
-        let refusals = Refusals(1)
-        host.bridge.inner.rpcResponder = { method, _ in
-            if method == "resume_queue", refusals.takeOne() { return (false, nil, "The queue is busy.") }
-            return (true, "{}", nil)
-        }
-        await screen.workLocally(cancelling: nil)
-        XCTAssertEqual(screen.workspaceActions.failure?.action, .workLocally)
-        XCTAssertFalse(screen.workspaceActions.leftWorktree, "the card shows the reason and offers the action again")
-        await screen.workLocally(cancelling: nil)
-        XCTAssertNil(screen.workspaceActions.failure)
-        XCTAssertTrue(screen.workspaceActions.leftWorktree)
-        screen.workspaceActions.setupChanged(isRunning: false)
-        XCTAssertTrue(screen.workspaceActions.leftWorktree)
-        screen.workspaceActions.setupChanged(isRunning: true)
-        XCTAssertFalse(screen.workspaceActions.leftWorktree, "a later setup shows its own end")
-    }
-
-    func testWorkLocallyChangesNothingWhenTheSetupCannotBeCancelled() async throws {
-        let host = try await SlowNetHost()
-        let screen = await screen(host, lines: [SlowNetHost.message(1, "Fix the login", user: true)])
-        let setup = ThreadWorktreeSetupController()
-        setup.applySnapshot(WorktreeSetupSnapshot(
-            threadID: SlowNetHost.threadID, phase: .running, startedAt: Date(), endedAt: nil, branch: nil, baseRef: nil, worktreePath: nil,
-            setupScript: nil, stages: [], error: nil, sequence: 1
-        ))
-        host.bridge.inner.rpcStructuredResponder = { method, _ in
-            if method == "cancel_worktree_setup" { return (false, nil, "not_authorized", "missing scope") }
-            return (true, "{}", nil, nil)
-        }
-        await screen.workLocally(cancelling: setup)
-        XCTAssertNotNil(setup.cancelErrorMessage)
-        XCTAssertFalse(screen.workspaceActions.leftWorktree)
-        XCTAssertTrue(sent(host, "change_thread_workspace").isEmpty)
-    }
-
     // MARK: BT-05
 
     func testACardInAThreadSendsWithoutTouchingTheDraft() async throws {
@@ -153,6 +90,21 @@ final class Build25ConversationActionsTests: XCTestCase {
         XCTAssertEqual(screen.draftText, "half a thought\nmake deploy")
         XCTAssertEqual(sent(host, "send_input").count, 1)
         XCTAssertNil(ThreadMessageCardView.genUiHost(role: .user, openFile: nil, thread: screen))
+    }
+
+    func testACardTappedDuringASendWaitsItsTurn() async throws {
+        let host = try await SlowNetHost()
+        let screen = await screen(host, lines: [SlowNetHost.message(1)])
+        host.bridge.inner.rpcResponder = { _, _ in (true, #"{"inputId":"in-9"}"#, nil) }
+        screen.isSending = true
+        let first = Task { await screen.sendCardPrompt("Use Postgres") }
+        let second = Task { await screen.sendCardPrompt("Use Postgres") }
+        try await Task.sleep(for: .milliseconds(120))  // discipline-allow: test-fixed-sleep both taps are waiting
+        XCTAssertTrue(sent(host, "send_input").isEmpty)
+        screen.isSending = false
+        let results = [await first.value, await second.value]
+        XCTAssertEqual(results.filter { $0 }.count, 1, "a double tap sends once")
+        XCTAssertEqual(sent(host, "send_input").map { $0.value("text") as? String }, ["Use Postgres"])
     }
 
     // MARK: TD-02, TD-03
@@ -223,6 +175,7 @@ final class Build25ConversationActionsTests: XCTestCase {
         ])]).first)
         let calls = try XCTUnwrap(row.extras?.codeCalls)
         XCTAssertTrue(row.canExpand)
+        XCTAssertNil(row.detail, "the calls are not repeated as raw data")
         XCTAssertEqual(row.displayLabel, "Run code mode")
         XCTAssertEqual(calls.calls.map(\.label), ["Read a GOAT thread", "Request merge of a pull request", "Ask for a secret"])
         XCTAssertEqual(calls.calls.map(\.status), [.completed, .failed, .needsHuman])
@@ -279,6 +232,17 @@ final class Build25ConversationActionsTests: XCTestCase {
         XCTAssertEqual(sent(host, "get_turn_item").map { $0.value("runId") as? String }, ["r1", "r1"])
     }
 
+    func testAnOlderAgentIsFoundFurtherBack() async throws {
+        let host = try await SlowNetHost()
+        let old = Feed.item(2, ["id": "item-old", "type": "subagent", "subagentId": "sub-old", "status": "completed", "title": "Explore", "result": "Done"])
+        host.bridge.setLog([Feed.start, old] + SlowNetHost.messages(3...700))
+        _ = try await host.client.readThread(threadID: SlowNetHost.threadID, machineID: "env-1", over: .nothing)
+        let item = try await host.client.subagentItem(environmentID: "env-1", threadID: SlowNetHost.threadID, subagentID: "sub-old")
+        XCTAssertEqual(item, ThreadSubagentItemRef(itemID: "item-old", runID: "r1"))
+        let none = try await host.client.subagentItem(environmentID: "env-1", threadID: SlowNetHost.threadID, subagentID: "sub-none")
+        XCTAssertNil(none)
+    }
+
     // MARK: Huge diffs
 
     func testDiffRowsKeepTheirOrderAndTheirLimit() throws {
@@ -306,11 +270,4 @@ final class Build25ConversationActionsTests: XCTestCase {
             ThreadConversationL10n.showMoreLines(800, german), ThreadConversationL10n.linesLeft(9, german),
         ] { XCTAssertFalse(["Retry", "Continue without setup", "Work locally", "Read aloud", "Stop reading", "Opens this agent's work", "Show 800 more lines", "9 lines not shown"].contains(text), text) }
     }
-}
-
-private final class Refusals: @unchecked Sendable {
-    private let lock = NSLock()
-    private var left: Int
-    init(_ count: Int) { left = count }
-    func takeOne() -> Bool { lock.withLock { left > 0 ? { left -= 1; return true }() : false } }
 }

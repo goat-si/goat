@@ -63303,62 +63303,62 @@
         }
       }
     },
-    "source:Stops the setup and works in the project folder" : {
+    "source:Stops the setup and starts a new thread in the project folder" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stoppt die Einrichtung und arbeitet im Projektordner"
+            "value" : "Stoppt die Einrichtung und startet einen neuen Thread im Projektordner"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stops the setup and works in the project folder"
+            "value" : "Stops the setup and starts a new thread in the project folder"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Detiene la configuración y trabaja en la carpeta del proyecto"
+            "value" : "Detiene la configuración e inicia un nuevo hilo en la carpeta del proyecto"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Arrête la configuration et travaille dans le dossier du projet"
+            "value" : "Arrête la configuration et démarre un nouveau fil dans le dossier du projet"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セットアップを停止し、プロジェクトフォルダーで作業します"
+            "value" : "セットアップを停止し、プロジェクトフォルダーで新しいスレッドを開始します"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "설정을 멈추고 프로젝트 폴더에서 작업합니다"
+            "value" : "설정을 멈추고 프로젝트 폴더에서 새 스레드를 시작합니다"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interrompe a configuração e trabalha na pasta do projeto"
+            "value" : "Interrompe a configuração e inicia uma nova conversa na pasta do projeto"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Останавливает настройку и работает в папке проекта"
+            "value" : "Останавливает настройку и начинает новый тред в папке проекта"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "停止设置并在项目文件夹中工作"
+            "value" : "停止设置并在项目文件夹中开始新线程"
           }
         }
       }
@@ -63423,62 +63423,62 @@
         }
       }
     },
-    "source:Could not switch to the project folder." : {
+    "source:Could not start a thread in the project folder." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wechsel zum Projektordner nicht möglich."
+            "value" : "Im Projektordner konnte kein Thread gestartet werden."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Could not switch to the project folder."
+            "value" : "Could not start a thread in the project folder."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se pudo cambiar a la carpeta del proyecto."
+            "value" : "No se pudo iniciar un hilo en la carpeta del proyecto."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Impossible de passer au dossier du projet."
+            "value" : "Impossible de démarrer un fil dans le dossier du projet."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "プロジェクトフォルダーに切り替えられませんでした。"
+            "value" : "プロジェクトフォルダーでスレッドを開始できませんでした。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "프로젝트 폴더로 전환하지 못했습니다."
+            "value" : "프로젝트 폴더에서 스레드를 시작하지 못했습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Não foi possível mudar para a pasta do projeto."
+            "value" : "Não foi possível iniciar uma conversa na pasta do projeto."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не удалось перейти в папку проекта."
+            "value" : "Не удалось начать тред в папке проекта."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法切换到项目文件夹。"
+            "value" : "无法在项目文件夹中开始线程。"
           }
         }
       }

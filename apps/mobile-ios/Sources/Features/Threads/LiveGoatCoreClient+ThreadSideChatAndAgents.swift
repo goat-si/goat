@@ -168,18 +168,35 @@ extension LiveGoatCoreClient {
         return nil
     }
 
-    /// Where a provider's own agent recorded its work: among the lines this device holds, or among the running items.
-    func subagentItem(environmentID: String, threadID: String, subagentID: String) -> ThreadSubagentItemRef? {
-        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: environmentID.isEmpty ? nil : environmentID) else { return nil }
+    /// Where a provider's own agent recorded its work: among the running items, the lines this device holds, or older lines
+    /// read for this alone. The roster names every agent of the thread, and a first open holds only the newest lines.
+    func subagentItem(environmentID: String, threadID: String, subagentID: String) async throws -> ThreadSubagentItemRef? {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: environmentID.isEmpty ? nil : environmentID)
         func matches(_ item: [String: Any]) -> Bool {
             (item["type"] as? String)?.lowercased() == "subagent" && (item["subagentId"] as? String ?? item["id"] as? String) == subagentID
+        }
+        func found(in lines: [[String: Any]]) -> ThreadSubagentItemRef? {
+            for line in lines.reversed() {
+                guard let item = line["item"] as? [String: Any], matches(item), let id = item["id"] as? String else { continue }
+                return ThreadSubagentItemRef(itemID: id, runID: (line["runId"] as? String) ?? (item["runId"] as? String))
+            }
+            return nil
         }
         let running = frames.botSettings.runtimeStore
             .runningToolItems(environmentID: target.remoteMachineNodeID ?? target.logicalEnvironmentID, rawThreadID: target.wireThreadID)
         if let tool = running.last(where: { matches($0.item) }) { return ThreadSubagentItemRef(itemID: tool.itemID, runID: tool.runID) }
-        for line in (historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.lines ?? []).reversed() {
-            guard let item = line["item"] as? [String: Any], matches(item), let id = item["id"] as? String else { continue }
-            return ThreadSubagentItemRef(itemID: id, runID: (line["runId"] as? String) ?? (item["runId"] as? String))
+        let held = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)
+        if let item = found(in: held?.lines ?? []) { return item }
+        var before = held?.oldestSeq ?? UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        while before > 1 {
+            try Task.checkCancellation()
+            let page = ThreadHistoryPageMerger.extractPageMeta(from: try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID, method: "read_page",
+                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: 500)
+            ))
+            if let item = found(in: page.lines) { return item }
+            guard page.hasMore, let oldest = page.oldestSeq, oldest < before else { return nil }
+            before = oldest
         }
         return nil
     }

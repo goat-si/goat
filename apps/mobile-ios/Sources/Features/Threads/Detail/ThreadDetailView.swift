@@ -139,7 +139,7 @@ public struct ThreadDetailView: View {
                     onOpenDetails: { worktreeSetup.isSheetPresented = true },
                     onCancel: { Task { await worktreeSetup.cancelSetup(viewModel: viewModel) } }
                 )
-                .workingLocally(viewModel.workspaceActions, viewModel.canChangeWorkspace ? { Task { await viewModel.workLocally(cancelling: worktreeSetup) } } : nil)
+                .workingLocally(viewModel, cancelling: worktreeSetup, openThread: resolvedDestinations.openThread)
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadTurnNoticesView(viewModel: viewModel)

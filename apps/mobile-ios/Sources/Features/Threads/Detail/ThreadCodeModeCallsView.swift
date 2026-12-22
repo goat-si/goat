@@ -13,15 +13,18 @@ struct ThreadCodeModeCallsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(calls.calls) { call in
-                Button {
-                    if openCalls.remove(call.id) == nil { openCalls.insert(call.id) }
-                } label: {
-                    line(call)
+                if call.hasDetail {
+                    Button {
+                        if openCalls.remove(call.id) == nil { openCalls.insert(call.id) }
+                    } label: {
+                        line(call)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(accessibilityLabel(call))
+                    .accessibilityValue(ThreadWorkLogCopy.disclosure(isExpanded: openCalls.contains(call.id), effectiveLocale))
+                } else {
+                    line(call).accessibilityElement(children: .ignore).accessibilityLabel(accessibilityLabel(call))
                 }
-                .buttonStyle(.plain)
-                .disabled(!call.hasDetail)
-                .accessibilityLabel(accessibilityLabel(call))
-                .accessibilityValue(call.hasDetail ? ThreadWorkLogCopy.disclosure(isExpanded: openCalls.contains(call.id), effectiveLocale) : "")
                 if openCalls.contains(call.id) { detail(call) }
             }
             if calls.total > calls.calls.count {

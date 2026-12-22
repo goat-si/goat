@@ -10,8 +10,10 @@ final class ThreadWorkspaceActionState {
     var running: Action?
     /// Why the last action failed, and which row or card asked for it.
     var failure: (action: Action, message: String)?
-    /// The thread was moved to the project folder from this screen.
+    /// The work goes on in a new thread in the project folder.
     var leftWorktree = false
+    /// The new thread whose start was not confirmed.
+    @ObservationIgnored var localThread: LocalThreadIDs?
 
     /// A setup that starts after the move is a new one, and its card shows how it ends.
     func setupChanged(isRunning: Bool) {
@@ -24,8 +26,6 @@ extension ThreadDetailViewModel {
 
     var workspaceActions: ThreadWorkspaceActionState { Self.workspaceActionStates.state(for: self) }
 
-    var canChangeWorkspace: Bool { canUseThreadOpsControl && !isMachineOffline }
-
     /// Prepares the workspace again, or goes on without the setup script. The messages waiting behind it run once it is ready.
     /// Only a skip names its run, as on the web (`setupRetry.ts`): the host checks the failure it was offered for.
     func retryWorkspacePreparation(runID: String?, skipsSetup: Bool) async {
@@ -35,50 +35,6 @@ extension ThreadDetailViewModel {
             )
             guard result.accepted else { throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.setupNotRetried) }
         }
-    }
-
-    /// Moves the thread to the project folder. A running setup is cancelled first. Cancelling holds the queue on the machine,
-    /// so the messages in it are released at the end.
-    func workLocally(cancelling setup: ThreadWorktreeSetupController?) async {
-        guard workspaceActions.running == nil else { return }
-        if let setup, setup.heldSnapshot?.phase == .running {
-            workspaceActions.running = .workLocally
-            let cancelled = await setup.cancelSetup(viewModel: self)
-            workspaceActions.running = nil
-            // The card shows why the setup could not be cancelled.
-            guard cancelled else { return }
-        }
-        await perform(.workLocally) { ops in
-            try await self.changeToProjectFolder(ops)
-            _ = try await self.client.resumeThread(threadID: self.actionThreadID)
-            self.workspaceActions.leftWorktree = true
-        }
-    }
-
-    /// The machine refuses the change until the cancelled setup has settled.
-    private func changeToProjectFolder(_ ops: any GoatThreadOpsControlClientProtocol) async throws {
-        let deadline = ContinuousClock.now + Self.setupSettleLimit
-        while true {
-            do {
-                let result = try await ops.changeThreadWorkspace(
-                    threadID: actionThreadID, strategy: .root(), expectedWorktreePath: .omit, expectedBranch: .omit
-                )
-                guard result.accepted else { throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.workspaceNotChanged) }
-                return
-            } catch {
-                guard Self.isStillSettling(error), ContinuousClock.now < deadline else { throw error }
-                try await Task.sleep(for: Self.setupSettlePoll)
-            }
-        }
-    }
-
-    static let setupSettleLimit: Duration = .seconds(15)
-    static let setupSettlePoll: Duration = .milliseconds(400)
-
-    /// The refusals of `change_thread_workspace` that pass once the setup has stopped (`commands/workspace.rs`).
-    static func isStillSettling(_ error: any Error) -> Bool {
-        let message = error.localizedDescription.lowercased()
-        return ["stop the thread before", "thread workspace changed", "another workspace change"].contains { message.contains($0) }
     }
 
     private func perform(
@@ -93,7 +49,7 @@ extension ThreadDetailViewModel {
             try await work(ops)
         } catch {
             if !Self.isCancellation(error) {
-                state.failure = (action, GoatCoreError.userFacingMessage(for: error, fallback: ThreadConversationL10n.workspaceNotChanged))
+                state.failure = (action, GoatCoreError.userFacingMessage(for: error, fallback: ThreadConversationL10n.setupNotRetried))
             }
         }
         // A failure may come after the machine changed something, so the thread is read again either way.
@@ -103,7 +59,14 @@ extension ThreadDetailViewModel {
 
 // MARK: - Messages started from the feed
 
+@MainActor
+private final class ThreadCardSends {
+    var waiting: Set<String> = []
+}
+
 extension ThreadDetailViewModel {
+    private static let cardSends = ThreadDetailSideStates { ThreadCardSends() }
+
     /// Puts the message as a quote above what is already written, as the bot chat does.
     func quoteReply(_ text: String) {
         let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: draftText, messageText: text)
@@ -136,8 +99,16 @@ extension ThreadDetailViewModel {
     @discardableResult
     func sendCardPrompt(_ prompt: String) async -> Bool {
         let text = GenUiValidator.jsTrimmed(prompt)
-        guard !text.isEmpty, !isSending, case .loaded = loadState else { return false }
-        guard !awaitingQuestionAnswer, !turnControl.control.isProviderSubagent else {
+        guard !text.isEmpty else { return false }
+        let sends = Self.cardSends.state(for: self)
+        // A second tap on the same button while its message is on the way.
+        guard sends.waiting.insert(text).inserted else { return false }
+        defer { sends.waiting.remove(text) }
+        // The card already reads as sent, so its message waits for the one before it.
+        while isSending {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        guard case .loaded = loadState, !awaitingQuestionAnswer, !turnControl.control.isProviderSubagent else {
             sendErrorMessage = ThreadConversationL10n.cardCannotSend
             return false
         }

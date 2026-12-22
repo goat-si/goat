@@ -237,7 +237,9 @@ extension LiveGoatCoreClientFeedProjection {
             let rawInput = item["input"] ?? item["arguments"]
             let inputSummarized = Self.isSummarizedValue(rawInput)
             let rawOut = outputOmitted ? nil : (Self.projectedTextValue(item["output"]) ?? Self.projectedTextValue(item["result"]))
-            let out = rawOut ?? toolSummary ?? Self.compactOutputMetaSummary(outputMeta)
+            // The calls of a Code Mode cell have a list of their own.
+            let otherMeta = outputMeta?.filter { $0.key != "innerCalls" && $0.key != "innerCallsTotal" }
+            let out = rawOut ?? toolSummary ?? (otherMeta?.isEmpty == false ? Self.compactOutputMetaSummary(otherMeta) : nil)
             let call = Self.summarizedSummaryText(rawInput) ?? Self.projectedTextValue(rawInput)
             let statusRaw = ((item["status"] as? String) ?? "").lowercased()
             let exitCode = item["exitCode"] as? Int

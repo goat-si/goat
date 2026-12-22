@@ -13,7 +13,7 @@ public struct ThreadWorktreeSetupCardView: View {
     public let cancelErrorMessage: String?
     public let onOpenDetails: () -> Void
     public let onCancel: () -> Void
-    /// Leaves the worktree and works in the project folder; nil where the machine cannot change the thread's folder.
+    /// Goes on in a new thread in the project folder; nil when there is nothing to start it with.
     var onWorkLocally: (() -> Void)? = nil
     var workspaceActions: ThreadWorkspaceActionState?
     @Environment(\.locale) private var locale
@@ -44,6 +44,14 @@ public struct ThreadWorktreeSetupCardView: View {
         return card
     }
 
+    func workingLocally(
+        _ viewModel: ThreadDetailViewModel, cancelling setup: ThreadWorktreeSetupController, openThread: ((String, String) -> Void)?
+    ) -> Self {
+        workingLocally(viewModel.workspaceActions, viewModel.canWorkLocally ? {
+            Task { await viewModel.workLocally(cancelling: setup) { openThread?($0.threadId, $0.environmentId) } }
+        } : nil)
+    }
+
     private var isRunning: Bool { snapshot.phase == .running }
     private var isSwitching: Bool { workspaceActions?.running == .workLocally }
     private var offersWorkLocally: Bool { onWorkLocally != nil && snapshot.phase != .done }
@@ -72,7 +80,7 @@ public struct ThreadWorktreeSetupCardView: View {
     @ViewBuilder
     private var card: some View {
         if workspaceActions?.leftWorktree == true, !isRunning {
-            // The thread works in the project folder now, so how its setup ended no longer matters.
+            // The work goes on in another thread, so how this setup ended no longer matters.
             EmptyView()
         } else if WorktreeSetupLogic.handedOff(snapshot, turnStarted: turnStarted) {
             if isRunning {
