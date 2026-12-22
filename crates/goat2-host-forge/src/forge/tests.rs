@@ -133,6 +133,7 @@ impl ForgeBackend for FakeBackend {
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
+            watching: None,
         })
     }
     async fn read_detail(
@@ -971,6 +972,7 @@ impl ScopedForgeBackend for ScopedFake {
                 viewer_review_requested: None,
                 merged_at: None,
                 closed_at: None,
+                watching: None,
             })
         }
         .boxed())
@@ -1457,6 +1459,7 @@ impl ScopedForgeBackend for DetailBackend {
                 viewer_review_requested: None,
                 merged_at: None,
                 closed_at: None,
+                watching: None,
             };
             Ok(ForgeRead::Detail(PullRequestDetail {
                 merge_queue: None,
@@ -1983,6 +1986,7 @@ fn make_pr_summary(
         viewer_review_requested: None,
         merged_at: None,
         closed_at: None,
+        watching: None,
     }
 }
 

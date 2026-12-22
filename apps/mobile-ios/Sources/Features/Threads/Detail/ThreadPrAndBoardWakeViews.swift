@@ -395,7 +395,7 @@ struct ThreadPrWatchEventRowView: View {
             HStack(spacing: 6) {
                 Button { openSafeURL(item.url) } label: {
                     HStack(spacing: 3) {
-                        Text("#\(item.number)").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(palette.foreground.color)
+                        Text(verbatim: "#\(item.number)").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(palette.foreground.color)
                         Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium)).foregroundStyle(palette.iconMuted.color)
                     }
                 }.buttonStyle(.plain)

@@ -13,7 +13,7 @@ specification; never invent local colors, radii, layouts, or interaction pattern
 
 | ID | Invariant | Binding Rule |
 |---|---|---|
-| **INV-01** | Neutral Chrome (`FE-COLOR-RESTRAINT-01`) | Clickable controls stay achromatic (`--fg-primary` / `--fg-on-primary`); color only in data, focus, links, bot/provider marks, and live signals (`--signal-needs`, `--signal-danger`, telemetry `--signal-success`/`--signal-warning`). |
+| **INV-01** | Neutral Chrome (`FE-COLOR-RESTRAINT-01`) | Clickable controls stay achromatic (`--fg-primary` / `--fg-on-primary`); color only in data, focus, links, bot/provider marks, and live signals (`--signal-needs`, `--signal-danger`, telemetry `--signal-success`/`--signal-warning`, the Settings remote-machine frame `--settings-scope-remote-*`). |
 | **INV-02** | Zero Side Accent Stripes (`FE-SIDE-ACCENT-01`) | Forbid `border-s-2` / `border-l-2` single-side colored bars everywhere (selected rows, callouts, diff comments, blockquotes, Inline Visualize). |
 | **INV-03** | Zero Nested Pill Borders (`FE-PILL-NEST-01`) | Chips inside rounded containers (composer, cards, rows) use flat borderless rest state and tonal `:hover` fill only. |
 | **INV-04** | Flush-Dock Shell & Double `14px` BL Curve | `0px` outer margin, 3-step Rail -> Sidebar -> Canvas tonal stepping, left-only `14px` arcs with matched bottom-left wedge fill (`[data-chat-column]`), zero bottom merge-fade overlay. |

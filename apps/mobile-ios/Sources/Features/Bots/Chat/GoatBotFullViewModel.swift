@@ -111,6 +111,7 @@ public final class GoatBotFullViewModel {
     public internal(set) var expandedWorkThreadIDs: [String] = []
     public internal(set) var expandedWorkActivityIDs: Set<String> = []
 
+    public internal(set) var parity = GoatBotParityStore()
     // MARK: Live Voice v2 (S1-04)
 
     public internal(set) var liveVoicePresentation: GoatBotLiveVoicePresentation?
@@ -264,7 +265,6 @@ public final class GoatBotFullViewModel {
         return false
     }
 
-        // Move lifecycle helpers to GoatBotFullViewModel+Home.swift to stay under the 600-line file cap.
     // MARK: - Loading and switching
 
     /// Lists the bots and opens the first one. Runs once.
@@ -437,6 +437,7 @@ public final class GoatBotFullViewModel {
         deferredProposalIDs = []
         proposalErrors = [:]
         activityPlacement = .empty
+        parity.resetForChatSwitch()
         liveVoicePresentation = nil
         resetUnreadStateForChatSwitch()
         liveStatus = nil

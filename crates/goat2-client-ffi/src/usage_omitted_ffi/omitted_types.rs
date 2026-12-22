@@ -259,13 +259,153 @@ impl From<core::ToolOutputImage> for FfiToolOutputImage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiScreenCellStatus {
+    Running,
+    Completed,
+    Failed,
+    Blocked,
+    Cancelled,
+}
+
+impl From<core::ScreenCellStatus> for FfiScreenCellStatus {
+    fn from(v: core::ScreenCellStatus) -> Self {
+        match v {
+            core::ScreenCellStatus::Running => Self::Running,
+            core::ScreenCellStatus::Completed => Self::Completed,
+            core::ScreenCellStatus::Failed => Self::Failed,
+            core::ScreenCellStatus::Blocked => Self::Blocked,
+            core::ScreenCellStatus::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiScreenCellTargetKind {
+    Browser,
+    Desktop,
+    Site,
+    App,
+    Phone,
+}
+
+impl From<core::ScreenCellTargetKind> for FfiScreenCellTargetKind {
+    fn from(v: core::ScreenCellTargetKind) -> Self {
+        match v {
+            core::ScreenCellTargetKind::Browser => Self::Browser,
+            core::ScreenCellTargetKind::Desktop => Self::Desktop,
+            core::ScreenCellTargetKind::Site => Self::Site,
+            core::ScreenCellTargetKind::App => Self::App,
+            core::ScreenCellTargetKind::Phone => Self::Phone,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiScreenCellImage {
+    pub attachment_id: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub byte_len: Option<u64>,
+}
+
+impl From<core::ScreenCellImage> for FfiScreenCellImage {
+    fn from(v: core::ScreenCellImage) -> Self {
+        Self {
+            attachment_id: v.attachment_id,
+            mime_type: v.mime_type,
+            width: v.width,
+            height: v.height,
+            byte_len: v.byte_len,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiScreenCellReceipt {
+    pub action: String,
+    pub target: Option<String>,
+    pub status: Option<String>,
+    pub detail: Option<String>,
+}
+
+impl From<core::ScreenCellReceipt> for FfiScreenCellReceipt {
+    fn from(v: core::ScreenCellReceipt) -> Self {
+        Self {
+            action: v.action,
+            target: v.target,
+            status: v.status,
+            detail: v.detail,
+        }
+    }
+}
+
+/// Display-ready facts of one screen cell. Its text is already cleaned of secrets and internals.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiScreenCellDetail {
+    /// The item's own title, or a phrase for `action` when `uses_action_fallback_title` is set.
+    pub title: String,
+    pub uses_action_fallback_title: bool,
+    pub target_label: Option<String>,
+    pub target_kind: Option<FfiScreenCellTargetKind>,
+    pub activity_label: Option<String>,
+    pub action_count: Option<u32>,
+    pub action: String,
+    pub status: FfiScreenCellStatus,
+    /// The cell's status token before normalization, for example `deadline`.
+    pub reported_status: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub duration_label: Option<String>,
+    pub images: Vec<FfiScreenCellImage>,
+    pub receipts: Vec<FfiScreenCellReceipt>,
+    pub diagnostic_note: Option<String>,
+    /// The engine token before labelling, for example `builtin`.
+    pub engine: Option<String>,
+    pub engine_label: Option<String>,
+    pub engine_reason: Option<String>,
+}
+
+impl From<core::ScreenCellDetail> for FfiScreenCellDetail {
+    fn from(v: core::ScreenCellDetail) -> Self {
+        Self {
+            title: v.title,
+            uses_action_fallback_title: v.uses_action_fallback_title,
+            target_label: v.target_label,
+            target_kind: v.target_kind.map(Into::into),
+            activity_label: v.activity_label,
+            action_count: v.action_count,
+            action: v.action,
+            status: v.status.into(),
+            reported_status: v.reported_status,
+            duration_ms: v.duration_ms,
+            duration_label: v.duration_label,
+            images: v.images.into_iter().map(Into::into).collect(),
+            receipts: v.receipts.into_iter().map(Into::into).collect(),
+            diagnostic_note: v.diagnostic_note,
+            engine: v.engine,
+            engine_label: v.engine_label,
+            engine_reason: v.engine_reason,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiParsedTurnItemSummary {
     pub kind: FfiParsedTurnItemKind,
     pub item_id: Option<String>,
+    /// Lowercase item status as the host sent it, for example `running`.
+    pub status: Option<String>,
     pub tool_name: Option<String>,
+    /// The host's one-line outcome of a dynamic tool.
+    pub tool_summary: Option<String>,
     pub call_text: Option<String>,
+    /// Text to show: the output without the links in `output_links`, else a summary of it.
     pub output_text: Option<String>,
+    /// The item's own output with link addresses kept, never a summary. Nil when omitted.
+    pub full_output_text: Option<String>,
+    /// Short label from `outputMeta` for an omitted output.
+    pub output_meta_summary: Option<String>,
     pub exit_code: Option<i32>,
     pub indicates_failure: bool,
     pub output_omitted: bool,
@@ -273,11 +413,14 @@ pub struct FfiParsedTurnItemSummary {
     pub needs_lazy_fetch: bool,
     pub can_expand: bool,
     pub search_query: Option<String>,
+    pub search_patterns: Vec<String>,
     pub search_glob: Option<String>,
     pub search_target: Option<String>,
     pub search_results: Vec<FfiSearchResultEntry>,
     pub output_links: Vec<FfiToolOutputLink>,
     pub output_images: Vec<FfiToolOutputImage>,
+    /// Set for `screen_cell` items and `screen_run` tools.
+    pub screen_cell: Option<FfiScreenCellDetail>,
 }
 
 impl From<core::ParsedTurnItemSummary> for FfiParsedTurnItemSummary {
@@ -285,9 +428,13 @@ impl From<core::ParsedTurnItemSummary> for FfiParsedTurnItemSummary {
         Self {
             kind: v.kind.into(),
             item_id: v.item_id,
+            status: v.status,
             tool_name: v.tool_name,
+            tool_summary: v.tool_summary,
             call_text: v.call_text,
             output_text: v.output_text,
+            full_output_text: v.full_output_text,
+            output_meta_summary: v.output_meta_summary,
             exit_code: v.exit_code,
             indicates_failure: v.indicates_failure,
             output_omitted: v.output_omitted,
@@ -295,11 +442,13 @@ impl From<core::ParsedTurnItemSummary> for FfiParsedTurnItemSummary {
             needs_lazy_fetch: v.needs_lazy_fetch,
             can_expand: v.can_expand,
             search_query: v.search_query,
+            search_patterns: v.search_patterns,
             search_glob: v.search_glob,
             search_target: v.search_target,
             search_results: v.search_results.into_iter().map(Into::into).collect(),
             output_links: v.output_links.into_iter().map(Into::into).collect(),
             output_images: v.output_images.into_iter().map(Into::into).collect(),
+            screen_cell: v.screen_cell.map(Into::into),
         }
     }
 }
@@ -330,6 +479,8 @@ pub struct FfiHydratedTurnItemDetail {
     pub empty_note: Option<String>,
     pub links: Vec<FfiToolOutputLink>,
     pub images: Vec<FfiToolOutputImage>,
+    /// Set for `screen_cell` items and `screen_run` tools, also when `status` is `Empty`.
+    pub screen_cell: Option<FfiScreenCellDetail>,
 }
 
 impl From<core::HydratedTurnItemDetail> for FfiHydratedTurnItemDetail {
@@ -344,6 +495,7 @@ impl From<core::HydratedTurnItemDetail> for FfiHydratedTurnItemDetail {
             empty_note: v.empty_note,
             links: v.links.into_iter().map(Into::into).collect(),
             images: v.images.into_iter().map(Into::into).collect(),
+            screen_cell: v.screen_cell.map(Into::into),
         }
     }
 }
@@ -431,6 +583,24 @@ impl From<core::FileChangeInlineDiffResult> for FfiFileChangeInlineDiffResult {
             deletions: v.deletions,
             failure_detail: v.failure_detail,
             empty_note: v.empty_note,
+        }
+    }
+}
+
+/// Sections of a multi-file patch chosen by `file_change_extract_file_patch`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFilePatchExtraction {
+    /// `true` only when a requested path matched a section, so `patch` holds the matching files.
+    pub matched: bool,
+    /// The matching sections, or the whole patch when `matched` is `false`.
+    pub patch: String,
+}
+
+impl From<core::FilePatchExtraction> for FfiFilePatchExtraction {
+    fn from(v: core::FilePatchExtraction) -> Self {
+        Self {
+            matched: v.matched,
+            patch: v.patch,
         }
     }
 }

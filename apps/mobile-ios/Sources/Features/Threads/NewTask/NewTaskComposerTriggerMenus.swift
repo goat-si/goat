@@ -156,13 +156,15 @@ public enum NewTaskComposerTriggerLogic {
     public static func slashRows(
         trigger: ComposerTrigger,
         skills: [GlobalSkillRecord],
-        providerCommands: [(name: String, description: String?)]
+        providerCommands: [(name: String, description: String?)],
+        providerDriver: String? = nil
     ) -> [ComposerTriggerRow] {
         guard trigger.kind == .slashCommand else { return [] }
         let commands = composerSlashCommandCandidates(
             query: trigger.query,
             atMessageStart: trigger.rangeStart == 0,
             hasThread: false,
+            providerDriver: providerDriver,
             providerCommands: providerCommands
         )
         let skillCands = skillCandidates(skills)
@@ -264,7 +266,88 @@ final class NewTaskComposerDesktopAppsCache {
     }
 }
 
-/// Floating `$`, `@`, `/` trigger popover for `NewTaskDraftComposer`.
+extension NewTaskComposerTriggerLogic {
+    static let pullRequestsUnavailable = "Pull requests are unavailable for this project."
+
+    /// `#` rows (RN `useComposerPullRequestSearch`, `state/queries.ts:223-269`): digits match the start of the number, words
+    /// match the title and branches, newest first. A row inserts a link, since the wire format has no pull request record.
+    static func pullRequestRows(trigger: ComposerTrigger, entries: [PullRequestListEntry], projectID: String) -> [ComposerTriggerRow] {
+        guard trigger.kind == .pullRequest else { return [] }
+        let query = trigger.query.lowercased()
+        let words = query.split(whereSeparator: { $0 == "-" || $0 == "_" || $0.isWhitespace })
+        var seen: Set<String> = []
+        let candidates = entries
+            .filter { entry in
+                guard entry.projectId == projectID, seen.insert("\(entry.repository.lowercased())#\(entry.number)").inserted else { return false }
+                if isNumber(query) { return "\(entry.number)".hasPrefix(query) }
+                let text = "\(entry.title) \(entry.headBranch) \(entry.baseBranch)".lowercased()
+                return words.allSatisfy { text.contains($0) }
+            }
+            .sorted { ($0.updatedAtMs, $0.number) > ($1.updatedAtMs, $1.number) }
+            .prefix(20)
+            .compactMap { entry -> ComposerTriggerCandidate? in
+                guard let url = URL(string: entry.url), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+                let link = url.absoluteString.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+                return ComposerTriggerCandidate(
+                    id: "pr:\(entry.id)", kind: .pullRequest, title: "#\(entry.number)",
+                    subtitle: "\(entry.isDraft ? PrState.draft.rawValue : entry.state.rawValue) · \(entry.title)",
+                    symbol: "arrow.triangle.pull", aliases: [], action: .insert("[#\(entry.number)](\(link))")
+                )
+            }
+        return rankComposerTriggerRows(trigger: trigger, candidates: Array(candidates))
+    }
+
+    static func isNumber(_ query: String) -> Bool { query.allSatisfy { $0.isASCII && $0.isNumber } }
+
+    /// The project's pull requests for `query`; a typed number missing from the page is asked for on its own.
+    static func loadPullRequests(
+        client: any GoatCoreClientProtocol, project: NewTaskProjectOption, query: String, refresh: Bool
+    ) async throws -> [PullRequestListEntry] {
+        let number = isNumber(query) ? Int(query) : nil
+        let page = try await client.loadPullRequestList(request: PullRequestListRequest(
+            environmentId: project.environmentId,
+            controls: PullRequestListControls(state: .all, projectId: project.id, projectEnvironmentId: project.environmentId),
+            query: isNumber(query) ? "" : query, limit: 50, refresh: refresh
+        ))
+        var entries = page.items
+        if let number, number > 0, !entries.contains(where: { $0.number == number && $0.projectId == project.id }),
+           let repository = entries.first(where: { $0.projectId == project.id })?.repository ?? repositoryName(project),
+           let exact = try? await client.loadPullRequestDetailV2(target: GoatPullRequestTarget(
+               environmentId: project.environmentId, projectId: project.id, repository: repository, number: number
+           )).entry {
+            entries.append(exact)
+        }
+        if entries.isEmpty, let error = page.errors.first { throw GoatCoreError.rpcFailure(message: error) }
+        return entries
+    }
+
+    /// `owner/repo` from the host's `github.com/owner/repo` key.
+    static func repositoryName(_ project: NewTaskProjectOption) -> String? {
+        guard let parts = project.repositoryIdentity?.split(separator: "/"), parts.count >= 2 else { return nil }
+        return (parts.count > 2 && parts[0].contains(".") ? parts.dropFirst() : parts[...]).joined(separator: "/")
+    }
+
+    /// The selected model's provider commands for the draft's folder. The catalog is keyed by the machine itself, also
+    /// for a relayed one. Without a known provider there are none, never another provider's.
+    static func providerCommands(
+        client: any GoatCoreClientProtocol, environmentID: String, configuration: ComposerConfiguration?,
+        models: [ComposerModelOption], cwd: String?
+    ) -> (commands: [(name: String, description: String?)], driver: String?) {
+        guard let configuration, let catalog = client as? any GoatCoreComposerCatalogProviding else { return ([], nil) }
+        let model = ComposerModelOption.resolve(
+            in: models, modelID: configuration.modelID, providerInstanceID: configuration.providerInstanceID
+        )
+        let instance = (model?.providerInstanceID ?? configuration.providerInstanceID)?.nilIfEmpty
+        let driver = model?.providerLabel.lowercased().nilIfEmpty
+        guard instance != nil || driver != nil else { return ([], nil) }
+        let commands = catalog.cachedProviderSlashCommands(
+            environmentID: environmentID, providerInstanceID: instance, driver: driver, cwd: cwd
+        )
+        return (commands.map { (name: $0.name, description: $0.description) }, instance == "codex" ? "codex" : driver)
+    }
+}
+
+/// Floating `$`, `@`, `/`, `#` trigger popover for `NewTaskDraftComposer`.
 struct NewTaskComposerFloatingMenus: View {
     @Bindable var viewModel: NewTaskDraftViewModel
     let cursorUTF16: Int
@@ -279,15 +362,13 @@ struct NewTaskComposerFloatingMenus: View {
     @State private var computerUnavailableReason: String?
     @State private var files: [FileSearchMatchItem] = []
     @State private var threads: [ThreadSummary] = []
+    @State private var pullRequests: [PullRequestListEntry] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
 
     private var trigger: ComposerTrigger? {
         guard !viewModel.isInteractionLocked else { return nil }
-        guard let found = detectComposerTrigger(text: viewModel.text, cursorUTF16: cursorUTF16),
-              found.kind != .pullRequest
-        else { return nil }
-        return found
+        return detectComposerTrigger(text: viewModel.text, cursorUTF16: cursorUTF16)
     }
 
     private var triggerKey: String? {
@@ -309,13 +390,23 @@ struct NewTaskComposerFloatingMenus: View {
                 computerUnavailableReason: computerUnavailableReason
             )
         case .slashCommand:
+            let provider = NewTaskComposerTriggerLogic.providerCommands(
+                client: viewModel.flow.client,
+                environmentID: viewModel.project?.environmentId ?? viewModel.environment?.id ?? "",
+                configuration: viewModel.configuration,
+                models: viewModel.availableModels,
+                cwd: viewModel.workspaceCwd
+            )
             return NewTaskComposerTriggerLogic.slashRows(
                 trigger: trigger,
                 skills: skills,
-                providerCommands: []
+                providerCommands: provider.commands,
+                providerDriver: provider.driver
             )
         case .pullRequest:
-            return []
+            return NewTaskComposerTriggerLogic.pullRequestRows(
+                trigger: trigger, entries: pullRequests, projectID: viewModel.project?.id ?? ""
+            )
         }
     }
 
@@ -373,6 +464,7 @@ struct NewTaskComposerFloatingMenus: View {
 
     private func loadTriggerData(for trigger: ComposerTrigger, force: Bool) async {
         errorMessage = nil
+        if trigger.kind == .pullRequest { return await loadPullRequests(query: trigger.query, force: force) }
         let client = viewModel.flow.client
         let logicalEnvID = viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
         let transportEnvID = viewModel.fleetTarget?.transportEnvironmentId ?? logicalEnvID
@@ -475,6 +567,26 @@ struct NewTaskComposerFloatingMenus: View {
                     errorMessage = error.localizedDescription
                 }
             }
+        }
+    }
+    private func loadPullRequests(query: String, force: Bool) async {
+        guard let project = viewModel.project, project.isGitRepository, !viewModel.isScratchDraft, !viewModel.isFleetDraft else {
+            isLoading = false
+            pullRequests = []
+            errorMessage = NewTaskComposerTriggerLogic.pullRequestsUnavailable
+            return
+        }
+        isLoading = true
+        defer { if !Task.isCancelled { isLoading = false } }
+        if !force { try? await Task.sleep(for: .milliseconds(160)) }
+        guard !Task.isCancelled else { return }
+        do {
+            let found = try await NewTaskComposerTriggerLogic.loadPullRequests(
+                client: viewModel.flow.client, project: project, query: query, refresh: force
+            )
+            if !Task.isCancelled { pullRequests = found }
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) { errorMessage = error.localizedDescription }
         }
     }
 }

@@ -52,7 +52,7 @@ add_server_pieces() {
  # The bundled Pen 2 node: a verified goat2-pen (identity usage probe) that logs its calls and the node folder.
  cat > "$1/goat2-pen" <<'PEN'
 #!/bin/sh
-printf 'bundled %s home=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" >> "$HOME/bundled-pen.log"
+printf 'bundled %s home=%s ssh=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" "${GOAT2_PEN_SSH_DIR:-unset}" >> "$HOME/bundled-pen.log"
 if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
 [ "$1" = join ]
 PEN
@@ -171,18 +171,27 @@ if grep -q '^join ' "$HOME/pen.log"; then echo 'unverified goat2-pen received th
 cat > "$scratch/bin/goat2-pen" <<'PEN'
 #!/bin/sh
 printf '%s\n' "$*" >> "$HOME/pen.log"
+printf '%s ssh=%s\n' "$1" "${GOAT2_PEN_SSH_DIR:-unset}" >> "$HOME/pen-ssh.log"
 if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
 [ "$1" = join ] && [ "$2" = test-code ]
 PEN
 install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --join test-code
 grep -q '^join test-code$' "$HOME/pen.log"
+# The default node keeps the user's ~/.ssh; a node in another data folder gets an ssh folder of its own, because a goat2-pen
+# from PATH can be one that writes ~/.ssh from any folder (P0 2026-12-22). A link to the default folder is the default.
+grep -qx 'join ssh=unset' "$HOME/pen-ssh.log" || { echo 'the default node was given an ssh folder' >&2; exit 1; }
+mkdir -p "$HOME/.goat2"; ln -s "$HOME/.goat2" "$scratch/link"; : > "$HOME/pen-ssh.log"
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --data-dir "$scratch/link" --join test-code
+grep -qx 'join ssh=unset' "$HOME/pen-ssh.log" || { echo 'the default node behind a link was given an ssh folder' >&2; exit 1; }
+install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version bin1 --no-service --data-dir "$scratch/own data" --join test-code
+grep -qx "join ssh=$scratch/own data/pen/ssh" "$HOME/pen-ssh.log" || { echo 'a custom node got no ssh folder of its own' >&2; exit 1; }
 [ ! -e "$HOME/v1-pen.log" ]
 [ ! -e "$HOME/bundled-pen.log" ]
 # A server archive's own goat2-pen (beside goat2-host, the one goat2-host runs) gets the join before PATH's, into the
 # node folder goat2-host supervises (<data dir>/pen).
 : > "$HOME/pen.log"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service --data-dir "$scratch/joined-data" --join test-code
-grep -q "^bundled join test-code home=$scratch/joined-data/pen\$" "$HOME/bundled-pen.log" || { echo 'the bundled goat2-pen did not get the join' >&2; exit 1; }
+grep -q "^bundled join test-code home=$scratch/joined-data/pen ssh=$scratch/joined-data/pen/ssh\$" "$HOME/bundled-pen.log" || { echo 'the bundled goat2-pen did not get the join' >&2; exit 1; }
 grep -q "Joining with $HOME/.local/share/goat2-host/versions/v1/goat2-pen" "$scratch/out"
 if grep -q '^join ' "$HOME/pen.log"; then echo 'PATH goat2-pen got the join over the bundled one' >&2; exit 1; fi
 [ ! -e "$HOME/v1-pen.log" ]

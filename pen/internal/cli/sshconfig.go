@@ -22,7 +22,21 @@ func RunSSHConfig(args []string, stdout, stderr io.Writer) int {
 	if _, err := parse(fs, args); err != nil {
 		return 2
 	}
-	dir := sshDir()
+	home, err := state.Dir()
+	if err != nil && os.Getenv(state.Env("SSH_DIR")) == "" {
+		return fail(stderr, err)
+	}
+	files := state.SSHFilesFor(home)
+	dir := files.Dir
+	if files.Isolated {
+		// A person may point ssh at a node of their own in another folder. A temporary one would leave ~/.ssh
+		// with a node that is about to go, or without the default node's config (P0 2026-12-22).
+		dir = state.UserSSHDir()
+		if (*write || *install || *uninstall) && state.IsTemporary(home) {
+			return fail(stderr, fmt.Errorf("%s is in a temporary folder, so its ssh config never replaces or removes the one in %s; set %s to a folder for it",
+				home, dir, state.Env("SSH_DIR")))
+		}
+	}
 	if *uninstall {
 		if err := uninstallSSHConfig(dir); err != nil {
 			return fail(stderr, err)
@@ -46,7 +60,7 @@ func RunSSHConfig(args []string, stdout, stderr io.Writer) int {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fail(stderr, err)
 	}
-	text := sshConfigText(cmd, knownHostsPath(), filepath.Join(dir, state.SSHDirName()), hostsOf(v))
+	text := sshConfigText(cmd, files.KnownHosts, filepath.Join(dir, state.SSHDirName()), hostsOf(v))
 	if !*write && !*install {
 		fmt.Fprint(stdout, text)
 		return 0
@@ -70,6 +84,9 @@ func RunSSHConfig(args []string, stdout, stderr io.Writer) int {
 		// line above it (review of c2a49ec87ac, finding 3).
 		fmt.Fprintf(stdout, "add this line to the top of %s (below v1 Pen's Include line if it has one), or run goat2-pen ssh-config --install:\n%s\n",
 			filepath.Join(dir, "config"), includeLine(dir))
+	}
+	if files.Isolated {
+		fmt.Fprintf(stdout, "%s is not the default Pen home, so its node does not keep this file current: run this again after a machine joins\n", home)
 	}
 	return 0
 }
@@ -95,9 +112,15 @@ func hostsOf(v *mesh.View) []sshHost {
 }
 
 // refreshSSHConfig rewrites <ssh dir>/goat2-pen/config from a new view, but only once ssh-config --write or
-// --install created it, so a joined machine sees its new peers (and their User) without another command.
+// --install created it, so a joined machine sees its new peers (and their User) without another command. The folder
+// is this node's own (state.SSHFilesFor): only the default node's is ~/.ssh.
 func refreshSSHConfig(v *mesh.View) error {
-	dir := sshDir()
+	home, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	files := state.SSHFilesFor(home)
+	dir := files.Dir
 	if _, err := os.Stat(filepath.Join(dir, state.SSHDirName(), "config")); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -107,7 +130,7 @@ func refreshSSHConfig(v *mesh.View) error {
 	if err != nil {
 		return err
 	}
-	_, err = writeSSHConfig(dir, sshConfigText(cmd, knownHostsPath(), filepath.Join(dir, state.SSHDirName()), hostsOf(v)))
+	_, err = writeSSHConfig(dir, sshConfigText(cmd, files.KnownHosts, filepath.Join(dir, state.SSHDirName()), hostsOf(v)))
 	return err
 }
 
@@ -181,14 +204,6 @@ func sshConfigText(cmd, knownHosts, controlDir string, hosts []sshHost) string {
 	}
 	block(fallbackHost(), "", fallbackNode)
 	return b.String()
-}
-
-func sshDir() string {
-	if d := os.Getenv(state.Env("SSH_DIR")); d != "" {
-		return d
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".ssh")
 }
 
 // lockSSHConfig serializes edits of ~/.ssh/config between the release and the Dev build (one lock name for

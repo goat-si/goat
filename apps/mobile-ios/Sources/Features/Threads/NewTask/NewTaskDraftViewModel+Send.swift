@@ -4,6 +4,7 @@ extension NewTaskDraftViewModel {
     /// Starts or queues the new thread following RN `NewTaskDraftScreen.handleStart` guard order.
     @discardableResult
     public func send() async -> GoatThreadRef? {
+        guard await finishDraftSetup() else { return nil }
         // Class 1: Silent returns (RN NewTaskDraftScreen.tsx:780-820).
         guard !draftId.isEmpty,
               let record = flow.store.record(draftId),
@@ -41,7 +42,16 @@ extension NewTaskDraftViewModel {
 
         // Fleet path (RN #6520, NewTaskDraftScreen.tsx:874-876, 938-989).
         if let target = fleetTarget, let fleetClient {
-            return await sendToFleet(
+            if let link = flow.activePullRequest(for: record) {
+                alert = NewTaskDraftAlert(
+                    title: "Could not check out PR #\(link.number)",
+                    message: "\(target.machineLabel) can only check out a pull request from one of its threads. Choose a branch or another machine."
+                )
+                return nil
+            }
+            var record = record
+            record.workspace = flow.plainWorkspace(for: record)
+            let ref = await sendToFleet(
                 record: record,
                 project: project,
                 config: config,
@@ -49,15 +59,19 @@ extension NewTaskDraftViewModel {
                 target: target,
                 fleetClient: fleetClient
             )
+            if ref != nil { flow.forgetIncomingShare(draftId: draftId) }
+            return ref
         }
 
         // Normal paired-host outbox path (RN NewTaskDraftScreen.tsx:878-936, plan R1-1 / R2-1).
-        return await sendToOutbox(
+        let ref = await sendToOutbox(
             record: record,
             project: project,
             config: config,
             trimmedText: trimmedText
         )
+        if ref != nil { flow.forgetIncomingShare(draftId: draftId) }
+        return ref
     }
 
     private func sendToOutbox(
@@ -113,6 +127,12 @@ extension NewTaskDraftViewModel {
                 return nil
             }
         }
+        // The checkout comes before the submission is recorded, so a refused one leaves a plain draft.
+        guard let workspace = await launchWorkspace(for: record, project: project), let latest = flow.store.record(draftId) else {
+            isSubmitting = false
+            return nil
+        }
+        record = latest
         let existing = record.pendingSubmission
         let threadId = existing?.threadId ?? makeID()
         let commandId = existing?.commandId ?? makeID()
@@ -136,8 +156,8 @@ extension NewTaskDraftViewModel {
             )
             return nil
         }
+        flow.rememberCheckout(workspace, messageId: pending.messageId, draftId: draftId)
 
-        let workspace = record.workspace
         let currentCheckoutBranch: String? = (isEnvironmentConnected && workspace.mode == .local && workspace.worktreePath == nil)
             ? workspace.branch?.name
             : nil
@@ -178,6 +198,67 @@ extension NewTaskDraftViewModel {
             )
             return nil
         }
+    }
+
+    /// Waits for shared files, pasted images and an unfinished pull request lookup, with the draft locked so a second tap
+    /// starts nothing.
+    private func finishDraftSetup() async -> Bool {
+        guard !isInteractionLocked else { return false }
+        guard flow.isSettingUp(draftId) else { return true }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        await flow.finishAttaching(draftId: draftId)
+        let number = flow.pullRequestLinks[draftId]?.number
+        guard await flow.finishPullRequestLookup(draftId: draftId) else {
+            alert = NewTaskDraftAlert(
+                title: number.map { "Could not load PR #\($0)" } ?? "Could not load the pull request",
+                message: flow.isPullRequestPending(draftId)
+                    ? "Reconnect the machine and send again. Your message is still in this draft."
+                    : "Your message is still in this draft. Send again to start from your default branch."
+            )
+            return false
+        }
+        return true
+    }
+
+    /// The workspace the thread starts in. A pull request draft checks its head out into a worktree first (RN
+    /// `threadOutboxDelivery.ts:568-598`); nil means it could not, and the draft stays.
+    private func launchWorkspace(for record: NewTaskDraftRecord, project: NewTaskProjectOption) async -> NewTaskWorkspaceSelection? {
+        guard let link = flow.activePullRequest(for: record), let url = link.url else { return flow.plainWorkspace(for: record) }
+        if let prepared = link.prepared, prepared.messageId == record.pendingSubmission?.messageId {
+            return Self.checkedOut(branch: prepared.branch, path: prepared.worktreePath)
+        }
+        func refuse(_ message: String) -> NewTaskWorkspaceSelection? {
+            alert = NewTaskDraftAlert(title: "Could not check out PR #\(link.number)", message: message)
+            return nil
+        }
+        guard isEnvironmentConnected else {
+            return refuse("Reconnect the machine and send again. Your message is still in this draft.")
+        }
+        guard let ops = flow.client as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            return refuse("This machine cannot check out pull requests.")
+        }
+        let outcome: GitPreparePullRequestThreadOutcome
+        do {
+            outcome = try await ops.preparePullRequestThread(
+                environmentID: project.environmentId, cwd: project.workspaceRoot, reference: url, mode: .worktree, threadID: nil
+            )
+        } catch {
+            return refuse(Self.resolvedErrorMessage(error, fallback: "The pull request could not be checked out."))
+        }
+        // Nothing starts for a draft that was discarded or pointed elsewhere while the host worked.
+        guard let current = flow.store.record(draftId), flow.activePullRequest(for: current) == link else { return nil }
+        guard outcome.isOnPullRequestHead,
+              let path = outcome.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
+            return refuse("The PR worktree could not advance to the latest commit. Your message is still in this draft.")
+        }
+        return Self.checkedOut(branch: outcome.branch, path: path)
+    }
+
+    private static func checkedOut(branch: String, path: String) -> NewTaskWorkspaceSelection {
+        NewTaskWorkspaceSelection(
+            mode: .local, branch: NewTaskBranchRef(name: branch, current: true, worktreePath: path), worktreePath: path
+        )
     }
 
     static func resolvedErrorMessage(_ error: any Error, fallback: String) -> String {

@@ -328,14 +328,16 @@ final class SettingsBotHomeModel {
     let profile: (@MainActor (String) -> SettingsBotProfileModel)?
     let models: (@MainActor (String) -> SettingsBotModelsModel)?
     let proactive: (@MainActor (String) -> SettingsBotProactiveModel)?
+    let api: (@MainActor (String) -> SettingsBotApiModel)?
     init(load: @escaping @MainActor () async throws -> SettingsBotHomeSnapshot,
          changeHome: @escaping @MainActor (String) async throws -> Void,
          alerts: SettingsBotAlertsModel? = nil,
          profile: (@MainActor (String) -> SettingsBotProfileModel)? = nil,
          models: (@MainActor (String) -> SettingsBotModelsModel)? = nil,
-         proactive: (@MainActor (String) -> SettingsBotProactiveModel)? = nil) {
+         proactive: (@MainActor (String) -> SettingsBotProactiveModel)? = nil,
+         api: (@MainActor (String) -> SettingsBotApiModel)? = nil) {
         self.load = load; self.changeHome = changeHome; self.alerts = alerts; self.profile = profile
-        self.models = models; self.proactive = proactive
+        self.models = models; self.proactive = proactive; self.api = api
     }
     var targets: [SettingsBotHomeTarget] { snapshot?.targets.filter { $0.supportsHome && $0.supportsBot } ?? [] }
     static func offlineSwitchTargets(_ snapshot: SettingsBotHomeSnapshot) -> [SettingsBotHomeTarget] {

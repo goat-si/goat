@@ -17,7 +17,7 @@ struct TerminalKeyBar: View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(terminalToolbarKeys(isMac: viewModel.access.isMac), id: \.self) { key in
+                    ForEach(terminalKeyBarKeys(isMac: viewModel.access.isMac), id: \.self) { key in
                         let active = isActive(key)
                         let isMultiChar = key.count > 1
                         Button {
@@ -49,6 +49,7 @@ struct TerminalKeyBar: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(terminalKeyAccessibilityLabel(key))
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
@@ -108,10 +109,7 @@ struct TerminalKeyBar: View {
                 if let text = UIPasteboard.general.string { _ = await viewModel.writeTerminal(terminalPlainPaste(text)) }
                 #endif
             default:
-                let sequences = ["↑": "\u{1b}[A", "↓": "\u{1b}[B", "←": "\u{1b}[D", "→": "\u{1b}[C",
-                                 "esc": "\u{1b}", "tab": "\t", "home": "\u{1b}[H", "end": "\u{1b}[F",
-                                 "pgup": "\u{1b}[5~", "pgdn": "\u{1b}[6~"]
-                _ = await viewModel.writeTerminal(sequences[key] ?? key)
+                _ = await viewModel.writeTerminal(terminalKeySequence(key))
             }
         }
     }

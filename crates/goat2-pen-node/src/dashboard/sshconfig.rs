@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::wire::ChannelTag;
-use goat2_pen_store::dirs::{env_name, user_home};
+use goat2_pen_store::dirs::{self, env_name, user_home};
 
 use super::gopath::{self, path_error};
 use super::hostkeys::{mkdir_private, replace_with, ssh_alias, ssh_dir_name};
@@ -32,9 +32,11 @@ const CONTROL_SOCKET_MAX: usize = 104;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshEnv {
     pub channel: ChannelTag,
-    /// `sshDir`: `GOAT2_PEN_SSH_DIR`, else `~/.ssh`.
+    /// `SSHFiles.Dir`: `GOAT2_PEN_SSH_DIR`, else `~/.ssh` for the user's own node ([`dirs::uses_user_ssh_dir`]) and
+    /// `<state folder>/ssh` for any other.
     pub dir: String,
-    /// `knownHostsPath`: `GOAT2_PEN_SSH_DIR/known_hosts`, else `~/.ssh/goat2-pen/known_hosts` ("" without a home).
+    /// `SSHFiles.KnownHosts`: `GOAT2_PEN_SSH_DIR/known_hosts`, else `~/.ssh/goat2-pen/known_hosts` for the user's own
+    /// node ("" without a home) and `<state folder>/ssh/known_hosts` for any other.
     pub known_hosts: String,
     /// `GOAT2_PEN_HOME` as set ("" when unset): a home other than the default travels in the `ProxyCommand`.
     pub home_env: String,
@@ -74,13 +76,22 @@ impl SshEnv {
         let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
         let home = text(home_var, user_home.map(PathBuf::into_os_string))?;
         let home_env = text(&env_name(ch, "HOME"), var(&env_name(ch, "HOME")))?;
+        let own_dir = if ssh_dir.is_empty() {
+            own_ssh_dir(ch, &home_env, &home)?
+        } else {
+            None
+        };
         let dir = if ssh_dir.is_empty() {
-            gopath::join(&home, ".ssh")
+            own_dir
+                .clone()
+                .unwrap_or_else(|| gopath::join(&home, ".ssh"))
         } else {
             ssh_dir.clone()
         };
         let known_hosts = if !ssh_dir.is_empty() {
             gopath::join(&ssh_dir, "known_hosts")
+        } else if let Some(own) = &own_dir {
+            gopath::join(own, "known_hosts")
         } else if home.is_empty() {
             String::new()
         } else {
@@ -96,6 +107,46 @@ impl SshEnv {
             home_env,
             exe: String::new(),
         })
+    }
+
+    /// The settings of the `ssh-config` verb, and the node's state folder when its daemon does not keep the file it
+    /// writes current. A person may point ssh at a node of their own in another state folder, so the verb writes ~/.ssh then; from a
+    /// temporary folder it would leave ~/.ssh with a node that is about to go, or without the default node's config
+    /// (P0 2026-12-22), so a command that `changes` files is refused there.
+    pub fn for_command(ch: ChannelTag, changes: bool) -> Result<(SshEnv, Option<String>), String> {
+        SshEnv::for_command_from(ch, changes, &|k| std::env::var_os(k), user_home())
+    }
+
+    /// [`SshEnv::for_command`] with the environment and the user's home folder passed in.
+    pub fn for_command_from(
+        ch: ChannelTag,
+        changes: bool,
+        var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+        user_home: Option<PathBuf>,
+    ) -> Result<(SshEnv, Option<String>), String> {
+        let env = SshEnv::paths_from(ch, var, user_home.clone())?;
+        if var(&env_name(ch, "SSH_DIR")).is_some_and(|d| !d.is_empty()) {
+            return Ok((env, None));
+        }
+        let home = user_home
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if own_ssh_dir(ch, &env.home_env, &home)?.is_none() {
+            return Ok((env, None));
+        }
+        let users = gopath::join(&home, ".ssh");
+        let state = dirs::absolute(Path::new(&env.home_env)).map_err(|e| e.to_string())?;
+        if changes && dirs::is_temporary(&state) {
+            return Err(format!(
+                "{} is in a temporary folder, so its ssh config never replaces or removes the one in {users}; set {} to a folder for it",
+                state.display(),
+                env_name(ch, "SSH_DIR")
+            ));
+        }
+        Ok((
+            SshEnv { dir: users, ..env },
+            Some(state.display().to_string()),
+        ))
     }
 
     /// `<ssh dir>/goat2-pen`.
@@ -128,6 +179,22 @@ impl SshEnv {
     pub fn include_line(&self) -> String {
         format!("Include \"{}\"", config_path(&self.config_file()))
     }
+}
+
+/// `<state folder>/ssh` when the node `home_env` names is not the user's own; None for the user's (and without a
+/// `GOAT2_PEN_HOME`, which is the default node).
+fn own_ssh_dir(ch: ChannelTag, home_env: &str, home: &str) -> Result<Option<String>, String> {
+    if home_env.is_empty() {
+        return Ok(None);
+    }
+    let state = dirs::absolute(Path::new(home_env)).map_err(|e| e.to_string())?;
+    let home = Some(Path::new(home)).filter(|h| !h.as_os_str().is_empty());
+    if dirs::uses_user_ssh_dir(ch, &state, home) {
+        return Ok(None);
+    }
+    Ok(Some(
+        dirs::own_ssh_dir(&state).to_string_lossy().into_owned(),
+    ))
 }
 
 /// `exePath`: this binary, symlinks resolved.

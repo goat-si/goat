@@ -55,9 +55,15 @@ extension NewTaskFlowStore {
     /// RN `findPromptLinkProjects`: live checkouts of the repository, connected machines first.
     func linkedProject(for repository: PromptLinkRepository) -> NewTaskProjectOption? {
         guard let context else { return nil }
-        let identity = repository.fullName.lowercased()
-        let matches = context.projects.filter { !$0.isArchived && !$0.isScratch && $0.repositoryIdentity?.lowercased() == identity }
-        return matches.first { context.environment($0.environmentId)?.isConnected == true } ?? matches.first
+        // Hosts send the canonical key (`github.com/owner/repo`); prompt links only name GitHub repositories.
+        let name = repository.fullName.lowercased()
+        let matches = context.projects.filter { project in
+            guard !project.isArchived, !project.isScratch, let identity = project.repositoryIdentity?.lowercased() else { return false }
+            return identity == name || identity == "github.com/" + name
+        }
+        // A directly paired machine first: a relayed one cannot check out a pull request without a thread.
+        let connected = matches.filter { context.environment($0.environmentId)?.isConnected == true }
+        return connected.first { !isRelayed($0.environmentId) } ?? connected.first ?? matches.first
     }
 
     /// The person's answer to "You don't have <repo>".
@@ -85,6 +91,9 @@ extension NewTaskFlowStore {
         }
         do {
             let location = try await client.openScratchLocation(environmentId: environmentId)
+            // RN openScratchDraft drops the pull request: there is no repository to check it out in.
+            var request = request
+            request.pullRequest = nil
             openProjectDraft(environmentId: location.environmentId, projectId: location.projectId, title: nil, request: request)
         } catch is CancellationError {
             return
@@ -150,19 +159,120 @@ extension NewTaskFlowStore {
                 record.configuration = NewTaskStoredConfiguration(configuration)
             }
         }
-        // Native has no pull request lookup yet, so a pr link starts from the default branch as RN does when the
-        // lookup fails (`usePromptLinkResolver.ts:166-185`).
-        let pullRequestUnavailable = request.pullRequest?.number
-        if request.prompt != nil || pullRequestUnavailable != nil || modelUnavailable {
+        if request.prompt != nil || modelUnavailable {
             setDraftNotice(
                 PromptLinksResolver.notice(
                     hiddenCharacters: request.prompt?.hiddenCharacters ?? 0,
-                    modelUnavailable: modelUnavailable,
-                    pullRequestUnavailable: pullRequestUnavailable
+                    modelUnavailable: modelUnavailable
                 ),
                 draftId: draftId
             )
         }
+        if let pullRequest = request.pullRequest, let projectId = store.record(draftId)?.projectId {
+            attachPullRequest(
+                NewTaskPullRequestLink(
+                    environmentId: environmentId, projectId: projectId,
+                    repository: pullRequest.repository.fullName, number: pullRequest.number
+                ),
+                draftId: draftId
+            )
+        }
+    }
+
+    // MARK: Pull request lookup
+
+    func isRelayed(_ environmentId: String) -> Bool {
+        (client as? any GoatCoreNewTaskFleetClient)?.fleetTarget(environmentId: environmentId) != nil
+    }
+
+    func isPullRequestPending(_ draftId: String) -> Bool {
+        guard let link = pullRequestLinks[draftId], link.headBranch == nil else { return false }
+        return store.record(draftId).map(link.matches) == true
+    }
+
+    /// Remembers the pull request a draft starts from and looks it up.
+    func attachPullRequest(_ link: NewTaskPullRequestLink, draftId: String) {
+        guard !isRelayed(link.environmentId) else {
+            // Hosts answer pull request and checkout calls for a relayed machine only from one of its threads.
+            return startWithoutPullRequest(link, draftId: draftId, reason: "cannot be checked out on this machine")
+        }
+        setPullRequestLink(link, draftId: draftId)
+        resumePullRequestLookup(draftId: draftId)
+    }
+
+    private func startWithoutPullRequest(_ link: NewTaskPullRequestLink, draftId: String, reason: String) {
+        setPullRequestLink(nil, draftId: draftId)
+        let line = "Pull request #\(link.number) \(reason), so this task starts from your default branch."
+        setDraftNotice([draftNotices[draftId], line].compactMap { $0 }.joined(separator: "\n\n"), draftId: draftId)
+    }
+
+    /// Starts the lookup of a link that has none yet (a new draft, or one restored after a restart).
+    func resumePullRequestLookup(draftId: String) {
+        guard isPullRequestPending(draftId), let link = pullRequestLinks[draftId], pullRequestLookups[draftId] == nil else { return }
+        pullRequestLookups[draftId] = Task { @MainActor in
+            let found = await self.lookUp(link, draftId: draftId)
+            self.pullRequestLookups[draftId] = nil
+            return found
+        }
+    }
+
+    /// RN `openProjectDraft` (`usePromptLinkResolver.ts:160-186`): a found pull request sets a new worktree on its head
+    /// branch; one that cannot be loaded leaves the default branch and says so.
+    private func lookUp(_ link: NewTaskPullRequestLink, draftId: String) async -> Bool {
+        let entry = try? await client.loadPullRequestDetailV2(target: GoatPullRequestTarget(
+            environmentId: link.environmentId, projectId: link.projectId, repository: link.repository, number: link.number
+        )).entry
+        // The person may have chosen another project or branch while the host answered, or be switching to one now.
+        await finishCheckout(draftId: draftId)
+        guard pullRequestLinks[draftId] == link, let record = store.record(draftId), link.matches(record) else { return false }
+        guard let entry, !entry.url.isEmpty, !entry.headBranch.isEmpty else {
+            // An unreachable machine answers later; a connected one that cannot load it will not.
+            if context?.environment(link.environmentId)?.isConnected == true {
+                startWithoutPullRequest(link, draftId: draftId, reason: "could not be loaded")
+            }
+            return false
+        }
+        var resolved = link
+        resolved.url = entry.url
+        resolved.headBranch = entry.headBranch
+        setPullRequestLink(resolved, draftId: draftId)
+        store.update(draftId) {
+            $0.workspace = NewTaskWorkspaceSelection(mode: .worktree, branch: NewTaskBranchRef(name: entry.headBranch))
+        }
+        return true
+    }
+
+    /// Waits for an unfinished lookup before a send. False when the pull request could not be loaded.
+    func finishPullRequestLookup(draftId: String) async -> Bool {
+        guard isPullRequestPending(draftId) else { return true }
+        resumePullRequestLookup(draftId: draftId)
+        return await pullRequestLookups[draftId]?.value ?? true
+    }
+
+    /// The pull request this draft checks out: only while it still starts a worktree from that head branch.
+    func activePullRequest(for record: NewTaskDraftRecord) -> NewTaskPullRequestLink? {
+        guard let link = pullRequestLinks[record.draftId], link.matches(record), link.url != nil, let head = link.headBranch,
+              record.workspace.mode == .worktree, record.workspace.branch?.name == head else { return nil }
+        return link
+    }
+
+    /// Saves the checked-out worktree with the message that starts in it, before that message leaves.
+    func rememberCheckout(_ workspace: NewTaskWorkspaceSelection, messageId: String, draftId: String) {
+        guard var link = store.record(draftId).flatMap(activePullRequest), let path = workspace.worktreePath, let branch = workspace.branch?.name
+        else { return }
+        link.prepared = NewTaskPullRequestLink.Prepared(messageId: messageId, branch: branch, worktreePath: path)
+        setPullRequestLink(link, draftId: draftId)
+    }
+
+    /// The draft's own workspace when no pull request applies. Switching a pull request draft to Local keeps the head
+    /// branch name (`toggleWorkspaceMode`), which the project folder does not have checked out.
+    func plainWorkspace(for record: NewTaskDraftRecord) -> NewTaskWorkspaceSelection {
+        var workspace = record.workspace
+        if workspace.mode == .local, workspace.worktreePath == nil, let link = pullRequestLinks[record.draftId],
+           link.headBranch != nil, link.headBranch == workspace.branch?.name {
+            workspace.branch = nil
+        }
+        return workspace
     }
 
     /// RN `resolvePromptLinkModelSelection`: the provider's named model when it exists (exact), else the provider's

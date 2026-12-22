@@ -34,7 +34,9 @@ use goat2_client_core::rpc::{
 use serde_json::Value;
 
 mod thread_page;
+mod usage_limit;
 pub use thread_page::wire_project_thread_page_json;
+pub use usage_limit::{FfiWireUsageLimitRecovery, wire_project_usage_limit_recovery};
 
 /// Redacted error surface for mobile wire routing & projection FFI calls.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]

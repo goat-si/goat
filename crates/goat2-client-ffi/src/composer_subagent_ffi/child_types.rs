@@ -365,7 +365,60 @@ impl From<FfiHostChildCounts> for core::HostChildCounts {
     }
 }
 
+/// Children of one launcher that keep a top-level row of their own.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLaunchUnfoldedSummary {
+    pub parent_scoped_id: String,
+    pub total: u32,
+    pub running: u32,
+    pub attention: u32,
+}
+
+impl From<core::LaunchUnfoldedSummary> for FfiLaunchUnfoldedSummary {
+    fn from(v: core::LaunchUnfoldedSummary) -> Self {
+        Self {
+            parent_scoped_id: v.parent_scoped_id,
+            total: v.total,
+            running: v.running,
+            attention: v.attention,
+        }
+    }
+}
+
+impl From<FfiLaunchUnfoldedSummary> for core::LaunchUnfoldedSummary {
+    fn from(v: FfiLaunchUnfoldedSummary) -> Self {
+        Self {
+            parent_scoped_id: v.parent_scoped_id,
+            total: v.total,
+            running: v.running,
+            attention: v.attention,
+        }
+    }
+}
+
+/// A child that would fold under its parent but keeps its own row, so nothing hides.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEscapedLaunchChild {
+    pub scoped_id: String,
+    pub parent_scoped_id: String,
+    pub kind: FfiThreadChildKind,
+    pub state: FfiLaunchChildState,
+    pub lift: Option<FfiLaunchLift>,
+}
+
+impl From<core::EscapedLaunchChild> for FfiEscapedLaunchChild {
+    fn from(v: core::EscapedLaunchChild) -> Self {
+        Self {
+            scoped_id: v.scoped_id,
+            parent_scoped_id: v.parent_scoped_id,
+            kind: v.kind.into(),
+            state: v.state.into(),
+            lift: v.lift.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FfiThreadFoldResult {
     pub root_scoped_ids: Vec<String>,
     pub nested_children: Vec<FfiFoldedNestedChild>,
@@ -375,6 +428,15 @@ pub struct FfiThreadFoldResult {
     pub folded_unseen_ids: Vec<String>,
     pub hidden_subagent_ids: Vec<String>,
     pub excluded_ids: Vec<String>,
+    /// Every top-level row by the launcher its launch record names (pinned, detached, moved, escaped, on a loop).
+    #[uniffi(default = [])]
+    pub unfolded_by_parent: Vec<FfiLaunchUnfoldedSummary>,
+    /// The part of them that escaped a snoozed or settled parent, by that parent.
+    #[uniffi(default = [])]
+    pub unfolded_escaped_by_parent: Vec<FfiLaunchUnfoldedSummary>,
+    /// The escaped children themselves, in input order.
+    #[uniffi(default = [])]
+    pub escaped_children: Vec<FfiEscapedLaunchChild>,
 }
 
 impl From<core::ThreadFoldResult> for FfiThreadFoldResult {
@@ -396,6 +458,13 @@ impl From<core::ThreadFoldResult> for FfiThreadFoldResult {
             folded_unseen_ids: v.folded_unseen_ids,
             hidden_subagent_ids: v.hidden_subagent_ids,
             excluded_ids: v.excluded_ids,
+            unfolded_by_parent: v.unfolded_by_parent.into_iter().map(Into::into).collect(),
+            unfolded_escaped_by_parent: v
+                .unfolded_escaped_by_parent
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            escaped_children: v.escaped_children.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -436,7 +505,7 @@ impl From<core::TurnThreadCardVia> for FfiTurnThreadCardVia {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FfiTurnThreadItemInput {
     pub run_id: Option<String>,
     pub item_id: String,
@@ -448,6 +517,21 @@ pub struct FfiTurnThreadItemInput {
     pub output_omitted: bool,
     pub target_thread_id: Option<String>,
     pub title: Option<String>,
+    /// `thread_created`: `targetModel`.
+    #[uniffi(default = None)]
+    pub target_model: Option<String>,
+    /// `thread_created`: `targetProviderInstanceId`.
+    #[uniffi(default = None)]
+    pub target_provider_instance_id: Option<String>,
+    /// `thread_created`: `targetMachine.name`.
+    #[uniffi(default = None)]
+    pub target_machine_name: Option<String>,
+    /// `thread_created`: `targetMachine.nodeId`, or `targetPeerNodeId`.
+    #[uniffi(default = None)]
+    pub target_machine_node_id: Option<String>,
+    /// `thread_created`: `via`. `delegate_task` makes the card a subagent.
+    #[uniffi(default = None)]
+    pub launched_via: Option<String>,
 }
 
 impl From<FfiTurnThreadItemInput> for core::TurnThreadItemInput {
@@ -463,6 +547,11 @@ impl From<FfiTurnThreadItemInput> for core::TurnThreadItemInput {
             output_omitted: v.output_omitted,
             target_thread_id: v.target_thread_id,
             title: v.title,
+            target_model: v.target_model,
+            target_provider_instance_id: v.target_provider_instance_id,
+            target_machine_name: v.target_machine_name,
+            target_machine_node_id: v.target_machine_node_id,
+            launched_via: v.launched_via,
         }
     }
 }
@@ -479,6 +568,12 @@ pub struct FfiTurnThreadTarget {
     pub node_id: Option<String>,
     pub placed: bool,
     pub source_item_id: Option<String>,
+    /// Model the thread was started with.
+    #[uniffi(default = None)]
+    pub model_label: Option<String>,
+    /// Provider instance the thread was started on.
+    #[uniffi(default = None)]
+    pub provider_label: Option<String>,
 }
 
 impl From<core::TurnThreadTarget> for FfiTurnThreadTarget {
@@ -494,6 +589,8 @@ impl From<core::TurnThreadTarget> for FfiTurnThreadTarget {
             node_id: v.node_id,
             placed: v.placed,
             source_item_id: v.source_item_id,
+            model_label: v.model_label,
+            provider_label: v.provider_label,
         }
     }
 }

@@ -41,12 +41,13 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         uninstall: f.get_bool("uninstall"),
     };
     let ch = inv.channel;
-    let env = match SshEnv::paths(tag(ch)) {
+    let changes = flags.write || flags.install || flags.uninstall;
+    let (env, not_kept_current) = match SshEnv::for_command(tag(ch), changes) {
         Ok(e) => e,
         Err(e) => return fail(e),
     };
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    verbs::ssh_config(
+    let code = verbs::ssh_config(
         flags,
         &env,
         exe_path(),
@@ -55,5 +56,14 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             out: &mut out,
             err: &mut err,
         },
-    )
+    );
+    if let Some(state) = not_kept_current
+        && code == 0
+        && (flags.write || flags.install)
+    {
+        println!(
+            "{state} is not the default Pen home, so its node does not keep this file current: run this again after a machine joins"
+        );
+    }
+    code
 }

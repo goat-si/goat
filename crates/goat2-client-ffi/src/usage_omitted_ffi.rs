@@ -7,7 +7,7 @@
 //!   lazy hydration, `TurnDiffStat` (`± N files +A −D` from `filesTotal.count`), and bounded
 //!   400-line `file_change` inline diff extraction.
 //!
-//! Strictly synchronous, panic-contained (`catch_unwind`), and 100% additive.
+//! Strictly synchronous and panic-contained (`catch_unwind`).
 
 mod omitted_types;
 mod usage_types;
@@ -19,9 +19,11 @@ use goat2_client_core::usage_omitted as core;
 pub use omitted_types::{
     FfiDeferredTurnRange, FfiDeferredWorkNextPageCursor, FfiDeferredWorkReadPagePlan,
     FfiDeferredWorkReadPagePlanInput, FfiFileChangeInlineDiffResult, FfiFileChangeInlineDiffStatus,
-    FfiHydratedTurnItemDetail, FfiHydratedTurnItemStatus, FfiMergedTurnLinesResult,
-    FfiParsedTurnItemKind, FfiParsedTurnItemSummary, FfiSearchResultEntry, FfiSearchResultKind,
-    FfiToolOutputImage, FfiToolOutputLink, FfiTurnDiffStat, FfiTurnSeqAnchor,
+    FfiFilePatchExtraction, FfiHydratedTurnItemDetail, FfiHydratedTurnItemStatus,
+    FfiMergedTurnLinesResult, FfiParsedTurnItemKind, FfiParsedTurnItemSummary, FfiScreenCellDetail,
+    FfiScreenCellImage, FfiScreenCellReceipt, FfiScreenCellStatus, FfiScreenCellTargetKind,
+    FfiSearchResultEntry, FfiSearchResultKind, FfiToolOutputImage, FfiToolOutputLink,
+    FfiTurnDiffStat, FfiTurnSeqAnchor,
 };
 pub use usage_types::{
     FfiFleetHubUsageInput, FfiFleetLedgerStatus, FfiFleetUsageCollapseInput,
@@ -127,6 +129,32 @@ pub fn usage_parse_peer_scoped_payload(
         core::parse_peer_scoped_usage_payload(
             &peer_node_id,
             &peer_name,
+            &raw_json,
+            &since_day,
+            &until_day,
+            now_epoch_ms,
+        )
+        .map(Into::into)
+        .map_err(Into::into)
+    })
+}
+
+/// Parses the `query_usage` reply of a machine this app is connected to directly, which carries no
+/// `usageLedgerScope`. Use it only when the request named no `machine`. A relayed reply belongs in
+/// `usage_parse_peer_scoped_payload`, which refuses one without a scope.
+#[uniffi::export]
+pub fn usage_parse_direct_machine_payload(
+    node_id: String,
+    machine_name: String,
+    raw_json: String,
+    since_day: String,
+    until_day: String,
+    now_epoch_ms: i64,
+) -> Result<FfiPeerScopedUsageResult, FfiUsageOmittedError> {
+    contain_result(|| {
+        core::parse_direct_machine_usage_payload(
+            &node_id,
+            &machine_name,
             &raw_json,
             &since_day,
             &until_day,
@@ -274,7 +302,8 @@ pub fn omitted_parse_turn_item_summary_json(
     })
 }
 
-/// Parses a `get_turn_item` RPC reply into a hydrated detail record.
+/// Parses a `get_turn_item` RPC reply into a hydrated detail record. Pass `"screen_cell"` as
+/// `expected_item_type` for a row already shown as a screen cell.
 #[uniffi::export]
 pub fn omitted_parse_get_turn_item_response_json(
     raw_json: String,
@@ -318,17 +347,23 @@ pub fn file_change_inline_diff_line_count(patch: String) -> u32 {
     catch_unwind(AssertUnwindSafe(|| core::inline_diff_line_count(&patch))).unwrap_or(0)
 }
 
-/// Extracts matching one-file git diff section(s) from a multi-file git patch.
+/// Extracts the git diff section(s) of `target_paths` from a multi-file git patch.
+///
+/// Check `matched` before showing `patch` from a turn or checkpoint diff. It is `false` when no
+/// requested path matched or none was requested, and `patch` is then the whole input.
 #[uniffi::export]
 pub fn file_change_extract_file_patch(
     patch: String,
     target_paths: Vec<String>,
     workspace_root: Option<String>,
-) -> String {
+) -> FfiFilePatchExtraction {
     catch_unwind(AssertUnwindSafe(|| {
-        core::extract_file_patch(&patch, &target_paths, workspace_root.as_deref())
+        core::extract_file_patch(&patch, &target_paths, workspace_root.as_deref()).into()
     }))
-    .unwrap_or_default()
+    .unwrap_or(FfiFilePatchExtraction {
+        matched: false,
+        patch: String::new(),
+    })
 }
 
 /// Parses a `file_change` wire item or `get_turn_item` reply and extracts a bounded (400-line

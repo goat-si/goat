@@ -59,6 +59,7 @@ import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 import { resolveLiveFleetHubCallbacks } from "../fleet/fleetControlClient.ts";
 import { parseMachinesSubpage } from "./machines/MachinesSubpages.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
+import { SettingsScopeFrame } from "./SettingsScopeFrame.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 
@@ -543,10 +544,11 @@ export function SettingsRouteContent({
           <Suspense fallback={<RouteSuspenseFallback />}>
             <SettingsScopeProvider
               pathname={activeSettingsPath}
+              tab={resolved.kind === "settings" ? resolved.tab : undefined}
               selectedMachineId={selectedScopeMachineId}
               onSelectMachine={onSelectScopeMachine}
             >
-              {page}
+              <SettingsScopeFrame>{page}</SettingsScopeFrame>
             </SettingsScopeProvider>
             <LazyRouteLoaded route={recoveryRoute} />
           </Suspense>

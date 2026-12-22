@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -167,9 +166,6 @@ func daemonOptions(st *state.Store) daemon.Options {
 			opt.DirectAddrs = append(opt.DirectAddrs, a)
 		}
 	}
-	if d := os.Getenv(state.Env("SSH_DIR")); d != "" {
-		opt.KnownHosts = filepath.Join(d, "known_hosts")
-	}
 	// The zero-relay gate (anonymous nodes nobody is meant to reach hold no relay uplink until signed in, Part 10) is
 	// on unless GOAT2_PEN_ZERO_RELAY_ANONYMOUS (or PEN_ZERO_RELAY_ANONYMOUS) turns it off: the same default as
 	// goat2-pen up's --zero-relay-anonymous and the host's Pen supervisor.
@@ -219,14 +215,6 @@ func directListen(v string) (addr string, privateOnly bool) {
 		return "", false
 	}
 	return v, false
-}
-
-func knownHostsPath() string {
-	if d := os.Getenv(state.Env("SSH_DIR")); d != "" {
-		return filepath.Join(d, "known_hosts")
-	}
-	p, _ := daemon.DefaultKnownHosts()
-	return p
 }
 
 // localView reads the mesh view from disk (no daemon needed).

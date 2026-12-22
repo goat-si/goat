@@ -58,8 +58,43 @@ public enum ThreadRichFenceRoute: Equatable, Sendable {
     }
 }
 
+/// Sends a live visual's `goat.sendPrompt` text to the conversation that shows it. Equal while the conversation is the
+/// same, so a re-render of the chat does not redraw every fenced block.
+struct LiveHtmlSendPromptAction: Equatable {
+    let scope: String
+    let send: @MainActor @Sendable (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.scope == rhs.scope }
+
+    /// A thread's feed: the prompt is queued on the thread like a message sent while it works, and the composer's draft
+    /// stays. A refusal shows where a failed send does.
+    @MainActor
+    static func thread(_ viewModel: ThreadDetailViewModel) -> Self {
+        Self(scope: "thread:\(viewModel.threadID)") { [weak viewModel] prompt in
+            Task { @MainActor in
+                do { try await viewModel?.queueMcpAppMessage(prompt) }
+                catch { viewModel?.sendErrorMessage = GoatCoreError.userFacingMessage(for: error) }
+            }
+        }
+    }
+}
+
+private struct LiveHtmlSendPromptKey: EnvironmentKey {
+    static let defaultValue: LiveHtmlSendPromptAction? = nil
+}
+
+extension EnvironmentValues {
+    /// Set by a chat that is not a thread feed (the bot chat); a thread feed's own model serves the rest.
+    var liveHtmlSendPrompt: LiveHtmlSendPromptAction? {
+        get { self[LiveHtmlSendPromptKey.self] }
+        set { self[LiveHtmlSendPromptKey.self] = newValue }
+    }
+}
+
 /// A fenced block drawn by its route.
 struct ThreadFencedBlockView: View {
+    @Environment(\.liveHtmlSendPrompt) private var sendPrompt
+    @Environment(\.threadMcpAppContext) private var threadContext
     let language: String?
     let code: String
     let isClosed: Bool
@@ -70,7 +105,12 @@ struct ThreadFencedBlockView: View {
         case .chart:
             NativeChartCardView(rawJSON: code, isFinal: isClosed)
         case .liveHtml:
-            LiveHtmlWebView(fragment: code, isFinal: isClosed, title: ThreadRichFenceRoute.fenceTitle(language))
+            LiveHtmlWebView(
+                fragment: code,
+                isFinal: isClosed,
+                title: ThreadRichFenceRoute.fenceTitle(language),
+                onSendPrompt: Self.promptHandler(sendPrompt ?? threadContext.map { .thread($0.viewModel) })
+            )
         case .mermaid:
             MermaidDiagramView(source: code)
         case .code:
@@ -80,6 +120,15 @@ struct ThreadFencedBlockView: View {
                 insideBorderedSurface: insideBorderedSurface,
                 isFinal: isClosed
             )
+        }
+    }
+
+    /// Nil outside a conversation that takes messages, so the visual's prompt goes nowhere.
+    static func promptHandler(_ action: LiveHtmlSendPromptAction?) -> ((String) -> Void)? {
+        guard let action else { return nil }
+        return { prompt in
+            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { action.send(text) }
         }
     }
 }

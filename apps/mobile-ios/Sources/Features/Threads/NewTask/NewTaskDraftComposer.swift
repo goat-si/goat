@@ -175,6 +175,9 @@ struct NewTaskDraftComposer: View {
             onCursorApplied: { cursorRequest = nil },
             externalMutationRevision: externalMutationRevision,
             tracksExternalMutations: true,
+            onPasteImages: { payloads in
+                viewModel.attachPastedImages(payloads)
+            },
             onSubmit: { _ in
                 guard viewModel.canSend else { return }
                 Task { await viewModel.send() }
@@ -378,6 +381,54 @@ struct NewTaskDraftComposer: View {
         if next != wrappedCompactLatchLength {
             wrappedCompactLatchLength = next
         }
+    }
+}
+
+extension NewTaskDraftViewModel {
+    /// Attaches pasted images with the thread composer's limits (`ComposerClipboardPastePolicy`) and this draft's count.
+    func attachPastedImages(_ payloads: [ComposerPastedImagePayload]) {
+        guard !payloads.isEmpty, !isInteractionLocked else { return }
+        func refuse(_ message: String) { alert = NewTaskDraftAlert(title: "Could not attach image", message: message) }
+        guard supportsAttachmentImport else { return refuse("Connect a machine to attach images.") }
+        let limit = ComposerClipboardPastePolicy.maxImageBytes
+        let fitting = payloads.filter { !$0.wasOversized && !$0.data.isEmpty && $0.data.count <= limit }
+        let oversized = payloads.filter { $0.wasOversized || $0.data.count > limit }.count
+        let slots = min(max(0, maxAttachments - attachments.count), ComposerClipboardPastePolicy.maxImagesPerPaste)
+        if oversized > 0 {
+            refuse(ComposerClipboardPastePolicy.oversizedErrorMessage(count: oversized))
+        } else if fitting.count > slots {
+            refuse(slots == 0
+                ? "Remove attachments until there are fewer than \(maxAttachments)."
+                : "Only the first \(slots) pasted images were attached.")
+        }
+        let accepted = Array(fitting.prefix(slots))
+        guard !accepted.isEmpty else { return }
+        let ids = accepted.map { _ in makeID() }
+        let draftId = draftId
+        flow.addPastedImages(draftId: draftId) { [weak self] in
+            let written = await Task.detached(priority: .userInitiated) {
+                Result { try zip(accepted, ids).map { try Self.writePastedImage($0, id: $1) } }
+            }.value
+            // A draft discarded meanwhile stays gone.
+            guard let self, self.flow.store.record(draftId) != nil else { return }
+            switch written {
+            case .success(let items): self.attachments += items.prefix(max(0, self.maxAttachments - self.attachments.count))
+            case .failure(let error): self.alert = NewTaskDraftAlert(title: "Could not attach image", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private nonisolated static func writePastedImage(_ payload: ComposerPastedImagePayload, id: String) throws -> ComposerAttachmentItem {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("goat-newtask-picks", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let ext = payload.fileExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = "pasted-image-\(id.prefix(8)).\(ext.isEmpty ? "png" : ext)"
+        let url = folder.appendingPathComponent("\(id)-\(name)")
+        try payload.data.write(to: url, options: .atomic)
+        return ComposerAttachmentItem(
+            id: "att-\(id)", fileName: name, mimeType: payload.mimeType,
+            sizeLabel: StorageCacheBreakdown.formatBytes(Int64(payload.data.count)), localURI: url.absoluteString
+        )
     }
 }
 

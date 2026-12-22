@@ -82,6 +82,7 @@
   "deviceUi.sensorBusy": "设备媒体传感器正忙。请重置串流后重试。",
   "deviceUi.showHere": "在此显示",
   "deviceUi.small": "小",
+  "deviceUi.snapshotMode": "快照模式",
   "deviceUi.start": "启动",
   "deviceUi.startedBy": "开始于",
   "deviceUi.startedThisThread": "由该线程启动",

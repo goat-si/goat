@@ -99,6 +99,17 @@ impl ThreadControlFoldProjector {
         }
     }
 
+    fn holds_run(&self, run_id: &str) -> bool {
+        self.start_hold.as_ref().is_some_and(|h| h.run_id == run_id)
+    }
+
+    /// Ends the start hold of run_id: the engine took the run, or the run is over.
+    fn end_start_hold(&mut self, run_id: Option<&str>) {
+        if run_id.is_some_and(|run| self.holds_run(run)) {
+            self.start_hold = None;
+        }
+    }
+
     fn ensure_resend(&mut self, run_id: &str, at: Option<&str>) -> usize {
         let req_id = resend_request_id(run_id);
         if !self.open_requests.iter().any(|r| r.request_id == req_id) {
@@ -387,16 +398,19 @@ impl ThreadControlFoldProjector {
                 self.active_run_input_ids = parse_string_list(obj.get("inputIds"));
                 self.active_run_reached_engine = false;
                 self.steered_inputs.clear();
-                if let (Some(hold), Some(new_run)) = (&self.start_hold, run_id.as_deref())
-                    && hold.run_id != new_run
-                {
+                // The host writes run.started before it asks the engine for a turn, and only that
+                // request can be held. So a hold for this run is still valid, in whichever order
+                // the card and this line arrive. A new run ends the hold of an older one.
+                if run_id.is_some_and(|run| !self.holds_run(&run)) {
                     self.start_hold = None;
                 }
             }
-            "run.accepted" | "run_accepted"
-                if self.is_active_run(json_str_trimmed(obj, "runId").as_deref()) =>
-            {
-                self.active_run_reached_engine = true;
+            "run.accepted" | "run_accepted" => {
+                let run_id = json_str_trimmed(obj, "runId");
+                if self.is_active_run(run_id.as_deref()) {
+                    self.active_run_reached_engine = true;
+                }
+                self.end_start_hold(run_id.as_deref());
             }
             "item.completed" | "item_completed" => {
                 if self.is_active_run(json_str_trimmed(obj, "runId").as_deref()) {
@@ -507,8 +521,11 @@ impl ThreadControlFoldProjector {
                 if is_steer && let Some(item) = taken {
                     self.steered_inputs.push(item);
                 }
-                if !is_steer && self.is_active_run(run_id.as_deref()) {
-                    self.active_run_reached_engine = true;
+                if !is_steer {
+                    if self.is_active_run(run_id.as_deref()) {
+                        self.active_run_reached_engine = true;
+                    }
+                    self.end_start_hold(run_id.as_deref());
                 }
             }
             "declined" => {
@@ -588,13 +605,7 @@ impl ThreadControlFoldProjector {
         self.active_run_started_at = None;
         self.active_run_reached_engine = false;
         self.last_run_outcome = Some(outcome);
-        if self
-            .start_hold
-            .as_ref()
-            .is_some_and(|h| h.run_id == finished_run_id)
-        {
-            self.start_hold = None;
-        }
+        self.end_start_hold(Some(&finished_run_id));
     }
 
     pub fn apply_checkpoint_fold_json(

@@ -47,6 +47,17 @@ extension ThreadBoardScreenView {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .goatTabularDigits()
             Spacer(minLength: 4)
+            if let liveWork = viewModel.liveWork {
+                Button { liveWork.toggle() } label: {
+                    Text(liveWork.isManaging ? "Done" : "Manage live work")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(liveWork.isManaging ? "Done managing live work" : "Manage live work")
+            }
             if viewModel.isMembersExpanded {
                 Button {
                     viewModel.collapseMembers()
@@ -66,8 +77,8 @@ extension ThreadBoardScreenView {
             }
         }
         .padding(.horizontal, GoatTokens.Layout.cardPadding)
-        .padding(.top, viewModel.isMembersExpanded ? 4 : GoatTokens.Layout.cardPadding)
-        .padding(.bottom, viewModel.isMembersExpanded ? 0 : 6)
+        .padding(.top, viewModel.isMembersExpanded || viewModel.liveWork != nil ? 4 : GoatTokens.Layout.cardPadding)
+        .padding(.bottom, viewModel.isMembersExpanded || viewModel.liveWork != nil ? 0 : 6)
     }
 
     func outcomeRow(
@@ -110,6 +121,18 @@ extension ThreadBoardScreenView {
     }
 
     func memberRow(_ member: ThreadBoardMember, isLastInGroup: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            memberSummary(member)
+            if let liveWork = viewModel.liveWork, liveWork.isManaging {
+                ThreadBoardLiveWorkSection(member: member, model: liveWork)
+            }
+        }
+        .padding(.horizontal, GoatTokens.Layout.cardPadding)
+        .padding(.top, 3)
+        .padding(.bottom, isLastInGroup ? GoatTokens.Layout.cardPadding : 3)
+    }
+
+    private func memberSummary(_ member: ThreadBoardMember) -> some View {
         HStack(spacing: 8) {
             Text(member.displayName)
                 .font(GoatTokens.Typography.caption)
@@ -132,9 +155,6 @@ extension ThreadBoardScreenView {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
         }
-        .padding(.horizontal, GoatTokens.Layout.cardPadding)
-        .padding(.top, 3)
-        .padding(.bottom, isLastInGroup ? GoatTokens.Layout.cardPadding : 3)
     }
 
     func membersDisclosureRow(

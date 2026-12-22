@@ -1113,6 +1113,7 @@ impl ScopedForgeBackend for AllowedWrites {
                 viewer_review_requested: None,
                 merged_at: None,
                 closed_at: None,
+                watching: None,
             })
         }
         .boxed())

@@ -3,26 +3,45 @@
 //! Pure deterministic core reusable by Web/WASM, iOS, and Android.
 //!
 //! Security invariants:
-//! - Allows only `goat2://`, `goat2-native://`, `goat2-native-dev://`, and allowlisted HTTPS
-//!   universal-link hosts (`app.trygoat.ai`, `trygoat.ai`, `app.goat.si`, `goat.si`).
+//! - Allows only the GOAT 2 app schemes ([`AppLinkScheme`]) and the exact HTTPS hosts in
+//!   [`ALLOWED_UNIVERSAL_HOSTS`]. [`PEN_PAIRING_HOSTS`] open a Pen pairing link and nothing else.
 //! - Blocks external QR/mesh-join/web-login approval Quishing links (`goat2-approve:*`,
 //!   `<scheme>://approve*`, `<scheme>://mesh-join*`, `<scheme>://web-login*`, and equivalent
 //!   universal-link paths) with [`BlockedLinkReason::ExternalApprovalForbidden`].
 //! - Rejects dangerous schemes (`javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, `about:`),
 //!   CRLF/NUL/control characters (raw or percent-encoded), path traversal (`..`, `.`, `\`),
 //!   userinfo, and non-default HTTPS ports.
+//! - Keeps the `?prompt=` of a thread link beside its target, bounded and cleaned ([`DeepLinkPrompt`]).
 //! - Buffers cold-start deep links and notification taps until the native UI signals
 //!   [`ColdStartLinkBuffer::mark_ready`].
 
+mod approval_qr;
 mod buffer;
 mod parser;
+mod prompt;
 mod routes;
 
 #[cfg(test)]
+mod approval_qr_tests;
+#[cfg(test)]
 mod tests;
 
+pub use approval_qr::{
+    ApprovalQrScan, ApprovalQrTarget, ApprovalTranscriptError, MESH_JOIN_QR_MAX_PARSE_TTL_SEC,
+    MeshJoinApproveV1, MeshJoinQrPayload, TEMP_WEB_ALLOWED_ORIGINS, TEMP_WEB_QR_MAX_PARSE_TTL_SEC,
+    TEMP_WEB_SESSION_SCOPE, TempWebGrantV1, TempWebQrPayload, classify_approval_qr,
+    mesh_join_approve_v1_transcript, phone_bind_pair_v1_transcript,
+    phone_bind_session_v1_transcript, temp_web_grant_v1_transcript,
+};
 pub use buffer::{ColdStartLinkBuffer, MAX_BUFFERED_LINKS};
-pub use parser::{ALLOWED_UNIVERSAL_HOSTS, MAX_DEEP_LINK_URL_BYTES, parse_deep_link};
+pub use parser::{
+    ALLOWED_UNIVERSAL_HOSTS, MAX_DEEP_LINK_URL_BYTES, PEN_PAIRING_HOSTS, is_https_pen_route,
+    parse_deep_link,
+};
+pub use prompt::{
+    DeepLinkPrompt, MAX_THREAD_LINK_PROMPT_UTF16, MAX_THREAD_PROMPT_LINK_URL_BYTES,
+    RefusedPromptReason,
+};
 pub use routes::validate_target;
 
 use crate::contracts::CoreContractError;
@@ -37,6 +56,8 @@ pub enum AppLinkScheme {
     Goat2Native,
     Goat2NativeDev,
     HttpsUniversal,
+    Goat2Dev,
+    Goat2Preview,
 }
 
 /// Security reason why an incoming external deep link must be rejected.
@@ -117,6 +138,9 @@ pub enum DeepLinkTarget {
 pub struct ParsedDeepLink {
     pub scheme: AppLinkScheme,
     pub target: DeepLinkTarget,
+    /// The `?prompt=` of a [`DeepLinkTarget::Thread`] link. Always `None` for any other target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<DeepLinkPrompt>,
 }
 
 /// Origin of a buffered cold-start navigation event.
@@ -134,6 +158,8 @@ pub struct PendingNavigation {
     pub source: PendingNavigationSource,
     pub scheme: Option<AppLinkScheme>,
     pub target: DeepLinkTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<DeepLinkPrompt>,
     pub received_at_ms: u64,
 }
 

@@ -5,24 +5,36 @@
 //! - [`composer_triggers`] & [`slash_router`]: UTF-16 safe `$`, `@`, `/`, `#` trigger parser,
 //!   CommonMark code detector, typed `/slash` catalog & send-intercept router.
 //! - [`context_serializer`] & [`context_envelope`]: Canonical `ComposerContextRecord` wire
-//!   validation/serialization and `<goat_context version="1">` expander, extractor, and collapser.
+//!   validation/serialization (`context_links` reads and writes thread and app links) and `<goat_context version="1">` expander, extractor, and collapser.
 
 pub mod child_kind;
+mod composer_file_links;
+pub mod composer_scoring;
 pub mod composer_triggers;
 pub mod context_envelope;
+mod context_links;
 pub mod context_serializer;
 pub mod nested_fold;
 pub mod slash_router;
 pub mod turn_thread_cards;
 
 #[cfg(test)]
+mod gap_tests;
+#[cfg(test)]
 mod tests;
 
 pub use child_kind::{
-    FoldedNestedChild, HostChildCounts, LaunchChildState, LaunchLift, MixedFoldSummary,
-    OrganizedParentMode, SubagentOrigin, ThreadChildClassification, ThreadChildClassificationInput,
-    ThreadChildKind, ThreadFoldNodeInput, ThreadFoldOptions, ThreadFoldResult,
-    classify_thread_child, summarize_mixed_fold, summarize_mixed_fold_with_host_counts,
+    EscapedLaunchChild, FoldedNestedChild, HostChildCounts, LaunchChildState, LaunchLift,
+    LaunchUnfoldedSummary, MixedFoldSummary, OrganizedParentMode, SubagentOrigin,
+    ThreadChildClassification, ThreadChildClassificationInput, ThreadChildKind,
+    ThreadFoldNodeInput, ThreadFoldOptions, ThreadFoldResult, classify_thread_child,
+    summarize_mixed_fold, summarize_mixed_fold_with_host_counts,
+    summarize_mixed_fold_with_unfolded,
+};
+pub use composer_file_links::serialize_composer_file_link;
+pub use composer_scoring::{
+    ComposerRankCandidate, ComposerRankedCandidate, WeightedSearchField, rank_composer_candidates,
+    score_composer_fields, score_composer_text,
 };
 pub use composer_triggers::{
     ComposerSlashActionKind, ComposerSlashContext, ComposerSlashMenuItem, ComposerSlashRoute,
@@ -30,12 +42,13 @@ pub use composer_triggers::{
     MentionPrefixKind, ParsedMentionQuery, ProviderSlashCommandInput, SlashSkillInput,
     TokenReplacement, bare_at_categories, detect_composer_trigger, is_currency_amount_query,
     is_cursor_in_markdown_code_context, parse_mention_query, replace_trigger_range_cleanly,
-    serialize_composer_file_link, should_fetch_computer_use_targets,
+    should_fetch_computer_use_targets,
 };
 pub use context_envelope::{
     collapse_goat_context_for_draft, expand_capability_chips_for_send,
     extract_goat_context_for_display, strip_goat_context_envelope,
 };
+pub use context_links::{serialize_composer_app_link, serialize_composer_thread_link};
 pub use context_serializer::{
     ComposerCapabilityKind, ComposerContextError, ComposerContextRecordInput,
     ComposerContextRecordKind, ComposerSendPath, ComposerSendSerializeOptions,
@@ -43,9 +56,7 @@ pub use context_serializer::{
     prepare_composer_message_for_send,
 };
 pub use nested_fold::fold_nested_thread_tree;
-pub use slash_router::{
-    build_slash_command_menu, route_submitted_slash_command, score_composer_text,
-};
+pub use slash_router::{build_slash_command_menu, route_submitted_slash_command};
 pub use turn_thread_cards::{
     GoatThreadCallKind, KnownMachineEntry, TurnThreadCardLookup, TurnThreadCardVia,
     TurnThreadItemInput, TurnThreadTarget, collect_turn_thread_targets,

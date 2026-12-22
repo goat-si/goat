@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use goat2_client_core::diagnostics::{DiagnosticEntry, DiagnosticSeverity, DiagnosticsError};
 use goat2_client_core::links::{
-    AppLinkScheme, BlockedLinkReason, DeepLinkError, DeepLinkTarget, DispatchOutcome,
-    ParsedDeepLink, PendingNavigation, PendingNavigationSource,
+    AppLinkScheme, BlockedLinkReason, DeepLinkError, DeepLinkPrompt, DeepLinkTarget,
+    DispatchOutcome, ParsedDeepLink, PendingNavigation, PendingNavigationSource,
+    RefusedPromptReason,
 };
 use goat2_client_core::preferences::{
     AgentVisibilityScope, ClientPreferences, NotificationPrivacyMode, PreferencesError,
@@ -12,9 +13,10 @@ use goat2_client_core::preferences::{
 
 use super::types::{
     FfiAgentVisibilityScope, FfiAppLinkScheme, FfiBlockedLinkReason, FfiClientPreferences,
-    FfiCorePlatformError, FfiDeepLinkTarget, FfiDiagnosticEntry, FfiDiagnosticField,
-    FfiDiagnosticSeverity, FfiDispatchOutcome, FfiNotificationPrivacyMode, FfiParsedDeepLink,
-    FfiPendingNavigation, FfiPendingNavigationSource, FfiThemePreference,
+    FfiCorePlatformError, FfiDeepLinkPrompt, FfiDeepLinkTarget, FfiDiagnosticEntry,
+    FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome, FfiNotificationPrivacyMode,
+    FfiParsedDeepLink, FfiPendingNavigation, FfiPendingNavigationSource, FfiRefusedPromptReason,
+    FfiThemePreference,
 };
 
 impl From<AppLinkScheme> for FfiAppLinkScheme {
@@ -24,6 +26,8 @@ impl From<AppLinkScheme> for FfiAppLinkScheme {
             AppLinkScheme::Goat2Native => Self::Goat2Native,
             AppLinkScheme::Goat2NativeDev => Self::Goat2NativeDev,
             AppLinkScheme::HttpsUniversal => Self::HttpsUniversal,
+            AppLinkScheme::Goat2Dev => Self::Goat2Dev,
+            AppLinkScheme::Goat2Preview => Self::Goat2Preview,
         }
     }
 }
@@ -162,11 +166,34 @@ impl From<FfiDeepLinkTarget> for DeepLinkTarget {
     }
 }
 
+impl From<DeepLinkPrompt> for FfiDeepLinkPrompt {
+    fn from(value: DeepLinkPrompt) -> Self {
+        match value {
+            DeepLinkPrompt::Text {
+                text,
+                hidden_characters,
+            } => Self::Text {
+                text,
+                hidden_characters,
+            },
+            DeepLinkPrompt::Refused { reason } => Self::Refused {
+                reason: match reason {
+                    RefusedPromptReason::TooLong => FfiRefusedPromptReason::TooLong,
+                    RefusedPromptReason::OnlyHiddenCharacters => {
+                        FfiRefusedPromptReason::OnlyHiddenCharacters
+                    }
+                },
+            },
+        }
+    }
+}
+
 impl From<ParsedDeepLink> for FfiParsedDeepLink {
     fn from(value: ParsedDeepLink) -> Self {
         Self {
             scheme: value.scheme.into(),
             target: value.target.into(),
+            prompt: value.prompt.map(Into::into),
         }
     }
 }
@@ -186,6 +213,7 @@ impl From<PendingNavigation> for FfiPendingNavigation {
             source: value.source.into(),
             scheme: value.scheme.map(Into::into),
             target: value.target.into(),
+            prompt: value.prompt.map(Into::into),
             received_at_ms: value.received_at_ms,
         }
     }

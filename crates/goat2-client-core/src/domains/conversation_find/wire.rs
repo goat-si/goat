@@ -179,6 +179,15 @@ pub struct HistorySearchHit {
     pub updated_at_ms: Option<i64>,
 }
 
+/// A machine that could not answer a federated search, so its matches are missing, not absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableSearchHost {
+    pub host: String,
+    pub name: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistorySearchProjectedResult {
@@ -190,6 +199,8 @@ pub struct HistorySearchProjectedResult {
     pub truncated: bool,
     pub index_complete: bool,
     pub filtered_locally: bool,
+    #[serde(default)]
+    pub unavailable_hosts: Vec<UnavailableSearchHost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

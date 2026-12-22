@@ -703,6 +703,9 @@ async fn an_installed_healthy_windows_host_with_a_join_code_joins_through_goat2_
         "goat2-pen.exe".to_owned(),
         "identity --json goat2-installer-probe".to_owned(),
         "GOAT2_PEN_HOME".to_owned(),
+        // Only a node outside ~\.goat2 (links followed) is given its own ssh folder.
+        "if((Resolve-GoatFolder $d) -ine (Resolve-GoatFolder (Join-Path $HOME '.goat2'))){$env:GOAT2_PEN_SSH_DIR=Join-Path $env:GOAT2_PEN_HOME 'ssh'}"
+            .to_owned(),
         format!("join '{secret}'"),
     ] {
         assert!(join.contains(&needle), "join lacks {needle}: {join}");

@@ -4,6 +4,7 @@ import SwiftUI
 /// Title is the machine name (RN :270), falling back to the route title when the id is unknown.
 public struct SettingsMachineDetailPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsMachineDetailViewModel
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
@@ -28,8 +29,9 @@ public struct SettingsMachineDetailPage: View {
                     hubRoleSection(role)
                 }
 
-                if model.showsProviders {
+                if model.showsProviderSection {
                     Section {
+                        ForEach(model.providerStatusRows) { providerStatusRow($0) }
                         ForEach(model.providerSignInActions) { action in
                             SettingsMachineActionRow(title: action.title, systemImage: "person.crop.circle",
                                                      accessibilityLabel: action.title) { model.openProviderSignIn(action) }
@@ -52,6 +54,10 @@ public struct SettingsMachineDetailPage: View {
 
                 if model.showsServerControlEntries {
                     serverControlsSection
+                }
+
+                if model.canCheckForUpdates {
+                    updatesSection
                 }
 
                 if let skillsModel = model.skillsModel, model.isMachineOnline {
@@ -147,6 +153,56 @@ public struct SettingsMachineDetailPage: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(palette.foregroundMuted.color)
             .textCase(nil)
+    }
+
+    private func providerStatusRow(_ row: SettingsMachineProviderStatusRow) -> some View {
+        let needsAttention = row.state == .expired || row.state == .error
+        return HStack(spacing: 12) {
+            Text(row.name)
+                .font(.body)
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(row.statusText(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                .font(.subheadline)
+                .foregroundStyle((needsAttention ? palette.danger : palette.foregroundMuted).color)
+        }
+        .accessibilityElement(children: .combine)
+        .listRowBackground(palette.card.color)
+    }
+
+    private var updatesSection: some View {
+        Section {
+            Button {
+                Task { await model.checkForUpdates() }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(palette.icon.color)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Check for updates now")
+                            .font(.body)
+                            .foregroundStyle(palette.foreground.color)
+                        if let text = model.updateCheckText {
+                            Text(text)
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer()
+                    if model.isCheckingForUpdates { ProgressView() }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isCheckingForUpdates)
+            .listRowBackground(palette.card.color)
+        } header: {
+            sectionHeader("Updates")
+        }
     }
 
     private func connectionSection(_ connection: SettingsMachineRowModel) -> some View {

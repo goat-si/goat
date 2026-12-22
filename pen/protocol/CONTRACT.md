@@ -751,6 +751,14 @@ The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOM
 - `channel`: the text `release` or `dev`, written when a node of that channel first opens the folder. A node refuses a folder whose `channel` names the other channel, and a folder that already holds `identity.json` but no `channel` file unless it is the build's own default folder. A program talking to the node checks it before connecting to `control.sock`.
 - `left`: written by `goat2-pen leave`. While it exists a service-manager start (`goat2-pen up --foreground`) refuses to start the node; a person's `goat2-pen up` removes it. Its presence tells a program the node left its mesh.
 
+The node also keeps two files for ssh: `known_hosts`, rewritten from every view, and `goat2-pen/config` (Dev `goat2-dev-pen/config`), kept current once `goat2-pen ssh-config --write` or `--install` made it. Where they are:
+
+1. `GOAT2_PEN_SSH_DIR` / `GOAT2_DEV_PEN_SSH_DIR` set: that folder.
+2. The channel's default state folder under the user's home (also named in `GOAT2_PEN_HOME`, or reached through a symlink), or a state folder inside a home that is itself in a temporary folder: `~/.ssh`, with `known_hosts` in `~/.ssh/goat2-pen`.
+3. Any other state folder: `<state folder>/ssh`. Such a node writes nothing in `~/.ssh`.
+
+`goat2-pen ssh-config` run by a person for a state folder of case 3 still writes `~/.ssh/goat2-pen/config`, which names that node's own `known_hosts` and is not kept current. From a temporary folder `--write`, `--install` and `--uninstall` are refused. A program that runs its own node on another state folder needs no setting, but passes `GOAT2_PEN_SSH_DIR` when the `goat2-pen` can be older than this rule (2026-12-22): that one wrote `~/.ssh` from every state folder.
+
 ### Ops
 
 | Op | Request members | Answer |

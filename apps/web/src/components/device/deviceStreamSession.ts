@@ -32,6 +32,8 @@ export interface DeviceStreamState {
   readonly duoControl: DuoControlState;
   readonly phoneUnavailable: boolean;
   readonly streamError?: { readonly code: string; readonly message: string } | null;
+  /** True when live HEVC streaming is unavailable and the panel fell back to bounded adaptive snapshots. */
+  readonly snapshotFallback?: boolean;
   /** Informational status from an input refusal, cleared on the next accepted input. */
   readonly secureScreen: boolean;
 }
@@ -66,6 +68,10 @@ const PHYSICAL_SWIPE_MIN_MS = 80;
 const PHYSICAL_SWIPE_MAX_MS = 1200;
 const PHYSICAL_INPUT_RECONNECT_BASE_MS = 500;
 const PHYSICAL_INPUT_RECONNECT_MAX_MS = 8_000;
+const SNAPSHOT_FALLBACK_INTERACTION_DELAY_MS = 250;
+const SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS = [1_500, 2_500, 4_000] as const;
+const SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS = 3_000;
+const SNAPSHOT_FALLBACK_FETCH_TIMEOUT_MS = 10_000;
 export const TICKET_REFRESH_COOLDOWN_MS = 30_000;
 const physicalLastTicketRefreshAt = new Map<string, number>();
 
@@ -123,6 +129,18 @@ export function buildPhysicalIosInputUrl(
   return inputTicket ? `${base}?inputTicket=${encodeURIComponent(inputTicket)}` : base;
 }
 
+export function buildPhysicalIosScreenshotUrl(access: DeviceHubAccess, deviceId: string): string {
+  let origin: string;
+  try {
+    origin = new URL(access.httpBase).origin;
+  } catch {
+    origin = access.httpBase.replace(/\/api\/device-hub\/?$/u, "").replace(/\/+$/u, "");
+  }
+  const wsTicket = access.query.wsTicket;
+  const query = wsTicket ? `?wsTicket=${encodeURIComponent(wsTicket)}` : "";
+  return `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/screenshot${query}`;
+}
+
 const PHYSICAL_IOS_BUTTON_NAMES: Readonly<Partial<Record<DeviceHardwareButton, string>>> = {
   home: "home",
   power: "lock",
@@ -175,6 +193,7 @@ function createPhysicalIosStreamClient(
     /** The device accepted an input (WS `ok: true` or a successful HTTP act): the only signal that ends M13's latch. */
     readonly onInputAccepted: () => void;
     readonly onStreamError: (error: { code: string; message: string }) => void;
+    readonly onSnapshotFallback: (active: boolean) => void;
   },
 ): DeviceStreamClient {
   const deviceKey = deviceScreenKey(key.environmentId, key.hostId, key.deviceId);
@@ -189,6 +208,9 @@ function createPhysicalIosStreamClient(
   // M13 freshness for HTTP acts: the last act sent, and the last act already sent when a secure refusal arrived.
   let httpActSeq = 0;
   let secureRefusalFloor = 0;
+  let wsActSeq = 0;
+  let wsSecureRefusalFloor = 0;
+  const wsPendingActSeqs: number[] = [];
   let inputConnectGen = 0;
   let inputTicketAbort: AbortController | null = null;
   let inputConnecting = false;
@@ -196,6 +218,251 @@ function createPhysicalIosStreamClient(
   let inputReconnectAttempt = 0;
   let pendingTouchMove: { x: number; y: number } | null = null;
   let pendingTouchMoveRaf: number | null = null;
+  let snapshotFallbackActive = false;
+  let snapshotGen = 0;
+  let snapshotInFlight = false;
+  let snapshotPendingImmediate = false;
+  let snapshotIdleStep = 0;
+  let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  let snapshotAbort: AbortController | null = null;
+  let snapshotVisibilityHandler: (() => void) | null = null;
+
+  const isDocumentHidden = () =>
+    typeof document !== "undefined" && document.visibilityState === "hidden";
+
+  const detachSnapshotVisibilityListener = () => {
+    if (snapshotVisibilityHandler && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", snapshotVisibilityHandler);
+      snapshotVisibilityHandler = null;
+    }
+  };
+
+  const stopSnapshotFallback = () => {
+    snapshotGen++;
+    snapshotFallbackActive = false;
+    snapshotInFlight = false;
+    snapshotPendingImmediate = false;
+    snapshotIdleStep = 0;
+    detachSnapshotVisibilityListener();
+    if (snapshotTimer !== null) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
+    if (snapshotAbort !== null) {
+      snapshotAbort.abort();
+      snapshotAbort = null;
+    }
+  };
+
+  const decodeAndPresentSnapshotBlob = async (blob: Blob, gen: number): Promise<boolean> => {
+    if (stopped || !snapshotFallbackActive || gen !== snapshotGen || isDocumentHidden()) return false;
+    if (typeof createImageBitmap === "function") {
+      let bitmap: ImageBitmap | null = null;
+      try {
+        bitmap = await createImageBitmap(blob);
+        if (stopped || !snapshotFallbackActive || gen !== snapshotGen || isDocumentHidden()) return false;
+        return trackedSink.present(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap?.close();
+      }
+    }
+    if (typeof Image === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const img = new Image();
+        const loaded = await new Promise<boolean>((resolve) => {
+          img.onload = () => resolve(true);
+          img.onerror = () => resolve(false);
+          img.src = objectUrl;
+        });
+        if (!loaded || stopped || !snapshotFallbackActive || gen !== snapshotGen || isDocumentHidden()) return false;
+        return trackedSink.present(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+      } finally {
+        if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(objectUrl);
+      }
+    }
+    return false;
+  };
+
+  const scheduleNextSnapshot = (delayMs: number, gen: number) => {
+    if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
+    if (snapshotTimer !== null) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = null;
+      void pollSnapshotOnce(gen);
+    }, delayMs);
+  };
+
+  const pollSnapshotOnce = async (gen: number): Promise<void> => {
+    if (stopped || !snapshotFallbackActive || gen !== snapshotGen || snapshotInFlight) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    if (typeof fetch !== "function") {
+      callbacks.onStreamError({
+        code: "video_stream_unavailable",
+        message: "Live video stream is unavailable and screenshot fallback cannot run in this environment.",
+      });
+      return;
+    }
+    snapshotInFlight = true;
+    snapshotPendingImmediate = false;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    snapshotAbort = controller;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    if (controller) {
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null;
+        controller.abort();
+      }, SNAPSHOT_FALLBACK_FETCH_TIMEOUT_MS);
+    }
+    let nextDelay: number =
+      SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS[
+        Math.min(snapshotIdleStep, SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS.length - 1)
+      ] ?? 4_000;
+    try {
+      const response = await fetch(buildPhysicalIosScreenshotUrl(key.access, key.deviceId), {
+        method: "GET",
+        cache: "no-store",
+        credentials: key.access.credentials ? "include" : "same-origin",
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
+      if (response.status === 401) {
+        if (key.access.query.wsTicket && canRefreshPhysicalTicket(deviceKey)) {
+          markPhysicalTicketRefreshed(deviceKey);
+          callbacks.onUnauthorized();
+        }
+        nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        return;
+      }
+      if (response.status === 423 || response.status === 403) {
+        // Fail closed immediately BEFORE awaiting body read: clear canvas pixels,
+        // advance both HTTP and WS refusal floors so older in-flight input completions
+        // across either transport cannot clear the latch, and latch secureScreen right away.
+        frameSink.reclaim?.();
+        secureRefusalFloor = httpActSeq;
+        wsSecureRefusalFloor = wsActSeq;
+        const initialCode = response.status === 423 ? "device_locked" : "secure_screen_active";
+        callbacks.onInputConnected(true, initialCode);
+        try {
+          const text = await response.text();
+          if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
+          let refinedCode = initialCode;
+          if (/\bsecure_screen_active\b/u.test(text)) refinedCode = "secure_screen_active";
+          else if (/\bdevice_locked\b/u.test(text)) refinedCode = "device_locked";
+          if (refinedCode !== initialCode) {
+            secureRefusalFloor = httpActSeq;
+            wsSecureRefusalFloor = wsActSeq;
+            callbacks.onInputConnected(true, refinedCode);
+          }
+        } catch {
+          // Keep status-derived fail-closed code already latched above.
+        }
+        nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        return;
+      }
+      if (!response.ok) {
+        nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        return;
+      }
+      const contentType = response.headers.get("content-type") ?? "";
+      if (contentType && !contentType.toLowerCase().startsWith("image/")) {
+        nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        return;
+      }
+      const blob = await response.blob();
+      if (stopped || !snapshotFallbackActive || gen !== snapshotGen || isDocumentHidden()) return;
+      if (blob.size > 0) {
+        const presented = await decodeAndPresentSnapshotBlob(blob, gen);
+        if (presented) {
+          nextDelay =
+            SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS[snapshotIdleStep] ??
+            SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS[SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS.length - 1] ??
+            4_000;
+          snapshotIdleStep = Math.min(snapshotIdleStep + 1, SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS.length - 1);
+        } else {
+          nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+        }
+      }
+    } catch {
+      if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
+      nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
+    } finally {
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+      if (snapshotAbort === controller) snapshotAbort = null;
+      if (gen === snapshotGen) {
+        snapshotInFlight = false;
+        if (!stopped && snapshotFallbackActive && !isDocumentHidden()) {
+          const delay = snapshotPendingImmediate ? SNAPSHOT_FALLBACK_INTERACTION_DELAY_MS : nextDelay;
+          snapshotPendingImmediate = false;
+          scheduleNextSnapshot(delay, gen);
+        }
+      }
+    }
+  };
+
+  const triggerSnapshotInteractionRefresh = () => {
+    if (stopped || !snapshotFallbackActive) return;
+    if (isDocumentHidden()) return;
+    snapshotIdleStep = 0;
+    if (snapshotInFlight) {
+      snapshotPendingImmediate = true;
+      return;
+    }
+    scheduleNextSnapshot(SNAPSHOT_FALLBACK_INTERACTION_DELAY_MS, snapshotGen);
+  };
+
+  const startSnapshotFallback = () => {
+    if (stopped || snapshotFallbackActive) return;
+    hevc.stop();
+    snapshotFallbackActive = true;
+    const gen = ++snapshotGen;
+    snapshotIdleStep = 0;
+    snapshotPendingImmediate = false;
+    detachSnapshotVisibilityListener();
+    if (typeof document !== "undefined") {
+      snapshotVisibilityHandler = () => {
+        if (stopped || !snapshotFallbackActive) return;
+        if (isDocumentHidden()) {
+          // Bump generation so any in-flight decode (e.g. createImageBitmap) cannot present
+          // stale pixels after hiding or block a future resume.
+          snapshotGen++;
+          snapshotInFlight = false;
+          snapshotPendingImmediate = false;
+          if (snapshotTimer !== null) {
+            clearTimeout(snapshotTimer);
+            snapshotTimer = null;
+          }
+          if (snapshotAbort !== null) {
+            snapshotAbort.abort();
+            snapshotAbort = null;
+          }
+        } else {
+          const resumeGen = ++snapshotGen;
+          snapshotInFlight = false;
+          snapshotIdleStep = 0;
+          snapshotPendingImmediate = false;
+          if (snapshotTimer !== null) {
+            clearTimeout(snapshotTimer);
+            snapshotTimer = null;
+          }
+          if (snapshotAbort !== null) {
+            snapshotAbort.abort();
+            snapshotAbort = null;
+          }
+          void pollSnapshotOnce(resumeGen);
+        }
+      };
+      document.addEventListener("visibilitychange", snapshotVisibilityHandler);
+    }
+    callbacks.onSnapshotFallback(true);
+    callbacks.onStatus("connecting", "Loading snapshot view…");
+    void pollSnapshotOnce(gen);
+  };
 
   const clearPendingTouchMove = () => {
     if (pendingTouchMoveRaf !== null && typeof cancelAnimationFrame === "function") {
@@ -215,6 +482,7 @@ function createPhysicalIosStreamClient(
   const closeInputSocket = () => {
     inputConnectGen++;
     inputConnecting = false;
+    wsPendingActSeqs.length = 0;
     clearInputReconnectTimer();
     if (inputTicketAbort !== null) {
       inputTicketAbort.abort();
@@ -259,6 +527,7 @@ function createPhysicalIosStreamClient(
     if (!isInputWsOpen() || inputSocket === null) return false;
     try {
       inputSocket.send(JSON.stringify(payload));
+      wsPendingActSeqs.push(++wsActSeq);
       return true;
     } catch {
       return false;
@@ -298,11 +567,15 @@ function createPhysicalIosStreamClient(
           if (typeof parsed !== "object" || parsed === null) return;
           const record = parsed as Record<string, unknown>;
           if (record.ok === true) {
+            const ackSeq = wsPendingActSeqs.shift();
             callbacks.onInputConnected(true);
-            callbacks.onInputAccepted();
+            if (wsSecureRefusalFloor === 0 || (ackSeq !== undefined && ackSeq > wsSecureRefusalFloor)) {
+              callbacks.onInputAccepted();
+            }
             return;
           }
           if (record.ok === false) {
+            wsPendingActSeqs.shift();
             const code = typeof record.code === "string" ? record.code.trim() : "";
             const message =
               typeof record.message === "string" && record.message.trim().length > 0
@@ -331,6 +604,7 @@ function createPhysicalIosStreamClient(
         if (inputSocket !== ws) return;
         inputSocket = null;
         inputConnecting = false;
+        wsPendingActSeqs.length = 0;
         clearPendingTouchMove();
         if (!stopped) scheduleInputReconnect();
       };
@@ -383,7 +657,14 @@ function createPhysicalIosStreamClient(
     sink: trackedSink,
     framing: "annexb",
     maxDecodeQueueSize: 8,
-    onStreamError(error) { if (!stopped) callbacks.onStreamError(error); },
+    onStreamError(error) {
+      if (stopped) return;
+      if (error.code === "video_stream_unavailable") {
+        startSnapshotFallback();
+        return;
+      }
+      callbacks.onStreamError(error);
+    },
     onReconnecting(_attempt, detail) {
       if (stopped) return;
       streaming = false;
@@ -450,6 +731,7 @@ function createPhysicalIosStreamClient(
               (/\bdevice is locked\b/iu.test(message) ? "device_locked" : ""));
         if (SECURE_SCREEN_INPUT_CODES.has(code)) {
           secureRefusalFloor = httpActSeq;
+          wsSecureRefusalFloor = wsActSeq;
           callbacks.onInputConnected(true, code);
           return;
         }
@@ -475,6 +757,8 @@ function createPhysicalIosStreamClient(
       inputReconnectAttempt = 0;
       clearInputReconnectTimer();
       clearPendingTouchMove();
+      stopSnapshotFallback();
+      callbacks.onSnapshotFallback(false);
       callbacks.onStatus("connecting");
       callbacks.onInputConnected(true);
       hevc.start();
@@ -487,6 +771,7 @@ function createPhysicalIosStreamClient(
       activeWsTouch = false;
       inputReconnectAttempt = 0;
       clearPendingTouchMove();
+      stopSnapshotFallback();
       closeInputSocket();
       hevc.stop();
     },
@@ -554,6 +839,7 @@ function createPhysicalIosStreamClient(
           y,
           orientation: currentOrientation,
         });
+        triggerSnapshotInteractionRefresh();
         return;
       }
 
@@ -585,11 +871,13 @@ function createPhysicalIosStreamClient(
       }
       if (!touch) {
         dispatchCommand({ type: "tap", x, y }, currentOrientation);
+        triggerSnapshotInteractionRefresh();
         return;
       }
       const dist = Math.hypot(x - touch.startX, y - touch.startY);
       if (dist < PHYSICAL_TAP_THRESHOLD) {
         dispatchCommand({ type: "tap", x, y }, currentOrientation);
+        triggerSnapshotInteractionRefresh();
       } else {
         const durationMs = Math.min(
           PHYSICAL_SWIPE_MAX_MS,
@@ -606,20 +894,28 @@ function createPhysicalIosStreamClient(
           },
           currentOrientation,
         );
+        triggerSnapshotInteractionRefresh();
       }
     },
     sendKey(event, phase) {
       if (phase !== "down") return;
       const command = mapPhysicalIosKey(event);
-      if (command) dispatchCommand(command);
+      if (command) {
+        dispatchCommand(command);
+        triggerSnapshotInteractionRefresh();
+      }
     },
     sendText(text) {
       if (!text) return;
       dispatchCommand({ type: "typeText", text });
+      triggerSnapshotInteractionRefresh();
     },
     pressButton(button: DeviceHardwareButton) {
       const name = PHYSICAL_IOS_BUTTON_NAMES[button];
-      if (name) dispatchCommand({ type: "button", name });
+      if (name) {
+        dispatchCommand({ type: "button", name });
+        triggerSnapshotInteractionRefresh();
+      }
     },
     rotate() {},
     setOrientation() {},
@@ -642,6 +938,7 @@ export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   input: { connected: false },
   duoControl: { pending: false, requested: null, error: null },
   phoneUnavailable: false,
+  snapshotFallback: false,
   secureScreen: false,
 };
 
@@ -677,6 +974,12 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         if (directFrameSink?.present(source, width, height)) return true;
         return canvasSink.present(source, width, height);
       },
+      reclaim() {
+        directFrameSink?.reclaim?.();
+        canvasSink.reclaim?.();
+        canvas.width = 0;
+        canvas.height = 0;
+      },
     };
     const update = (patch: Partial<DeviceStreamState>) => {
       state = { ...state, ...patch };
@@ -702,7 +1005,8 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               update({ screen });
             },
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
-            onStreamError: (streamError) => update({ streamError, status: "error" }),
+            onStreamError: (streamError) => update({ streamError, status: "error", snapshotFallback: false }),
+            onSnapshotFallback: (snapshotFallback) => update({ snapshotFallback, ...(snapshotFallback ? { streamError: null } : {}) }),
             onInputConnected: applyInput,
             onInputAccepted: acceptInput,
           })

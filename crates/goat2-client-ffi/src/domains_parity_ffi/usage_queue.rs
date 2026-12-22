@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use goat2_client_core::domains::usage_queue::{
     ResetCountdown, USAGE_QUEUE_SCHEMA_VERSION, UsageAndQueueOps, UsageEnvironmentSummary,
-    UsageFleetOverview, UsageProviderKind, UsageQueueEnvelope, UsageQueueError, WireFrameOutput,
-    aggregate_fleet_usage, build_client_frame, build_subscription_frame, build_thread_queue_frame,
-    build_vcs_memory_frame, calculate_reset_countdown, project_usage_environment_ledger,
+    UsageFleetOverview, UsageProviderKind, UsageQueueEnvelope, UsageQueueError, UtcOffsetSpan,
+    WidgetClock, WireFrameOutput, ZoneOffsets, aggregate_fleet_usage, build_client_frame,
+    build_subscription_frame, build_thread_queue_frame, build_vcs_memory_frame,
+    calculate_reset_countdown, project_usage_environment_ledger, project_widget_summary_with_clock,
     project_widget_summary_with_offset, sanitize_widget_deep_link, supported_wire_frame_types,
 };
 use goat2_contracts::ClientFrame;
@@ -82,6 +83,25 @@ impl From<ResetCountdown> for FfiUsageResetCountdown {
             even_pace_remaining_pct: v.even_pace_remaining_pct,
         }
     }
+}
+
+/// A stretch of time with one UTC offset. The app reads these from its own time zone database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiUtcOffsetSpan {
+    /// First instant with this offset. The earliest span also covers everything before it.
+    pub from_epoch_ms: i64,
+    pub offset_seconds: i32,
+}
+
+fn zone_offsets(spans: Vec<FfiUtcOffsetSpan>) -> Result<ZoneOffsets, FfiUsageQueueError> {
+    let spans = spans
+        .into_iter()
+        .map(|span| UtcOffsetSpan {
+            from_epoch_ms: span.from_epoch_ms,
+            offset_seconds: span.offset_seconds,
+        })
+        .collect();
+    ZoneOffsets::new(spans).map_err(Into::into)
 }
 
 /// Validated `ClientFrame` JSON output envelope.
@@ -243,6 +263,32 @@ impl UsageAndQueueOpsHandle {
         wrap_envelope("widget_usage_summary", widget)
     }
 
+    /// Same as `widget_summary_json`, with every reset date in the offset in force on that date.
+    /// `utc_offsets` lists the offset at the earliest date shown and each change up to the latest.
+    /// Expired resets are in the past, so do not start the list at the current time.
+    pub fn widget_summary_in_zone_json(
+        &self,
+        now_epoch_ms: i64,
+        deep_link_url: String,
+        max_windows_per_provider: i32,
+        include_account_breakdown: bool,
+        utc_offsets: Vec<FfiUtcOffsetSpan>,
+    ) -> Result<FfiUsageQueueEnvelope, FfiUsageQueueError> {
+        let zone = zone_offsets(utc_offsets)?;
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| FfiUsageQueueError::LockPoisoned)?;
+        let widget = guard.project_widget_summary_in_zone(
+            now_epoch_ms,
+            &deep_link_url,
+            max_windows_per_provider,
+            include_account_breakdown,
+            &zone,
+        );
+        wrap_envelope("widget_usage_summary", widget)
+    }
+
     pub fn build_thread_queue_frame_json(
         &self,
         frame_type: String,
@@ -387,6 +433,44 @@ pub fn usage_project_widget_summary_json(
         tz_offset_minutes,
     );
     wrap_envelope("widget_usage_summary", widget)
+}
+
+/// Same as `usage_project_widget_summary_json`, with every reset date in the offset in force on that
+/// date. `utc_offsets` lists the offset at the earliest date shown and each change up to the latest.
+/// Expired resets are in the past, so do not start the list at the current time.
+#[uniffi::export]
+pub fn usage_project_widget_summary_in_zone_json(
+    environments_json: String,
+    now_epoch_ms: i64,
+    deep_link_url: String,
+    max_windows_per_provider: i32,
+    include_account_breakdown: bool,
+    utc_offsets: Vec<FfiUtcOffsetSpan>,
+) -> Result<FfiUsageQueueEnvelope, FfiUsageQueueError> {
+    let zone = zone_offsets(utc_offsets)?;
+    let environments: Vec<UsageEnvironmentSummary> = serde_json::from_str(&environments_json)
+        .map_err(|err| FfiUsageQueueError::InvalidJson {
+            reason: err.to_string(),
+        })?;
+    let widget = project_widget_summary_with_clock(
+        &environments,
+        now_epoch_ms,
+        &deep_link_url,
+        max_windows_per_provider,
+        include_account_breakdown,
+        WidgetClock::Zone(&zone),
+    );
+    wrap_envelope("widget_usage_summary", widget)
+}
+
+/// Formats one instant as `"MMM d, h:mm a"` in the offset in force at that instant, the way the
+/// widget writes its reset dates (for the widget's "As of" line).
+#[uniffi::export]
+pub fn usage_format_widget_timestamp(
+    epoch_ms: i64,
+    utc_offsets: Vec<FfiUtcOffsetSpan>,
+) -> Result<String, FfiUsageQueueError> {
+    Ok(zone_offsets(utc_offsets)?.format_widget_timestamp(epoch_ms))
 }
 
 /// Pure function building and validating any of the 41 supported `ClientFrame` JSON payloads.
@@ -661,6 +745,70 @@ mod tests {
         assert!(matches!(
             handle.build_client_frame_json("unknown_frame".to_owned(), "{}".to_owned()),
             Err(FfiUsageQueueError::UnsupportedFrameType { .. })
+        ));
+    }
+    #[test]
+    fn ffi_widget_reset_dates_follow_the_zone_across_a_clock_change() {
+        // New York moves from UTC-5 to UTC-4 at 2027-03-14T07:00:00Z.
+        let now_ms: i64 = 1_805_000_400_000;
+        let new_york = vec![
+            FfiUtcOffsetSpan {
+                from_epoch_ms: now_ms,
+                offset_seconds: -18_000,
+            },
+            FfiUtcOffsetSpan {
+                from_epoch_ms: 1_805_007_600_000,
+                offset_seconds: -14_400,
+            },
+        ];
+        let ledger = json!({ "limits": [{
+            "accountKey": "a", "provider": "codex", "name": "Main", "status": "ready",
+            "checkedAt": "2027-03-14T04:59:00Z",
+            "windows": [{
+                "id": "week", "label": "Weekly", "kind": "weekly", "usedPercent": 20.0,
+                "resetsAt": "2027-03-18T16:00:00Z"
+            }]
+        }] })
+        .to_string();
+        let handle = UsageAndQueueOpsHandle::new();
+        let recorded = handle
+            .record_environment_usage_json(
+                "env-1".to_owned(),
+                "Mac".to_owned(),
+                ledger,
+                "2027-03-14".to_owned(),
+                "2027-03-14".to_owned(),
+                now_ms,
+                None,
+            )
+            .expect("record");
+        let recorded: Value = serde_json::from_str(&recorded.payload_json).expect("json");
+        let url = "goat2://settings/usage".to_owned();
+        let from_handle = handle
+            .widget_summary_in_zone_json(now_ms, url.clone(), 6, false, new_york.clone())
+            .expect("handle widget");
+        let from_json = usage_project_widget_summary_in_zone_json(
+            json!([recorded["data"]]).to_string(),
+            now_ms,
+            url,
+            6,
+            false,
+            new_york.clone(),
+        )
+        .expect("pure widget");
+        assert_eq!(from_handle, from_json);
+        let widget: Value = serde_json::from_str(&from_json.payload_json).expect("json");
+        assert_eq!(
+            widget["data"]["providers"][0]["windows"][0]["reset"],
+            "Next reset Mar 18, 12:00 PM"
+        );
+        assert_eq!(
+            usage_format_widget_timestamp(now_ms, new_york).expect("timestamp"),
+            "Mar 14, 12:00 AM"
+        );
+        assert!(matches!(
+            usage_format_widget_timestamp(now_ms, Vec::new()),
+            Err(FfiUsageQueueError::InvalidInput { .. })
         ));
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 /// RN MobileProactiveBriefingCard (MobileProactiveBriefingCard.tsx:256-475): the main bot's unread briefing above the feed.
 struct GoatBotBriefingCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let briefing: GoatBotBriefing
     let viewModel: GoatBotFullViewModel
 
@@ -62,6 +63,7 @@ struct GoatBotBriefingCardView: View {
         )
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .task(id: briefing.id) { await viewModel.loadBriefingDrafts() }
     }
 
     private func itemView(_ item: GoatBotBriefingItem) -> some View {
@@ -94,6 +96,11 @@ struct GoatBotBriefingCardView: View {
                 }
                 if item.externalURL != nil {
                     actionButton("Open PR") { viewModel.openBriefingPR(item) }
+                }
+                if viewModel.offersDraftReply(item) {
+                    actionButton(GoatBotParityCopy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).draftReply) {
+                        Task { await viewModel.openDraftReply(item) }
+                    }
                 }
                 actionButton("Snooze") { viewModel.toggleSnooze(item.causeKey) }
                 actionButton("Mute") { Task { await viewModel.mute(item) } }
@@ -155,3 +162,15 @@ struct GoatBotBriefingCardView: View {
     }
 }
 
+/// Presents the open draft reply. The chat holds it, so a briefing that refreshes away never takes the edited text along.
+struct GoatBotDraftReplyPresentation: ViewModifier {
+    @Environment(\.goatPalette) private var palette
+    let viewModel: GoatBotFullViewModel
+
+    func body(content: Content) -> some View {
+        content.sheet(item: Binding(get: { viewModel.parity.draftReply }, set: { if $0 == nil { viewModel.closeDraftReply() } })) { reply in
+            GoatBotDraftReplySheet(viewModel: viewModel, reply: viewModel.parity.draftReply ?? reply)
+                .environment(\.goatPalette, palette)
+        }
+    }
+}

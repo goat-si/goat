@@ -322,3 +322,91 @@ NodeTest.test("wire-budget.yml restricts rust-cache saves to refs/heads/goat2", 
   const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "wire-budget.yml"), "utf8");
   NodeAssert.match(yml, /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+key: wire-budget\n\s+save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}/);
 });
+
+NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub caches on hosted runners only", () => {
+  const audited: string[] = [];
+  for (const file of NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort()) {
+    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
+    for (const [jobId, jobBlock] of parseWorkflowJobs(yml)) {
+      const runsOn = /\n    runs-on: (.+)\n/.exec(jobBlock)?.[1] ?? "";
+      if (!/self-hosted|lidge|mac-studio/.test(runsOn)) continue;
+      for (const step of parseStepBlocks(jobBlock)) {
+        const action = /uses: (actions\/(?:setup-node|setup-go|cache(?:\/\w+)?))@/.exec(step)?.[1];
+        if (!action) continue;
+        const label = file + ":" + jobId + " " + action;
+        audited.push(label);
+        if (action.startsWith("actions/cache")) {
+          NodeAssert.match(step, /\n        if: .*runner\.environment == 'github-hosted'/, label);
+          continue;
+        }
+        const cache = /\n          cache: (.+)/.exec(step)?.[1]?.trim();
+        // setup-node caches nothing unless asked. setup-go caches unless told not to.
+        if (cache === undefined && action === "actions/setup-node") continue;
+        NodeAssert.ok(cache, label + " needs an explicit cache input");
+        NodeAssert.ok(cache === "false" || /^\$\{\{ runner\.environment == 'github-hosted'(?: && [^|]+)?(?: && 'pnpm' \|\| '')? \}\}$/.test(cache), label + " cache: " + cache);
+      }
+    }
+  }
+  for (const label of ["goat2-release.yml:desktop_other actions/setup-node", "goat2-release.yml:desktop_other actions/setup-go"]) {
+    NodeAssert.ok(audited.includes(label), label + " was not audited");
+  }
+});
+
+const CLEANUP_YML = NodePath.join(WORKFLOWS_DIR, "pr-cache-cleanup.yml");
+const HAS_JQ = NodeChild.spawnSync("jq", ["--version"]).status === 0;
+
+/** Runs the cleanup step with a stub gh that serves `pages`, and returns the DELETE paths it was asked for. */
+function runCleanup(prNumber: string, pages: unknown[], deleteReply = "exit 0") {
+  const step = parseStepBlocks(parseWorkflowJobs(NodeFS.readFileSync(CLEANUP_YML, "utf8")).get("cleanup") ?? "")[0] ?? "";
+  const script = step.slice(step.indexOf("\n        run: |\n") + "\n        run: |\n".length).replace(/^ {10}/gm, "");
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-pr-cache-"));
+  try {
+    const log = NodePath.join(dir, "log");
+    NodeFS.writeFileSync(log, "");
+    NodeFS.writeFileSync(NodePath.join(dir, "pages.json"), pages.map((page) => JSON.stringify(page)).join("\n"));
+    NodeFS.writeFileSync(NodePath.join(dir, "gh"), [
+      "#!/usr/bin/env bash",
+      'if [ "$2" = "-X" ]; then echo "$3 $4" >> "$STUB_DIR/log"; ' + deleteReply + "; fi",
+      'echo "GET $3" >> "$STUB_DIR/log"',
+      'cat "$STUB_DIR/pages.json"',
+    ].join("\n") + "\n", { mode: 0o755 });
+    const res = NodeChild.spawnSync("bash", ["-c", script], {
+      env: { PATH: dir + ":" + (process.env["PATH"] ?? ""), STUB_DIR: dir, REPO: "goat-si/goat", PR_NUMBER: prNumber },
+      encoding: "utf8",
+    });
+    return { status: res.status, output: res.stdout + res.stderr, calls: NodeFS.readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+NodeTest.test("pr-cache-cleanup.yml: trusted trigger, no code from anyone, actions: write only", () => {
+  const yml = NodeFS.readFileSync(CLEANUP_YML, "utf8").replace(/^\s*#.*\n/gm, "");
+  NodeAssert.match(yml, /\non:\n  pull_request_target:\n    types: \[closed\]\n\npermissions: \{\}\n/);
+  NodeAssert.match(yml, /\n    permissions:\n      actions: write\n    steps:\n/);
+  NodeAssert.doesNotMatch(yml, /\buses:|self-hosted|lidge/);
+  NodeAssert.deepEqual([...yml.matchAll(/\$\{\{ (.+?) \}\}/g)].map((m) => m[1]), ["github.token", "github.repository", "github.event.pull_request.number"]);
+});
+
+NodeTest.test("pr-cache-cleanup.yml deletes only the closed pull request's caches", { skip: HAS_JQ ? false : "jq is not installed" }, () => {
+  const entry = (id: number, ref: string) => ({ id, ref, key: "::error::k", size_in_bytes: 1048576 });
+  const pages = [
+    { actions_caches: [entry(1, "refs/pull/69/merge"), entry(2, "refs/heads/goat2"), entry(3, "refs/pull/690/merge")] },
+    { actions_caches: [entry(4, "refs/pull/69/merge"), entry(5, "refs/pull/69/head")] },
+  ];
+  const list = "GET repos/goat-si/goat/actions/caches?ref=refs/pull/69/merge&per_page=100";
+  const removed = [1, 4].map((id) => "DELETE repos/goat-si/goat/actions/caches/" + id);
+  const ok = runCleanup("69", pages);
+  NodeAssert.equal(ok.status, 0, ok.output);
+  NodeAssert.deepEqual(ok.calls, [list, ...removed]);
+  NodeAssert.match(ok.output, /deleted 2 caches of refs\/pull\/69\/merge \(2 MiB\)/);
+  NodeAssert.doesNotMatch(ok.output, /::error::k/, "cache keys can hold fork text and are never printed");
+
+  NodeAssert.deepEqual(runCleanup("69", [{ actions_caches: [] }]), { status: 0, output: "deleted 0 caches of refs/pull/69/merge (0 MiB)\n", calls: [list] });
+  // Already evicted is fine. Any other failure is reported after every entry was tried.
+  NodeAssert.equal(runCleanup("69", pages, 'echo "gh: Not Found (HTTP 404)" >&2; exit 1').status, 0);
+  const denied = runCleanup("69", pages, 'echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1');
+  NodeAssert.equal(denied.status, 1);
+  NodeAssert.deepEqual(denied.calls, [list, ...removed]);
+  for (const bad of ["", "0", "7/merge", "7 8"]) NodeAssert.deepEqual(runCleanup(bad, pages).calls, [], "refuses " + JSON.stringify(bad));
+});

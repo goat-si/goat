@@ -1,0 +1,112 @@
+import Observation
+import SwiftUI
+
+/// The typed message of a running call. The text stays until the host connection has taken it.
+@Observable
+@MainActor
+final class LiveVoiceTypedReply {
+    private(set) var isOpen = false
+    /// The work card the person answers; nil for a general message.
+    private(set) var subject: String?
+    var text = "" {
+        didSet { if text != oldValue { didFail = false } }
+    }
+    private(set) var isSending = false
+    private(set) var didFail = false
+
+    var canSend: Bool {
+        !isSending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func open(subject: String? = nil) {
+        self.subject = subject
+        isOpen = true
+    }
+
+    func close() {
+        isOpen = false
+        subject = nil
+        didFail = false
+    }
+
+    func send(with controller: LiveVoiceV2SessionController) async {
+        guard canSend else { return }
+        let message = text
+        isSending = true
+        let sent = await controller.sendTypedInput(message)
+        isSending = false
+        guard sent else {
+            didFail = true
+            return
+        }
+        if text == message { text = "" }
+        close()
+    }
+}
+
+/// The inline message field above the call controls. Sending never hangs up.
+struct LiveVoiceTypedReplyField: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var reply: LiveVoiceTypedReply
+    let canType: Bool
+    let onSend: () -> Void
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let style = ComposerCapsuleStyle.resolved(for: palette)
+        let isEnabled = canType && reply.canSend
+        VStack(alignment: .leading, spacing: 4) {
+            if let subject = reply.subject {
+                Text("Reply about \(subject)")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                Button { reply.close() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close message field")
+
+                TextField(
+                    "Message",
+                    text: $reply.text,
+                    prompt: Text("Type a message").foregroundStyle(palette.foregroundMuted.color),
+                    axis: .vertical
+                )
+                .textFieldStyle(.plain)
+                .lineLimit(1...4)
+                .font(.system(size: 16))
+                .foregroundStyle(palette.foreground.color)
+                .padding(.vertical, 12)
+                .focused($isFocused)
+
+                Button(action: onSend) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle((isEnabled ? style.sendEnabledForeground : style.sendDisabledForeground).color)
+                        .frame(width: ComposerCapsuleStyle.actionCircleSize, height: ComposerCapsuleStyle.actionCircleSize)
+                        .background((isEnabled ? style.sendEnabledBackground : style.sendDisabledBackground).color, in: Circle())
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(OpaqueComposerActionButtonStyle())
+                .disabled(!isEnabled)
+                .accessibilityLabel("Send message")
+            }
+            .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+
+            if reply.didFail {
+                Text("Not sent. Check the call and try again.")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 12)
+            }
+        }
+        .onAppear { isFocused = true }
+    }
+}

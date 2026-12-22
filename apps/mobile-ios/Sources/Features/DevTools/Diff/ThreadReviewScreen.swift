@@ -8,6 +8,7 @@ public struct ThreadReviewScreen: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.threadHeaderLayout) private var threadHeaderLayout
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: ThreadReviewViewModel
@@ -95,6 +96,10 @@ public struct ThreadReviewScreen: View {
 
     // MARK: - Main Content
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var mainPane: some View {
         ZStack(alignment: .bottom) {
             contentBody
@@ -105,15 +110,27 @@ public struct ThreadReviewScreen: View {
                         .padding(.top, 8)
                 }
 
-            if let title = viewModel.selectionActionTitle {
-                ReviewSelectionActionBar(
-                    title: title,
-                    canOpenComment: viewModel.canOpenRangeComment,
-                    onOpenComment: openCommentSheet,
-                    onClear: { viewModel.clearCommentSelection() }
-                )
+            VStack(spacing: 0) {
+                if let notice = viewModel.hunkActions.notice {
+                    ReviewHunkNoticeBar(
+                        notice: notice,
+                        isBusy: viewModel.hunkActions.isBusy,
+                        locale: effectiveLocale,
+                        onUndo: { Task { await viewModel.undoHunkAction() } },
+                        onDismiss: { viewModel.hunkActions.dismissNotice() }
+                    )
+                }
+                if let title = viewModel.selectionActionTitle {
+                    ReviewSelectionActionBar(
+                        title: title,
+                        canOpenComment: viewModel.canOpenRangeComment,
+                        onOpenComment: openCommentSheet,
+                        onClear: { viewModel.clearCommentSelection() }
+                    )
+                }
             }
         }
+        .modifier(ReviewRevertHunkAlert(viewModel: viewModel, locale: effectiveLocale))
     }
 
     @ViewBuilder
@@ -432,6 +449,7 @@ public struct ThreadReviewScreen: View {
             Section("Select diff") {
                 sectionMenuButton(viewModel.sectionMenu.branchChanges, title: "Changes")
                 sectionMenuButton(viewModel.sectionMenu.workingTree, title: "Uncommitted")
+                stagedMenuButton
                 sectionMenuButton(viewModel.sectionMenu.latestTurn, title: "Latest turn")
             }
 
@@ -471,16 +489,30 @@ public struct ThreadReviewScreen: View {
     }
 
     private func sectionMenuButton(_ section: ThreadReviewSectionPayload?, title: String) -> some View {
+        sectionToggle(section) { Text(title) }
+    }
+
+    private var stagedMenuButton: some View {
+        sectionToggle(viewModel.stagedSection) {
+            Text(ThreadReviewHunkL10n.stagedTitle(locale: effectiveLocale))
+            if viewModel.stagedErrorMessage != nil {
+                Text(ThreadReviewHunkL10n.stagedUnavailable(locale: effectiveLocale))
+            }
+        }
+    }
+
+    private func sectionToggle<Label: View>(
+        _ section: ThreadReviewSectionPayload?, @ViewBuilder label: () -> Label
+    ) -> some View {
         Toggle(
             isOn: Binding(
                 get: { section != nil && section?.id == viewModel.selectedSection?.id },
                 set: { _ in
                     if let section { viewModel.selectSection(section.id) }
                 }
-            )
-        ) {
-            Text(title)
-        }
+            ),
+            label: label
+        )
         .disabled(section == nil)
     }
 

@@ -28,6 +28,8 @@ pub enum FfiAppLinkScheme {
     Goat2Native,
     Goat2NativeDev,
     HttpsUniversal,
+    Goat2Dev,
+    Goat2Preview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -77,10 +79,28 @@ pub enum FfiDeepLinkTarget {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRefusedPromptReason {
+    TooLong,
+    OnlyHiddenCharacters,
+}
+
+/// The `?prompt=` of a thread link: a composer draft for the person to review, never sent on its own.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDeepLinkPrompt {
+    Text {
+        text: String,
+        hidden_characters: u32,
+    },
+    /// Open the thread and say why its prompt was dropped.
+    Refused { reason: FfiRefusedPromptReason },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiParsedDeepLink {
     pub scheme: FfiAppLinkScheme,
     pub target: FfiDeepLinkTarget,
+    pub prompt: Option<FfiDeepLinkPrompt>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -94,6 +114,7 @@ pub struct FfiPendingNavigation {
     pub source: FfiPendingNavigationSource,
     pub scheme: Option<FfiAppLinkScheme>,
     pub target: FfiDeepLinkTarget,
+    pub prompt: Option<FfiDeepLinkPrompt>,
     pub received_at_ms: u64,
 }
 

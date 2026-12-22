@@ -11,16 +11,28 @@ public struct GitOverviewSheetView: View {
     @State private var viewModel: GitOverviewViewModel
     @State private var isLinkPromptPresented = false
     @State private var linkReferenceInput = ""
+    @State private var worktreeInventory: WorktreeInventoryViewModel?
     private let loadOnAppear: Bool
+    private let gitInitClient: (any GoatGitInitPatchClientProtocol)?
+    private let makeWorktreeInventory: (@MainActor () -> WorktreeInventoryViewModel?)?
 
-    public init(thread: GoatThreadRef, client: any GoatCoreClientProtocol) {
+    /// `makeWorktreeInventory` builds the Worktrees sheet's model; without it the row is not shown.
+    public init(
+        thread: GoatThreadRef,
+        client: any GoatCoreClientProtocol,
+        makeWorktreeInventory: (@MainActor () -> WorktreeInventoryViewModel?)? = nil
+    ) {
         _viewModel = State(initialValue: GitOverviewViewModel(thread: thread, client: client))
         self.loadOnAppear = true
+        self.gitInitClient = client as? any GoatGitInitPatchClientProtocol
+        self.makeWorktreeInventory = makeWorktreeInventory
     }
 
     init(viewModel: GitOverviewViewModel, loadOnAppear: Bool = false) {
         _viewModel = State(initialValue: viewModel)
         self.loadOnAppear = loadOnAppear
+        self.gitInitClient = nil
+        self.makeWorktreeInventory = nil
     }
 
     private var effectiveLocale: Locale {
@@ -82,7 +94,22 @@ public struct GitOverviewSheetView: View {
                         Task { await viewModel.load() }
                     }
                 } else {
-                    overviewMenuCard
+                    if let gitInitClient, let status = viewModel.status, !status.isRepo {
+                        GitInitBanner(
+                            thread: viewModel.thread,
+                            client: gitInitClient,
+                            folder: viewModel.worktreePath,
+                            canWrite: viewModel.canWriteSourceControl,
+                            locale: effectiveLocale,
+                            onInitialized: { await viewModel.refresh() }
+                        )
+                    } else {
+                        overviewMenuCard
+                    }
+
+                    if makeWorktreeInventory != nil {
+                        worktreesCard
+                    }
 
                     if !viewModel.linkedPullRequests.isEmpty {
                         GitOverviewLinkedPullRequestsSection(
@@ -128,6 +155,10 @@ public struct GitOverviewSheetView: View {
                 await viewModel.load()
                 await viewModel.observeLiveStatusChanges()
             }
+        }
+        .sheet(item: $worktreeInventory) { model in
+            WorktreeInventorySheetView(viewModel: model)
+                .environment(\.goatPalette, palette)
         }
         .alert(
             bindableModel.alertTitle ?? "",
@@ -215,6 +246,19 @@ public struct GitOverviewSheetView: View {
                     isLinkPromptPresented = true
                 }
             }
+        }
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private var worktreesCard: some View {
+        GitOverviewRow(
+            symbol: "square.stack.3d.up",
+            label: WorktreeInventoryL10n.openRow(locale: effectiveLocale),
+            description: WorktreeInventoryL10n.openRowDescription(locale: effectiveLocale),
+            isDisabled: false
+        ) {
+            worktreeInventory = makeWorktreeInventory?()
         }
         .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))

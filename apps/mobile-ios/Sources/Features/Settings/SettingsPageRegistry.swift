@@ -82,8 +82,14 @@ extension SettingsPageDestinations {
                 SettingsLanguagePage(model: $0, onOpen: open)
             }) },
             .settingsNavigation: { _, _ in AnyView(SettingsNavigationPage()) },
-            .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
-                SettingsKeyboardPage(model: $0, onOpen: open)
+            .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(keyboardModel(context, open: open)) {
+                SettingsKeyboardPage(
+                    model: $0,
+                    promptSuggestionsHost: {
+                        ClientHostNotificationSettings.target(in: context.machines(), preferredID: preferences.document.goatBotEnvironmentId)
+                    },
+                    onOpen: open
+                )
             }) },
             .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(
                 preferences: preferences,
@@ -140,18 +146,20 @@ extension SettingsPageDestinations {
             builders[name] = builder
         }
         if let accountService = context.accountService {
+            // Both pages share it: Delete account records its progress, Account shows it.
+            let deletionStore = SettingsAccountDeletionStore()
             builders[.settingsAccount] = { _, open in
                 let machine = context.machines().first { $0.status == .online || $0.status == .degraded } ?? context.machines().first
                 return AnyView(SettingsStatefulPage(SettingsAccountViewModel(
                     machine: machine, service: accountService, copier: SettingsPasteboardCopier(), onOpen: open,
-                    canOpen: { _ in true }
+                    canOpen: { _ in true }, deletionStore: deletionStore
                 )) { SettingsAccountPage(model: $0) })
             }
             builders[.settingsAccountDelete] = { _, _ in
                 let machine = context.machines().first { $0.status == .online || $0.status == .degraded }
                     ?? context.machines().first
                     ?? SettingsMachineRecord(id: "", label: "Computer", status: .offline)
-                return AnyView(SettingsAccountDeleteLoaderHost(machine: machine, service: accountService))
+                return AnyView(SettingsAccountDeleteLoaderHost(machine: machine, service: accountService, store: deletionStore))
             }
         }
         for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
@@ -248,8 +256,9 @@ extension SettingsPageDestinations {
             }
         }
         let usageService = ClientUsageService(client: context.client)
-        for (name, builder) in usageBuilders(service: usageService) {
-            builders[name] = builder
+        let fleetSource = UsageFleetSource(client: context.client)
+        for (name, builder) in usageBuilders(service: usageService, fleetLimits: { UsageFleetLimitsFeed.live(context.client) }) {
+            builders[name] = { request, open in AnyView(builder(request, open).environment(\.usageFleetSource, fleetSource)) }
         }
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
             SettingsProjectGroupingPage(model: $0, onOpen: open)
@@ -279,10 +288,39 @@ extension SettingsPageDestinations {
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),
             hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines, preferences: preferences),
+            updatePrivacy: { try await context.client.updateNotificationPrivacy($0) },
             onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
+        // The app builds these pages once at start, which is when the saved lock-screen choice has to reach the client.
+        SettingsNotificationPrivacySync.restore(preferences) { try await context.client.updateNotificationPrivacy($0) }
         return SettingsPageDestinations(builders: builders)
+    }
+
+    @MainActor
+    static func keyboardModel(
+        _ context: SettingsPageContext, open: @escaping @MainActor (SettingsRouteRequest) -> Void
+    ) -> SettingsKeyboardPageModel {
+        SettingsKeyboardPageModel(
+            preferences: context.preferences,
+            promptSuggestionsServing: LivePromptSuggestionsService(
+                client: context.client, machines: context.machines, preferences: context.preferences
+            ),
+            onOpen: open
+        )
+    }
+
+    /// The Delete account page's model. Its results go through `store`, which the Account page reads.
+    @MainActor
+    static func accountDeleteModel(
+        machine: SettingsMachineRecord, status: SettingsAccountStatus,
+        service: any SettingsAccountServing, store: SettingsAccountDeletionStore
+    ) -> SettingsAccountDeleteViewModel {
+        SettingsAccountDeleteViewModel(
+            machine: machine, status: status,
+            service: SettingsAccountDeletionRecordingService(base: service, store: store),
+            onCompleted: { store.complete(machine.id, notice: $0) }
+        )
     }
 
     /// Builds `SettingsSecondaryOpsViewModel` for `SettingsComputerUseAndSkillsView` when the client
@@ -427,6 +465,7 @@ private struct SettingsAccountDeleteLoaderHost: View {
     @Environment(\.goatPalette) private var palette
     let machine: SettingsMachineRecord
     let service: any SettingsAccountServing
+    let store: SettingsAccountDeletionStore
     @State private var model: SettingsAccountDeleteViewModel?
     @State private var error: String?
 
@@ -454,7 +493,7 @@ private struct SettingsAccountDeleteLoaderHost: View {
             guard model == nil else { return }
             do {
                 let status = try await service.loadStatus(machineID: machine.id)
-                model = SettingsAccountDeleteViewModel(machine: machine, status: status, service: service)
+                model = SettingsPageDestinations.accountDeleteModel(machine: machine, status: status, service: service, store: store)
             } catch {
                 self.error = SettingsHostErrorText.message(error, fallback: SettingsAccountCopy.loadError)
             }

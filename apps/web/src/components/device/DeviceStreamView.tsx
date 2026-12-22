@@ -172,6 +172,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   const inputState = session?.state.input ?? IDLE_DEVICE_STREAM_STATE.input;
   // M13: the session cleared the canvas when the refusal arrived; the view hides every picture of it meanwhile.
   const secureScreen = session?.state.secureScreen === true;
+  const snapshotFallback = session?.state.snapshotFallback === true;
   const streamError = session?.state.streamError;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
   const foldAngle = useAtomValue(androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId))).angle;
@@ -520,6 +521,17 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         {inputState.detail === "control_disabled" ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
+          </div>
+        ) : null}
+        {snapshotFallback && status === "streaming" && !secureScreen ? (
+          <div
+            data-device-snapshot-fallback=""
+            role="status"
+            className="pointer-events-none absolute right-0 top-0 z-40 p-2"
+          >
+            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
+              {t("deviceUi.snapshotMode")}
+            </span>
           </div>
         ) : null}
         {secureScreen ? (

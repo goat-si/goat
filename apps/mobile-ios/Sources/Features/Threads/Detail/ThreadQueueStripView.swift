@@ -7,6 +7,7 @@ struct ThreadQueueStripView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
     @Bindable var viewModel: ThreadDetailViewModel
+    @Environment(\.locale) private var environmentLocale
     @State private var isExpanded = false
 
     private var totalQueuedCount: Int {
@@ -16,30 +17,56 @@ struct ThreadQueueStripView: View {
     var body: some View {
         let hostQueued = viewModel.hostQueuedInputs
         let localOutbox = viewModel.outboxEntries
+        let hold = viewModel.queueHoldState
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale)
+        let countLabel = ThreadQueueHoldL10n.queuedCount(totalQueuedCount, locale: locale)
         if totalQueuedCount > 0 {
             VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    haptics?.selectionTick()
-                    withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "list.number")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                        Text(totalQueuedCount == 1 ? "1 queued message" : "\(totalQueuedCount) queued messages")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(palette.foreground.color)
-                        Spacer(minLength: 8)
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.foregroundMuted.color)
+                HStack(spacing: 0) {
+                    Button {
+                        haptics?.selectionTick()
+                        withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "list.number")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                            Text(countLabel)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                            if viewModel.canHoldQueue, hold.isHeld {
+                                Text(ThreadQueueHoldL10n.heldBadge(locale: locale))
+                                    .font(GoatTokens.Typography.badge)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                    )
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(countLabel)
+                    .accessibilityValue(viewModel.canHoldQueue && hold.isHeld ? ThreadQueueHoldL10n.heldBadge(locale: locale) : "")
+                    if viewModel.canHoldQueue { holdButton(hold, locale: locale) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(totalQueuedCount == 1 ? "1 queued message" : "\(totalQueuedCount) queued messages")
+                if hold.showsConflict {
+                    Text(ThreadQueueHoldL10n.conflict(locale: locale))
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, isExpanded ? 0 : 8)
+                }
 
                 if isExpanded {
                     VStack(spacing: 6) {
@@ -60,6 +87,26 @@ struct ThreadQueueStripView: View {
             .padding(.bottom, 8)
             .threadFeedTapExcluded()
         }
+    }
+
+    /// Hold keeps queued messages from starting on their own (web ComposerQueuedMessages.tsx:240-266).
+    private func holdButton(_ hold: ThreadQueueHoldState, locale: Locale) -> some View {
+        let isDisabled = hold.isBusy || viewModel.isQueueMutating
+        return Button {
+            haptics?.selectionTick()
+            Task { await viewModel.setQueueHeld(!hold.isHeld) }
+        } label: {
+            Label(ThreadQueueHoldL10n.holdButton(held: hold.isHeld, locale: locale), systemImage: hold.isHeld ? "play" : "pause")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.foreground.color)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.35 : 1)
+        .accessibilityLabel(ThreadQueueHoldL10n.holdAccessibility(held: hold.isHeld, locale: locale))
     }
 
     private func hostQueuedRow(input: ThreadQueuedInputSummary, index: Int, count: Int) -> some View {
@@ -185,40 +232,6 @@ struct ThreadQueueStripView: View {
     }
 }
 
-/// Undo banner shown right after a checkpoint revert when `undoAvailable == true` (S2-10).
-struct ThreadCheckpointRevertUndoBannerView: View {
-    @Environment(\.goatPalette) private var palette
-    @Bindable var viewModel: ThreadDetailViewModel
-
-    var body: some View {
-        if viewModel.canUndoLastCheckpointRevert {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                Text("Checkpoint reverted")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.foreground.color)
-                Spacer(minLength: 8)
-                Button("Undo") {
-                    Task { _ = await viewModel.undoLastCheckpointRevert() }
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-                .disabled(viewModel.isRevertingCheckpoint)
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .threadFeedTapExcluded()
-        }
-    }
-}
-
 /// Held-turn notice with confirmation to call `stopHeldTurn` (`stop_held_turn`, S2-10).
 struct ThreadHeldTurnStopBannerView: View {
     @Environment(\.goatPalette) private var palette
@@ -259,84 +272,5 @@ struct ThreadHeldTurnStopBannerView: View {
                 Text("Your queued message starts once the held turn ends.")
             }
         }
-    }
-}
-
-/// Confirmation sheet for reverting the thread workspace to an earlier checkpoint (`revert_checkpoint`, S2-10).
-/// Displays failures inline inside the sheet so errors are never hidden behind the sheet presentation (P1-8).
-struct ThreadCheckpointRevertSheetView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-    @Bindable var viewModel: ThreadDetailViewModel
-    @State private var turnText = ""
-    @State private var restoreFiles = true
-
-    private var parsedTurn: Int? {
-        let trimmed = turnText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let value = Int(trimmed), value >= 0 else { return nil }
-        return value
-    }
-
-    private var isTurnInputInvalid: Bool {
-        let trimmed = turnText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && parsedTurn == nil
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("Latest checkpoint (leave blank)", text: $turnText)
-                        #if os(iOS)
-                        .keyboardType(.numberPad)
-                        #endif
-                    Toggle("Restore workspace files", isOn: $restoreFiles)
-                } footer: {
-                    Text("Reverts the conversation checkpoint and optionally restores workspace files. You can undo immediately after.")
-                }
-
-                if let errorMessage = viewModel.lastCheckpointRevertError, !errorMessage.isEmpty {
-                    Section {
-                        Text(errorMessage)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.danger.color)
-                    }
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        Task {
-                            let result = await viewModel.revertCheckpoint(
-                                turn: parsedTurn,
-                                restoreFiles: restoreFiles,
-                                undo: false
-                            )
-                            if result != nil { dismiss() }
-                        }
-                    } label: {
-                        Text(viewModel.isRevertingCheckpoint ? "Reverting…" : "Revert checkpoint")
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .disabled(viewModel.isRevertingCheckpoint || isTurnInputInvalid)
-                }
-            }
-            .navigationTitle("Revert checkpoint")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        viewModel.lastCheckpointRevertError = nil
-                        dismiss()
-                    }
-                }
-            }
-            .onAppear {
-                viewModel.lastCheckpointRevertError = nil
-            }
-        }
-        .background(palette.screen.color.ignoresSafeArea())
     }
 }

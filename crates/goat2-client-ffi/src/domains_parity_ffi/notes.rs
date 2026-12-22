@@ -1,16 +1,16 @@
 //! Thin UniFFI handle for `goat2_client_core::domains::notes::NotesStore`, backed by durable
 //! `note_outbox` persistence and `revoked_envs` tombstones in `shell-store.sqlite`.
 
-use std::collections::BTreeMap;
 use std::path::{Component, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::domains::notes::{
-    MAX_NOTE_BODY_BYTES, MAX_NOTE_TITLE_CHARS, NoteConflict, NoteConflictOutcome,
-    NoteConflictResolution, NoteDraft, NoteFilter, NoteItemKind, NoteRecord, NotesChange,
-    NotesChangeBatch, NotesStore,
+    NoteConflict, NoteConflictOutcome, NoteConflictResolution, NoteDraft, NoteFilter, NoteItemKind,
+    NoteOutbox, NoteOutboxEdit, NoteOutboxError, NoteOutboxKv, NoteOutboxRow, NoteOutboxState,
+    NoteRecord, NoteWriteReply, NotesChange, NotesChangeBatch, NotesHubRequest, NotesStore,
+    NotesWireError, RevokedEnvReason, RevokedEnvTombstone, build_notes_hub_request,
+    canonical_note_path, check_outbox_id, classify_note_write_reply, resolve_note_file_path,
 };
-use serde::{Deserialize, Deserializer, Serialize};
 
 use super::wake::{FfiParityDomain, FfiParityStoreError, ParityChangeListener, ParityStoreCell};
 use crate::cache::{CacheReadClass, CacheWriteClass};
@@ -20,14 +20,6 @@ use crate::cache_shell_ffi::{
 };
 use crate::rpc_ffi::FfiRpcRequestSpec;
 
-/// Durable KV namespace in `shell-store.sqlite` for queued offline note edits.
-pub const NOTE_OUTBOX_KV_NAMESPACE: &str = "note_outbox";
-/// Durable KV namespace in `shell-store.sqlite` for environment revocation tombstones.
-pub const REVOKED_ENVS_KV_NAMESPACE: &str = "revoked_envs";
-const MAX_NOTE_OUTBOX_ENTRIES: usize = 512;
-const MAX_NOTE_OUTBOX_TOTAL_BYTES: usize = 6 * 1024 * 1024;
-const MAX_CONFLICT_REMOTE_JSON_BYTES: usize = 512 * 1024;
-const MAX_REVOKED_ENVS: usize = 512;
 const SHELL_KV_SCAN_LIMIT: u32 = 1_000;
 
 macro_rules! bi {
@@ -182,44 +174,29 @@ pub struct FfiNotesChangeBatch {
 map_struct!(NotesChangeBatch => FfiNotesChangeBatch { from_revision: |x| x, revision: |x| x, changes: |x: Vec<_>| x.into_iter().map(Into::into).collect(), has_more: |x| x });
 
 /// Delivery state of a queued offline note edit (`note_outbox`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiNoteOutboxState {
     Pending,
     Conflict,
 }
-
-fn de_in_flight<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Bool(b) => b,
-        serde_json::Value::Object(_) => true,
-        _ => false,
-    })
-}
+bi!(FfiNoteOutboxState <=> NoteOutboxState { Pending, Conflict });
 
 /// Durable queued offline note edit persisted in `note_outbox` (native & legacy RN compatible).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiNoteOutboxEntry {
     pub environment_id: String,
     pub path: String,
-    #[serde(default)]
     pub title: Option<String>,
     pub body: String,
-    #[serde(default)]
     pub status: Option<String>,
-    #[serde(default)]
     pub tags: Vec<String>,
-    #[serde(default)]
     pub base_revision: Option<String>,
-    #[serde(alias = "localUpdatedAt")]
     pub local_updated_at_ms: u64,
     pub state: FfiNoteOutboxState,
-    #[serde(default)]
     pub conflict_remote_json: Option<String>,
-    #[serde(default, deserialize_with = "de_in_flight")]
     pub in_flight: bool,
 }
+map_struct!(NoteOutboxRow => FfiNoteOutboxEntry { environment_id: |x| x, path: |x| x, title: |x| x, body: |x| x, status: |x| x, tags: |x| x, base_revision: |x| x, local_updated_at_ms: |x| x, state: Into::into, conflict_remote_json: |x| x, in_flight: |x| x });
 
 /// Input payload for enqueueing an offline note edit into `note_outbox`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -233,34 +210,87 @@ pub struct FfiNoteOutboxWrite {
     pub base_revision: Option<String>,
     pub now_ms: u64,
 }
+map_struct!(FfiNoteOutboxWrite => NoteOutboxEdit { environment_id: |x| x, path: |x| x, title: |x| x, body: |x| x, status: |x| x, tags: |x| x, base_revision: |x| x, now_ms: |x| x });
 
-/// Reason an environment's offline data was revoked or wiped (Part 9 P9-2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
-pub enum FfiRevokedEnvReason {
-    #[serde(rename = "ws-4401")]
-    Ws4401,
-    #[serde(rename = "room-revoked")]
-    RoomRevoked,
-    #[serde(rename = "sealed-key-lost")]
-    SealedKeyLost,
-    #[serde(rename = "environment-removed")]
-    EnvironmentRemoved,
+/// What to do with the reply to `notes.write`. Only `Saved` may acknowledge the queued edit.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiNoteWriteReply {
+    Saved {
+        revision: String,
+    },
+    Conflict {
+        current_json: String,
+        current_revision: String,
+    },
+    /// Read the note, then mark the edit as conflicting with it.
+    Exists,
+    Retry {
+        message: String,
+    },
+}
+impl From<NoteWriteReply> for FfiNoteWriteReply {
+    fn from(v: NoteWriteReply) -> Self {
+        match v {
+            NoteWriteReply::Saved { revision } => Self::Saved { revision },
+            NoteWriteReply::Conflict {
+                current_json,
+                current_revision,
+            } => Self::Conflict {
+                current_json,
+                current_revision,
+            },
+            NoteWriteReply::Exists => Self::Exists,
+            NoteWriteReply::Retry { message } => Self::Retry { message },
+        }
+    }
 }
 
+/// The one spelling of a note path: NFC, without outer whitespace, checked against the Notes contract.
+#[uniffi::export]
+pub fn note_canonical_path(path: String) -> Result<String, FfiParityStoreError> {
+    canonical_note_path(&path).map_err(wire)
+}
+
+/// Path from the notes root of the attachment that `src` names inside the note at `note_path`, if it is one.
+#[uniffi::export]
+pub fn note_file_path(note_path: String, src: String) -> Option<String> {
+    resolve_note_file_path(&note_path, &src)
+}
+
+/// Reads the reply or error of a `notes.write` for the note at `path`.
+#[uniffi::export]
+pub fn note_classify_write_reply(
+    path: String,
+    reply_json: String,
+) -> Result<FfiNoteWriteReply, FfiParityStoreError> {
+    classify_note_write_reply(&path, &reply_json)
+        .map(Into::into)
+        .map_err(wire)
+}
+
+/// Reason an environment's offline data was revoked or wiped (Part 9 P9-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum FfiRevokedEnvReason {
+    Ws4401,
+    RoomRevoked,
+    SealedKeyLost,
+    EnvironmentRemoved,
+}
+bi!(FfiRevokedEnvReason <=> RevokedEnvReason { Ws4401, RoomRevoked, SealedKeyLost, EnvironmentRemoved });
+
 /// Durable revocation tombstone persisted in `revoked_envs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRevokedEnvTombstone {
     pub environment_id: String,
     pub reason: FfiRevokedEnvReason,
-    #[serde(alias = "atMs")]
     pub revoked_at_ms: u64,
     pub active: bool,
     pub generation: u64,
 }
+map_struct!(RevokedEnvTombstone => FfiRevokedEnvTombstone { environment_id: |x| x, reason: Into::into, revoked_at_ms: |x| x, active: |x| x, generation: |x| x });
 
 type Res<T> = Result<T, FfiParityStoreError>;
-type ObRow = (FfiNoteOutboxEntry, Option<u64>);
+type Row = Option<FfiNoteOutboxEntry>;
 use FfiParityStoreError as E;
 macro_rules! errs {
     ($($f:ident => $v:ident),+ $(,)?) => {
@@ -268,27 +298,35 @@ macro_rules! errs {
     };
 }
 errs!(inv => InvalidInput, int => Internal, cap => CapacityExceeded, conf => Conflict, perm => PermissionDenied);
-fn check_id(f: &str, v: &str) -> Res<()> {
-    if v.trim().is_empty() || v.contains('\0') {
-        return Err(inv(format!("{f} must be non-empty without NUL")));
-    }
-    Ok(())
-}
-fn check_pair(e: &str, p: &str) -> Res<()> {
-    check_id("environment_id", e)?;
-    check_id("path", p)
-}
-fn kv_key(e: &str, p: &str) -> Res<String> {
-    serde_json::to_string(&[e, p]).map_err(inv)
-}
-fn map_sh(err: CacheShellError) -> E {
+fn wire(err: NotesWireError) -> E {
     match err {
-        CacheShellError::InvalidInput { reason } => E::InvalidInput { reason },
-        other => int(format!("shell-store persistence failed: {other}")),
+        NotesWireError::BodyTooLarge { .. } => cap(err),
+        NotesWireError::InvalidTransition { .. } => conf(err),
+        _ => inv(err),
+    }
+}
+fn outbox_err(err: NoteOutboxError) -> E {
+    match err {
+        NoteOutboxError::Rule(rule) => wire(rule),
+        NoteOutboxError::Invalid { reason } => E::InvalidInput { reason },
+        NoteOutboxError::NotFound { .. } => E::NotFound {
+            reason: err.to_string(),
+        },
+        NoteOutboxError::Capacity { reason } => E::CapacityExceeded { reason },
+        NoteOutboxError::Revoked { .. } => perm(err),
+        NoteOutboxError::Storage { reason } => E::Internal { reason },
+    }
+}
+fn map_sh(err: CacheShellError) -> NoteOutboxError {
+    match err {
+        CacheShellError::InvalidInput { reason } => NoteOutboxError::Invalid { reason },
+        other => NoteOutboxError::Storage {
+            reason: format!("shell-store persistence failed: {other}"),
+        },
     }
 }
 fn check_db_path(raw: &str) -> Res<()> {
-    check_id("store_path", raw)?;
+    check_outbox_id("store_path", raw).map_err(outbox_err)?;
     let p = PathBuf::from(raw);
     let ok = matches!(p.components().next_back(), Some(Component::Normal(n)) if n.to_str().is_some_and(|s| !s.is_empty()));
     let bad = raw == "."
@@ -305,100 +343,21 @@ fn check_db_path(raw: &str) -> Res<()> {
         Err(e) => Err(int(format!("inspect store_path: {e}"))),
     }
 }
-fn decode_outbox(raw: &str) -> Res<(FfiNoteOutboxEntry, bool)> {
-    let val: serde_json::Value = serde_json::from_str(raw).map_err(inv)?;
-    let cur = val
-        .get("current")
-        .filter(|v| !v.is_null())
-        .map(ToString::to_string);
-    let mut e: FfiNoteOutboxEntry = serde_json::from_value(val).map_err(inv)?;
-    e.conflict_remote_json = e.conflict_remote_json.or(cur);
-    let was_if = std::mem::replace(&mut e.in_flight, false);
-    Ok((e, was_if))
-}
 
-#[derive(Default)]
-struct NotesOutboxState {
-    /// `(entry, serialized_kv_bytes, in_flight_sent_ts)`.
-    entries: BTreeMap<(String, String), (FfiNoteOutboxEntry, usize, Option<u64>)>,
-    total_bytes: usize,
-    revoked: BTreeMap<String, FfiRevokedEnvTombstone>,
-    shell: Option<Arc<CacheShellHandle>>,
-}
+/// The outbox rows in `shell-store.sqlite`.
+struct ShellKv(Arc<CacheShellHandle>);
 
-impl NotesOutboxState {
-    fn open_shell(sh: Arc<CacheShellHandle>) -> Res<Self> {
-        let (g, rc, lim) = (
-            sh.generation(),
-            CacheReadClass::Required,
-            Some(SHELL_KV_SCAN_LIMIT),
-        );
-        let scan = |ns: &str| {
-            sh.kv_prefix_scan(g, rc, ns.into(), String::new(), lim, 0)
-                .map_err(map_sh)
-        };
-        let (r_rows, o_rows) = (
-            scan(REVOKED_ENVS_KV_NAMESPACE)?,
-            scan(NOTE_OUTBOX_KV_NAMESPACE)?,
-        );
-        let mut st = Self {
-            shell: Some(sh),
-            ..Self::default()
-        };
-        for r in r_rows {
-            let t: FfiRevokedEnvTombstone = serde_json::from_str(&r.value).map_err(inv)?;
-            check_id("environment_id", &t.environment_id)?;
-            st.revoked.insert(t.environment_id.clone(), t);
-        }
-        let (mut rec, mut stale) = (Vec::new(), Vec::new());
-        for r in o_rows {
-            let (e, was_if) = decode_outbox(&r.value)?;
-            check_pair(&e.environment_id, &e.path)?;
-            if st.is_blocked(&e.environment_id, e.local_updated_at_ms) {
-                stale.push(r.key);
-                continue;
-            }
-            let key = (e.environment_id.clone(), e.path.clone());
-            let sz = r.key.len().saturating_add(r.value.len());
-            if was_if {
-                rec.push((key.clone(), e.clone()));
-            }
-            st.put_mem(key, e, sz, None);
-        }
-        if let Some(ref sh) = st.shell {
-            let (g, wc) = (sh.generation(), CacheWriteClass::Essential);
-            for k in stale {
-                let _ = sh.kv_delete(g, wc, NOTE_OUTBOX_KV_NAMESPACE.into(), k);
-            }
-        }
-        for (key, e) in rec {
-            if let Ok(sz) = st.persist(&e, &key, false) {
-                st.put_mem(key, e, sz, None);
-            }
-        }
-        Ok(st)
+impl NoteOutboxKv for ShellKv {
+    fn scan(&self, ns: &str, prefix: &str) -> Result<Vec<(String, String)>, NoteOutboxError> {
+        let (g, rc) = (self.0.generation(), CacheReadClass::Required);
+        let lim = Some(SHELL_KV_SCAN_LIMIT);
+        let rows = self
+            .0
+            .kv_prefix_scan(g, rc, ns.into(), prefix.into(), lim, 0);
+        let rows = rows.map_err(map_sh)?.into_iter();
+        Ok(rows.map(|r| (r.key, r.value)).collect())
     }
-    fn is_revoked(&self, env: &str) -> bool {
-        self.revoked.get(env).is_some_and(|t| t.active)
-    }
-    fn is_blocked(&self, env: &str, ts_ms: u64) -> bool {
-        self.revoked
-            .get(env)
-            .is_some_and(|t| t.active || ts_ms <= t.revoked_at_ms)
-    }
-    fn put_mem(&mut self, k: (String, String), e: FfiNoteOutboxEntry, sz: usize, ft: Option<u64>) {
-        let old = self.entries.insert(k, (e, sz, ft)).map_or(0, |v| v.1);
-        self.total_bytes = self.total_bytes.saturating_sub(old).saturating_add(sz);
-    }
-    fn del_mem(&mut self, k: &(String, String)) {
-        if let Some((_, old, _)) = self.entries.remove(k) {
-            self.total_bytes = self.total_bytes.saturating_sub(old);
-        }
-    }
-    fn kv_put(&self, ns: &str, key: String, value: String, ts: u64) -> Res<()> {
-        let Some(ref sh) = self.shell else {
-            return Ok(());
-        };
+    fn put(&self, ns: &str, key: String, value: String, ts: u64) -> Result<(), NoteOutboxError> {
         let w = FfiKvWrite {
             namespace: ns.into(),
             key,
@@ -407,147 +366,13 @@ impl NotesOutboxState {
             expires_at_ms: None,
             updated_at_ms: i64::try_from(ts).unwrap_or(i64::MAX),
         };
-        sh.kv_set(sh.generation(), CacheWriteClass::Essential, w)
-            .map_err(map_sh)
+        let (g, wc) = (self.0.generation(), CacheWriteClass::Essential);
+        self.0.kv_set(g, wc, w).map_err(map_sh)
     }
-    fn persist(&self, e: &FfiNoteOutboxEntry, k: &(String, String), chk: bool) -> Res<usize> {
-        let (kk, v) = (
-            kv_key(&e.environment_id, &e.path)?,
-            serde_json::to_string(e).map_err(int)?,
-        );
-        let sz = kk.len().saturating_add(v.len());
-        let next = self
-            .total_bytes
-            .saturating_sub(self.entries.get(k).map_or(0, |r| r.1));
-        if chk && next.saturating_add(sz) > MAX_NOTE_OUTBOX_TOTAL_BYTES {
-            return Err(cap("note_outbox byte budget exceeded"));
-        }
-        self.kv_put(NOTE_OUTBOX_KV_NAMESPACE, kk, v, e.local_updated_at_ms)?;
-        Ok(sz)
-    }
-    fn del_entry(&self, env: &str, path: &str) -> Res<()> {
-        let Some(ref sh) = self.shell else {
-            return Ok(());
-        };
-        let (ns, k) = (NOTE_OUTBOX_KV_NAMESPACE.into(), kv_key(env, path)?);
-        sh.kv_delete(sh.generation(), CacheWriteClass::Essential, ns, k)
-            .map_err(map_sh)?;
+    fn delete(&self, ns: &str, key: String) -> Result<(), NoteOutboxError> {
+        let (g, wc) = (self.0.generation(), CacheWriteClass::Essential);
+        self.0.kv_delete(g, wc, ns.into(), key).map_err(map_sh)?;
         Ok(())
-    }
-    fn put_tombstone(&self, t: &FfiRevokedEnvTombstone) -> Res<()> {
-        let (ns, k, v) = (
-            REVOKED_ENVS_KV_NAMESPACE,
-            t.environment_id.clone(),
-            serde_json::to_string(t).map_err(int)?,
-        );
-        self.kv_put(ns, k, v, t.revoked_at_ms)
-    }
-    fn mutate_entry(
-        &mut self,
-        env: &str,
-        path: &str,
-        f: impl FnOnce(FfiNoteOutboxEntry, Option<u64>) -> Res<Option<ObRow>>,
-    ) -> Res<Option<FfiNoteOutboxEntry>> {
-        let key = (env.to_owned(), path.to_owned());
-        let (prev, _, ft) = self.entries.get(&key).cloned().ok_or_else(|| E::NotFound {
-            reason: format!("note_outbox `{env}:{path}` not found"),
-        })?;
-        match f(prev, ft)? {
-            Some((next, next_ft)) => {
-                let sz = self.persist(&next, &key, true)?;
-                self.put_mem(key, next.clone(), sz, next_ft);
-                Ok(Some(next))
-            }
-            None => {
-                self.del_entry(env, path)?;
-                self.del_mem(&key);
-                Ok(None)
-            }
-        }
-    }
-    fn enqueue(&mut self, w: FfiNoteOutboxWrite) -> Res<FfiNoteOutboxEntry> {
-        check_pair(&w.environment_id, &w.path)?;
-        if w.title
-            .as_ref()
-            .is_some_and(|t| t.chars().count() > MAX_NOTE_TITLE_CHARS)
-        {
-            return Err(inv("note title exceeds max length"));
-        }
-        if w.body.len() > MAX_NOTE_BODY_BYTES {
-            return Err(cap("note body too large"));
-        }
-        if w.status
-            .as_deref()
-            .is_some_and(|s| !matches!(s, "idea" | "doing" | "done"))
-        {
-            return Err(inv("invalid note status"));
-        }
-        if self.is_blocked(&w.environment_id, w.now_ms) {
-            return Err(perm(format!("environment `{}` revoked", w.environment_id)));
-        }
-        let key = (w.environment_id.clone(), w.path.clone());
-        let prev = self.entries.get(&key);
-        if prev.is_none() && self.entries.len() >= MAX_NOTE_OUTBOX_ENTRIES {
-            return Err(cap("note_outbox full"));
-        }
-        let (p, ft) = (prev.map(|r| &r.0), prev.and_then(|r| r.2));
-        let next = FfiNoteOutboxEntry {
-            environment_id: w.environment_id,
-            path: w.path,
-            title: w.title.or_else(|| p.and_then(|x| x.title.clone())),
-            body: w.body,
-            status: w.status.or_else(|| p.and_then(|x| x.status.clone())),
-            tags: w.tags,
-            base_revision: p.map_or(w.base_revision, |x| x.base_revision.clone()),
-            local_updated_at_ms: p.map_or(w.now_ms, |x| {
-                w.now_ms.max(x.local_updated_at_ms.saturating_add(1))
-            }),
-            state: p.map_or(FfiNoteOutboxState::Pending, |x| x.state),
-            conflict_remote_json: p.and_then(|x| x.conflict_remote_json.clone()),
-            in_flight: p.is_some_and(|x| x.in_flight),
-        };
-        let sz = self.persist(&next, &key, true)?;
-        self.put_mem(key, next.clone(), sz, ft);
-        Ok(next)
-    }
-    fn revoke(
-        &mut self,
-        env: String,
-        reason: FfiRevokedEnvReason,
-        now_ms: u64,
-    ) -> Res<FfiRevokedEnvTombstone> {
-        check_id("environment_id", &env)?;
-        let prev = self.revoked.get(&env);
-        if prev.is_none() && self.revoked.len() >= MAX_REVOKED_ENVS {
-            return Err(cap("revoked_envs full"));
-        }
-        let is_act = matches!(
-            reason,
-            FfiRevokedEnvReason::Ws4401 | FfiRevokedEnvReason::RoomRevoked
-        );
-        let t = FfiRevokedEnvTombstone {
-            environment_id: env.clone(),
-            reason,
-            revoked_at_ms: prev.map_or(now_ms, |p| p.revoked_at_ms.max(now_ms)),
-            active: is_act || prev.is_some_and(|p| p.active),
-            generation: prev.map_or(1, |p| p.generation.saturating_add(1)),
-        };
-        // Persist tombstone FIRST (P9-2), then commit memory immediately before deleting entries.
-        self.put_tombstone(&t)?;
-        self.revoked.insert(env.clone(), t.clone());
-        let keys: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|(e, _)| e == &env)
-            .cloned()
-            .collect();
-        for k in &keys {
-            self.del_mem(k);
-        }
-        for (_, path) in keys {
-            self.del_entry(&env, &path)?;
-        }
-        Ok(t)
     }
 }
 
@@ -555,18 +380,31 @@ impl NotesOutboxState {
 #[derive(uniffi::Object)]
 pub struct NotesStoreHandle {
     cell: ParityStoreCell<NotesStore>,
-    outbox: Mutex<NotesOutboxState>,
+    outbox: Mutex<NoteOutbox<ShellKv>>,
 }
 
 impl NotesStoreHandle {
-    fn build(environment_id: String, outbox: NotesOutboxState) -> Arc<Self> {
+    fn build(environment_id: String, outbox: NoteOutbox<ShellKv>) -> Arc<Self> {
         Arc::new(Self {
             cell: ParityStoreCell::new(FfiParityDomain::Notes, NotesStore::new(environment_id)),
             outbox: Mutex::new(outbox),
         })
     }
-    fn lock_outbox(&self) -> Res<MutexGuard<'_, NotesOutboxState>> {
+    fn lock_outbox(&self) -> Res<MutexGuard<'_, NoteOutbox<ShellKv>>> {
         self.outbox.lock().map_err(|_| E::Poisoned)
+    }
+    /// Runs one outbox operation under its lock.
+    fn ob<T>(
+        &self,
+        f: impl FnOnce(&mut NoteOutbox<ShellKv>) -> Result<T, NoteOutboxError>,
+    ) -> Res<T> {
+        f(&mut *self.lock_outbox()?).map_err(outbox_err)
+    }
+    fn ob_row(
+        &self,
+        f: impl FnOnce(&mut NoteOutbox<ShellKv>) -> Result<Option<NoteOutboxRow>, NoteOutboxError>,
+    ) -> Res<Row> {
+        Ok(self.ob(f)?.map(Into::into))
     }
     fn c_mut<T, O: From<T>, R: Into<E>>(
         &self,
@@ -593,7 +431,7 @@ fn meta(store: &NotesStore) -> (u64, u64) {
 impl NotesStoreHandle {
     #[uniffi::constructor]
     pub fn new(environment_id: String) -> Arc<Self> {
-        Self::build(environment_id, NotesOutboxState::default())
+        Self::build(environment_id, NoteOutbox::default())
     }
     /// Construct a `NotesStoreHandle` backed by a standalone `shell-store.sqlite` at `store_path`.
     /// Mobile/iOS callers MUST prefer [`Self::open_with_shell_cache`] for `0xdead10cc` quiescing.
@@ -603,7 +441,8 @@ impl NotesStoreHandle {
         store_path: String,
     ) -> Result<Arc<Self>, FfiParityStoreError> {
         check_db_path(&store_path)?;
-        let sh = CacheShellHandle::new(store_path, default_cache_shell_config()).map_err(map_sh)?;
+        let sh = CacheShellHandle::new(store_path, default_cache_shell_config())
+            .map_err(|e| outbox_err(map_sh(e)))?;
         Self::open_with_shell_cache(environment_id, sh)
     }
     /// Construct a `NotesStoreHandle` sharing an existing `0xdead10cc`-safe [`CacheShellHandle`].
@@ -612,62 +451,33 @@ impl NotesStoreHandle {
         environment_id: String,
         shell_cache: Arc<CacheShellHandle>,
     ) -> Result<Arc<Self>, FfiParityStoreError> {
-        Ok(Self::build(
-            environment_id,
-            NotesOutboxState::open_shell(shell_cache)?,
-        ))
+        let outbox = NoteOutbox::open(ShellKv(shell_cache)).map_err(outbox_err)?;
+        Ok(Self::build(environment_id, outbox))
     }
     pub fn persistence_path(&self) -> Result<Option<String>, FfiParityStoreError> {
-        Ok(self.lock_outbox()?.shell.as_ref().map(|s| s.path()))
+        Ok(self.lock_outbox()?.kv().map(|kv| kv.0.path()))
     }
     /// Enqueue or update an offline note edit in the durable `note_outbox` namespace.
     pub fn enqueue_note_outbox(
         &self,
         write: FfiNoteOutboxWrite,
     ) -> Result<FfiNoteOutboxEntry, FfiParityStoreError> {
-        self.lock_outbox()?.enqueue(write)
+        Ok(self.ob(|o| o.enqueue(write.into()))?.into())
     }
     pub fn list_note_outbox(
         &self,
         environment_id: Option<String>,
     ) -> Result<Vec<FfiNoteOutboxEntry>, FfiParityStoreError> {
-        let g = self.lock_outbox()?;
-        let env = environment_id.as_deref();
-        let mut out: Vec<_> = g
-            .entries
-            .values()
-            .map(|r| &r.0)
-            .filter(|e| env.is_none_or(|x| e.environment_id == x))
-            .cloned()
-            .collect();
-        out.sort_by_key(|e| {
-            (
-                e.local_updated_at_ms,
-                e.environment_id.clone(),
-                e.path.clone(),
-            )
-        });
-        Ok(out)
+        let rows = self.lock_outbox()?.rows(environment_id.as_deref());
+        Ok(rows.into_iter().map(Into::into).collect())
     }
     pub fn mark_note_outbox_in_flight(
         &self,
         environment_id: String,
         path: String,
     ) -> Result<FfiNoteOutboxEntry, FfiParityStoreError> {
-        check_pair(&environment_id, &path)?;
-        let mut g = self.lock_outbox()?;
-        if g.is_revoked(&environment_id) {
-            return Err(perm("environment revoked"));
-        }
-        g.mutate_entry(&environment_id, &path, |mut e, _| {
-            if e.state == FfiNoteOutboxState::Conflict || e.in_flight {
-                return Err(conf("already in-flight or conflicted"));
-            }
-            e.in_flight = true;
-            let ts = e.local_updated_at_ms;
-            Ok(Some((e, Some(ts))))
-        })?
-        .ok_or_else(|| int("missing entry"))
+        self.ob_row(|o| o.mark_in_flight(&environment_id, &path))?
+            .ok_or_else(|| int("missing entry"))
     }
     pub fn ack_note_outbox(
         &self,
@@ -676,28 +486,7 @@ impl NotesStoreHandle {
         sent_updated_at_ms: u64,
         new_revision: String,
     ) -> Result<Option<FfiNoteOutboxEntry>, FfiParityStoreError> {
-        check_pair(&environment_id, &path)?;
-        check_id("new_revision", &new_revision)?;
-        let key = (environment_id.clone(), path.clone());
-        let mut g = self.lock_outbox()?;
-        let Some((cur, _, ft)) = g.entries.get(&key) else {
-            return Ok(None);
-        };
-        if cur.state != FfiNoteOutboxState::Pending
-            || !cur.in_flight
-            || *ft != Some(sent_updated_at_ms)
-            || cur.local_updated_at_ms < sent_updated_at_ms
-        {
-            return Ok(Some(cur.clone()));
-        }
-        g.mutate_entry(&environment_id, &path, |mut e, _| {
-            if e.local_updated_at_ms == sent_updated_at_ms {
-                return Ok(None);
-            }
-            e.base_revision = Some(new_revision);
-            e.in_flight = false;
-            Ok(Some((e, None)))
-        })
+        self.ob_row(|o| o.acknowledge(&environment_id, &path, sent_updated_at_ms, new_revision))
     }
     pub fn mark_note_outbox_conflict(
         &self,
@@ -705,17 +494,7 @@ impl NotesStoreHandle {
         path: String,
         remote_note_json: String,
     ) -> Result<FfiNoteOutboxEntry, FfiParityStoreError> {
-        check_pair(&environment_id, &path)?;
-        if remote_note_json.len() > MAX_CONFLICT_REMOTE_JSON_BYTES {
-            return Err(cap("conflict remote json too large"));
-        }
-        self.lock_outbox()?
-            .mutate_entry(&environment_id, &path, |mut e, _| {
-                e.state = FfiNoteOutboxState::Conflict;
-                e.in_flight = false;
-                e.conflict_remote_json = Some(remote_note_json);
-                Ok(Some((e, None)))
-            })?
+        self.ob_row(|o| o.mark_conflict(&environment_id, &path, remote_note_json))?
             .ok_or_else(|| int("missing entry"))
     }
     pub fn resolve_note_outbox_conflict(
@@ -725,37 +504,37 @@ impl NotesStoreHandle {
         keep_mine: bool,
         new_base_revision: Option<String>,
     ) -> Result<Option<FfiNoteOutboxEntry>, FfiParityStoreError> {
-        check_pair(&environment_id, &path)?;
-        self.lock_outbox()?
-            .mutate_entry(&environment_id, &path, |mut e, _| {
-                if e.state != FfiNoteOutboxState::Conflict {
-                    return Err(conf("entry not in conflict"));
-                }
-                if !keep_mine {
-                    return Ok(None);
-                }
-                e.base_revision = new_base_revision;
-                e.state = FfiNoteOutboxState::Pending;
-                e.conflict_remote_json = None;
-                e.in_flight = false;
-                Ok(Some((e, None)))
-            })
+        self.ob_row(|o| o.resolve_conflict(&environment_id, &path, keep_mine, new_base_revision))
+    }
+    /// Make a sent edit pending again after its request failed, and return the row now held. `sent_updated_at_ms` names
+    /// the failed request, so a late failure leaves a newer send alone. `None` clears whatever is on its way.
+    pub fn clear_in_flight(
+        &self,
+        environment_id: String,
+        path: String,
+        sent_updated_at_ms: Option<u64>,
+    ) -> Result<Option<FfiNoteOutboxEntry>, FfiParityStoreError> {
+        self.ob_row(|o| o.clear_in_flight(&environment_id, &path, sent_updated_at_ms))
+    }
+    /// Make every sent edit of one host pending again, as before a new delivery run. Returns how many there were.
+    pub fn clear_host_in_flight(&self, environment_id: String) -> Result<u64, FfiParityStoreError> {
+        self.ob(|o| o.clear_host_in_flight(&environment_id))
+    }
+    /// Delete every queued edit of a removed host, and refuse later ones until `reinstate_environment`. Unlike
+    /// `revoke_environment` this leaves no tombstone. After an error, call it again to delete the rest.
+    pub fn clear_host_outbox(&self, environment_id: String) -> Result<u64, FfiParityStoreError> {
+        self.ob(|o| o.clear_host(&environment_id))
+    }
+    /// Drop the notes, drafts and conflicts this handle holds for its own host. Returns how many notes and drafts.
+    pub fn clear_host_catalog(&self) -> Result<u64, FfiParityStoreError> {
+        self.cell.mutate(|s| s.clear_host() as u64, meta)
     }
     pub fn remove_note_outbox(
         &self,
         environment_id: String,
         path: String,
     ) -> Result<bool, FfiParityStoreError> {
-        check_pair(&environment_id, &path)?;
-        let mut g = self.lock_outbox()?;
-        if !g
-            .entries
-            .contains_key(&(environment_id.clone(), path.clone()))
-        {
-            return Ok(false);
-        }
-        g.mutate_entry(&environment_id, &path, |_, _| Ok(None))?;
-        Ok(true)
+        self.ob(|o| o.remove(&environment_id, &path))
     }
     /// Persist a durable revocation tombstone and wipe all queued `note_outbox` entries for `environment_id`.
     pub fn revoke_environment(
@@ -764,42 +543,39 @@ impl NotesStoreHandle {
         reason: FfiRevokedEnvReason,
         now_ms: u64,
     ) -> Result<FfiRevokedEnvTombstone, FfiParityStoreError> {
-        self.lock_outbox()?.revoke(environment_id, reason, now_ms)
+        Ok(self
+            .ob(|o| o.revoke(environment_id, reason.into(), now_ms))?
+            .into())
     }
-    /// Lift an active revocation block after re-pairing while keeping the durable `revoked_at_ms` floor.
+    /// Lift an active revocation block, or the block `clear_host_outbox` left, after re-pairing while keeping the
+    /// durable `revoked_at_ms` floor.
     pub fn reinstate_environment(
         &self,
         environment_id: String,
     ) -> Result<Option<FfiRevokedEnvTombstone>, FfiParityStoreError> {
-        check_id("environment_id", &environment_id)?;
-        let mut g = self.lock_outbox()?;
-        let Some(mut u) = g.revoked.get(&environment_id).cloned() else {
-            return Ok(None);
-        };
-        if !u.active {
-            return Ok(Some(u));
-        }
-        u.active = false;
-        g.put_tombstone(&u)?;
-        g.revoked.insert(environment_id, u.clone());
-        Ok(Some(u))
+        Ok(self.ob(|o| o.reinstate(&environment_id))?.map(Into::into))
     }
     pub fn get_revoked_env_tombstone(
         &self,
         environment_id: String,
     ) -> Result<Option<FfiRevokedEnvTombstone>, FfiParityStoreError> {
-        check_id("environment_id", &environment_id)?;
-        Ok(self.lock_outbox()?.revoked.get(&environment_id).cloned())
+        self.ob(|o| {
+            check_outbox_id("environment_id", &environment_id)?;
+            Ok(o.tombstone(&environment_id).cloned().map(Into::into))
+        })
     }
     pub fn is_environment_revoked(
         &self,
         environment_id: String,
     ) -> Result<bool, FfiParityStoreError> {
-        check_id("environment_id", &environment_id)?;
-        Ok(self.lock_outbox()?.is_revoked(&environment_id))
+        self.ob(|o| {
+            check_outbox_id("environment_id", &environment_id)?;
+            Ok(o.is_revoked(&environment_id))
+        })
     }
     pub fn list_revoked_envs(&self) -> Result<Vec<FfiRevokedEnvTombstone>, FfiParityStoreError> {
-        Ok(self.lock_outbox()?.revoked.values().cloned().collect())
+        let outbox = self.lock_outbox()?;
+        Ok(outbox.tombstones().cloned().map(Into::into).collect())
     }
 
     pub fn hydrate_catalog(&self, records: Vec<FfiNoteRecord>) -> Result<(), FfiParityStoreError> {
@@ -833,6 +609,16 @@ impl NotesStoreHandle {
         tags: Vec<String>,
     ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.c_rd(|s| s.build_create_request(kind.into(), &title, &body, &tags))
+    }
+    /// Build any request of the Notes hub from `{"kind":"write","path":…}`, with canonical paths and checked fields.
+    pub fn build_hub_note_request(
+        &self,
+        request_json: String,
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
+        let request: NotesHubRequest = serde_json::from_str(&request_json).map_err(inv)?;
+        let env = self.cell.read(|s| s.environment_id().to_owned())?;
+        let spec = build_notes_hub_request(&env, &request).map_err(wire)?;
+        Ok(spec.into())
     }
     pub fn build_save_request(
         &self,
@@ -895,6 +681,10 @@ impl NotesStoreHandle {
 
 #[cfg(test)]
 mod outbox_tests {
+    use goat2_client_core::domains::notes::{
+        MAX_CONFLICT_REMOTE_JSON_BYTES, NOTE_OUTBOX_KV_NAMESPACE, note_outbox_kv_key as kv_key,
+    };
+
     use super::{NotesStoreHandle as H, *};
     fn enq(h: &H, e: &str, p: &str, b: &str, t: u64) -> Res<FfiNoteOutboxEntry> {
         h.enqueue_note_outbox(FfiNoteOutboxWrite {
@@ -919,6 +709,132 @@ mod outbox_tests {
         };
         let wc = CacheWriteClass::Essential;
         sh.kv_set(sh.generation(), wc, w).expect("seed");
+    }
+    /// Two spellings of one file name are one note.
+    #[test]
+    fn note_outbox_spellings_share_one_row() {
+        let h = H::new("e1".into());
+        enq(&h, "e1", "cafe\u{301}.md", "one", 1).expect("nfd");
+        enq(&h, "e1", "caf\u{e9}.md", "two", 2).expect("nfc");
+        let rows = h.list_note_outbox(None).expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].path.as_str(), rows[0].body.as_str()),
+            ("caf\u{e9}.md", "two")
+        );
+    }
+    fn open(dir: &tempfile::TempDir) -> (Arc<CacheShellHandle>, Arc<H>) {
+        let sp = dir.path().join("s.sqlite").to_string_lossy().into_owned();
+        let sh = CacheShellHandle::new(sp, default_cache_shell_config()).expect("sh");
+        let h = H::open_with_shell_cache("e1".into(), Arc::clone(&sh)).expect("open");
+        (sh, h)
+    }
+    fn held(h: &H) -> Vec<(String, String)> {
+        let rows = h.list_note_outbox(None).expect("list");
+        rows.into_iter().map(|e| (e.path, e.body)).collect()
+    }
+    #[test]
+    fn note_outbox_spellings_on_disk_move_to_one_key_without_losing_text() {
+        let row = |p: &str, b: &str, t: u64| {
+            serde_json::json!({"environmentId": "e1", "path": p, "body": b, "localUpdatedAt": t, "state": "pending"})
+                .to_string()
+        };
+        let pair = |p: &str, b: &str| (p.to_owned(), b.to_owned());
+        let (nfc, nfd) = ("caf\u{e9}.md", "cafe\u{301}.md");
+        let dir = tempfile::tempdir().expect("td");
+        let (sh, _) = open(&dir);
+        seed(&sh, "e1", nfc, &row(nfc, "old", 1), 1);
+        seed(&sh, "e1", nfd, &row(nfd, "new", 2), 2);
+        seed(
+            &sh,
+            "e1",
+            "re\u{301}.md",
+            &row("re\u{301}.md", "moved", 3),
+            3,
+        );
+        sh.shutdown();
+        // Two drafts of one note stay two rows. A lone one moves to the canonical key.
+        let (sh, h) = open(&dir);
+        enq(&h, "e1", nfd, "newer", 4).expect("edit the other draft");
+        let moved = pair("r\u{e9}.md", "moved");
+        assert_eq!(
+            held(&h),
+            [pair(nfc, "old"), moved.clone(), pair(nfd, "newer")]
+        );
+        assert!(h.remove_note_outbox("e1".into(), nfc.into()).expect("rm"));
+        sh.shutdown();
+        // The other draft takes the canonical key once it is free. Removed by either spelling, it stays gone.
+        let (sh, h) = open(&dir);
+        assert_eq!(held(&h), [moved.clone(), pair(nfc, "newer")]);
+        assert!(h.remove_note_outbox("e1".into(), nfd.into()).expect("rm"));
+        sh.shutdown();
+        assert_eq!(held(&open(&dir).1), [moved]);
+    }
+    #[test]
+    fn note_outbox_clear_in_flight_and_host_removal() {
+        let s = str::to_owned;
+        let dir = tempfile::tempdir().expect("td");
+        let (sh, h) = open(&dir);
+        for (e, p) in [("e1", "a.md"), ("e1", "b.md"), ("e2", "a.md")] {
+            enq(&h, e, p, "x", 10).expect("enq");
+            h.mark_note_outbox_in_flight(s(e), s(p)).expect("sent");
+        }
+        enq(&h, "e1", "a.md", "newer", 11).expect("edit");
+        let clear = |sent| {
+            h.clear_in_flight(s("e1"), s("a.md"), sent)
+                .expect("clear")
+                .expect("row")
+        };
+        assert!(clear(Some(9)).in_flight);
+        let row = clear(Some(10));
+        assert_eq!((row.in_flight, row.body.as_str()), (false, "newer"));
+        // The failed request's late reply acknowledges nothing, and the edit can be sent again.
+        let late = h
+            .ack_note_outbox(s("e1"), s("a.md"), 10, s("rev"))
+            .expect("ack");
+        assert_eq!(late.expect("kept").base_revision, None);
+        h.mark_note_outbox_in_flight(s("e1"), s("a.md"))
+            .expect("again");
+        assert_eq!(
+            h.clear_in_flight(s("e1"), s("none.md"), None)
+                .expect("none"),
+            None
+        );
+        assert_eq!(h.clear_host_in_flight(s("e1")).expect("host"), 2);
+
+        assert_eq!(h.clear_host_outbox(s("e1")).expect("clear host"), 2);
+        assert!(enq(&h, "e1", "late.md", "x", 99).is_err());
+        assert_eq!(h.get_revoked_env_tombstone(s("e1")).expect("none"), None);
+        h.reinstate_environment(s("e1")).expect("added again");
+        enq(&h, "e1", "c.md", "y", 12).expect("enq");
+        sh.shutdown();
+        // The store is closed: nothing is forgotten, and nothing more is sent.
+        assert!(h.clear_host_outbox(s("e1")).is_err() && held(&h).len() == 2);
+        assert!(h.mark_note_outbox_in_flight(s("e1"), s("c.md")).is_err());
+        let left = held(&open(&dir).1);
+        assert_eq!(left, [(s("a.md"), s("x")), (s("c.md"), s("y"))]);
+    }
+    #[test]
+    fn note_hub_requests_and_replies_cross_the_boundary() {
+        let h = H::new("e1".into());
+        let spec = h.build_hub_note_request(r#"{"kind":"read","path":" a.md"}"#.into());
+        let spec = spec.expect("request");
+        assert_eq!(
+            (spec.method.as_str(), spec.params_json.as_str()),
+            ("notes.read", r#"{"path":"a.md"}"#)
+        );
+        assert!(
+            h.build_hub_note_request(r#"{"kind":"read","path":"a/b/c.md"}"#.into())
+                .is_err()
+        );
+        let reply = note_classify_write_reply("a.md".into(), r#"{"reason":"exists"}"#.into());
+        assert_eq!(reply, Ok(FfiNoteWriteReply::Exists));
+        assert_eq!(
+            note_canonical_path("notes/a.md ".into()),
+            Ok("notes/a.md".into())
+        );
+        assert_eq!(note_file_path("a.md".into(), "b.png".into()), None);
+        assert_eq!(h.clear_host_catalog(), Ok(0));
     }
     #[test]
     fn durable_note_outbox_revocation_legacy_rn_and_clear_volatile() {

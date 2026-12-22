@@ -19,18 +19,29 @@ public enum ThreadGoatBotVisibility {
 
     /// Threads that run for a bot by their id: conversations and every task's worker.
     public static func isGoatBotThread(id: String) -> Bool {
-        let raw = rawThreadID(id)
-        return prefixes.contains { raw.hasPrefix($0) }
+        rawID(id, startsWithAnyOf: prefixes)
     }
 
     public static func isGoatBotConversationThread(id: String) -> Bool {
-        let raw = rawThreadID(id)
-        return conversationPrefixes.contains { raw.hasPrefix($0) }
+        rawID(id, startsWithAnyOf: conversationPrefixes)
     }
 
     public static func isChannelWorkerThread(id: String) -> Bool {
-        let raw = rawThreadID(id)
-        return workerPrefixes.contains { raw.hasPrefix($0) }
+        rawID(id, startsWithAnyOf: workerPrefixes)
+    }
+
+    /// Compares bytes in place: every list projection asks this several times for every thread of the fleet.
+    private static func rawID(_ id: String, startsWithAnyOf prefixes: [String]) -> Bool {
+        let utf8 = id.utf8
+        let raw: Substring.UTF8View
+        switch HostScopedThreadID.scan(id) {
+        case .unscoped: raw = utf8[...]
+        case .scoped(_, let start): raw = utf8[utf8.index(utf8.startIndex, offsetBy: start)...]
+        case .needsFullParse:
+            let parsed = rawThreadID(id)
+            return prefixes.contains { parsed.hasPrefix($0) }
+        }
+        return prefixes.contains { raw.starts(with: $0.utf8) }
     }
 
     /// True when the thread was promoted by the user into a regular user thread (stops bot visibility walks).
@@ -160,28 +171,13 @@ public enum ThreadGoatBotVisibility {
     ) -> Set<String> {
         guard !threads.isEmpty else { return [] }
 
-        var byID: [String: ThreadSummary] = [:]
-        var byMachineRaw: [String: String] = [:]
-        var rawToIDs: [String: [String]] = [:]
-        byID.reserveCapacity(threads.count)
-        byMachineRaw.reserveCapacity(threads.count)
-        for thread in threads {
-            byID[thread.id] = thread
-            let raw = rawThreadID(thread.id)
-            byMachineRaw[machineRawKey(machineID: thread.machineID, rawID: raw)] = thread.id
-            rawToIDs[raw, default: []].append(thread.id)
-        }
+        let loadedIDs = Set(threads.lazy.map(\.id))
+        // Parents are normally named by a loaded id, so the raw-id maps are built only when one is not.
+        lazy var rawIndex = RawThreadIndex(threads)
 
         func resolveLoadedID(machineID: String, targetID: String) -> String? {
-            if byID[targetID] != nil { return targetID }
-            let raw = rawThreadID(targetID)
-            if let scoped = byMachineRaw[machineRawKey(machineID: machineID, rawID: raw)] {
-                return scoped
-            }
-            if let matches = rawToIDs[raw], matches.count == 1 {
-                return matches[0]
-            }
-            return nil
+            if loadedIDs.contains(targetID) { return targetID }
+            return rawIndex.resolve(machineID: machineID, rawID: rawThreadID(targetID))
         }
 
         // 1. Folded `Bots · N running` threads + their subagent/delegated children (always excluded).
@@ -269,7 +265,7 @@ public enum ThreadGoatBotVisibility {
 
             for parent in parents {
                 let key = parentKey(machineID: parent.machineID, targetID: parent.targetID)
-                if byID[key] == nil,
+                if !loadedIDs.contains(key),
                    isGoatBotThread(id: parent.targetID)
                     || matchesKnownBotSession(id: parent.targetID, machineID: parent.machineID, known: knownBotSessionThreadIDs) {
                     seeds.insert(key)
@@ -285,7 +281,28 @@ public enum ThreadGoatBotVisibility {
                 stack.append(child)
             }
         }
-        return hidden.filter { byID[$0] != nil }
+        return hidden.intersection(loadedIDs)
+    }
+
+    /// Threads by machine and raw id, for parents named without (or with another) host scope.
+    private struct RawThreadIndex {
+        private var byMachineRaw: [String: String] = [:]
+        /// The one thread with this raw id, or nil when several machines share it.
+        private var uniqueByRaw: [String: String?] = [:]
+
+        init(_ threads: [ThreadSummary]) {
+            byMachineRaw.reserveCapacity(threads.count)
+            uniqueByRaw.reserveCapacity(threads.count)
+            for thread in threads {
+                let raw = rawThreadID(thread.id)
+                byMachineRaw[machineRawKey(machineID: thread.machineID, rawID: raw)] = thread.id
+                uniqueByRaw[raw] = uniqueByRaw.keys.contains(raw) ? .some(nil) : .some(thread.id)
+            }
+        }
+
+        func resolve(machineID: String, rawID: String) -> String? {
+            byMachineRaw[machineRawKey(machineID: machineID, rawID: rawID)] ?? uniqueByRaw[rawID].flatMap { $0 }
+        }
     }
 
     private static func matchesKnownBotSession(
@@ -298,6 +315,8 @@ public enum ThreadGoatBotVisibility {
         let raw = rawThreadID(id)
         if known.contains(raw) { return true }
         if let machineID, !machineID.isEmpty {
+            // An id already scoped to this machine is the key checked first.
+            if id.utf8.count == machineID.utf8.count + 2 + raw.utf8.count, id.utf8.starts(with: machineID.utf8) { return false }
             let scoped = HostScopedThreadID.format(environmentID: machineID, threadID: raw)
             if known.contains(scoped) { return true }
         }
@@ -310,6 +329,10 @@ public enum ThreadGoatBotVisibility {
 
     /// The host's own thread id: the live client scopes ids to their host as `<environment>::<raw id>`.
     static func rawThreadID(_ id: String) -> String {
+        switch HostScopedThreadID.scan(id) {
+        case .unscoped, .scoped: return HostScopedThreadID.rawThreadID(from: id)
+        case .needsFullParse: break
+        }
         guard let range = id.range(of: "::") else { return id }
         return String(id[range.upperBound...])
     }

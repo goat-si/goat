@@ -126,16 +126,56 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
     }
 }
 
-/// Bounds of every secure element (`isSecure` or `is_secure` true) in an observation, and whether
-/// that list is complete: `truncated` and `elementsMalformed` are absent or `false`, every entry is
-/// an object carrying a boolean `isSecure` or `is_secure` (no null, no other type), and every
-/// secure element has finite bounds. Anything else could hide a secure element.
+/// Bounds of every secure element (`isSecure` / `is_secure` true, or a secure/password role such
+/// as `AXSecureTextField`) in an observation, and whether that list is complete:
+/// `elementsMalformed` is absent or `false`, every entry is an object carrying a boolean
+/// `isSecure` or `is_secure` (no null, no other type), every secure element has finite bounds,
+/// truncation flags (`truncated` / `elementsTruncated`) are absent or boolean (malformed values
+/// always fail closed), AND either the tree is untruncated OR the daemon explicitly attested
+/// full-screen security (`locked: false`, `secureScreenDetected: false`,
+/// `privacyCurtainActive: false`, `hasPasswordField: false`, `surfaceAttested: true`, any present
+/// secure-overlay flag explicitly `false`, and zero secure elements in the returned slice).
+/// Anything else could hide a secure element and fails closed.
 fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
-    let explicitly_false = |key: &str| matches!(detail.get(key), None | Some(Value::Bool(false)));
+    let parse_optional_bool_flag = |key: &str| -> Option<bool> {
+        match detail.get(key) {
+            None => Some(false),
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => None,
+        }
+    };
     let Some(items) = detail.get("elements").and_then(Value::as_array) else {
         return (Vec::new(), false);
     };
-    let mut complete = explicitly_false("truncated") && explicitly_false("elementsMalformed");
+    if parse_optional_bool_flag("elementsMalformed") != Some(false) {
+        return (Vec::new(), false);
+    }
+    let (Some(truncated), Some(elements_truncated)) = (
+        parse_optional_bool_flag("truncated"),
+        parse_optional_bool_flag("elementsTruncated"),
+    ) else {
+        return (Vec::new(), false);
+    };
+    let is_truncated = truncated || elements_truncated;
+    let overlay_clear = [
+        "secureOverlayDetected",
+        "secure_overlay_detected",
+        "secureOverlay",
+        "secure_overlay",
+    ]
+    .into_iter()
+    .all(|key| parse_optional_bool_flag(key) == Some(false));
+    let attested_truncated_safe = is_truncated
+        && overlay_clear
+        && detail.get("locked") == Some(&Value::Bool(false))
+        && detail.get("secureScreenDetected") == Some(&Value::Bool(false))
+        && detail.get("privacyCurtainActive") == Some(&Value::Bool(false))
+        && detail.get("hasPasswordField") == Some(&Value::Bool(false))
+        && detail.get("surfaceAttested") == Some(&Value::Bool(true))
+        && detail
+            .get("surface_attested")
+            .is_none_or(|v| v == &Value::Bool(true));
+    let mut complete = !is_truncated || attested_truncated_safe;
     let mut boxes = Vec::new();
     for el in items {
         let Some(fields) = el.as_object() else {
@@ -157,6 +197,15 @@ fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
         if !flagged {
             complete = false;
         }
+        match fields.get("role").and_then(Value::as_str).map(str::trim) {
+            Some(role) if !role.is_empty() => {
+                let role_norm = role.to_ascii_lowercase();
+                if role_norm.contains("secure") || role_norm.contains("password") {
+                    secure = true;
+                }
+            }
+            _ => complete = false,
+        }
         if !secure {
             continue;
         }
@@ -173,6 +222,11 @@ fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
             Some(b) => boxes.push(b),
             None => complete = false,
         }
+    }
+    // Even with explicit attestation flags, any secure element inside a truncated slice fails
+    // closed because additional secure boxes may have been truncated out.
+    if is_truncated && !boxes.is_empty() {
+        complete = false;
     }
     (boxes, complete)
 }
@@ -356,4 +410,213 @@ pub(crate) fn build_paced_swipe_events(
         },
     ));
     events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_secure_boxes_allows_truncated_list_only_with_full_screen_security_attestation() {
+        let safe_row = json!({
+            "role": "button",
+            "isSecure": false,
+            "bounds": { "x": 16.0, "y": 100.0, "width": 358.0, "height": 48.0 }
+        });
+        let secure_row = json!({
+            "role": "secure_text_field",
+            "isSecure": true,
+            "bounds": { "x": 16.0, "y": 200.0, "width": 358.0, "height": 44.0 }
+        });
+
+        // 1) Unattested truncated trees fail closed for both `truncated` and `elementsTruncated`.
+        for trunc_key in ["truncated", "elementsTruncated"] {
+            let (_, complete) = parse_secure_boxes(&json!({
+                "elements": [safe_row.clone()],
+                trunc_key: true,
+            }));
+            assert!(!complete, "unattested {trunc_key}: true must fail closed");
+        }
+
+        // 2) Explicitly attested truncated large-list snapshots pass so `phone.swipe` works.
+        for trunc_key in ["truncated", "elementsTruncated"] {
+            let (boxes, complete) = parse_secure_boxes(&json!({
+                "elements": [safe_row.clone()],
+                trunc_key: true,
+                "elementsMalformed": false,
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "hasPasswordField": false,
+                "surfaceAttested": true,
+            }));
+            assert!(boxes.is_empty());
+            assert!(
+                complete,
+                "attested {trunc_key}: true should allow swipe screening"
+            );
+        }
+
+        // 3) Any missing attestation, password field, malformed elements, or secure element fails closed.
+        for (case, payload) in [
+            (
+                "hasPasswordField",
+                json!({
+                    "elements": [safe_row.clone()],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": true,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "surfaceAttested_false",
+                json!({
+                    "elements": [safe_row.clone()],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": false,
+                }),
+            ),
+            (
+                "elementsMalformed",
+                json!({
+                    "elements": [safe_row.clone()],
+                    "elementsTruncated": true,
+                    "elementsMalformed": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "secure_element_present",
+                json!({
+                    "elements": [safe_row.clone(), secure_row],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "malformed_elements_truncated_flag",
+                json!({
+                    "elements": [safe_row.clone()],
+                    "elementsTruncated": "yes",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "secure_overlay_detected_true",
+                json!({
+                    "elements": [safe_row.clone()],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "secureOverlayDetected": true,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "secure_overlay_detected_null",
+                json!({
+                    "elements": [safe_row.clone()],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "secureOverlayDetected": null,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "secure_role_with_is_secure_false",
+                json!({
+                    "elements": [
+                        safe_row.clone(),
+                        {
+                            "refId": "e3",
+                            "role": "AXSecureTextField",
+                            "isSecure": false,
+                            "bounds": { "x": 10.0, "y": 240.0, "width": 200.0, "height": 40.0 }
+                        }
+                    ],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "missing_role_truncated",
+                json!({
+                    "elements": [
+                        safe_row.clone(),
+                        {
+                            "refId": "e4",
+                            "isSecure": false,
+                            "bounds": { "x": 10.0, "y": 240.0, "width": 200.0, "height": 40.0 }
+                        }
+                    ],
+                    "elementsTruncated": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "hasPasswordField": false,
+                    "surfaceAttested": true,
+                }),
+            ),
+            (
+                "non_string_role_untruncated",
+                json!({
+                    "elements": [
+                        safe_row,
+                        {
+                            "refId": "e5",
+                            "role": null,
+                            "isSecure": false,
+                            "bounds": { "x": 10.0, "y": 240.0, "width": 200.0, "height": 40.0 }
+                        }
+                    ],
+                    "elementsTruncated": false,
+                }),
+            ),
+        ] {
+            let (_, complete) = parse_secure_boxes(&payload);
+            assert!(!complete, "case {case} must fail closed");
+        }
+
+        // 4) Untruncated snapshot with a secure/password role still records its bounding box even
+        //    if `isSecure` is false.
+        let (role_boxes, role_complete) = parse_secure_boxes(&json!({
+            "elements": [{
+                "refId": "e4",
+                "role": "AXSecureTextField",
+                "isSecure": false,
+                "bounds": { "x": 10.0, "y": 240.0, "width": 200.0, "height": 40.0 }
+            }],
+            "elementsTruncated": false,
+        }));
+        assert!(role_complete);
+        assert_eq!(role_boxes.len(), 1);
+    }
 }

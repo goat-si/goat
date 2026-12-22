@@ -11,6 +11,7 @@ public final class LiveVoiceV2SessionController {
     private let audioManager: any LiveVoiceAudioSessionManaging
     private let permissionAuthorizer: any VoicePermissionAuthorizing
     private let reconnectDelayNanoseconds: UInt64
+    private let isMicrophoneTaken: @MainActor (LiveVoiceV2SessionController) -> Bool
 
     public private(set) var phase: LiveVoiceV2SessionPhase = .idle
     public private(set) var capabilities: LiveVoiceV2Capabilities?
@@ -37,6 +38,7 @@ public final class LiveVoiceV2SessionController {
     public private(set) var sentAudioByteCount: Int = 0
     public private(set) var droppedUplinkAudioChunkCount: Int = 0
 
+    @ObservationIgnored let typedReply = LiveVoiceTypedReply()
     @ObservationIgnored var rustTransport: RustLiveVoiceV2TransportBridge?
     @ObservationIgnored private var capabilitiesByEnvironment: [String: LiveVoiceV2Capabilities] = [:]
     @ObservationIgnored private var operationToken: UInt64 = 0
@@ -68,13 +70,21 @@ public final class LiveVoiceV2SessionController {
         audioManager: any LiveVoiceAudioSessionManaging = AVFoundationLiveVoiceAudioManager(),
         permissionAuthorizer: any VoicePermissionAuthorizing = SystemVoicePermissionAuthorizer(),
         socketFactory: (any LiveVoiceSocketChannelFactory)? = nil,
-        reconnectDelayNanoseconds: UInt64 = 400_000_000
+        reconnectDelayNanoseconds: UInt64 = 400_000_000,
+        isMicrophoneTaken: @escaping @MainActor (LiveVoiceV2SessionController) -> Bool = { $0.isMicrophoneTakenInApp }
     ) {
+        self.isMicrophoneTaken = isMicrophoneTaken
         self.client = client; self.audioManager = audioManager; self.permissionAuthorizer = permissionAuthorizer
         self.socketFactory = socketFactory; self.reconnectDelayNanoseconds = reconnectDelayNanoseconds
     }
 
     public var activeCaptionText: String? { transcriptSegments.last(where: { !$0.isFinal && !$0.text.isEmpty })?.text ?? transcriptSegments.last(where: { !$0.text.isEmpty })?.text }
+    public var canType: Bool { phase.isActiveSession && activeSession?.acceptedFeatures.canType == true }
+    /// The app-wide dictation or another call that outlived its thread holds the microphone. Starting would cut it off.
+    public var isMicrophoneTakenInApp: Bool {
+        let call = ThreadLiveVoiceSessionStore.shared
+        return GlobalVoiceInputStore.shared.isBusy || (call.isSessionActive && call.controller !== self)
+    }
     public var canBargeIn: Bool { !isOutputCut && (phase == .speaking || activeOutputGeneration != nil) }
     public var pendingApprovalCount: Int { workItems.filter { $0.state == .needsConfirmation && ($0.requestID.map { !decidedRequestIDs.contains($0) } ?? false) }.count }
 
@@ -143,6 +153,7 @@ public final class LiveVoiceV2SessionController {
     }
 
     private func activateAndEstablish(token: UInt64, target: LiveVoiceV2Target, targetRef: String, offer: LiveVoiceV2Offer, model: String?, voice: String?, locale: String?) async {
+        guard !isMicrophoneTaken(self) else { transitionToError(.micBusy, detail: nil); return }
         let bridge = RustLiveVoiceV2TransportBridge(environmentID: target.environmentID, sampleRateHz: downlinkSampleRateHz)
         rustTransport = bridge; bridge.beginConnect(targetRef: targetRef, voice: voice, model: model)
         let permission = await permissionAuthorizer.requestMicrophonePermission()
@@ -200,8 +211,8 @@ public final class LiveVoiceV2SessionController {
     @discardableResult
     public func sendTypedInput(_ text: String) async -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard phase.isActiveSession, !t.isEmpty, activeSession?.acceptedFeatures.canType == true else { return false }
-        await sendControl(.typedInput(text: String(t.prefix(4000)))); return true
+        guard canType, !t.isEmpty else { return false }
+        return await sendControl(.typedInput(text: String(t.prefix(4000))))
     }
 
     public func decideWork(requestID: String, approve: Bool) async {
@@ -448,9 +459,16 @@ public final class LiveVoiceV2SessionController {
         }
     }
 
-    private func sendControl(_ control: LiveVoiceV2ClientControl) async {
-        guard let socket = activeSocket, let curBinding = binding else { return }
-        try? await socket.sendText(LiveVoiceV2Wire.encodeClientControl(binding: curBinding, control: control, clientEventID: UUID().uuidString))
+    /// False when there is no socket or it refused the frame.
+    @discardableResult
+    private func sendControl(_ control: LiveVoiceV2ClientControl) async -> Bool {
+        guard let socket = activeSocket, let curBinding = binding else { return false }
+        do {
+            try await socket.sendText(LiveVoiceV2Wire.encodeClientControl(binding: curBinding, control: control, clientEventID: UUID().uuidString))
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func startElapsedTimer(for token: UInt64) {
