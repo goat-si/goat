@@ -223,6 +223,9 @@ private fun GoatBotChatScreenContent(
         presenceClient = presenceClient,
         resumed = lifecycleResumed,
     )
+    LaunchedEffect(viewModel, isReadingOnScreen, snapshot?.activeThreadId) {
+        if (isReadingOnScreen) viewModel.service.resumeLiveUpdates()
+    }
 
     val canDraftRoutine = snapshot?.isOnline == true &&
         snapshot.refusedBy == null &&

@@ -583,7 +583,7 @@ internal object LiveGoatBotFullSupport {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.string("text")
                 if (text != null) {
-                    add(GoatBotPeekActivityItem.Message(key = obj.string("key") ?: "msg-$i", text = GoatBotUserText.shown(text)))
+                    add(GoatBotPeekActivityItem.Message(key = obj.string("key") ?: "msg-$i", text = GoatBotUserText.shown(text, isExcerpt = true)))
                 } else if (obj.has("completedSteps") || obj.has("liveStep")) {
                     val stepsArr = obj.optJSONArray("completedSteps") ?: JSONArray()
                     val steps = buildList(stepsArr.length()) {

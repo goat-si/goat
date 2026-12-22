@@ -22,7 +22,9 @@ import java.io.File
 import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -154,7 +156,7 @@ class Beta23BotsVoiceTest {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (!done() && System.nanoTime() < deadline) {
             idle(1)
-            Thread.sleep(5)
+            Thread.yield()
         }
         assertTrue(what, done())
     }
@@ -209,6 +211,10 @@ class Beta23BotsVoiceTest {
         idle()
     }
 
+    private fun subscriptions() = bridge.sentSubscriptions.filter {
+        it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && JSONObject(it.paramsJson!!).getString("threadId") == "thr-bot"
+    }
+
     private fun openChat(newest: String) {
         bridge.rpcResponder = { req ->
             if (req.method == "read_page") true to JSONObject().put("lines", lines).put("hasMore", false).toString() else true to "{}"
@@ -226,7 +232,7 @@ class Beta23BotsVoiceTest {
         viewModel = GoatBotViewModelHolder().forBot(client, "goat", "env-1")
         show {
             GoatBotChatScreen(
-                viewModel = viewModel, onBack = {}, onOpenArtifact = null, canOpenThread = { _, _ -> true }, onOpenThread = { _, _ -> },
+                viewModel = viewModel, onBack = {}, onOpenArtifact = null, presenceClient = client, canOpenThread = { _, _ -> true }, onOpenThread = { _, _ -> },
                 richContentScope = goatBotRichContentScope(client, null, navigator, viewModel),
             )
         }
@@ -259,12 +265,23 @@ class Beta23BotsVoiceTest {
 
     @Test
     fun rm02_aSentCapabilityNeverShowsItsMarkerOrInstructions() {
-        for ((what, text) in leaky) {
+        for ((what, text) in leaky.filterNot { (what, _) -> what == "cut short" }) {
             val entry = GoatBotEntry.User("u-1", text, 1L, GoatBotDelivery.SENT)
             show { GoatBotUserBubble(entry = entry, botName = "GOAT Bot", showReceipt = false) }
             assertClean("bubble $what", texts())
             assertClean("find $what", listOf(GoatBotFindMatches.searchableText(entry)))
         }
+    }
+
+    @Test
+    fun rm02_wordsAboutTheTagAreThePersonsOwn() {
+        val own = listOf(
+            "What does <goat_context version= mean in the log?",
+            "Look:\n<goat_context version=\"1\"> is the tag, then my question",
+            "Look:\n" + envelope(browser) + "\nWhy is this in my message?",
+            "Look:\n~~~\n" + envelope(browser) + "\n~~~",
+        )
+        for (text in own) assertEquals(text, GoatBotFindMatches.searchableText(GoatBotEntry.User("u-1", text, 1L, GoatBotDelivery.SENT)))
     }
 
     @Test
@@ -505,10 +522,30 @@ class Beta23BotsVoiceTest {
             )
             val shown = client.runtime.threadFlows.getValue("hub::thr-hub").value!!.items.map { it.body }
             assertTrue("New replies arrive live: $shown", "Back again" in shown && updates > 0)
+
+            client.setActiveThreadPresence("hub", "thr-hub")
+            client.clearActiveThreadPresence("hub", "thr-hub")
+            assertNull("Covering the chat stops following it", client.runtime.threadSubIdsByScopedId["hub::thr-hub"])
+            service.resumeLiveUpdates()
+            assertNotNull("Coming back follows it again", client.runtime.threadSubIdsByScopedId["hub::thr-hub"])
         } finally {
             client.disconnectHost("desk")
             client.runtime.scope.cancel()
         }
+    }
+
+    @Test
+    fun e2e22_aChatFollowsItsThreadAgainAfterHomeCoveredIt() {
+        lines.put(reply(2, "Hello"))
+        openChat("Hello")
+        val opened = subscriptions().size
+        viewModel.openHomeSheet()
+        idle(24)
+        viewModel.closeHomeSheet()
+        idle(24)
+        assertEquals("It subscribes again", opened + 1, subscriptions().size)
+        emit(JSONObject().put("type", "thread_event").put("threadId", "thr-bot").put("line", reply(3, "While you were back")))
+        until("a new reply arrives") { shows("While you were back") }
     }
 
     // ---- E2E-24: the call ends with its machine ----
@@ -554,16 +591,19 @@ class Beta23BotsVoiceTest {
         override fun abandonFocus() = Unit
     }
 
+    /** Hears one chunk, then blocks like a quiet microphone until it is stopped. */
     private class Microphone : LiveVoiceCaptureHardware {
         override val audioSessionId = 7
-        @Volatile private var open = true
+        private val heard = AtomicBoolean()
+        private val stopped = CountDownLatch(1)
         override fun startRecording() = Unit
         override fun readPcm16(buffer: ByteArray, offset: Int, length: Int): Int {
-            Thread.sleep(5)
-            return if (open) length else -1
+            if (heard.compareAndSet(false, true)) return length
+            stopped.await(10, TimeUnit.SECONDS)
+            return -1
         }
-        override fun stopRecording() { open = false }
-        override fun release() { open = false }
+        override fun stopRecording() = stopped.countDown()
+        override fun release() = stopped.countDown()
     }
 
     private class Socket : LiveVoiceWebSocketConnection {

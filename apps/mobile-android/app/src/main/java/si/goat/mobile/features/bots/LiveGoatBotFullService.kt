@@ -198,11 +198,7 @@ internal class LiveGoatBotFullService(
         val transport = route.transportEnvId ?: return
         if (!runtime.isDirectlyConnected(transport)) return
         val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
-        if (!route.isRemoteHub) {
-            runtime.ensureThreadSubscribed(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
-        } else {
-            LiveGoatBotRelay.follow(route, rawTid, socketId, subscribedRemoteThreadSockets, runtime)
-        }
+        LiveGoatBotRelay.follow(route, rawTid, socketId, subscribedRemoteThreadSockets, runtime)
         if (forceReadPage || loadedPageThreadSockets.put(scopedKey, socketId) != socketId) {
             if (!fetchReadPageIntoFlow(route, rawTid, scopedKey, before = MAX_SAFE_WIRE_INTEGER, prependOlder = false)) {
                 loadedPageThreadSockets.remove(scopedKey, socketId)
@@ -273,6 +269,12 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshotInternal(forceReadPage = false)
+
+    override suspend fun resumeLiveUpdates() {
+        val route = resolveRoute()
+        val rawTid = activeRawThreadId(route, if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route)) ?: return
+        ensureThreadLoaded(route, rawTid, forceReadPage = false)
+    }
 
     override suspend fun refreshSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshotInternal(forceReadPage = true)
 

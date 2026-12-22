@@ -22,6 +22,9 @@ interface GoatBotFullService {
 
     suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot>
 
+    /** The app stops following a chat while something covers it. This follows it again. */
+    suspend fun resumeLiveUpdates() = Unit
+
     suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot>
 
     suspend fun resetSession(): M4CResult<GoatBotFullSnapshot>
