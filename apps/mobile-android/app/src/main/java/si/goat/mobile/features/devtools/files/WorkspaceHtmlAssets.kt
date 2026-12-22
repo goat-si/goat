@@ -31,7 +31,16 @@ internal object WorkspaceHtmlAssets {
     private val TAG = Regex("""<(img|source|link|input|video)\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val ADDRESS = Regex("""(\s(?:src|href|poster)\s*=\s*)("([^"]*)"|'([^']*)'|([^\s"'>]+))""", RegexOption.IGNORE_CASE)
     private val STYLESHEET = Regex("""\brel\s*=\s*["']?[^"'>]*\bstylesheet\b""", RegexOption.IGNORE_CASE)
-    private val CSS_URL = Regex("""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)""", RegexOption.IGNORE_CASE)
+    private val SRCSET = Regex("""\ssrcset\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)""", RegexOption.IGNORE_CASE)
+    private val STYLE_TEXT = Regex("""(<style\b[^>]*>)(.*?)(</style)""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val STYLE_ATTRIBUTE = Regex("""(\sstyle\s*=\s*)("[^"]*"|'[^']*')""", RegexOption.IGNORE_CASE)
+
+    /** `@import "a.css" print;` (groups 1 to 4) or `url(a.png)` (groups 5 to 7). */
+    private val CSS_ADDRESS = Regex(
+        """@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^)"'\s;]+))\s*\)?([^;]*);|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private const val MAX_IMPORT_DEPTH = 4
 
     suspend fun inline(html: String, documentPath: String, load: suspend (String) -> CoreValueResult<HostMediaPayload>): String =
         Inliner(load).page(html, folderOf(documentPath))
@@ -65,7 +74,13 @@ internal object WorkspaceHtmlAssets {
             return payload
         }
 
-        suspend fun page(html: String, folder: List<String>): String = replaceEach(TAG, html) { tag ->
+        suspend fun page(html: String, folder: List<String>): String {
+            // The page's own styles first: a stylesheet put into the page below is relative to its own folder.
+            val own = replaceEach(STYLE_TEXT, html) { it.groupValues[1] + styles(it.groupValues[2], folder) + it.groupValues[3] }
+            return tags(replaceEach(STYLE_ATTRIBUTE, own) { it.groupValues[1] + styles(it.groupValues[2], folder) }, folder)
+        }
+
+        private suspend fun tags(html: String, folder: List<String>): String = replaceEach(TAG, html) { tag ->
             val isLink = tag.groupValues[1].equals("link", ignoreCase = true)
             val address = ADDRESS.find(tag.value) ?: return@replaceEach null
             val path = resolve(address.groupValues.drop(3).first { it.isNotEmpty() || address.groupValues.drop(3).all(String::isEmpty) }, folder)
@@ -76,14 +91,20 @@ internal object WorkspaceHtmlAssets {
                 val css = styles(payload.bytes.toString(Charsets.UTF_8), folderOf(path))
                 "<style>" + css.replace("</style", "<\\/style", ignoreCase = true) + "</style>"
             } else {
-                tag.value.replaceRange(address.range, address.groupValues[1] + '"' + dataUri(payload) + '"')
+                // A srcset would win over the picture and cannot load here.
+                tag.value.replaceRange(address.range, address.groupValues[1] + '"' + dataUri(payload) + '"').replace(SRCSET, "")
             }
         }
 
-        private suspend fun styles(css: String, folder: List<String>): String = replaceEach(CSS_URL, css) { match ->
-            val address = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() } ?: return@replaceEach null
-            val payload = resolve(address, folder)?.let { file(it) } ?: return@replaceEach null
-            "url(\"" + dataUri(payload) + "\")"
+        private suspend fun styles(css: String, folder: List<String>, depth: Int = 0): String = replaceEach(CSS_ADDRESS, css) { match ->
+            val groups = match.groupValues
+            val imported = groups.subList(1, 4).firstOrNull { it.isNotEmpty() }
+            val path = resolve(imported ?: groups.subList(5, 8).firstOrNull { it.isNotEmpty() } ?: return@replaceEach null, folder)
+            val payload = path?.let { file(it) } ?: return@replaceEach null
+            if (imported == null) return@replaceEach "url(" + dataUri(payload) + ")"
+            if (depth >= MAX_IMPORT_DEPTH) return@replaceEach null
+            val rules = styles(payload.bytes.toString(Charsets.UTF_8), folderOf(path), depth + 1).replace("</style", "<\\/style", ignoreCase = true)
+            groups[4].trim().let { media -> if (media.isEmpty()) rules else "@media $media{$rules}" }
         }
 
         private fun dataUri(payload: HostMediaPayload): String {

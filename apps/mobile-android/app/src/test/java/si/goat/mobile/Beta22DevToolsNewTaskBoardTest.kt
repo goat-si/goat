@@ -65,9 +65,11 @@ import si.goat.mobile.features.devtools.DiffScope
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
 import si.goat.mobile.features.devtools.diff.DiffContextReveal
 import si.goat.mobile.features.devtools.diff.DiffFileLines
+import si.goat.mobile.features.devtools.diff.DiffReviewCommentDispatcher
 import si.goat.mobile.features.devtools.diff.DiffViewerScreen
 import si.goat.mobile.features.devtools.diff.DiffViewerViewModel
 import si.goat.mobile.features.devtools.diff.DiffVirtualItem
+import si.goat.mobile.features.devtools.diff.ReviewCommentImageAttachment
 import si.goat.mobile.features.devtools.diff.ReviewPastedImageCache
 import si.goat.mobile.features.devtools.diff.buildDiffVirtualItems
 import si.goat.mobile.features.devtools.diff.diffContextGaps
@@ -122,8 +124,7 @@ import si.goat.mobile.features.threads.board.ThreadBoardClient
 import si.goat.mobile.features.threads.board.ThreadBoardPlanEditor
 import si.goat.mobile.features.threads.board.ThreadBoardPlanEditorBody
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
-import si.goat.mobile.features.threads.detail.PersistedThreadDraft
-import si.goat.mobile.features.threads.detail.ThreadDraftPersistence
+import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskDraftAttachmentSource
 import si.goat.mobile.features.threads.newtask.NewTaskDraftController
@@ -430,18 +431,23 @@ class Beta22DevToolsNewTaskBoardTest {
             setLastModified(now - ageHours * 60 * 60 * 1000)
         }
         val orphan = image("1-orphan.png", 25)
-        val kept = listOf(image("2-new.png", 23), image("3-draft.png", 48), image("4-queued.png", 48), image("5-writing.png", 48))
-        val drafts = object : ThreadDraftPersistence {
-            override fun loadAll() = mapOf("t1" to PersistedThreadDraft("", listOf(attachment("a", "3-draft.png", "image/png", kept[1])), now))
-            override fun saveAll(drafts: Map<String, PersistedThreadDraft>) = Unit
-        }
-        val writing = listOf(Uri.fromFile(kept[3]).toString())
-        fun prune(queued: List<String>?) = ReviewPastedImageCache.prune(context.cacheDir, writing, { queued }, drafts, now)
-        prune(null)
+        val kept = listOf(image("2-new.png", 23), image("3-draft.png", 48), image("4-queued.png", 48), image("5-writing.png", 48), image("6-taken-back.png", 48))
+        fun file(image: File) = ReviewCommentImageAttachment(filename = image.name, mimeType = "image/png", bytes = ByteArray(3), uriString = Uri.fromFile(image).toString())
+        val client = HostClient()
+        val drafts = ThreadDraftStore()
+        DiffReviewCommentDispatcher.appendToDraft(drafts, "mac::gone-from-the-list", "Look", listOf(file(kept[1])))
+        drafts.put(client.workspace.value.threads.first().id, ThreadDraftEntry(attachments = listOf(attachment("a", "taken-back.png", "image/png", kept[4]))))
+        val writing = listOf(attachment("w", "writing.png", "image/png", kept[3]))
+        ReviewPastedImageCache.prune(context, client, drafts, writing) { null }
         assertTrue("an unknown queue keeps everything", orphan.exists())
-        prune(listOf(JSONObject().put("uriString", Uri.fromFile(kept[2]).toString()).toString()))
+        ReviewPastedImageCache.prune(context, client, drafts, writing) { listOf(JSONObject().put("uriString", Uri.fromFile(kept[2]).toString()).toString()) }
         assertFalse(orphan.exists())
         assertTrue(kept.all { it.exists() })
+
+        kept[1].setLastModified(now - 48 * 60 * 60 * 1000)
+        drafts.put("mac::gone-from-the-list", ThreadDraftEntry())
+        ReviewPastedImageCache.prune(context, client, drafts, emptyList())
+        assertFalse("sent or removed, so no longer needed", kept[1].exists())
         folder.deleteRecursively()
     }
 
@@ -459,16 +465,22 @@ class Beta22DevToolsNewTaskBoardTest {
         val viewModel = FilesBrowserViewModel(coreClient = client, scope = backgroundScope, environmentId = "mac", explicitCwd = "/work/goat")
         val frames = MutableSharedFlow<WorkspaceFrame>(extraBufferCapacity = 8)
         val watch = FilesWorkspaceWatch(client) { _, _ -> null }
+        client.reachable = false
         val running = backgroundScope.launch { runFilesWorkspaceWatch(viewModel, watch, frames) }
         viewModel.load()
-        runCurrent()
+        advanceTimeBy(5_000)
+        assertTrue("the machine is not back yet", client.watched.isEmpty())
+        client.reachable = true
+        advanceTimeBy(2_500)
         assertEquals(listOf(""), client.watched.values.single())
         viewModel.toggleDirectory(viewModel.uiState.value.snapshot!!.visibleEntries.first { it.path == "src" })
         runCurrent()
         assertEquals("one watch, on both folders", listOf("", "src"), client.watched.values.single())
         val id = client.watched.keys.single()
+        root += "early.txt"
         frames.tryEmit(WorkspaceWatchingEvent(id, listOf("", "src"), emptyList()))
         advanceTimeBy(200)
+        assertTrue("a change before the new watch began is found", viewModel.uiState.value.snapshot!!.visibleEntries.any { it.path == "early.txt" })
 
         fun names() = viewModel.uiState.value.snapshot!!.visibleEntries.map { it.path }
         for (added in listOf("b.txt", "c.txt")) {
@@ -520,8 +532,23 @@ class Beta22DevToolsNewTaskBoardTest {
                 ?: CoreValueResult.Failure("missing")
         }
         assertEquals(listOf("site/css/a.css", "site/img/b.png"), asked)
-        assertTrue(page, page.startsWith("""<style>body{background:url("data:image/png;base64,UE5H")}<\/style></style><img alt=x src="data:image/png;base64,UE5H">"""))
+        assertTrue(page, page.startsWith("""<style>body{background:url(data:image/png;base64,UE5H)}<\/style></style><img alt=x src="data:image/png;base64,UE5H">"""))
         assertTrue("other addresses stay as written", page.endsWith("""<img src="https://x.test/c.png"><img src="../../etc/d.png"><script src="e.js"></script>"""))
+    }
+
+    @Test
+    fun aWebPagesOwnStylesFindTheirFilesToo() = runBlocking {
+        val files = mapOf("a/main.css" to "@import 'deep/more.css' print;p{color:red}", "a/deep/more.css" to "b{background:url(x.png)}", "a/deep/x.png" to "X", "a/i.png" to "I")
+        val html = """<style>@import url("main.css");i{background:url('i.png')}</style><p style="background:url(i.png)">url(i.png)</p><img srcset="big.png 2x" src="i.png">"""
+        val page = WorkspaceHtmlAssets.inline(html, "a/index.html") { path ->
+            files[path]?.let { CoreValueResult.Success(HostMediaPayload(path, "image/png", it.toByteArray())) } ?: CoreValueResult.Failure("missing")
+        }
+        val picture = "data:image/png;base64,SQ=="
+        assertEquals(
+            """<style>@media print{b{background:url(data:image/png;base64,WA==)}}p{color:red}i{background:url(${picture})}</style>""" +
+                """<p style="background:url(${picture})">url(i.png)</p><img src="${picture}">""",
+            page,
+        )
     }
 
     // ---- Worktrees and git ----
@@ -624,6 +651,7 @@ class Beta22DevToolsNewTaskBoardTest {
         val calls = mutableListOf<Pair<String, JSONObject>>()
         val watched = LinkedHashMap<String, List<String>>()
         var maxUploadBytes = 1_000L
+        var reachable = true
         private var nextId = 1
         override val newTaskCatalog = MutableStateFlow(
             NewTaskCatalog(
@@ -645,7 +673,8 @@ class Beta22DevToolsNewTaskBoardTest {
             }
         }
 
-        override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String {
+        override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? {
+            if (!reachable) return null
             val id = "sub-${nextId++}"
             if (topic == "subscribe_workspace") watched[id] = params!!.getJSONArray("directories").let { list -> List(list.length(), list::getString) }
             return id

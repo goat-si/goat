@@ -165,7 +165,7 @@ fun DiffViewerScreen(
     var commentTarget by remember { mutableStateOf<DiffLineCommentTarget?>(null) }
     var commentDraft by remember { mutableStateOf("") }
     var commentError by remember { mutableStateOf<String?>(null) }
-    val commentImages = rememberReviewCommentImages(coreClient)
+    val commentImages = rememberReviewCommentImages(coreClient, draftStore)
     val openCommentSheet: (DiffLineCommentTarget?) -> Unit = { target ->
         commentTarget = target
         commentDraft = ""

@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -26,8 +27,8 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.navigation.LocalWorkspacePaneVisible
 
 /**
- * Watches the folders a Files tree shows (`subscribe_workspace`). A folder that was not watched until now can have
- * changed since it was listed, so it is listed again once the host confirms the watch.
+ * Watches the folders a Files tree shows (`subscribe_workspace`). A folder can have changed after it was listed and
+ * before the host watched it, so every folder is listed again once the host confirms a watch.
  */
 internal class FilesWorkspaceWatch(
     private val rpc: LiveViewHostRpc,
@@ -38,34 +39,37 @@ internal class FilesWorkspaceWatch(
 
     private var watch: Watch? = null
     private var confirmedSubId: String? = null
-    private var unseen: Set<String> = emptySet()
 
     private val Watch.subId: String get() = currentSubId(environmentId, scopeId) ?: firstSubId
 
-    fun watch(target: LiveFilesTarget, directories: Collection<String>) {
+    /** True when the folders are watched; false when the machine cannot be reached now, and the caller tries again. */
+    fun watch(target: LiveFilesTarget, directories: Collection<String>): Boolean {
         val wanted = directories.take(MAX_DIRECTORIES).toSet()
         val before = watch
-        if (before?.directories == wanted) return
-        val environment = target.transportEnvId?.takeIf { it.isNotBlank() } ?: return
-        if (target.cwd == ".") return
+        if (before?.directories == wanted) return true
+        val environment = target.transportEnvId?.takeIf { it.isNotBlank() } ?: return false
+        if (target.cwd == ".") return false
         val scopeId = "files-watch:$environment:${instances.incrementAndGet()}"
         val params = JSONObject().put("cwd", target.cwd).put("directories", JSONArray(wanted.toList())).apply {
             target.rawThreadId?.let { put("threadId", it) }
             target.machineRef?.let { put("machine", it) }
         }
-        val subId = rpc.subscribeLiveViewTopicWithId(scopeId, environment, GitLiveSubscriptionController.TOPIC_SUBSCRIBE_WORKSPACE, params) ?: return
-        // A folder the old watch still covers misses nothing: the old one ends after the new one was asked for.
-        unseen = wanted - before?.directories.orEmpty() + unseen.filter { it in wanted }
+        val subId = rpc.subscribeLiveViewTopicWithId(scopeId, environment, GitLiveSubscriptionController.TOPIC_SUBSCRIBE_WORKSPACE, params)
+        if (subId == null) {
+            // Asked for but not sent: it would be replayed after a reconnect with nobody to end it.
+            currentSubId(environment, scopeId)?.let { runCatching { rpc.unsubscribeLiveViewTopic(environment, it) } }
+            return false
+        }
         watch = Watch(environment, scopeId, subId, wanted)
         confirmedSubId = null
         before?.let(::end)
+        return true
     }
 
     fun stop() {
         watch?.let(::end)
         watch = null
         confirmedSubId = null
-        unseen = emptySet()
     }
 
     private fun end(old: Watch) {
@@ -79,10 +83,10 @@ internal class FilesWorkspaceWatch(
         return when (frame) {
             is WorkspaceChangedEvent -> if (frame.overflow) current.directories else frame.directories.toSet()
             is WorkspaceWatchingEvent -> {
-                // Confirmed under another id: the machine was away, and any folder can have changed meanwhile.
-                val replayed = if (confirmedSubId == null) frame.subId != current.firstSubId else frame.subId != confirmedSubId
+                // A new watch, or one replayed under another id because the machine was away.
+                val isNew = frame.subId != confirmedSubId
                 confirmedSubId = frame.subId
-                (if (replayed) current.directories else unseen).also { unseen = emptySet() }
+                if (isNew) current.directories else emptySet()
             }
         }
     }
@@ -142,9 +146,11 @@ internal suspend fun runFilesWorkspaceWatch(
             }
         }
     }
-    viewModel.uiState.map { it.snapshot }.filter { it != null }.distinctUntilChanged().collect {
-        watch.watch(viewModel.resolveLiveFilesTarget(), viewModel.shownDirectories())
+    viewModel.uiState.map { it.snapshot }.filter { it != null }.distinctUntilChanged().collectLatest {
+        // After the background the screen is back before its machine is.
+        while (!watch.watch(viewModel.resolveLiveFilesTarget(), viewModel.shownDirectories())) delay(RETRY_MS)
     }
 }
 
 private const val SETTLE_MS = 150L
+private const val RETRY_MS = 2_000L
