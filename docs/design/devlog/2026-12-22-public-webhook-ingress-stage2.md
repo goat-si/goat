@@ -138,8 +138,7 @@ On the tree merged with `goat2` (`f88490eb91` and the fixes above), `CARGO_BUILD
 | Check | Result |
 |---|---|
 | `cargo test -p goat2-contracts` | 966 passed |
-| `cargo test` of `goat2-pen-proto`, `-relay`, `-net`, `-cli` (lib and the listed integration tests) | passed, except 6 `login` tests of the CLI (below) |
-| `cargo test -p goat2-pen-node --lib` | 285 passed, 1 failed (below) |
+| `cargo test` of `goat2-pen-proto`, `-net`, `-relay`, `-node` and `-cli`, every target, with Go 1.26.11 | 1331 passed |
 | `cargo test -p goat2-host-gateway -p goat2-secret-redaction -p goat2-mesh` | 453 passed |
 | `cargo test -p goat2-host-ports -p goat2-host-ws -p goat2-host-mcp-dispatch --lib` | 1850 passed |
 | `cargo test -p goat2-host-bot --lib` | 448 passed |
@@ -162,7 +161,8 @@ End to end, in two halves that meet at the attach messages of `goat2-pen-proto`,
 
 No single test spans a sender, the real relay and SQLite.
 
-NOT RUN: 6 `goat2-pen-cli` login tests, 1 `goat2-pen-node` account test and the Go parity suites. They build `pen/`, which
-needs Go 1.26, and this machine has 1.22. None covers code changed here.
+The Go parity suites need Go 1.26 first on `PATH`, since they build `pen/` with `GOTOOLCHAIN=local`. `relay serve` has six
+flags the Go relay lacks, so `p3d_relay_serve_diff.rs` takes exactly those out of the Rust usage and compares the rest.
+
 NOT RUN: `goat2-host` integration tests (type-checked only), a public listener on the internet, Windows and macOS.
 NOT RUN: `scripts/disk-preflight.sh` refuses this machine because kache is not installed (239 GB free); builds ran without it.
