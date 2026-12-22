@@ -17,7 +17,12 @@ public final class SettingsAccountDeletionStore {
     /// Delete requests this phone is still waiting on. The computer's status cannot end these.
     @ObservationIgnored private var openRequests: Set<String> = []
 
+    /// The open Account page of each computer, told when a deletion ended so it reads the status again.
+    @ObservationIgnored private var onSettled: [String: @MainActor () -> Void] = [:]
+
     public init() {}
+
+    func whenSettled(_ machineID: String, _ action: @escaping @MainActor () -> Void) { onSettled[machineID] = action }
 
     func progress(for machineID: String) -> Progress { progressByMachine[machineID] ?? Progress() }
     func notice(for machineID: String) -> SettingsAccountDeletedNotice? { noticeByMachine[machineID] }
@@ -39,6 +44,8 @@ public final class SettingsAccountDeletionStore {
             inFlight: outcome.inFlight && !outcome.deleted,
             error: outcome.deleted ? nil : outcome.message
         )
+        // A finished deletion settles in `complete`, once its notice is here.
+        if !outcome.deleted { onSettled[machineID]?() }
     }
 
     /// The request was refused or lost before a deletion report arrived; the next status read tells what is pending.
@@ -54,6 +61,7 @@ public final class SettingsAccountDeletionStore {
         next.error = nil
         if !notice.partialWarnings.isEmpty { next.steps = notice.partialWarnings }
         progressByMachine[machineID] = next
+        onSettled[machineID]?()
     }
 
     func setMeshStillBound(_ bound: Bool, for machineID: String) {

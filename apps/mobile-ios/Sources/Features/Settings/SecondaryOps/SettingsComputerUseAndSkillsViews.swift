@@ -166,12 +166,6 @@ public struct SettingsComputerUseAndSkillsView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
 
-            if viewModel.computerUseStopped {
-                Text(RemoteBrowserPhoneCopy.resumeOnComputer(surface: .desktop, locale: isKorean ? Locale(identifier: "ko") : Locale(identifier: "en")))
-                    .font(.footnote)
-                    .foregroundStyle(palette.warning.color)
-            }
-
             if let error = viewModel.computerUseError {
                 sectionErrorRow(message: error) {
                     Task { await viewModel.loadComputerUseApps() }
@@ -210,11 +204,15 @@ public struct SettingsComputerUseAndSkillsView: View {
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                     )
                 }
-                // The computer refuses `revoke_computer_use_app` from a phone (phone_policy.rs, RevokeComputerUseApp).
-                Text(isKorean ? "허용을 해제하려면 컴퓨터의 GOAT를 사용하세요." : "To revoke an app, use GOAT on your computer.")
-                    .font(.footnote)
-                    .foregroundStyle(palette.foregroundMuted.color)
             }
+
+            // The computer refuses both calls from a phone (phone_policy.rs, RevokeComputerUseApp and ResumeComputerUse).
+            Text(isKorean
+                ? "앱 허용을 해제하거나 중지된 컴퓨터 사용을 재개하려면 컴퓨터의 GOAT를 사용하세요."
+                : "To revoke an app or resume computer use after a stop, use GOAT on your computer.")
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -428,6 +428,8 @@ public final class SettingsAccountViewModel {
     private func reload(initial: Bool) async {
         guard machine != nil else { phase = .noMachine; return }
         guard let service, let machine else { phase = .unavailable; clearSideData(); return }
+        // Registered by the page that is on screen: SwiftUI also builds models it never shows.
+        deletionStore.whenSettled(machine.id) { [weak self] in Task { await self?.refresh() } }
         isLoading = true
         if initial && status == nil { phase = .checking }
         defer { isLoading = false }

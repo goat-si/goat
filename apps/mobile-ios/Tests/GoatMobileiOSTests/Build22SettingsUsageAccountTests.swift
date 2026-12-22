@@ -156,6 +156,10 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
     func testUsagePageStartsTheFeedOnlyForTheLimitsPane() throws {
         let pane = try source("Usage/UsageLimitsPane.swift")
         XCTAssertTrue(pane.contains(".task(id: followedHosts)"))
+        XCTAssertTrue(pane.contains("viewModel.peerLimitSections(fleetLimits)"))
+        for unfed in ["visibleLimitPeers", "emptyLimitPeers"] {
+            XCTAssertFalse(pane.contains("viewModel.\(unfed)"), "\(unfed) reads only the snapshot, which has no fleet limits")
+        }
         XCTAssertTrue(try source("Settings/SettingsPageRegistry.swift").contains("UsageFleetLimitsFeed.live(context.client)"))
     }
 
@@ -182,7 +186,9 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
             .components(separatedBy: "public struct SettingsComputerUseAndSkillsView: View").last)
         XCTAssertFalse(view.contains("viewModel.resumeComputerUse"))
         XCTAssertFalse(view.contains("viewModel.revokeComputerUseApp"))
-        XCTAssertTrue(try source("LiveView/RemoteBrowser/RemoteBrowserControlDock.swift").contains("viewModel.emergencyStop()"))
+        let dock = try source("LiveView/RemoteBrowser/RemoteBrowserControlDock.swift")
+        XCTAssertTrue(dock.contains("viewModel.emergencyStop()"))
+        XCTAssertFalse(dock.contains("viewModel.stopDisclosure"), "that text says Tap Resume")
     }
 
     func testStoppedLiveViewPointsToTheComputerInsteadOfAResumeButton() async {
@@ -440,14 +446,30 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         await pages.account.refresh()
         XCTAssertTrue(pages.account.pendingDeletionInFlight, "a status read must not end a request that still runs")
 
+        service.status = status(pending: true)
         service.gate?.resume()
         await submit.value
-        service.status = status(pending: true)
         await pages.account.refresh()
         XCTAssertTrue(pages.account.showsPendingDeletion)
         XCTAssertFalse(pages.account.pendingDeletionInFlight, "Retry must be possible again")
         XCTAssertEqual(pages.account.pendingDeletionSteps, steps)
         XCTAssertEqual(pages.account.pendingDeletionError, "Did not finish")
+    }
+
+    func testAnAccountPageLeftOpenReadsTheStatusAgainWhenTheDeletionEnds() async throws {
+        let service = Account(status(authenticated: true))
+        let pages = pages(service)
+        await pages.account.load()
+        XCTAssertTrue(pages.account.showsProfile)
+        service.outcome = SettingsAccountDeleteOutcome(
+            deleted: true, inFlight: false, message: nil, steps: [], partialWarnings: [], status: status()
+        )
+        service.status = status()
+        await pages.delete.submit()
+        await waitUntilPolled("the signed-out status") { !pages.account.showsProfile }
+        XCTAssertNotNil(pages.account.deletedNotice)
+        XCTAssertFalse(pages.account.showsDelete)
+        XCTAssertTrue(try source("Settings/SettingsPageRegistry.swift").contains("deletionStore: deletionStore"))
     }
 
     func testCompletionReachesTheAccountPageAndClearsOnTheNextSignIn() async {
