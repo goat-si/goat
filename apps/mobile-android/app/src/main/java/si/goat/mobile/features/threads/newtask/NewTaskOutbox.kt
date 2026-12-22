@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import android.app.Application
 import android.net.Uri
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +117,9 @@ internal class NewTaskAttachmentCopies(
 ) {
     private val copying = HashMap<String, Job>()
 
+    /** Copies made by this process. A draft may go before [start] sees the state that names its file. */
+    private val made: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     fun start() {
         IncomingShareIntentInbox.restore(context)
         val shared = IncomingShareIntentInbox.pending().flatMapTo(HashSet()) { it.copiedFiles() }
@@ -123,8 +127,12 @@ internal class NewTaskAttachmentCopies(
         scope.launch {
             var used = emptySet<String>()
             store.all.collect { drafts ->
-                val now = fileUris(drafts.values)
-                DurableAttachmentCopies.removeDraftCopies(context, used - now)
+                // The copies are read first. A draft that names one was changed before it was added, so none in use is removed.
+                val known = used + made
+                val now = fileUris(store.all.value.values)
+                val gone = known - now
+                DurableAttachmentCopies.removeDraftCopies(context, gone)
+                made -= gone
                 used = now
                 for (draft in drafts.values) {
                     for (attachment in draft.attachments) {
@@ -164,6 +172,7 @@ internal class NewTaskAttachmentCopies(
         store.updateExisting(requestId) { draft -> draft.copy(attachments = draft.attachments.map { it.withLocalCopy(uri, local) }) }
         // The draft or the attachment may be gone by now.
         val copied = Uri.fromFile(local).toString()
+        made += copied
         if (copied !in fileUris(store.all.value.values)) DurableAttachmentCopies.removeDraftCopies(context, setOf(copied))
     }
 }

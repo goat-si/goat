@@ -23,10 +23,15 @@ import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -508,6 +513,33 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         holder.controller(OutboxClient(connected = false)).discardDraft("draft-1")
         waitFor { !copy.exists() }
         assertFalse("a discarded draft leaves no file behind", copy.exists())
+    }
+
+    /** Removing a computer deletes its waiting drafts on another thread, also right after a file of one was copied. */
+    @Test
+    fun aDraftRemovedBeforeItsCopyWasNoticedLeavesNoFile() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val uri = Uri.parse("content://com.example.photos/removed.png")
+        shadowOf(context.contentResolver).registerInputStream(uri, ByteArrayInputStream(byteArrayOf(1, 2, 3)))
+        val tasks = LinkedBlockingQueue<Runnable>()
+        val scope = CoroutineScope(SupervisorJob() + object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { tasks.add(block) }
+        })
+        try {
+            val store = NewTaskRuntime(context, scope).store
+            store.update("draft-removed") {
+                it.copy(text = "Look", attachments = listOf(ComposerAttachment(id = "a1", name = "removed.png", kind = AttachmentKind.IMAGE, sizeLabel = "3 B", uriString = uri.toString(), mimeType = "image/png", sizeBytes = 3L)))
+            }
+            fun current() = store.get("draft-removed").attachments.single().uriString.orEmpty()
+            waitFor { tasks.poll()?.run(); current().startsWith("file:") }
+            val copy = File(Uri.parse(current()).path!!)
+            assertTrue(copy.exists())
+            store.remove("draft-removed")
+            waitFor { generateSequence { tasks.poll() }.forEach(Runnable::run); !copy.exists() }
+            assertFalse("the file goes with its draft", copy.exists())
+        } finally {
+            scope.cancel()
+        }
     }
 
     private companion object {
