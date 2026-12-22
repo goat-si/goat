@@ -382,7 +382,7 @@ class UsageViewModel(
                                 tab = resolvedTab,
                                 availableTabs = tabs,
                                 snapshot = snap,
-                                isLoading = false,
+                                isLoading = it.waitsForScopedLedger(),
                                 isSummaryRefreshing = false,
                                 isNotAttached = false,
                                 errorMessage = null,
@@ -391,7 +391,7 @@ class UsageViewModel(
                     }
                     is CoreValueResult.Failure -> _uiState.update {
                         it.copy(
-                            isLoading = false,
+                            isLoading = it.waitsForScopedLedger(),
                             isSummaryRefreshing = false,
                             isNotAttached = result.isUnavailable,
                             errorMessage = result.message,
@@ -400,7 +400,7 @@ class UsageViewModel(
                 }
             } finally {
                 if (gen == requestGeneration.get()) {
-                    _uiState.update { it.copy(isLoading = false, isSummaryRefreshing = false) }
+                    _uiState.update { it.copy(isLoading = it.waitsForScopedLedger(), isSummaryRefreshing = false) }
                 }
             }
         }
@@ -596,6 +596,10 @@ class UsageViewModel(
     }
 
     fun dismissResetFeedback() = _uiState.update { it.copy(resetCreditFeedback = null, resetCreditIsError = false) }
+
+    /** The connected machines' summary may answer first; the fleet or machine ledger is then still loading. */
+    private fun UsageScreenUiState.waitsForScopedLedger(): Boolean =
+        scope != UsageScope.Connected && scopedLedger == null && scopedErrorMessage == null && activeScopedJob?.isActive == true
 
     private fun loadScopedLedger(target: UsageScopedTarget, refresh: Boolean) {
         activeScopedJob?.cancel()

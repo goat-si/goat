@@ -24,6 +24,9 @@ interface NewTaskDraftPersistence {
 
     fun remove(requestId: String)
 
+    /** Returns once everything saved so far would survive the process being killed. */
+    fun flush() = Unit
+
     /** Keeps drafts in memory only (previews and tests that do not care). */
     object None : NewTaskDraftPersistence {
         override fun load(): List<Pair<NewTaskDraftState, Long>> = emptyList()
@@ -63,6 +66,12 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
 
     override fun remove(requestId: String) {
         prefs.edit().remove(PREFIX + requestId).apply()
+    }
+
+    // commit() also waits for the writes apply() started.
+    @Suppress("ApplySharedPref")
+    override fun flush() {
+        prefs.edit().commit()
     }
 
     private fun encode(draft: NewTaskDraftState, order: Long) = JSONObject().apply {
@@ -108,10 +117,12 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         draft.queued?.let {
             put(
                 "queued",
-                JSONObject().put("at", it.queuedAtMs).put("modelId", it.modelId).put("failedUploads", it.failedUploads)
-                    .put("contextRecords", NewTaskContextWireCodec.encodeContextRecordsJson(it.contextRecords)),
+                JSONObject().put("at", it.queuedAtMs).put("modelId", it.modelId).put("failedUploads", it.failedUploads),
             )
         }
+        draft.sent?.let { put("sent", JSONObject().put("at", it.atMs).putOpt("params", it.params)) }
+        put("startKey", draft.startKey)
+        if (draft.contextRecords.isNotEmpty()) put("contextRecords", NewTaskContextWireCodec.encodeContextRecordsJson(draft.contextRecords))
         (draft.startResult as? NewTaskStartOutcome.Started)?.let {
             put("started", JSONObject().put("environmentId", it.thread.environmentId).put("threadId", it.thread.threadId))
         }
@@ -167,9 +178,11 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                     queuedAtMs = it.getLong("at"),
                     modelId = it.getString("modelId"),
                     failedUploads = it.optInt("failedUploads", 0),
-                    contextRecords = NewTaskContextWireCodec.decodeContextRecordsJson(it.optJSONArray("contextRecords")),
                 )
             },
+            sent = json.optJSONObject("sent")?.let { NewTaskSentStart(it.getLong("at"), it.optText("params")) },
+            startKey = json.optText("startKey") ?: json.getString("requestId"),
+            contextRecords = NewTaskContextWireCodec.decodeContextRecordsJson(json.optJSONArray("contextRecords")),
             startResult = json.optJSONObject("started")?.let {
                 NewTaskStartOutcome.Started(GoatThreadRef(it.getString("environmentId"), it.getString("threadId")))
             },

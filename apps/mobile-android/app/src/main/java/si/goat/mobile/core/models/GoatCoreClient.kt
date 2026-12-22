@@ -1,5 +1,8 @@
 package si.goat.mobile.core.models
 
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import si.goat.mobile.features.usage.UsageResolution
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
@@ -393,3 +396,19 @@ suspend fun GoatCoreClient.loadScopedUsageLedger(
     refresh: Boolean = false,
 ): CoreValueResult<ScopedUsageLedgerData> =
     withContext(ScopedUsageWindow(window)) { loadScopedUsageLedger(target, refresh) }
+
+internal val ALL_TIME_USAGE_WINDOW = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC")
+
+/** The ledger window (Rust UsageLedgerWindowTotals) that holds a machine's totals for [window]. */
+internal fun usageTotalsKey(window: UsageWindowRequest): String {
+    if (window.resolution == UsageResolution.HOUR) return "today"
+    val since = runCatching { LocalDate.parse(window.sinceDay.trim()) }.getOrNull() ?: return "all"
+    val until = runCatching { LocalDate.parse(window.untilDay.trim()) }.getOrNull() ?: return "all"
+    return when (ChronoUnit.DAYS.between(since, until) + 1) {
+        in Long.MIN_VALUE..1L -> "today"
+        in 2L..8L -> "week7d"
+        in 9L..35L -> "month30d"
+        in 36L..92L -> "quarter90d"
+        else -> "all"
+    }
+}

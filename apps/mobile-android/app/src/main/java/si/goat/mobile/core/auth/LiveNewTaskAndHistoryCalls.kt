@@ -1,5 +1,10 @@
 package si.goat.mobile.core.auth
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
+import si.goat.mobile.core.models.usageTotalsKey
+import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -57,11 +62,8 @@ import si.goat.mobile.features.usage.UsageFleetThread
 import si.goat.mobile.features.usage.UsageFleetThreadState
 import si.goat.mobile.features.usage.UsageMachineLedgerReport
 import si.goat.mobile.features.usage.UsageMachineLedgerStatus
-import si.goat.mobile.features.usage.UsageResolution
 import si.goat.mobile.features.usage.UsageScopedTarget
 import si.goat.mobile.features.usage.UsageWindowRequest
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -78,8 +80,6 @@ internal class LiveNewTaskAndHistoryCalls(
     private val lastProjectFlow = MutableStateFlow<NewTaskProjectRef?>(null)
     private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
     private val inFlightOlderHistoryThreads = ConcurrentHashMap.newKeySet<String>()
-    /** A retried start must repeat its arguments exactly, so it reuses the files its first attempt uploaded. */
-    private val uploadedByRequest = ConcurrentHashMap<Pair<String, String>, JSONObject>()
     private val fleetProjectsVersion = MutableStateFlow(0L)
     private val fleetProjectsByEnv = ConcurrentHashMap<String, List<NewTaskProject>>()
     private val fleetModelsByEnv = ConcurrentHashMap<String, List<ComposerModelOption>>()
@@ -241,14 +241,12 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     private suspend fun uploadOrEncodeAttachments(
-        transportEnvironmentId: String?, attachments: List<ComposerAttachment>, requestId: String,
+        transportEnvironmentId: String?, attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<JSONObject>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
         val wireObjects = ArrayList<JSONObject>(attachments.size)
         for (attachment in attachments) {
             if (attachment.uriString != null) {
-                val uploadKey = requestId to attachment.id
-                uploadedByRequest[uploadKey]?.let { wireObjects.add(it); continue }
                 val socket = runtime.resolveAttachedSocket(transportEnvironmentId)
                     ?: return CoreValueResult.Failure("Connect this computer before sending attachments.", isUnavailable = true)
                 val uploadFactory = uploader ?: return CoreValueResult.Failure("Attachment upload is unavailable.", isUnavailable = true)
@@ -259,7 +257,6 @@ internal class LiveNewTaskAndHistoryCalls(
                 } catch (_: Exception) {
                     return CoreValueResult.Failure("Attachment upload failed. Try again.", errorCode = NEW_TASK_UPLOAD_FAILED)
                 }
-                uploadedByRequest[uploadKey] = uploaded
                 wireObjects.add(uploaded)
             } else {
                 wireObjects.add(
@@ -305,12 +302,11 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
-    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
+    private suspend fun prepareStartParams(request: NewTaskStartRequest, transportEnv: String?, machineRef: JSONObject?): CoreValueResult<JSONObject> {
         val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
             request.requestId, request.text, request.pullRequestReference, request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
         )
-        val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments, request.requestId)) {
+        val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments)) {
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
         }
@@ -324,15 +320,29 @@ internal class LiveNewTaskAndHistoryCalls(
             resolveNewTaskInteractionMode(request.interactionMode).wire, workspace.workspaceMode, workspace.branch,
             workspace.startFromOrigin, request.selection, contextRecords,
         )
-        val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)
-        if (res !is CoreValueResult.Failure || !res.isUnavailable) uploadedByRequest.keys.removeAll { it.first == request.requestId }
-        return when (res) {
+        return CoreValueResult.Success(params)
+    }
+
+    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
+        val journal = currentCoroutineContext()[NewTaskStartJournal]
+        val params = journal?.saved?.let(::JSONObject) ?: when (val prepared = prepareStartParams(request, transportEnv, machineRef)) {
+            is CoreValueResult.Failure -> return prepared
+            is CoreValueResult.Success -> prepared.value
+        }
+        if (journal != null) {
+            if (runtime.resolveAttachedSocket(transportEnv) == null) return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+            currentCoroutineContext().ensureActive()
+            journal.onSend(params.toString())
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val tid = runCatching { JSONObject(res.value).optNonNullString("threadId") }.getOrDefault("")
                 if (tid.isBlank()) CoreValueResult.Failure("Host returned no thread ID.")
                 else {
-                    encoded.forEach { att -> att.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let { runtime.frames.recordAttachmentThread(request.environmentId, tid, it) } }
+                    val attachments = params.optJSONArray("attachments")
+                    (0 until (attachments?.length() ?: 0)).mapNotNull { attachments?.optJSONObject(it) }.forEach { att -> att.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let { runtime.frames.recordAttachmentThread(request.environmentId, tid, it) } }
                     CoreValueResult.Success(NewTaskStarted(request.environmentId, tid))
                 }
             }
@@ -391,7 +401,7 @@ internal class LiveNewTaskAndHistoryCalls(
         transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<NewTaskUploadedAttachment>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
-        return when (val uploaded = uploadOrEncodeAttachments(transportEnvironmentId, attachments, requestId)) {
+        return when (val uploaded = uploadOrEncodeAttachments(transportEnvironmentId, attachments)) {
             is CoreValueResult.Failure -> uploaded
             is CoreValueResult.Success -> {
                 val mapped = uploaded.value.mapNotNull { wire ->
@@ -769,19 +779,3 @@ internal const val NEW_TASK_UPLOAD_FAILED = "attachment_upload_failed"
 
 /** A pull request checkout may fetch from the forge first. */
 private const val PULL_REQUEST_CHECKOUT_TIMEOUT_MS = 120_000L
-
-private val ALL_TIME_USAGE_WINDOW = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC")
-
-/** The ledger window (Rust UsageLedgerWindowTotals) that holds a machine's totals for [window]. */
-internal fun usageTotalsKey(window: UsageWindowRequest): String {
-    if (window.resolution == UsageResolution.HOUR) return "today"
-    val since = runCatching { LocalDate.parse(window.sinceDay.trim()) }.getOrNull() ?: return "all"
-    val until = runCatching { LocalDate.parse(window.untilDay.trim()) }.getOrNull() ?: return "all"
-    return when (ChronoUnit.DAYS.between(since, until) + 1) {
-        in Long.MIN_VALUE..1L -> "today"
-        in 2L..8L -> "week7d"
-        in 9L..35L -> "month30d"
-        in 36L..92L -> "quarter90d"
-        else -> "all"
-    }
-}

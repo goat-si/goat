@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import kotlinx.coroutines.Job
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +109,12 @@ data class NewTaskDraftState(
     val queued: NewTaskQueuedStart? = null,
     /** Why the outbox gave the message back to the draft. */
     val deliveryError: String? = null,
+    /** Set from just before a start is sent until its answer: the thread may already exist. */
+    val sent: NewTaskSentStart? = null,
+    /** The host's idempotency key of the start; a new one after a definite answer. */
+    val startKey: String = requestId,
+    /** The apps and threads mentioned in [text], sent with it. */
+    val contextRecords: List<NewTaskContextWireRecord> = emptyList(),
     /** RN creationMetadata.commandId: the idempotency key of this draft's relayed start. */
     val commandId: String = UUID.randomUUID().toString(),
 ) {
@@ -134,13 +143,21 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     private val drafts = MutableStateFlow<Map<String, NewTaskDraftState>>(saved.associate { it.first.requestId to it.first })
     val all: StateFlow<Map<String, NewTaskDraftState>> = drafts.asStateFlow()
 
-    private val active = MutableStateFlow<String?>(null)
-    val activeRequest: StateFlow<String?> = active.asStateFlow()
-    var activeRequestId: String?
-        get() = active.value
-        set(value) {
-            active.value = value
-        }
+    var activeRequestId: String? = null
+
+    private val holds = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** Drafts a person has open, also under a picker or in a second activity; the outbox leaves them alone. */
+    val openDrafts: Flow<Set<String>> = holds.map { it.keys }
+
+    fun isOpen(requestId: String): Boolean = requestId in holds.value
+
+    fun hold(requestId: String) = holds.update { it + (requestId to (it[requestId] ?: 0) + 1) }
+
+    fun release(requestId: String) = holds.update {
+        val left = (it[requestId] ?: 0) - 1
+        if (left > 0) it + (requestId to left) else it - requestId
+    }
 
     // Host work per draft ("models:<requestId>", ...). Not state: a job that died with its scope must not block a retry.
     private val jobs = HashMap<String, Job>()
@@ -231,6 +248,14 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
         return next
     }
 
+    /** Like [update], but a draft that was discarded or sent meanwhile stays gone. */
+    fun updateExisting(requestId: String, transform: (NewTaskDraftState) -> NewTaskDraftState) {
+        if (requestId in drafts.value) update(requestId, transform)
+    }
+
+    /** Waits until the saved drafts are on disk. */
+    fun flush() = persistence.flush()
+
     @Synchronized
     private fun save(content: NewTaskDraftState) {
         val requestId = content.requestId
@@ -284,6 +309,8 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
                 fleetOpen = null,
                 queued = null,
                 deliveryError = null,
+                sent = null,
+                startKey = UUID.randomUUID().toString(),
             )
         }
     }

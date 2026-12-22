@@ -58,7 +58,9 @@ fun newTaskPendingDraftTitle(state: NewTaskDraftState): String {
 /** The row's second line: that it is a draft, its project and its machine. */
 fun newTaskPendingDraftSubtitle(state: NewTaskDraftState, catalog: NewTaskCatalog): String {
     val status = when {
+        state.isBeingSent -> "Sending"
         state.queued != null -> "Queued"
+        state.sent != null -> "May have started"
         state.deliveryError != null -> "Not sent"
         else -> "Draft"
     }
@@ -106,7 +108,7 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
                 val subtitle = when {
                     rawSubtitle == "Draft" -> draftWord
                     rawSubtitle.startsWith("Draft · ") -> draftWord + rawSubtitle.removePrefix("Draft")
-                    draft.queued != null -> queuedWord + rawSubtitle.removePrefix("Queued")
+                    rawSubtitle.startsWith("Queued") -> queuedWord + rawSubtitle.removePrefix("Queued")
                     else -> rawSubtitle
                 }
                 Row(
@@ -123,7 +125,7 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
                         Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { discarding = draft }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                    IconButton(onClick = { discarding = draft }, enabled = !draft.isBeingSent, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Discard draft, $title", tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
                     }
                 }

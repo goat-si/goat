@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.Alignment
@@ -82,29 +84,32 @@ import java.util.UUID
  * not in a screen's composition.
  */
 class NewTaskFlowHolder(application: Application) : AndroidViewModel(application) {
-    /** Drafts are saved in app-private preferences and restored on the next launch (review finding 2). */
-    val store = NewTaskFlowStore(
-        SharedPreferencesNewTaskDraftPersistence(application.getSharedPreferences(DRAFTS_FILE, Context.MODE_PRIVATE)),
-    )
-    private val controllers = HashMap<GoatCoreClient, NewTaskDraftController>()
+    private val runtime = NewTaskRuntime.of(application)
+    private val onStack = HashSet<String>()
 
-    init {
-        NewTaskAttachmentCopies(application, store, viewModelScope).start()
-    }
+    val store: NewTaskFlowStore get() = runtime.store
 
-    fun controller(coreClient: GoatCoreClient): NewTaskDraftController =
-        controllers.getOrPut(coreClient) {
-            NewTaskDraftController(coreClient, store, viewModelScope)
-                .also { NewTaskOutbox(coreClient, store, it, viewModelScope).start() }
+    fun controller(coreClient: GoatCoreClient): NewTaskDraftController = runtime.controller(coreClient)
+
+    /** Keeps a draft open while its route is anywhere on this activity's stack, also under a picker or a file. */
+    fun holdWhile(requestId: String, isOnStack: () -> Boolean) {
+        if (!onStack.add(requestId)) return
+        store.hold(requestId)
+        viewModelScope.launch {
+            snapshotFlow(isOnStack).first { !it }
+        }.invokeOnCompletion {
+            onStack.remove(requestId)
+            store.release(requestId)
         }
-
-    private companion object {
-        const val DRAFTS_FILE = "goat_new_task_drafts"
     }
 }
 
 /** The draft store and the controller that does its host work. */
-class NewTaskFlow(val store: NewTaskFlowStore, val controller: NewTaskDraftController)
+class NewTaskFlow(
+    val store: NewTaskFlowStore,
+    val controller: NewTaskDraftController,
+    val holdWhile: (requestId: String, isOnStack: () -> Boolean) -> Unit = { _, _ -> },
+)
 
 private tailrec fun Context.componentActivity(): ComponentActivity? = when (this) {
     is ComponentActivity -> this
@@ -120,7 +125,7 @@ fun rememberNewTaskFlow(coreClient: GoatCoreClient): NewTaskFlow {
     return remember(activity, coreClient) {
         val holder = activity?.let { ViewModelProvider(it)[NewTaskFlowHolder::class.java] }
         if (holder != null) {
-            NewTaskFlow(holder.store, holder.controller(coreClient))
+            NewTaskFlow(holder.store, holder.controller(coreClient), holder::holdWhile)
         } else {
             val store = NewTaskFlowStore()
             NewTaskFlow(store, NewTaskDraftController(coreClient, store, scope))
@@ -390,11 +395,13 @@ private fun AddProjectFlowScreen(
             return
         }
         browseJob?.cancel()
+        val typed = pathOrUrl
         browseJob = scope.launch {
             when (val res = browseHostDirectory(rpc, machineId, browsePath(path))) {
                 is CoreValueResult.Success -> {
                     browsedDir = res.value.currentDir
-                    pathOrUrl = res.value.currentDir
+                    // The person may have typed on while the machine answered.
+                    if (pathOrUrl == typed) pathOrUrl = res.value.currentDir
                     dirEntries = res.value.entries
                     statusMessage = null
                 }
@@ -408,7 +415,11 @@ private fun AddProjectFlowScreen(
 
     fun openProject(target: NewTaskProject) {
         val waiting = navigator.stack.asReversed().firstNotNullOfOrNull { ((it.route as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft)?.draft }
-        waiting?.let { flow.store.resetWorkspace(it.requestId) }
+        waiting?.let {
+            flow.store.resetWorkspace(it.requestId)
+            // Back to the draft that waits for a project, so it is replaced and not opened twice.
+            while ((navigator.topRoute as? GoatRoute.Thread)?.target != GoatThreadTarget.Draft(it)) navigator.goBack()
+        }
         val draft = (waiting ?: GoatThreadDraft()).copy(environmentId = target.environmentId, projectId = target.id)
         navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
     }

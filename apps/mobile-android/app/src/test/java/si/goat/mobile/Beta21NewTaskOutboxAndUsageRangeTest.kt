@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -13,10 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
@@ -25,23 +23,22 @@ import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.*
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -56,60 +53,23 @@ import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.NewTaskCatalog
-import si.goat.mobile.core.models.NewTaskConnectionPhase
-import si.goat.mobile.core.models.NewTaskEnvironment
-import si.goat.mobile.core.models.NewTaskModelCatalog
-import si.goat.mobile.core.models.NewTaskProject
-import si.goat.mobile.core.models.NewTaskProjectRef
-import si.goat.mobile.core.models.NewTaskStartRequest
-import si.goat.mobile.core.models.NewTaskStarted
-import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.core.models.*
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
-import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandRegistry
-import si.goat.mobile.features.adaptive.keyboard.LocalHardwareKeyboardCommands
+import si.goat.mobile.features.adaptive.keyboard.*
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.prs.data.PullRequestListInput
-import si.goat.mobile.features.prs.data.PullRequestListResult
-import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.data.*
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.detail.ShareIntentIntake
-import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.threads.newtask.NewTaskDraftScreen
-import si.goat.mobile.features.threads.newtask.NewTaskDraftState
-import si.goat.mobile.features.threads.newtask.NewTaskFlow
-import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
-import si.goat.mobile.features.threads.newtask.NewTaskLoad
-import si.goat.mobile.features.threads.newtask.NewTaskQueuedStart
-import si.goat.mobile.features.threads.newtask.SharedPreferencesNewTaskDraftPersistence
-import si.goat.mobile.features.threads.newtask.browsePath
-import si.goat.mobile.features.threads.newtask.defaultSelection
-import si.goat.mobile.features.threads.newtask.existingProjectAt
-import si.goat.mobile.features.threads.newtask.parentDirectory
-import si.goat.mobile.features.threads.newtask.pastedImageAttachments
-import si.goat.mobile.features.threads.newtask.registerNewTaskDestinations
-import si.goat.mobile.features.usage.ProviderSlashCommandParser
-import si.goat.mobile.features.usage.UsageRange
-import si.goat.mobile.features.usage.UsageViewModel
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatRouteParams
-import si.goat.mobile.navigation.GoatThreadDraft
-import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.threads.detail.*
+import si.goat.mobile.features.threads.newtask.*
+import si.goat.mobile.features.usage.*
+import si.goat.mobile.navigation.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Polls [condition] for work on real threads (file copies, host answers), at most ten seconds. */
@@ -291,12 +251,22 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         val catalog = MutableStateFlow(catalog(connected))
         val starts = mutableListOf<NewTaskStartRequest>()
         val answers = ArrayDeque<CoreValueResult<NewTaskStarted>>()
+        var gate: CompletableDeferred<Unit>? = null
+        var finished = 0
+        var journals = false
+        val repeated = mutableListOf<String?>()
         override val newTaskCatalog = catalog
         override suspend fun loadNewTaskModels(environmentId: String, projectId: String) =
             CoreValueResult.Success(NewTaskModelCatalog(listOf(MODEL), MODEL.defaultSelection()))
 
         override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
             starts += request
+            gate?.await()
+            currentCoroutineContext()[NewTaskStartJournal]?.takeIf { journals }?.let {
+                repeated += it.saved
+                it.onSend(it.saved ?: "wire-${starts.size}")
+            }
+            finished += 1
             return answers.removeFirstOrNull() ?: CoreValueResult.Success(NewTaskStarted(ENV, "thr-queued"))
         }
 
@@ -312,14 +282,15 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         )
     }
 
-    private fun draftOn(holder: NewTaskFlowHolder, id: String = "draft-1") = holder.store.update(id) {
+    private fun draftOn(holder: NewTaskRuntime, id: String = "draft-1") = holder.store.update(id) {
         it.copy(
             project = PROJECT.ref, text = "Fix the build", models = NewTaskLoad.Loaded(listOf(MODEL)),
             modelsFor = PROJECT.ref, selection = MODEL.defaultSelection(),
         )
     }
 
-    private fun newHolder() = NewTaskFlowHolder(ApplicationProvider.getApplicationContext())
+    /** The drafts and outbox of one app process; a second one reads what the first saved. */
+    private fun TestScope.newHolder() = NewTaskRuntime(ApplicationProvider.getApplicationContext(), backgroundScope)
 
     @Test
     fun p155_anOfflineTaskWaitsAndStartsOnceWhenTheMachineReturns() = runTest(mainDispatcher) {
@@ -364,9 +335,12 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         val controller = holder.controller(client)
         draftOn(holder)
         controller.send("draft-1", PROJECT)
+        runCurrent()
+        assertEquals("nothing is sent offline", 0, client.starts.size)
         client.connect(true)
         advanceTimeBy(600_000)
         assertEquals("a refusal is not retried", 1, client.starts.size)
+        assertEquals("Project was removed.", holder.store.get("draft-1").deliveryError)
         assertEquals("Fix the build", holder.store.pendingDrafts().single().text)
     }
 
@@ -391,15 +365,113 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         val controller = holder.controller(client)
         draftOn(holder)
         controller.send("draft-1", PROJECT)
-        holder.store.activeRequestId = "draft-1"
+        holder.store.hold("draft-1")
         client.connect(true)
         runCurrent()
         assertEquals("open on screen", 0, client.starts.size)
         controller.setText("draft-1", "Fix the build and")
-        holder.store.activeRequestId = null
+        holder.store.release("draft-1")
         advanceTimeBy(120_000)
         assertEquals("edited but not sent again", 0, client.starts.size)
         assertEquals("Fix the build and", holder.store.pendingDrafts().single().text)
+    }
+
+    @Test
+    fun p155_discardStopsADeliveryThatHasNotBeenSentYet() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false).apply { gate = CompletableDeferred() }
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        client.connect(true)
+        runCurrent()
+        assertEquals("delivery is under way", 1, client.starts.size)
+        controller.discardDraft("draft-1")
+        client.gate?.complete(Unit)
+        runCurrent()
+        assertEquals("the discarded task was still sent", 0, client.finished)
+        assertTrue("the draft came back", "draft-1" !in holder.store.all.value)
+    }
+
+    @Test
+    fun p155_aDeliveredDraftIsNotReportedAsNotSentAfterARestart() = runTest(mainDispatcher) {
+        val before = newHolder()
+        before.controller(OutboxClient(connected = false)).also { draftOn(before); it.send("draft-1", PROJECT) }
+        before.store.update("draft-1") { it.copy(startResult = NewTaskStartOutcome.Started(GoatThreadRef(ENV, "thr-1"))) }
+        val client = OutboxClient(connected = true)
+        val after = newHolder().also { it.controller(client) }
+        runCurrent()
+        assertEquals(0, client.starts.size)
+        assertNull(after.store.get("draft-1").deliveryError)
+        assertTrue(after.store.pendingDrafts().isEmpty())
+    }
+
+    @Test
+    fun p155_aLostAnswerIsRepeatedWordForWordAfterARestart() = runTest(mainDispatcher) {
+        val lost = OutboxClient(connected = false).apply { journals = true }
+        lost.answers += CoreValueResult.Failure("Request 'start_thread' timed out.", isUnavailable = true)
+        val before = newHolder()
+        val controller = before.controller(lost)
+        draftOn(before)
+        controller.send("draft-1", PROJECT)
+        lost.connect(true)
+        waitFor { lost.finished == 1 && !before.store.get("draft-1").submitting }
+        lost.connect(false)
+        assertEquals("wire-1", before.store.get("draft-1").sent?.params)
+        val client = OutboxClient(connected = true).apply { journals = true }
+        newHolder().controller(client)
+        waitFor { client.finished == 1 }
+        assertEquals("the same request, not a rebuilt one", listOf<String?>("wire-1"), client.repeated)
+        assertEquals(lost.starts.single().requestId, client.starts.single().requestId)
+    }
+
+    @Test
+    fun p155_aStartTheHostMayHaveForgottenIsNotSentAgain() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false)
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        holder.store.update("draft-1") { it.copy(sent = NewTaskSentStart(System.currentTimeMillis() - 31 * 60_000L, "wire-1")) }
+        client.connect(true)
+        advanceTimeBy(600_000)
+        assertEquals("a second thread", 0, client.starts.size)
+        assertEquals(MAYBE_STARTED, holder.store.get("draft-1").deliveryError)
+        controller.send("draft-1", PROJECT)
+        runCurrent()
+        assertTrue("the person's own resend is a new request", client.starts.single().requestId != "draft-1")
+    }
+
+    @Test
+    fun p155_aConflictSaysThatTheTaskStarted() = runTest(mainDispatcher) {
+        val client = OutboxClient(connected = false)
+        client.answers += CoreValueResult.Failure("Conflict", errorCode = "idempotency_conflict")
+        val holder = newHolder()
+        val controller = holder.controller(client)
+        draftOn(holder)
+        controller.send("draft-1", PROJECT)
+        client.connect(true)
+        advanceTimeBy(600_000)
+        assertEquals(1, client.starts.size)
+        assertTrue(holder.store.get("draft-1").deliveryError.orEmpty().contains("already started"))
+    }
+
+    @Test
+    fun p155_theHostGetsTheSavedRequestUnchanged() = runTest(mainDispatcher) {
+        val bridge = FakeNativeClientBridge().apply { rpcResponder = { true to """{"threadId":"thr-1"}""" } }
+        val live = attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        val saved = JSONObject().put("kind", "user").put("cwd", "/work/.wt/pr-42").put("text", "as sent").toString()
+        val result = withContext(NewTaskStartJournal(saved) {}) { live.startNewTask(prStart()) }
+        assertTrue("start: $result", result is CoreValueResult.Success)
+        assertTrue("no second checkout", bridge.sentRpcs.none { it.method == "git_prepare_pull_request_thread" })
+        val start = JSONObject(bridge.sentRpcs.last { it.method == "start_thread" }.paramsJson)
+        assertEquals("/work/.wt/pr-42" to "as sent", start.getString("cwd") to start.getString("text"))
+    }
+
+    @Test
+    fun p155_twoActivitiesShareOneOutbox() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertSame(NewTaskFlowHolder(app).store, NewTaskFlowHolder(app).store)
     }
 
     @Test
@@ -413,7 +485,12 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         controller.addAttachments("draft-1", listOf(ComposerAttachment(id = "a1", name = "new-task.png", kind = AttachmentKind.IMAGE, sizeLabel = "3 B", uriString = uri.toString(), mimeType = "image/png", sizeBytes = 3L)))
         fun current() = holder.store.get("draft-1").attachments.single().uriString.orEmpty()
         waitFor { current().startsWith("file:") }
-        assertArrayEquals(byteArrayOf(1, 2, 3), File(Uri.parse(current()).path!!).readBytes())
+        val copy = File(Uri.parse(current()).path!!)
+        assertArrayEquals(byteArrayOf(1, 2, 3), copy.readBytes())
+        assertTrue("kept out of cloud backup: $copy", copy.path.startsWith(context.noBackupFilesDir.path))
+        holder.controller(OutboxClient(connected = false)).discardDraft("draft-1")
+        waitFor { !copy.exists() }
+        assertFalse("a discarded draft leaves no file behind", copy.exists())
     }
 
     private companion object {
@@ -460,8 +537,20 @@ class Beta21NewTaskScreensTest {
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
 
         override val newTaskCatalog = MutableStateFlow(catalog)
+        var models = listOf(UI_MODEL)
+        val starts = mutableListOf<NewTaskStartRequest>()
         override suspend fun loadNewTaskModels(environmentId: String, projectId: String) =
-            CoreValueResult.Success(NewTaskModelCatalog(listOf(UI_MODEL), UI_MODEL.defaultSelection()))
+            CoreValueResult.Success(NewTaskModelCatalog(models, models.firstOrNull()?.defaultSelection()))
+
+        override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
+            starts += request
+            return CoreValueResult.Success(NewTaskStarted("mac", "thr-ui"))
+        }
+
+        fun connect(connected: Boolean) {
+            val phase = if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE
+            newTaskCatalog.value = catalog.copy(environments = catalog.environments.map { it.copy(phase = phase) })
+        }
 
         override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> {
             pullRequestInputs += input
@@ -518,7 +607,7 @@ class Beta21NewTaskScreensTest {
         val flow = NewTaskFlow(holder.store, holder.controller(client))
         registry.register(GoatRouteName.Thread) { shown ->
             val draft = ((shown as GoatRoute.Thread).target as GoatThreadTarget.Draft).draft
-            NewTaskDraftScreen(draft, client, flow)
+            NewTaskDraftScreen(draft, client, rememberNewTaskFlow(client))
         }
         prepare(flow)
         val navigator = GoatNavigator(GoatNavigationState(), registry)
@@ -594,6 +683,35 @@ class Beta21NewTaskScreensTest {
         assertTrue(rpcs.none { it.second == "create_project" })
     }
 
+    private fun queuedDraft(flow: NewTaskFlow) = flow.store.update("ui-draft") {
+        it.copy(
+            project = NewTaskProjectRef("mac", "p-mac"), text = "waiting", selection = UI_MODEL.defaultSelection(),
+            queued = NewTaskQueuedStart(System.currentTimeMillis(), "m1"),
+        )
+    }
+
+    @Test
+    fun p155_aDraftUnderAPickerIsStillOpen() {
+        val client = ScreenClient().apply { connect(false) }
+        val navigator = show(draftRoute, client) { queuedDraft(it) }
+        navigator.navigate(GoatRoute.NewTaskThreadSettings)
+        idle()
+        client.connect(true)
+        repeat(3) { idle() }
+        assertEquals("sent while the person was choosing a model", 0, client.starts.size)
+        while (navigator.stack.isNotEmpty()) navigator.goBack()
+        waitUntil { client.starts.isNotEmpty() }
+        assertEquals("sent once the draft is closed", 1, client.starts.size)
+    }
+
+    @Test
+    fun p155_anOfflineDraftWithoutAModelListCanStillBeQueued() {
+        val client = ScreenClient().apply { connect(false); models = emptyList() }
+        show(draftRoute, client) { queuedDraft(it); it.controller.setText("ui-draft", "corrected") }
+        fun descriptions() = nodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        assertTrue("actions: ${descriptions()}", "Queue message" in descriptions())
+    }
+
     @Test
     fun p2100_cycleHostMovesTheDraftToTheNextMachine() {
         val keys = HardwareKeyboardCommandRegistry()
@@ -647,11 +765,14 @@ class Beta21NewTaskScreensTest {
         val saved = NewTaskDraftState(
             requestId = "r", project = NewTaskProjectRef("mac", "p-mac"), text = "go",
             selection = UI_MODEL.defaultSelection().copy(providerInstanceId = "codex-work"),
-            queued = NewTaskQueuedStart(5L, "m1", failedUploads = 2, contextRecords = listOf(mention, app)),
+            queued = NewTaskQueuedStart(5L, "m1", failedUploads = 2), contextRecords = listOf(mention, app),
+            sent = NewTaskSentStart(7L, "wire"), startKey = "key-2",
         )
         persistence.save(saved, 1L)
         val loaded = persistence.load().single().first
         assertEquals(saved.queued, loaded.queued)
+        assertEquals(saved.contextRecords, loaded.contextRecords)
+        assertEquals(saved.sent to "key-2", loaded.sent to loaded.startKey)
         assertEquals("codex-work", loaded.selection?.providerInstanceId)
     }
 

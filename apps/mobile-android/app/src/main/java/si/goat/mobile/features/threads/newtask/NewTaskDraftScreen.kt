@@ -113,7 +113,14 @@ fun NewTaskDraftScreen(
 
     DisposableEffect(requestId) {
         store.activeRequestId = requestId
-        onDispose { if (store.activeRequestId == requestId) store.activeRequestId = null }
+        store.hold(requestId)
+        flow.holdWhile(requestId) {
+            navigator.stack.any { ((it.route as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft)?.draft?.requestId == requestId }
+        }
+        onDispose {
+            store.release(requestId)
+            if (store.activeRequestId == requestId) store.activeRequestId = null
+        }
     }
     // RN useInitialNewTaskProject: a draft whose project is gone returns to the project chooser, which hands the
     // chosen project to this same draft (draftId), so its text stays.
@@ -122,7 +129,8 @@ fun NewTaskDraftScreen(
             navigator.replace(GoatRoute.NewTaskProject(params = GoatRouteParams(mapOf("draftId" to requestId))))
         }
     }
-    LaunchedEffect(project?.ref) {
+    // Also when the machine returns: an offline one may have listed no models.
+    LaunchedEffect(project?.ref, catalog.connectionOf(catalog.environment(project?.environmentId.orEmpty()))?.phase) {
         val ready = project ?: return@LaunchedEffect
         if (state.project != ready.ref) store.update(requestId) { it.copy(project = ready.ref) }
         controller.ensureLoaded(requestId, ready)
@@ -197,7 +205,7 @@ fun NewTaskDraftScreen(
         val images = pastedImageAttachments(context, uris)
         val overflow = controller.addAttachments(requestId, images)
         alert = when {
-            images.size < uris.size -> NewTaskAlert("Could not paste image", "This image type cannot be attached.")
+            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP or HEIC, up to 10 MB.")
             overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
             else -> alert
         }
@@ -302,7 +310,7 @@ fun NewTaskDraftScreen(
             )
         }
         val modelsForProject = state.modelsFor == project.ref
-        val effectiveSelection = state.resolveEffectiveSelection(project.ref)
+        val effectiveSelection = state.resolveSendSelection(project.ref, deferred = isNewTaskDeliveryDeferred(environment?.fleet != null, connected))
         val modelsSettled = modelsForProject && (state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed)
         val uploadEnvironmentId = environment?.fleet?.transportEnvironmentId ?: project.environmentId
         if (effectiveSelection == null && modelsSettled) {
@@ -626,9 +634,11 @@ internal fun cyclableEnvironments(catalog: NewTaskCatalog): List<NewTaskEnvironm
 internal fun nextEnvironment(environments: List<NewTaskEnvironment>, currentId: String): NewTaskEnvironment? =
     if (environments.size < 2) null else environments[(environments.indexOfFirst { it.environmentId == currentId } + 1) % environments.size]
 
+private const val MAX_PASTED_IMAGE_BYTES = 10L * 1024L * 1024L
+
 private val PASTEABLE_IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif")
 
-/** Pasted images as draft attachments; a type the host cannot take is left out. */
+/** Pasted images as draft attachments; a type or size the host cannot take is left out. */
 internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<ComposerAttachment> = uris.mapNotNull { uri ->
     val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.lowercase()?.replace("image/jpg", "image/jpeg")
     if (type !in PASTEABLE_IMAGE_TYPES) return@mapNotNull null
@@ -642,6 +652,7 @@ internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<Com
             }
         }
     }
+    if (size > MAX_PASTED_IMAGE_BYTES) return@mapNotNull null
     ComposerAttachment(
         id = "paste-${UUID.randomUUID()}",
         name = name?.takeIf { it.isNotBlank() } ?: "pasted-image.${type!!.substringAfter('/')}",

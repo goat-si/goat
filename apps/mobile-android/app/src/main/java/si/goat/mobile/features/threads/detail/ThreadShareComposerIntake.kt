@@ -66,50 +66,82 @@ object ThreadShareComposerBridge {
 }
 
 /**
- * Private copies of files another app shared or offered. Android withdraws the read permission on their
- * content:// address, so a draft that waits needs its own file. They live in filesDir because the system and
- * "Clear cache" may empty cacheDir while a draft is still waiting; copies older than [MAX_AGE_MS] are removed.
+ * Private copies of files another app shared or offered. Android withdraws the read permission on their content://
+ * address, so a draft that waits needs its own file. They live in noBackupFilesDir: the cache may be emptied while a
+ * draft waits, and other apps' files do not belong in the cloud backup. New Task copies go with their draft; thread
+ * copies are removed after [MAX_AGE_MS] unless the thread's draft still uses them.
  */
 internal object DurableAttachmentCopies {
-    private const val FOLDER = "shared-attachments"
-    private const val MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
+    private const val DRAFTS = "shared-attachments/new-task"
+    private const val THREADS = "shared-attachments/threads"
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_AGE_MS = 30L * DAY_MS
     private const val MAX_COPY_BYTES = 50L * 1024L * 1024L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = ConcurrentHashMap<String, Deferred<File?>>()
 
-    /** Starts copying [uri] now, while its permission is fresh; [obtain] hands the result over. */
+    /** Starts copying [uri] for a new task now, while its permission is fresh; [obtain] hands the result over. */
     fun start(context: Context, uri: String, name: String) {
-        started[uri] = copyAsync(context, uri, name)
+        started[uri] = copyAsync(context, DRAFTS, uri, name)
     }
 
     /** The private copy of [uri], or null when it cannot be read (the caller keeps the original address). */
     suspend fun obtain(context: Context, uri: String, name: String): File? =
-        (started.remove(uri) ?: copyAsync(context, uri, name)).await()
+        (started.remove(uri) ?: copyAsync(context, DRAFTS, uri, name)).await()
+
+    /** Deletes New Task copies no draft uses any more; an address outside their folder is ignored. */
+    fun removeDraftCopies(context: Context, uris: Set<String>) {
+        if (uris.isEmpty()) return
+        val folder = File(context.noBackupFilesDir, DRAFTS)
+        scope.launch {
+            uris.mapNotNull { Uri.parse(it).path }.map(::File).filter { it.parentFile == folder }.forEach { it.delete() }
+        }
+    }
+
+    /** At start-up: New Task copies of an earlier run that no saved draft in [keep] uses. */
+    fun sweepDraftCopies(context: Context, keep: Set<String>) {
+        val folder = File(context.noBackupFilesDir, DRAFTS)
+        scope.launch {
+            folder.listFiles()?.filter { isOlder(it, DAY_MS) && Uri.fromFile(it).toString() !in keep }?.forEach { it.delete() }
+        }
+    }
 
     fun copyInto(context: Context, threadKey: String, files: List<ValidatedShareAttachment>, drafts: ThreadDraftStore) {
+        val threads = File(context.noBackupFilesDir, THREADS)
+        scope.launch { sweepThreadCopies(threads, drafts) }
         for (file in files) {
             val uri = file.uri.toString()
-            val copy = copyAsync(context, uri, file.name)
+            val copy = copyAsync(context, THREADS + "/" + Uri.encode(threadKey), uri, file.name)
             scope.launch {
                 val local = copy.await() ?: return@launch
-                drafts.mutate(threadKey) { draft -> draft.copy(attachments = draft.attachments.map { it.withLocalCopy(uri, local) }) }
+                val draft = drafts.mutate(threadKey) { draft -> draft.copy(attachments = draft.attachments.map { it.withLocalCopy(uri, local) }) }
+                if (!draft.uses(local)) local.delete()
             }
         }
     }
 
-    private fun copyAsync(context: Context, uri: String, name: String): Deferred<File?> {
-        val app = context.applicationContext
-        return scope.async { copy(app, uri, name) }
+    private fun sweepThreadCopies(threads: File, drafts: ThreadDraftStore) {
+        for (folder in threads.listFiles().orEmpty()) {
+            val draft = drafts.get(Uri.decode(folder.name))
+            folder.listFiles()?.filter { isOlder(it, MAX_AGE_MS) && !draft.uses(it) }?.forEach { it.delete() }
+        }
     }
 
-    private fun copy(context: Context, uri: String, name: String): File? {
-        val root = File(context.filesDir, FOLDER)
-        val expired = System.currentTimeMillis() - MAX_AGE_MS
-        root.listFiles()?.filter { it.lastModified() in 1L until expired }?.forEach { it.deleteRecursively() }
-        val folder = File(root, UUID.randomUUID().toString())
-        val target = File(folder, ShareIntentIntake.sanitizeFilename(name))
+    private fun ThreadDraftEntry.uses(file: File): Boolean = Uri.fromFile(file).toString().let { uri -> attachments.any { it.uriString == uri } }
+
+    private fun isOlder(file: File, ageMs: Long): Boolean = file.lastModified() in 1L until System.currentTimeMillis() - ageMs
+
+    private fun copyAsync(context: Context, folder: String, uri: String, name: String): Deferred<File?> {
+        val app = context.applicationContext
+        return scope.async { copy(app, File(app.noBackupFilesDir, folder), uri, name) }
+    }
+
+    private fun copy(context: Context, folder: File, uri: String, name: String): File? {
+        // The attachment keeps its own name; a long one in Hangul would not fit in a file name.
+        val extension = name.substringAfterLast('.', "").filter { it.isLetterOrDigit() && it.code < 128 }.take(10)
+        val target = File(folder, UUID.randomUUID().toString() + if (extension.isEmpty()) "" else ".$extension")
         val copied = runCatching {
-            check(folder.mkdirs())
+            folder.mkdirs()
             val input = checkNotNull(context.contentResolver.openInputStream(Uri.parse(uri)))
             input.use { source ->
                 target.outputStream().use { sink ->
@@ -126,7 +158,7 @@ internal object DurableAttachmentCopies {
                 }
             }
         }.isSuccess
-        if (!copied) folder.deleteRecursively()
+        if (!copied) target.delete()
         return target.takeIf { copied }
     }
 }
@@ -444,7 +476,7 @@ object ShareIntentIntake {
         return UNSAFE_TEXT_SCHEMES.any { lower.startsWith(it) }
     }
 
-    internal fun sanitizeFilename(raw: String): String {
+    private fun sanitizeFilename(raw: String): String {
         val cleaned = raw
             .replace('\\', '/')
             .substringAfterLast('/')
