@@ -776,6 +776,7 @@ struct Takes(Duration);
 impl Dialer for Takes {
     type Stream = DuplexStream;
     async fn dial(&self, _: NodeId, _: &str) -> io::Result<DuplexStream> {
+        // discipline-allow: test-fixed-sleep paused clock, no real time passes
         tokio::time::sleep(self.0).await;
         Ok(healthy())
     }
@@ -806,7 +807,10 @@ async fn a_slow_direct_dial_comes_up_soon() {
                 }
             };
             let copies = async {
-                while copying {
+                loop {
+                    if !copying {
+                        break;
+                    }
                     let call = transport.call(PEER, "peer", replicate(1));
                     if matches!(tokio::time::timeout(deadline, call).await, Ok(Ok(_))) {
                         up.notify_one();
@@ -819,6 +823,7 @@ async fn a_slow_direct_dial_comes_up_soon() {
                 () = beats => {}
                 () = copies => {}
                 () = up.notified() => {}
+                // discipline-allow: test-fixed-sleep paused clock, no real time passes
                 () = tokio::time::sleep(Duration::from_secs(20)) => {}
             }
             worst = worst.max(begin.elapsed());

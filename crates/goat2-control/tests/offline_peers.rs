@@ -532,7 +532,7 @@ async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: 
 async fn a_relay_restart_elects_nobody_the_base_would_not() {
     gate_adds_no_election(
         ControlTimings::relay(),
-        &[3_000, 4_500, 5_300],
+        &[3_000, 4_500, 6_500],
         &[100, 1_000],
     )
     .await;
