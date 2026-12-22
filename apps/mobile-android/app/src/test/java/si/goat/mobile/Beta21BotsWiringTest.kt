@@ -318,6 +318,13 @@ class Beta21BotsWiringTest {
         assertEquals(setOf("status", "list_attempts"), sent("bot_api").map { it.getJSONObject("request").getString("op") }.toSet())
     }
 
+    @Test
+    fun a6_homeWorkListReadsTheHostsBotWorkArray() {
+        workRows.put(workRow("working"))
+        openChat()
+        assertEquals(listOf("Nightly indexer"), viewModel.uiState.value.snapshot!!.workTasks.map { it.title })
+    }
+
     // ---- A-19: image paste ----
 
     private fun imageUri(): Uri {

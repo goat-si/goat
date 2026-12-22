@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
+import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 
@@ -52,6 +53,13 @@ internal object BotWorkLiveStore {
 }
 
 internal object LiveBotWorkBridge {
+    /** The host answers list_bot_work with a botWork array (CommandValue.bot_work); the Home work list reads rows. */
+    fun withRows(rawJson: String): String {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return rawJson
+        val rows = root.optJSONArray("botWork") ?: root.optJSONObject("value")?.optJSONArray("botWork") ?: return rawJson
+        return JSONObject().put("rows", rows).toString()
+    }
+
     /** Publishes the bot's live rows and the stall notices of its open chat. Runs whenever the service builds a snapshot. */
     fun publish(
         runtime: LiveGoatCoreClientRuntime,

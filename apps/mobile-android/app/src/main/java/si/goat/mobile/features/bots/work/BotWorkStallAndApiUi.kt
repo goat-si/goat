@@ -74,7 +74,7 @@ internal fun BotWorkStallAndApiUi(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
+            color = colors.groupedCard,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -125,7 +125,7 @@ internal fun BotWorkStallAndApiUi(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
+            color = colors.groupedCard,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,

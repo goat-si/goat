@@ -348,7 +348,7 @@ internal class LiveGoatBotFullService(
                     val filesDeferred = async { LiveGoatBotFilesClient.listBotFiles(route, runtime, ::freshCid) }
                     threadDeferred?.await()
                     (notesDeferred.await() as? CoreValueResult.Success)?.let { cachedNotes = LiveGoatBotFullSupport.parseNotes(it.value) }
-                    (workDeferred.await() as? CoreValueResult.Success)?.let { cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(it.value, directHubEnv) }
+                    (workDeferred.await() as? CoreValueResult.Success)?.let { cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(si.goat.mobile.features.bots.work.LiveBotWorkBridge.withRows(it.value), directHubEnv) }
                     (schedDeferred.await() as? CoreValueResult.Success)?.let {
                         cachedRoutines = LiveGoatBotFullSupport.parseRoutines(it.value, sessionAdapter, directHubEnv)
                     }
