@@ -274,7 +274,10 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let rig = VoiceRig()
         let store = rig.makeStore()
         let model = SwitchingModel()
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        // The package test target has no host app, so this needs a runner that provides a window scene.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in this test runner")
+        }
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(
             rootView: SwitchingComposer(model: model, store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
