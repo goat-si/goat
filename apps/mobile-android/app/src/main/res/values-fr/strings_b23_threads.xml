@@ -59,7 +59,7 @@
     <string name="b23t_standing_hide">Masquer les instructions permanentes</string>
     <string name="b23t_bot_reset">Session du bot réinitialisée</string>
     <string name="b23t_context_cleared">Contexte effacé</string>
-    <string name="b23t_review_diff">Examiner %1$s avec des modifications, %2$d ajouts, %3$d suppressions</string>
+    <string name="b23t_review_diff">Examiner %1$s avec des modifications. Ajouts : %2$d, suppressions : %3$d</string>
     <string name="b23t_revert">Rétablir</string>
     <string name="b23t_retry_output">Recharger la sortie</string>
     <plurals name="b23t_questions">

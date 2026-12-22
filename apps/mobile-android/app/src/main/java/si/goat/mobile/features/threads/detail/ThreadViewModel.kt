@@ -145,8 +145,10 @@ class ThreadViewModel(
         sideChatMetaFlow,
     ) { liveData, providersVer, suggestionVer, _ -> Triple(liveData, providersVer, suggestionVer) }
 
+    /** Asked for once: asking again tells the client that this thread is the one on screen. */
+    private val threadFlow = coreClient.observeThread(threadId)
     val uiState: StateFlow<ThreadUiState> = combine(
-        combine(coreClient.observeThread(threadId), invalidation, connectionStateFlow) { s, inv, conn -> Triple(s, inv, conn) },
+        combine(threadFlow, invalidation, connectionStateFlow) { s, inv, conn -> Triple(s, inv, conn) },
         store.observe(threadId),
         chrome,
         catalogSignalsFlow,
@@ -721,9 +723,7 @@ class ThreadViewModel(
             coreClient.retryOutboxItem(threadId, outboxId).also { showSendResult(it, ComposerCopy.formatActionError(it)) }.let(::actionResultError)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Throwable) {
-            say(ThreadNotice.RETRY_FAILED).also(::showFeedback)
-        }
+        } catch (_: Throwable) { say(ThreadNotice.RETRY_FAILED).also(::showFeedback) }
     }
 
     fun cancelOutbox(outboxId: String) = runReservedAction(actionId = outboxId) {
@@ -731,9 +731,7 @@ class ThreadViewModel(
             handleActionResult(coreClient.cancelOutboxItem(threadId, outboxId))
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Throwable) {
-            showFeedback(say(ThreadNotice.CANCEL_FAILED))
-        }
+        } catch (_: Throwable) { showFeedback(say(ThreadNotice.CANCEL_FAILED)) }
         null
     }
 
@@ -785,7 +783,7 @@ class ThreadViewModel(
         val shown = if (result is CoreActionResult.QueuedOffline) say(ThreadNotice.QUEUED) else message
         chrome.update { it.copy(feedbackMessage = shown) }
         if (result is CoreActionResult.QueuedOffline) queuedNoticeJob = scope.launch {
-            coreClient.awaitOutboxSettled(threadId, result.outboxId)
+            threadFlow.awaitOutboxSettled(result.outboxId)
             chrome.update { if (it.feedbackMessage == shown) it.copy(feedbackMessage = null) else it }
         }
     }

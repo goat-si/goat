@@ -7,7 +7,10 @@ Branch `goat2_android_b23_a6_thread_bubbles_errors_l10n`, based on `pr/android-n
 
 - **Bubbles (`RM-16`).** `UserMessageMarkdown` (`ThreadMarkdownBlocks.kt`) gives each block to `RichMarkdownDocument`, except the ones
   only this screen can style: blocks with a skill, a mention, a file, a thread link or the leading command. Code stays a code
-  block, so a visual somebody pasted into a message is shown and not run. `<goat_context>` is still removed first.
+  block, so a visual somebody pasted into a message is shown and not run. Quotes are drawn here too: the Rust parser drops the
+  numbers of a list in a quote. Only display formulas are typeset, because dollar signs in a message are mostly shell variables.
+  The Rust parser reports a block after its indentation, so a block is cut at the start of its line. JVM tests run the Kotlin
+  parser, so a test covers that rule directly. `<goat_context>` is still removed first.
 - **Long press.** `RichMarkdownDocument` makes its text selectable, which would take the long press that opens the message
   actions. Bubbles set `LocalInsideSelectionContainer`, so the press reaches the bubble.
 - **Lines in the dark.** The theme's border colour is nearly the bubble's own colour in dark mode: rules, quote bars and table
@@ -25,7 +28,10 @@ Branch `goat2_android_b23_a6_thread_bubbles_errors_l10n`, based on `pr/android-n
 ## Known limits
 
 - Skills and mentions inside a table cell are not highlighted. The shared table has no hook for it.
-- Inline formulas and images in a block that also holds a skill or mention stay as typed.
+- Inline formulas stay as typed. So do images in a block that also holds a skill or mention.
+- Still English: refusals from `ThreadOperationsController.kt`, `ThreadChildApprovals.kt`, `FileChangeInlineDiffLoader.kt`,
+  `ThreadCompactBeforeSend.kt`, `ThreadRouteHeader.kt` (side chat) and `ThreadMessageActionSheet.kt`, and what the core client returns.
+- When `/compact` before a send is queued offline, `ThreadCompactBeforeSend.kt` shows its own notice, which does not go away by itself.
 - `ThreadControlActions.kt` (queue banner) and `ThreadSheetDestinations.kt` (fork, clear and model sheets) still show raw error text. They
   are outside this lane.
 
@@ -35,6 +41,8 @@ Branch `goat2_android_b23_a6_thread_bubbles_errors_l10n`, based on `pr/android-n
   four hold behaviour that must not change.
 - Two older tests asserted the old behaviour and were updated: `ThreadSheetsParityTest` (English literals) and
   `ThreadViewModelAndParserTest` ("IOException" in the banner).
-- NOT RUN: emulator or phone, a live host, TalkBack. The bubble was looked at as a headless render in light and dark.
+- The first independent review passed without a P0 or P1. Its four P2 findings are fixed: indented lists, lists in quotes, dollar
+  signs read as formulas, and a late send result that marked a covered thread as the one on screen.
+- With JDK 21 `Wave12FGoatBotFullTest` fails on the narrow space Java prints before AM. It passes with JDK 17, which CI uses.
+- NOT RUN: the Rust Markdown parser with these messages, emulator or phone, a live host, TalkBack. The bubble was looked at as a headless render in light and dark.
 - The `cxc` command is not installed on the lane machine, so this file is the record of the loop.
-

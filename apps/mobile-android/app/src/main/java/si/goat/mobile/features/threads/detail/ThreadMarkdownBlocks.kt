@@ -7,14 +7,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -211,24 +210,34 @@ private class UserMessageBlock(val block: RichBlock, val source: String, val dra
 
 /**
  * The blocks of [markdown]. This screen draws the ones with a skill, a mention, a file or a thread link, since only it styles
- * those, and code, which stays code: a visual somebody pasted is not run. [RichMarkdownDocument] draws all others.
+ * those, quotes, whose lists the shared renderer shows without their numbers, and code, which stays code: a visual somebody
+ * pasted is not run. [RichMarkdownDocument] draws all others.
  */
 private fun userMessageBlocks(markdown: String): List<UserMessageBlock> {
     val blocks = RichMarkdownBlockCache.getOrParse(markdown).blocks
     return blocks.mapIndexed { index, block ->
-        val start = block.sourceOffset.coerceIn(0, markdown.length)
-        val end = (blocks.getOrNull(index + 1)?.sourceOffset ?: markdown.length).coerceIn(start, markdown.length)
+        val start = blockLineStart(markdown, block.sourceOffset)
+        val end = blocks.getOrNull(index + 1)?.let { blockLineStart(markdown, it.sourceOffset) }?.coerceAtLeast(start) ?: markdown.length
         val drawnHere = when (block) {
-            is RichBlock.Fence, is RichBlock.Details, is RichBlock.ArtifactTemplate -> true
+            is RichBlock.Fence, is RichBlock.Details, is RichBlock.Quote, is RichBlock.ArtifactTemplate -> true
             is RichBlock.Paragraph -> hasComposerTokens(block.text, atStart = index == 0)
             is RichBlock.Heading -> hasComposerTokens(block.text)
-            is RichBlock.Quote -> hasComposerTokens(block.text)
             is RichBlock.ListBlock -> block.items.any { hasComposerTokens(it) }
             is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay -> false
         }
         UserMessageBlock(block, markdown.substring(start, end).trimEnd(), drawnHere)
     }
 }
+
+/** Where the line of [offset] starts. The Rust parser reports a block after its indentation, which decides how a list nests. */
+internal fun blockLineStart(markdown: String, offset: Int): Int {
+    val at = offset.coerceIn(0, markdown.length)
+    var start = at
+    while (start > 0 && markdown[start - 1] == ' ') start--
+    return if (start == 0 || markdown[start - 1] == '\n') start else at
+}
+
+private val QUOTE_MARK = Regex("""^ {0,3}> ?""", RegexOption.MULTILINE)
 
 private fun hasComposerTokens(text: String, atStart: Boolean = false): Boolean =
     "-thread://v1/" in text || ComposerMentionLinks.find(text).isNotEmpty() ||
@@ -252,8 +261,9 @@ internal fun UserMessageMarkdown(
     val inBubble = remember(colors) { bubbleColors(colors) }
     // A long press on the bubble opens the message actions. Selectable text would take that press for itself.
     CompositionLocalProvider(LocalInsideSelectionContainer provides true, LocalGoatColors provides inBubble) {
-        if (blocks.none { it.drawnHere }) {
-            RichMarkdownDocument(markdown = markdown, visualScopeId = messageId)
+        // Dollar signs in a message are mostly shell variables and prices, so only a display formula is typeset.
+        if (blocks.none { it.drawnHere || it.block is RichBlock.MathDisplay }) {
+            RichMarkdownDocument(markdown = markdown, visualScopeId = messageId, mathRenderingEnabled = false)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 blocks.forEachIndexed { index, part ->
@@ -261,8 +271,10 @@ internal fun UserMessageMarkdown(
                         // One size for all headings of a message, whichever of them holds a token.
                         if (part.drawnHere || part.block is RichBlock.Heading) {
                             UserMessageBlockView(part, messageId, atStart = index == 0, onCopyCode, onOpenThreadLink, foldDepth)
-                        } else {
+                        } else if (part.block is RichBlock.MathDisplay) {
                             RichMarkdownDocument(markdown = part.source, visualScopeId = "$messageId:$index")
+                        } else {
+                            RichMarkdownDocument(markdown = part.source, visualScopeId = "$messageId:$index", mathRenderingEnabled = false)
                         }
                     }
                 }
@@ -300,9 +312,21 @@ private fun UserMessageBlockView(
                 }
             }
         }
-        is RichBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(colors.border, RoundedCornerShape(2.dp)))
-            UserMessageText(block.text, body.copy(color = colors.foregroundMuted), onOpenThreadLink, Modifier.padding(start = 10.dp))
+        is RichBlock.Quote -> Box(
+            Modifier
+                .fillMaxWidth()
+                .drawBehind { drawRoundRect(colors.border, size = Size(3.dp.toPx(), size.height), cornerRadius = CornerRadius(2.dp.toPx())) }
+                .padding(start = 13.dp),
+        ) {
+            val quoted = remember(part.source) { QUOTE_MARK.replace(part.source, "") }
+            if (foldDepth < MAX_DETAILS_NESTING_DEPTH) {
+                val muted = remember(colors) { colors.copy(foreground = colors.foregroundMuted) }
+                CompositionLocalProvider(LocalGoatColors provides muted) {
+                    UserMessageMarkdown(quoted, messageId, onCopyCode, onOpenThreadLink, foldDepth + 1)
+                }
+            } else {
+                Text(quoted, style = body.copy(color = colors.foregroundMuted))
+            }
         }
         is RichBlock.Fence -> CodeBlockCard(
             language = block.info.ifBlank { null },

@@ -2,10 +2,11 @@ package si.goat.mobile.features.threads.detail
 
 import androidx.annotation.StringRes
 import java.util.Locale
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import si.goat.mobile.R
-import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.attach.ComposerAttachText
 
 /** What the thread screen tells the person. [english] stands in where no resources exist, as in plain JVM tests. */
@@ -48,8 +49,8 @@ internal fun composerTextWithoutResources(text: ComposerAttachText): String = wh
 
 /** Keeps the names of exception classes out of what the person reads. They say nothing to them, and the log has them. */
 internal object ThreadNoticeText {
-    private const val CLASS = """(?:[A-Za-z_$][\w$]*\.)*[A-Z][\w$]*(?:Exception|Error)\b"""
-    private val IN_BRACKETS = Regex("""\s*\((?:$CLASS|Error)(?::[^)]*)?\)""")
+    private const val CLASS = """(?:[A-Za-z_$][\w$]*\.)*[A-Z][\w$]*(?:Exception|Error)\b(?!\.[a-z])"""
+    private val IN_BRACKETS = Regex("""\s*\((?:$CLASS(?::[^)]*)?|Error)\)""")
     private val ANYWHERE = Regex("""(?<![\w$.])$CLASS""")
 
     /** [message] without a class name in brackets, or [fallback] when the message is itself an exception's text. */
@@ -64,8 +65,8 @@ internal object ThreadNoticeText {
  * Returns once the message no longer waits: the computer accepted it, the person took it back, or the computer refused it.
  * A refused message keeps its own row with the reason and Retry.
  */
-internal suspend fun GoatCoreClient.awaitOutboxSettled(threadId: String, outboxId: String) {
-    observeThread(threadId).first { thread ->
+internal suspend fun StateFlow<ThreadDetailSnapshot?>.awaitOutboxSettled(outboxId: String) {
+    first { thread ->
         thread != null && thread.outbox.none { it.id == outboxId && it.status != OutboxStatus.FAILED }
     }
 }

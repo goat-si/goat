@@ -93,6 +93,7 @@ import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.TurnDiffStat
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCards
+import si.goat.mobile.features.threads.detail.blockLineStart
 import si.goat.mobile.features.threads.detail.bubbleColors
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
 import si.goat.mobile.features.richcontent.ProvideRichContent
@@ -221,6 +222,30 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         for (part in listOf("7.", "run ${'$'}cxc-loop", "8.", "stop")) assertTrue("$part in ${texts()}", has(part))
         assertTrue(isHighlighted("run ${'$'}cxc-loop", "${'$'}cxc-loop"))
         assertFalse(isHighlighted("/status is no command here", "/status"))
+    }
+
+    /** The Rust parser, which tests do not load, reports a block after its spaces. Cut there, "b" would nest under "a". */
+    @Test
+    fun rm16_aBlockIsCutAtTheStartOfItsLine() {
+        val text = "Intro\n\n  - a\n  - b"
+        assertEquals(7, blockLineStart(text, text.indexOf("- a")))
+        assertEquals(7, blockLineStart(text, 7))
+        assertEquals("Not at a line start, so it stays", 3, blockLineStart("a  b", 3))
+        assertEquals(0, blockLineStart("   1. a", 3))
+        assertEquals(text.length, blockLineStart(text, 99))
+        bubble("$text\n\nRun ${'$'}cxc-loop") { for (item in listOf("a", "b")) assertTrue("$item in ${texts()}", has(item)) }
+    }
+
+    @Test
+    fun rm16_aQuoteKeepsItsListAndTable() = bubble("> 1. rotate the key\n> 2. deploy ${'$'}goat\n>\n> | A | B |\n> |---|---|\n> | 1 | 2 |\n>\n> > inner") {
+        for (part in listOf("1.", "rotate the key", "2.", "deploy ${'$'}goat", "A", "inner")) assertTrue("$part in ${texts()}", has(part))
+        assertTrue(isHighlighted("deploy ${'$'}goat", "${'$'}goat"))
+        assertTrue("${texts()}", texts().none { ">" in it || "|--" in it })
+    }
+
+    @Test
+    fun rm16_shellTextAndPricesStayAsTyped() {
+        for (text in listOf("PATH=${'$'}{HOME}/bin:${'$'}{PATH}", "from ${'$'}x to ${'$'}y")) bubble("$text\n\n> $text") { assertEquals("${texts()}", 2, count(text)) }
     }
 
     @Test
@@ -381,7 +406,7 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("Could not send message. Draft preserved.", shownFor("Could not send message (SendError). Draft preserved."))
         assertPlain("a host refusal", shownFor("java.io.IOException: Connection reset by peer"))
         assertPlain("a wrapped error", shownFor("Failed: kotlinx.coroutines.TimeoutCancellationException: Timed out"))
-        for (own in listOf("The error (E42) came from the host.", "Exception handling is on.", "Fix the Error first (see log).")) assertEquals(own, shownFor(own))
+        for (own in listOf("The error (E42) came from the host.", "Exception handling is on.", "Fix the Error first (see log).", "Request failed (Error: insufficient credits).", "Could not open AppError.kt")) assertEquals(own, shownFor(own))
 
         val absent = object : GoatCoreClient by PreviewGoatCoreClient() {
             override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = MutableStateFlow(null)
@@ -410,8 +435,9 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
     // ---- The offline notice ----
 
     private inner class OutboxClient : GoatCoreClient by PreviewGoatCoreClient() {
+        var observed = 0
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(snapshot())
-        override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = thread
+        override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = thread.also { observed++ }
         override suspend fun sendMessageWithOptions(threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>): CoreActionResult = queued(text)
         override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult = CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
         private fun queued(id: String): CoreActionResult {
@@ -457,6 +483,7 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         assertNotNull(notice())
         client.deliver("five")
         assertNull("A retried message counts as well", notice())
+        assertEquals("Observing a thread again would mark it as the one on screen", 1, client.observed)
     }
 
     @Test
