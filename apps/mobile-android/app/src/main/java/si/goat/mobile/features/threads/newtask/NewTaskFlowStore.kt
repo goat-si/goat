@@ -319,7 +319,7 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     fun pendingDrafts(): List<NewTaskDraftState> {
         val snapshotOrder = synchronized(this) { HashMap(order) }
         return drafts.value.values
-            .filter { it.project != null && it.startResult !is NewTaskStartOutcome.Started && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
+            .filter { it.startResult !is NewTaskStartOutcome.Started && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
             .sortedByDescending { snapshotOrder[it.requestId] ?: 0L }
     }
 

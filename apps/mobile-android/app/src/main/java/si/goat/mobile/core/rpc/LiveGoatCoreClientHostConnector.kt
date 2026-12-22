@@ -111,6 +111,8 @@ internal class LiveGoatCoreClientHostConnector(
             workspaceFlow.update {
                 if (it.connectionState is CoreConnectionState.Error) it.copy(connectionState = CoreConnectionState.Disconnected) else it
             }
+            // Says that there is no computer, so nothing waits for one.
+            runtime.rebuildHostList()
             return true
         }
         val hosts = loaded.sortedByDescending { it.environmentId == saved }

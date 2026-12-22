@@ -537,13 +537,12 @@ internal class LiveGoatCoreClientFrames(
                 runCatching { onArtifactFrame?.invoke(targetEnv, root) ?: ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(targetEnv, root) }
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> {
+                terminalState.subscriptionErrors.accept(root)
                 val errReqId = routed?.reqId ?: root.optNullableString("reqId").orEmpty()
                 val errMsg = routed?.errorMessage ?: root.optString("message", "")
+                val errCode = routed?.errorCode ?: root.optString("code", "unknown")
                 if (errReqId.isNotBlank()) threadFrames.failBackfillWaiter(errReqId, errMsg)
-                GoatCoreLog.w(
-                    "Host error frame env=$environmentId code=${routed?.errorCode ?: root.optString("code", "unknown")} " +
-                        "reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg",
-                )
+                GoatCoreLog.w("Host error frame env=$environmentId code=$errCode reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg")
             }
         }
         return type

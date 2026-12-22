@@ -1,7 +1,9 @@
 package si.goat.mobile.navigation
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -12,6 +14,8 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatCapsuleDock
 import si.goat.mobile.designsystem.components.GoatDockComposer
 import si.goat.mobile.designsystem.components.GoatDockItem
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
  * RN `WorkspaceMuseDock` (WorkspaceMuseDock.tsx:143-311), the phone's floating dock, drawn by lane A4's shared
@@ -61,6 +65,10 @@ fun WorkspaceMuseDock(
         },
         composer = composerLabel?.let { GoatDockComposer(placeholder = it, onClick = onComposer) },
         // Lane A4's GoatFloatingDockLayout places the dock: navigation bar, 14dp sides, 6dp below (pass-13 N14-302).
-        modifier = modifier.fillMaxWidth(),
+        // RN's dock is a solid card (WorkspaceMuseDock.tsx bg-card): the list must not show through the glass tint.
+        modifier = modifier.fillMaxWidth().background(
+            GoatTheme.colors.card,
+            RoundedCornerShape(if (composerLabel == null) GoatRadius.Dock else GoatRadius.DockWithComposer),
+        ),
     )
 }

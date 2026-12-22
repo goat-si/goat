@@ -755,10 +755,10 @@ class Beta21NewTaskScreensTest {
     fun p108_onlyImagesTheHostTakesArePasted() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val png = Uri.parse("content://clip.test/one.png")
-        val svg = Uri.parse("content://clip.test/two.svg")
+        val page = Uri.parse("content://clip.test/two.html")
         val provider = object : ContentProvider() {
             override fun onCreate() = true
-            override fun getType(uri: Uri) = if (uri == png) "image/png" else "image/svg+xml"
+            override fun getType(uri: Uri) = if (uri == png) "image/png" else "text/html"
             override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?) =
                 MatrixCursor(arrayOf("_display_name", "_size")).apply { addRow(arrayOf<Any>("one.png", 2_048L)) }
             override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -766,7 +766,7 @@ class Beta21NewTaskScreensTest {
             override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
         }
         ShadowContentResolver.registerProviderInternal("clip.test", provider)
-        val pasted = pastedImageAttachments(context, listOf(png, svg)).single()
+        val pasted = pastedImageAttachments(context, listOf(png, page)).single()
         assertEquals("one.png", pasted.name)
         assertEquals("image/png", pasted.mimeType)
         assertEquals(2_048L, pasted.sizeBytes)

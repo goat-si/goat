@@ -59,6 +59,8 @@ class NewTaskDraftController(
     private val store: NewTaskFlowStore,
     private val scope: CoroutineScope,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    /** Makes every file of a draft this app's own before its message is queued; the name of one that cannot be read, or null. */
+    private val keepFiles: suspend (requestId: String) -> String? = { null },
 ) {
     fun addContextRecord(requestId: String, record: NewTaskContextWireRecord) {
         store.update(requestId) { draft ->
@@ -551,7 +553,14 @@ class NewTaskDraftController(
         }
         if (deferred) {
             if (automatic) return NewTaskStartOutcome.Queued
-            store.update(requestId) {
+            if (!store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
+            val lost = try {
+                keepFiles(requestId)
+            } finally {
+                store.updateExisting(requestId) { it.copy(submitting = false) }
+            }
+            if (lost != null) return NewTaskStartOutcome.Refused("Attachment not available", "“$lost” can no longer be read. Remove it and add it again.")
+            store.updateExisting(requestId) {
                 it.copy(
                     selection = selection,
                     // The branch list is gone after a restart, so a worktree keeps the base it was queued with.
@@ -561,6 +570,8 @@ class NewTaskDraftController(
                     startResult = NewTaskStartOutcome.Queued,
                 )
             }
+            // Not awaited: this draft's send must be over before the outbox can take it when the machine returns right now.
+            scope.launch(Dispatchers.IO) { store.flush() }
             return NewTaskStartOutcome.Queued
         }
         if (!store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
