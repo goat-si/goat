@@ -139,3 +139,19 @@ PR2 (`goat2_media_opts_2_client`) is merged into this branch, so the inspector r
   `pnpm check:ratchets` exit 0 (64 PASS, 0 FAIL); `pnpm check:i18n` 0 problems. Screens in their normal states did
   not change, so the uploaded screenshots stand.
 - NOT RUN: fast CI on this head (held until lane U's last fixes land; one run on the last head).
+
+## Comparison round 2 (lane C ledger on 2b6d3d7247), PR4 rows
+
+- Row 15: the lightbox checkerboard was there but drawn with the light theme's black-alpha squares on the always-dark
+  stage, so it could not be seen. The lightbox frame now uses its own light-on-dark checker tokens
+  (`--media-lightbox-checker-a/b` in `apps/web/src/media-gen/media-studio.css`); the Chromium test checks the computed
+  background and takes a `transparent-*` shot at both sizes and themes.
+- N7: a recorded pixel size ("1536x1024", OpenAI) no longer repeats as a Resolution row. It folds into Pixels, which
+  names the request only when the result clearly differs; tiers ("2K") keep their row. Pixel strings show as "W × H",
+  also on the running card (`apps/web/src/media-gen/mediaLabels.ts`).
+- N8: the running card's option line wraps to two lines instead of cutting off the quality.
+- N2: at 600 px or narrower, or with a coarse pointer, tile, lightbox and inspector buttons are at least 44 px each way;
+  the Chromium test measures them at 390 px.
+- N9 (PR4 part): media lengths and elapsed times read through the locale (`mediaGen.duration.seconds`: "4초", "4s",
+  "4 s"); a minute or more stays m:ss. The too-large sentence ends in 해요체. The error sentences, 제공자, 모양 and the
+  picker strings are PR3's (lane U).

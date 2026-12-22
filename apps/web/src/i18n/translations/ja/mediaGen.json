@@ -28,6 +28,7 @@
   "mediaGen.change.line": "{model} 用に調整: {changes}",
   "mediaGen.change.transparentOff": "透明な背景をオフ",
   "mediaGen.change.value": "{option} {from} → {to}",
+  "mediaGen.duration.seconds": "{seconds}秒",
   "mediaGen.empty.filtered": "まだありません",
   "mediaGen.empty.filteredSubtitle": "このフィルターに一致する項目がここに表示されます。",
   "mediaGen.empty.showAll": "すべて表示",

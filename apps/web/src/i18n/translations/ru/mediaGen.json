@@ -28,6 +28,7 @@
   "mediaGen.change.line": "Для {model}: {changes}",
   "mediaGen.change.transparentOff": "Прозрачный фон выключен",
   "mediaGen.change.value": "{option} {from} → {to}",
+  "mediaGen.duration.seconds": "{seconds} с",
   "mediaGen.empty.filtered": "Пока пусто",
   "mediaGen.empty.filteredSubtitle": "Элементы, подходящие под этот фильтр, появятся здесь.",
   "mediaGen.empty.showAll": "Показать все",

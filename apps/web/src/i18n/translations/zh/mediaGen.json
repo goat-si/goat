@@ -28,6 +28,7 @@
   "mediaGen.change.line": "已为 {model} 调整：{changes}",
   "mediaGen.change.transparentOff": "已关闭透明背景",
   "mediaGen.change.value": "{option} {from} → {to}",
+  "mediaGen.duration.seconds": "{seconds}秒",
   "mediaGen.empty.filtered": "暂无内容",
   "mediaGen.empty.filteredSubtitle": "符合此筛选条件的项目将显示在这里。",
   "mediaGen.empty.showAll": "显示全部",

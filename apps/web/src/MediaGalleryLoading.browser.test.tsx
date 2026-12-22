@@ -139,6 +139,31 @@ describe("Media Studio gallery and lightbox screenshots", () => {
           await act(async () => {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
           });
+          // The transparent cut-out sits on a checkerboard in the lightbox too, light on the dark stage (ledger row 15).
+          await act(async () => {
+            (host.querySelector('[data-media-tile="' + items[11]?.id + '"]') as HTMLElement).click();
+          });
+          await expect.poll(() => document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]")).not.toBeNull();
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          const frame = document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]") as HTMLElement;
+          expect(getComputedStyle(frame).backgroundImage).toContain("conic-gradient(rgba(255, 255, 255");
+          await page.screenshot({ path: "../../../.vitest/lane-g/transparent-" + name + ".png" });
+          if (width < 600) {
+            // Ledger N2: at phone width every lightbox, inspector and tile button is a 44 px touch target.
+            const small = [...document.querySelectorAll<HTMLElement>(".ms-lb-round, .ms-inspector .ms-icon-btn, .ms-ins-copy")]
+              .map((el) => el.getBoundingClientRect())
+              .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44));
+            expect(small).toEqual([]);
+          }
+          await act(async () => {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+          });
+          if (width < 600) {
+            const tileButtons = [...host.querySelectorAll<HTMLElement>(".ms-tile .ms-chip-btn")];
+            expect(tileButtons.length).toBeGreaterThan(0);
+            const small = tileButtons.map((el) => el.getBoundingClientRect()).filter((box) => box.width < 44 || box.height < 44);
+            expect(small).toEqual([]);
+          }
         } finally {
           await act(async () => root.unmount());
           host.remove();

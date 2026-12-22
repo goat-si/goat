@@ -3,13 +3,14 @@
 // whose source is in the library, and the inspector beside it.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { formatMediaDuration, mediaAspect, type MediaLibraryItem } from "@goat2/client";
+import { mediaAspect, type MediaLibraryItem } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
 import { formatBytes } from "../lib/formatBytes.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { isDocumentReducedMotion } from "../motion/index.ts";
 import { AlertSmallIcon, ChevronLeftIcon, ChevronRightIcon, CloseSmallIcon, PlayIcon, RerollIcon } from "./icons.tsx";
 import { MediaInspector, type MediaInspectorActions } from "./MediaInspector.tsx";
+import { formatMediaLengthLabel } from "./mediaLabels.ts";
 import { useMediaItemFile } from "./useMediaFileSrc.ts";
 
 const LIGHTBOX_EXIT_MS = 135;
@@ -393,7 +394,7 @@ function LightboxVideo({
   const attach = useStableCallback((node: HTMLDivElement | null) => full.attach(node));
   const state = full.state;
   const size = formatBytes(item.sizeBytes);
-  const duration = formatMediaDuration(item.durationMs);
+  const duration = formatMediaLengthLabel(item.durationMs, t);
   return (
     <div
       ref={attach}

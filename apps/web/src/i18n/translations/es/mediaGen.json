@@ -28,6 +28,7 @@
   "mediaGen.change.line": "Para {model}: {changes}",
   "mediaGen.change.transparentOff": "Fondo transparente desactivado",
   "mediaGen.change.value": "{option} {from} → {to}",
+  "mediaGen.duration.seconds": "{seconds} s",
   "mediaGen.empty.filtered": "Aún no hay nada",
   "mediaGen.empty.filteredSubtitle": "Los elementos que coincidan con este filtro aparecerán aquí.",
   "mediaGen.empty.showAll": "Mostrar todo",

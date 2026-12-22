@@ -7,7 +7,6 @@ import { visibleInterval } from "../../lib/visibleInterval.ts";
 import {
   balanceMasonryColumns,
   classifyMediaGenerationError,
-  formatMediaDuration,
   mediaAspect,
   type MediaLibraryItem,
   type MediaPendingJob,
@@ -38,6 +37,9 @@ import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   downloadMediaItemFile,
   exceedsHostedMediaLimit,
+  formatMediaLengthLabel,
+  formatMediaResolutionText,
+  formatMediaSecondsLabel,
   isHostedMediaWeb,
   useMediaItemFile,
 } from "../../media-gen/useMediaFileSrc.ts";
@@ -214,7 +216,7 @@ function MediaTile({
   const failed = !isVideo && (file.state.kind === "failed" || (src !== null && failedSrc === src));
   const offline = !isVideo && file.state.kind === "offline";
   const aspect = mediaAspect(item.aspectRatio, item.width, item.height);
-  const duration = formatMediaDuration(item.durationMs);
+  const duration = formatMediaLengthLabel(item.durationMs, t);
   const hostedTooLarge = isVideo && isHostedMediaWeb() && exceedsHostedMediaLimit(item);
   const open = () => (picking ? actions.onReference(item) : actions.onOpen(item));
   const tileRef = useStableCallback((node: HTMLDivElement | null) => {
@@ -401,14 +403,15 @@ function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly
   const [shouldEnter] = useState(() => !seenTileIds.has(job.id));
   const running = job.status === "running";
   const seconds = useElapsedSeconds(job.startedAtMs, running);
-  const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : `${seconds}s`;
+  const elapsed = formatMediaSecondsLabel(seconds, t);
   const caps = useMediaCapabilities();
   const aspect = String(mediaAspect(job.aspectRatio));
   // One quiet line of what was asked for: model, shape, resolution, quality.
   const args = job.request.args as { readonly provider?: string; readonly model?: string; readonly resolution?: string | null; readonly quality?: string | null };
   const modelName = formatMediaModelDisplayName(args.provider, args.model, caps.data);
   const quality = args.quality ? mediaQualityLabel(args.quality, t) : null;
-  const optionsLine = [modelName, job.aspectRatio, args.resolution, quality].filter((part) => typeof part === "string" && part !== "").join(" · ");
+  const resolution = args.resolution ? formatMediaResolutionText(args.resolution, t) : null;
+  const optionsLine = [modelName, job.aspectRatio, resolution, quality].filter((part) => typeof part === "string" && part !== "").join(" · ");
   // A failed job says its cause in one plain sentence first; the provider's own words wait behind Details.
   const errorKind = running ? null : (job.errorKind ?? classifyMediaGenerationError(job.error));
   const failedSentence = running

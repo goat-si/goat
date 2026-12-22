@@ -58,6 +58,11 @@ describe("Media Studio gallery, generations in flight", () => {
     expect(container?.querySelector("[data-media-running-count]")).toBeNull();
   });
 
+  it("writes a recorded pixel size as W × H on a running card", async () => {
+    await render([job("a", { aspectRatio: "1:1", request: { operation: "generate_image", args: { provider: "openai", model: "gpt-image-2", prompt: "p", aspectRatio: "1:1", resolution: "1024x1024", quality: "high" } } } as Partial<MediaPendingJob>)]);
+    expect(container?.querySelector("[data-media-pending-options]")?.textContent).toBe("gpt-image-2 · 1:1 · 1024 × 1024 · High");
+  });
+
   it("counts running jobs only when two or more run", async () => {
     await render([job("a"), job("b"), job("c", { status: "failed", error: "boom" })]);
     expect(container?.querySelector("[data-media-running-count]")?.getAttribute("data-media-running-count")).toBe("2");

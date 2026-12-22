@@ -161,12 +161,21 @@ describe("MediaInspector facts", () => {
     await view.unmount();
   });
 
-  it("compares a recorded pixel size the model lists", async () => {
+  it("folds a recorded pixel size into Pixels and names the request there only when it clearly differs", async () => {
     capsState.models = [capModel({ aspectRatios: ["1:1", "3:2"], resolutions: ["1024x1024", "1536x1024"], outputSizes: [] })];
     const view = await mount(item({ aspectRatio: "3:2", width: 768, height: 512, resolution: "1536x1024" }));
-    expect(view.meta("resolution")?.textContent).toBe("768 × 512 · requested 1536x1024");
-    expect(view.meta("resolution")?.hasAttribute("data-media-requested")).toBe(true);
+    expect(view.meta("resolution")).toBeNull();
+    expect(view.meta("pixels")?.textContent).toBe("768 × 512 · requested 1536 × 1024");
+    expect(view.meta("pixels")?.hasAttribute("data-media-requested")).toBe(true);
     await view.unmount();
+
+    // The usual case (ledger N7): the same size once, as Pixels, with no Resolution row repeating it.
+    const same = await mount(item({ aspectRatio: "3:2", width: 1536, height: 1024, resolution: "1536x1024" }));
+    expect(same.meta("resolution")).toBeNull();
+    expect(same.meta("pixels")?.textContent).toBe("1536 × 1024");
+    expect(same.meta("pixels")?.hasAttribute("data-media-requested")).toBe(false);
+    expect(same.rows()).not.toContain("Resolution");
+    await same.unmount();
   });
 
   it("says nothing about the resolution when the expected size is unknown", async () => {

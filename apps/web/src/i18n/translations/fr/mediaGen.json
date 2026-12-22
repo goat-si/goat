@@ -28,6 +28,7 @@
   "mediaGen.change.line": "Pour {model} : {changes}",
   "mediaGen.change.transparentOff": "Arrière-plan transparent désactivé",
   "mediaGen.change.value": "{option} {from} → {to}",
+  "mediaGen.duration.seconds": "{seconds} s",
   "mediaGen.empty.filtered": "Rien pour l’instant",
   "mediaGen.empty.filteredSubtitle": "Les éléments correspondant à ce filtre apparaîtront ici.",
   "mediaGen.empty.showAll": "Tout afficher",

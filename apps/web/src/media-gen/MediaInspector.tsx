@@ -2,7 +2,6 @@
 // so Save, Download, Edit, Reuse, Use as reference, Copy prompt and Delete behave the same everywhere.
 import { useState, type ReactNode } from "react";
 import {
-  formatMediaDuration,
   mediaStudioExpectedOutput,
   type MediaLibraryItem,
   type MediaStudioMode,
@@ -14,6 +13,7 @@ import { useMediaCapabilities } from "./capabilitiesStore.ts";
 import { formatFriendlyMediaModelLabel, formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "./displayFormat.ts";
 import { CheckSmallIcon, CopyPathIcon, DownloadIcon, EditPencilIcon, ReferenceIcon, RerollIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
+import { formatMediaLengthLabel, formatMediaResolutionText, parseMediaPixelSize } from "./mediaLabels.ts";
 import { downloadMediaItemFile, exceedsHostedMediaLimit } from "./useMediaFileSrcCache.ts";
 
 /** Delivered shape is "clearly different" from the requested one past this relative gap. */
@@ -105,7 +105,7 @@ export function MediaInspector({
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const pixels = item.width && item.height && item.width > 0 && item.height > 0 ? formatMediaSizeLabel(item.width, item.height, false, t) : "";
-  const duration = formatMediaDuration(item.durationMs);
+  const duration = formatMediaLengthLabel(item.durationMs, t);
   const created = new Date(item.createdAtMs).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
   const longPrompt = item.prompt.length > 280 || item.prompt.split("\n").length > 6;
   const tooLargeForWeb = isHostedWeb() && exceedsHostedMediaLimit(item);
@@ -157,7 +157,17 @@ export function MediaInspector({
     expectedHeight > 0 &&
     hasPixels &&
     Math.abs(Math.max(width, height) / expectedEdge - 1) > RESOLUTION_DIFF_THRESHOLD;
-  const resolutionText = resolution && resolutionDiffers ? t("mediaGen.meta.requested", { delivered: pixels, requested: resolution }) : resolution;
+  // A recorded pixel size ("1536x1024", OpenAI) says what the Pixels row already says: it folds into that row, which
+  // names the request only when the result clearly differs. Tiers ("2K") keep their own Resolution row.
+  const resolutionAsPixels = resolution !== null && hasPixels && parseMediaPixelSize(resolution) !== null;
+  const pixelsDiffer = resolutionAsPixels && resolutionDiffers;
+  const pixelsText =
+    pixelsDiffer && resolution ? t("mediaGen.meta.requested", { delivered: pixels, requested: formatMediaResolutionText(resolution, t) }) : pixels;
+  const resolutionText = resolutionAsPixels || resolution === null
+    ? null
+    : resolutionDiffers
+      ? t("mediaGen.meta.requested", { delivered: pixels, requested: resolution })
+      : formatMediaResolutionText(resolution, t);
 
   const recordedQuality = item.quality?.trim() ?? "";
   const quality = recordedQuality ? mediaQualityLabel(recordedQuality, t) : null;
@@ -296,7 +306,7 @@ export function MediaInspector({
         {pixels ? (
           <>
             <dt>{t("mediaGen.meta.pixels")}</dt>
-            <dd data-media-meta="pixels">{pixels}</dd>
+            <dd data-media-meta="pixels" data-media-requested={pixelsDiffer ? "" : undefined}>{pixelsText}</dd>
           </>
         ) : null}
         {resolutionText ? (

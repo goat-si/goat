@@ -24,6 +24,9 @@
   --media-checker-a: rgb(0 0 0 / 4%);
   --media-checker-b: rgb(0 0 0 / 10%);
   --media-checker-size: 16px;
+  /* The lightbox stage is dark in both themes, so its checkerboard is light on dark. */
+  --media-lightbox-checker-a: rgb(255 255 255 / 7%);
+  --media-lightbox-checker-b: rgb(255 255 255 / 15%);
 }
 
 html.dark {
@@ -454,6 +457,11 @@ html.dark {
   background: repeating-conic-gradient(var(--media-checker-b) 0 25%, var(--media-checker-a) 0 50%) 0 0 / var(--media-checker-size) var(--media-checker-size);
 }
 
+.ms-lb-frame[data-transparent] {
+  --media-checker-a: var(--media-lightbox-checker-a);
+  --media-checker-b: var(--media-lightbox-checker-b);
+}
+
 /* Room above the floating prompt dock: tiles scrolled into view (focus back from the lightbox, a new result) stop
    above it. MediaGallery measures the dock and sets the clearance. */
 .ms-tile,
@@ -470,12 +478,15 @@ html.dark {
 }
 
 .ms-pending-options {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: var(--fg-faint);
+  display: -webkit-box;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .ms-failed-details {
@@ -2021,6 +2032,27 @@ html.wco .ms-lb-side {
   color: var(--fg-muted);
   display: flex;
   justify-content: center;
+}
+
+/* ---------- Touch targets (lane G): tile, lightbox and inspector buttons ---------- */
+
+/* At phone width or with a coarse pointer every tile, lightbox and inspector button is at least 44 px each way. */
+@media (max-width: 600px), (pointer: coarse) {
+  .ms-tile .ms-chip-btn,
+  .ms-tile-pending .ms-chip-btn,
+  .ms-lightbox .ms-seg-btn,
+  .ms-lb-status-action,
+  .ms-inspector .ms-icon-btn,
+  .ms-ins-copy,
+  .ms-ins-more {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .ms-lb-round {
+    height: 44px;
+    width: 44px;
+  }
 }
 
 /* ---------- Route grouping & right-side Providers panel (DESIGN.md neutral tokens) ---------- */

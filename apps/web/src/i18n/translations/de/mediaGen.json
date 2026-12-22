@@ -28,6 +28,7 @@
   "mediaGen.change.line": "Für {model}: {changes}",
   "mediaGen.change.transparentOff": "Transparenter Hintergrund aus",
   "mediaGen.change.value": "{option} {from} → {to}",
+  "mediaGen.duration.seconds": "{seconds} s",
   "mediaGen.empty.filtered": "Noch nichts hier",
   "mediaGen.empty.filteredSubtitle": "Einträge für diesen Filter erscheinen hier.",
   "mediaGen.empty.showAll": "Alle anzeigen",

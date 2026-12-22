@@ -28,6 +28,7 @@ import { observeNearViewport } from "./useMediaFileSrcViewport.ts";
 export type { MediaFileState, MediaVariant } from "./useMediaFileSrcCache.ts";
 // The Media Studio feature folder imports only this module (scripts/lib/ratchet-features.ts), so it re-exports these.
 export { downloadMediaItemFile, exceedsHostedMediaLimit } from "./useMediaFileSrcCache.ts";
+export { formatMediaLengthLabel, formatMediaResolutionText, formatMediaSecondsLabel } from "./mediaLabels.ts";
 
 /** Whether this window runs the hosted web, where large files cannot cross the Pen session. */
 export function isHostedMediaWeb(): boolean {
