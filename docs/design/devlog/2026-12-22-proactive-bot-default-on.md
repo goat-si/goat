@@ -154,3 +154,8 @@ Out of scope: merging, new mobile controls, enabling channels, any budget ceilin
 
 Added at the coordinator's request: `bot.proactive_update` without fields reports the current state and writes nothing,
 and the prompt asks for what was not checked, no closing question on a nudge, and no unrelated old topics.
+
+Round 2 on the fixes: GO, no P0 or P1. Its three P2 cases, where the bot could name another day than the loop, had one
+cause and are fixed: the answer now compares the settings before and after. Left open as P3: a joined message the engine
+declined still blocks that run, other bots and chat tabs carry the rule although the tool refuses them, and an email
+address in an outside title can still become a link.

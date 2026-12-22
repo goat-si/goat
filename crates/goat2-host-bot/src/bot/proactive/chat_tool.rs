@@ -371,10 +371,11 @@ pub async fn proactive_update(
     // Checked and applied under the settings write, so a change made in Settings at the same moment
     // is built on, never overwritten.
     let mut why_not = None;
+    let mut before = ProactiveBotSettings::default();
     let saved = host
         .settings_store()
         .update(|s| match apply(&s.proactive_bot, &change) {
-            Ok(next) => s.proactive_bot = next,
+            Ok(next) => before = std::mem::replace(&mut s.proactive_bot, next),
             Err(why) => why_not = Some(why),
         });
     let saved = match (saved, why_not) {
@@ -398,7 +399,7 @@ pub async fn proactive_update(
     if let Some(store) = &store {
         publish_status_change(host, store);
     }
-    let mut value = answer(host, &saved, Some(&change));
+    let mut value = answer(host, &saved, Some(&before));
     if !hub_copied {
         value["warning"] = json!(
             "Saved on this machine, but the Hub copy was not updated. If the bot moves to another machine, check there again."
@@ -433,14 +434,23 @@ fn next_briefing(host: &Host, s: &ProactiveBotSettings, now: i64, moved: bool) -
     local_time(slot.due_at_ms, s.timezone.as_deref())
 }
 
+/// Whether the loop starts over with the next briefing: turned on from off, or its time or days
+/// differ. Ending a pause is neither, so a briefing owed today still comes.
+fn restarts(before: &ProactiveBotSettings, after: &ProactiveBotSettings) -> bool {
+    let off = |s: &ProactiveBotSettings| !s.enabled || s.proactivity_level == ProactiveLevel::Off;
+    (off(before) && !off(after))
+        || before.morning_briefing_time != after.morning_briefing_time
+        || before.morning_briefing_weekdays != after.morning_briefing_weekdays
+}
+
 /// The whole state, so the bot says what is true now.
-fn answer(host: &Host, saved: &ProactiveBotSettings, change: Option<&Change>) -> serde_json::Value {
-    let changed = change.is_some();
-    let moved = change.is_some_and(|c| {
-        c.args.enabled == Some(true)
-            || c.args.morning_time.is_some()
-            || c.args.morning_weekdays.is_some()
-    });
+fn answer(
+    host: &Host,
+    saved: &ProactiveBotSettings,
+    before: Option<&ProactiveBotSettings>,
+) -> serde_json::Value {
+    let changed = before.is_some();
+    let moved = before.is_some_and(|before| restarts(before, saved));
     let now = now_ms();
     let timezone = saved.timezone.as_deref();
     let (morning, during_the_day) = sends(saved);

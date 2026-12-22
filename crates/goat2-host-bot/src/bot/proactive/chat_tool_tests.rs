@@ -455,7 +455,21 @@ async fn proactive_next_briefing_matches_the_loop() {
         ..on.clone()
     };
     assert!(next(&until(48), false).starts_with("Thu 2026-12-24 09:00"));
-    let paused = ProactiveBotSettings { paused: true, ..on };
+    let restarted = |change: fn(&mut ProactiveBotSettings)| {
+        let mut before = on.clone();
+        change(&mut before);
+        restarts(&before, &on)
+    };
+    assert!(restarted(|s| s.enabled = false));
+    assert!(restarted(|s| s.proactivity_level = ProactiveLevel::Off));
+    assert!(restarted(|s| s.morning_briefing_time = "11:00".into()));
+    assert!(restarted(|s| s.morning_briefing_weekdays = vec![2]));
+    assert!(!restarted(|_| ()), "said again");
+    assert!(!restarted(|s| s.paused = true), "a pause ended");
+    let paused = ProactiveBotSettings {
+        paused: true,
+        ..on.clone()
+    };
     assert_eq!(next_briefing(&b.host, &paused, nine, false), None);
     b.host.shutdown().await;
 }
