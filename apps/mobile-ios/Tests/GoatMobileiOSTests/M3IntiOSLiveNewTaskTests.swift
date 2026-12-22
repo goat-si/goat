@@ -26,6 +26,8 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
         ])
         let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
+        // The connected event is handled on the drain queue; wait until it has sent the first subscriptions.
+        await client.waitForDrainIdle()
         let socketID = bridge.openedSockets.last?.socketID ?? "pen-\(envID)-1"
         bridge.emitInboundFrame(
             environmentID: envID,
