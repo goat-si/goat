@@ -25,7 +25,9 @@ the last paragraph. Bot list 8.9-12.2 s against 2.3-2.8 s on native. Memory 579 
   default tab interval is the column, so no tab can end layout. Styles are built once per theme.
 - Items separated by blank lines are separate lists to the parser, so each keeps its own column.
 - Each review store is one map in recency order, capped at 4M characters and 64 turns or 16 worktrees. The newest
-  answer always stays. Eviction only affects a disconnected review, since a connected one reads the live query.
+  answer always stays, so one diff over the cap empties the rest of its store. A connected review loads an evicted
+  turn again when it is selected. A disconnected one no longer shows it.
+- Only a new server answer renews an entry. A turn reopened from the five-minute query cache does not.
 - No trim on a memory warning: that path also runs on every move to the background, and would drop the turns a
   reconnecting review still shows.
 
@@ -35,6 +37,8 @@ the last paragraph. Bot list 8.9-12.2 s against 2.3-2.8 s on native. Memory 579 
 - After: all GoatMobileKit tests pass on the iOS 26.0 simulator. Mobile typecheck passes, and the state, review,
   diffs, startup graph, Hermes and React Compiler suites pass (3,251 tests).
 - `scripts/perf-guards-allowlist.json` lost the two entries this fixes.
+- Independent review (Sonnet 5.6, high) of `8a0b09aa1f`: PASS, no P0, P1 or P2. Later commits change only this file
+  and a test comment.
 
 NOT RUN: a Release build on a simulator or phone, bot list timing, a memory profile, CI.
 
@@ -48,5 +52,9 @@ Bot list speed is not changed. Findings from reading the code:
 - On the Bots tab the phone dials only its entry computer. When that is not the elected Hub and the Hub is paired
   directly, `mobilePoolRoute` waits for the Hub's connection and nothing asks for it. This needs a change to the
   one-hop policy and its own review.
+- No workflow runs the new list tests: `native-ios.yml` does not trigger on this package, and `swift test` on macOS
+  skips UIKit tests. They run with `xcodebuild test -scheme GoatMobileKit-Package` on a simulator.
+- Older differences from the native app remain: a hard line break inside an item starts at the left edge, nested lists
+  are flat, and items are renumbered from the first number.
 - `cachedShellSnapshotAtom` keeps the last thread list of every paired computer in memory by design. On a large
   fleet it is the next place to measure.

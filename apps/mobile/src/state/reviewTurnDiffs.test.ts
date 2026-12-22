@@ -76,7 +76,7 @@ describe("recordReviewTurnDiffAnswer", () => {
       const registry = AtomRegistry.make();
       for (let turn = 1; turn <= 200; turn += 1) {
         yield* answer(registry, { fromTurnCount: turn - 1, toTurnCount: turn, diff: `turn ${turn}` });
-        // Turn 1 is read again all along, so it stays.
+        // The server answers turn 1 again all along, so it stays.
         yield* answer(registry, { fromTurnCount: 0, toTurnCount: 1, diff: "turn 1" });
       }
 
