@@ -281,6 +281,7 @@ extension ThreadDetailViewModel {
     /// `requestedAt` is the `beginSnapshotRequest()` number taken when the fetch started; 0 means older than any queue.
     func applyLoadedDetail(_ detail: ThreadDetailSnapshot, requestedAt: UInt64 = 0) {
         feedUpdateGeneration &+= 1
+        restoreWaitingPlanAnswers(outbox: detail.outboxEntries)
         // Preserve already-loaded local preview image bytes across server refreshes so newly sent photos
         // never flicker to a spinner or "Image unavailable" when the server echo omits inline bytes
         // or rewrites remote-forwarded attachment IDs (`remote_attachments::forward`).

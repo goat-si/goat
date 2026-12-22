@@ -158,10 +158,11 @@ extension ThreadDetailViewModel {
             if let hostIdx = hostQueuedInputs.firstIndex(where: { $0.inputID == mergedEntry.id }) {
                 hostQueuedInputs[hostIdx] = hostQueuedInputs[hostIdx].replacing(text: mergedEntry.text)
             }
+            // Cancelled meanwhile: the composer holds the person's own text again.
+            guard editingQueuedEntry?.id == entry.id else { return true }
             editingQueuedEntry = nil
-            let stashed = stashedDraftBeforeQueuedEdit
+            draftText = stashedDraftBeforeQueuedEdit ?? ""
             stashedDraftBeforeQueuedEdit = nil
-            draftText = stashed ?? ""
             return true
         } catch {
             sendErrorMessage = error.localizedDescription

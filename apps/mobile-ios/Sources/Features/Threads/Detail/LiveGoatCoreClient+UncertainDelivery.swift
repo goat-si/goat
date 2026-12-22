@@ -200,26 +200,66 @@ extension ThreadDetailViewModel {
             : "The host did not answer. The message is sent again once it is connected."
     }
 
-    private static let waitingPlans = ThreadDetailSideStates { WaitingPlanAnswers() }
-
     /// The plan's answer waits in the outbox. The plan counts as answered while it does, so nobody answers it twice.
-    func holdPlanAnswer(_ message: ThreadMessageItem, planID: String) {
-        guard case .queued(let kept) = message.localTime else { return }
-        showKeptMessage(kept)
-        Self.waitingPlans.state(for: self).planIDByEntryID[kept.id] = planID
+    func holdPlanAnswer(_ message: ThreadMessageItem, planID: String, status: ThreadProposedPlanStatus) {
+        switch message.localTime {
+        case .queued(let kept):
+            showKeptMessage(kept)
+            WaitingPlanAnswers.shared.add(.init(entryID: kept.id, planID: planID, status: status))
+        case .sending:
+            // Answered while offline: the message carries its request ID.
+            WaitingPlanAnswers.shared.add(.init(entryID: "outbox-\(message.id)", planID: planID, status: status))
+        default: break
+        }
+    }
+
+    /// A screen opened later learns which plans have an answer waiting.
+    func restoreWaitingPlanAnswers(outbox: [OutboxMessageEntry]) {
+        for entry in outbox {
+            guard let answer = WaitingPlanAnswers.shared.answer(entryID: entry.id) else { continue }
+            settledProposedPlanStatusByID[answer.planID] = answer.status
+        }
     }
 
     /// The waiting answer left the outbox unsent, so the plan can be answered again.
     func reopenPlan(answeredBy entryID: String) {
-        guard let planID = Self.waitingPlans.state(for: self).planIDByEntryID.removeValue(forKey: entryID) else { return }
-        settledProposedPlanStatusByID[planID] = nil
-        patchProposedPlanStatus(planID: planID, status: .pending)
+        guard let answer = WaitingPlanAnswers.shared.remove(entryID: entryID) else { return }
+        settledProposedPlanStatusByID[answer.planID] = nil
+        patchProposedPlanStatus(planID: answer.planID, status: .pending)
         syncActionableProposedPlanBridge()
     }
 }
 
-/// Outbox entries that carry the answer to a proposed plan.
+/// Outbox entries that carry the answer to a proposed plan. Kept across launches, as the entries are.
 @MainActor
 final class WaitingPlanAnswers {
-    var planIDByEntryID: [String: String] = [:]
+    struct Answer: Codable {
+        let entryID: String, planID: String, status: ThreadProposedPlanStatus
+    }
+
+    static let shared = WaitingPlanAnswers()
+    private static let key = "goat.outbox.planAnswers", limit = 64
+    private let defaults: UserDefaults
+    private var answers: [Answer]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        answers = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([Answer].self, from: $0) } ?? []
+    }
+
+    func answer(entryID: String) -> Answer? { answers.last { $0.entryID == entryID } }
+
+    func add(_ answer: Answer) {
+        answers = Array((answers + [answer]).suffix(Self.limit))
+        save()
+    }
+
+    func remove(entryID: String) -> Answer? {
+        guard let found = answer(entryID: entryID) else { return nil }
+        answers.removeAll { $0.entryID == entryID }
+        save()
+        return found
+    }
+
+    private func save() { defaults.set(try? JSONEncoder().encode(answers), forKey: Self.key) }
 }

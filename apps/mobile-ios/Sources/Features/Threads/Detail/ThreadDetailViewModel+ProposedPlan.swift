@@ -59,7 +59,7 @@ extension ThreadDetailViewModel {
                 configuration: nextConfig,
                 dispatchMode: .auto
             )
-            holdPlanAnswer(result.message, planID: plan.planID)
+            holdPlanAnswer(result.message, planID: plan.planID, status: .approved)
             settledProposedPlanStatusByID[plan.planID] = .approved
             patchProposedPlanStatus(planID: plan.planID, status: .approved)
             syncActionableProposedPlanBridge()
@@ -99,7 +99,7 @@ extension ThreadDetailViewModel {
                 configuration: composerConfig,
                 dispatchMode: .auto
             )
-            holdPlanAnswer(result.message, planID: plan.planID)
+            holdPlanAnswer(result.message, planID: plan.planID, status: .revised)
             settledProposedPlanStatusByID[plan.planID] = .revised
             patchProposedPlanStatus(planID: plan.planID, status: .revised)
             syncActionableProposedPlanBridge()
