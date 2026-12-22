@@ -201,6 +201,17 @@ fn cookie_values_are_remembered_after_they_are_replaced() {
     );
     let known: Vec<_> = recorder.cookie_values().cloned().collect();
     assert_eq!(known, ["first-value", "second=value"]);
+    // Every reply is masked with all of them, so neither their number nor their size grows for good.
+    for n in 0..200 {
+        recorder.remember_cookie(&format!("value-{n}"));
+    }
+    assert_eq!(recorder.cookie_values().count(), MAX_COOKIE_VALUES);
+    for n in 0..20 {
+        recorder.remember_cookie(&format!("{n:04}{}", "x".repeat(4_000)));
+    }
+    let bytes: usize = recorder.cookie_values().map(String::len).sum();
+    assert!(bytes <= MAX_COOKIE_BYTES, "{bytes}");
+    assert!(recorder.cookie_values().last().unwrap().starts_with("0019"));
 }
 
 #[test]

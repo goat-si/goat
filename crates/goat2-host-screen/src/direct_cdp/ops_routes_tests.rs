@@ -481,3 +481,86 @@ async fn requests_of_an_unknown_frame_of_an_attached_tab_are_never_routed() {
     assert_eq!(method("idp"), "Fetch.continueRequest");
     assert_eq!(method("widget"), "Fetch.failRequest");
 }
+
+/// A switch-off the browser refused is asked for again by the next request that pauses, and removing one
+/// of two routes never leaves the tab intercepting for a route that was used up meanwhile.
+#[tokio::test]
+async fn a_lost_switch_off_of_an_attached_tab_is_asked_for_again() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), Vec::new()).await;
+    insert_tab(&browser, &ctx, "https://app.example/");
+    let handle = attached_handle(&browser);
+    let intercepting = || browser.with_tab("tab-1", |t| t.routes.intercepting) == Some(true);
+    let last_switch = || {
+        let calls = transport
+            .recorded()
+            .into_iter()
+            .map(|(_, method, _)| method);
+        calls
+            .rev()
+            .find(|m| m == "Fetch.enable" || m == "Fetch.disable")
+    };
+    let abort = |pattern: &str, times: u32| {
+        let action = json!({"kind": "abort"});
+        route_request(json!({"pattern": pattern, "times": times, "action": action}))
+    };
+    route(&handle, &abort("*/a", 1)).await;
+    let fail = "Fetch.disable".to_owned();
+    transport.fail_methods.lock().unwrap().push(fail);
+    let reply = unroute(&handle, &Map::new()).await;
+    assert_eq!(reply["value"]["clearPending"], true, "{reply}");
+    assert!(intercepting());
+    transport.fail_methods.lock().unwrap().clear();
+    let late = paused("late", "https://api.example/x", "main-frame-1");
+    pause_attached(&browser, None, late);
+    assert!(eventually(|| async { !intercepting() }).await);
+    assert_eq!(answers(&transport, "late")[0].0, "Fetch.continueRequest");
+
+    route(&handle, &abort("*/a", 1)).await;
+    route(&handle, &abort("*/b", 1)).await;
+    let switching = browser
+        .with_tab("tab-1", |t| t.routes.switching.clone())
+        .unwrap();
+    let held = switching.lock().await;
+    let only_a = Map::from_iter([("pattern".to_owned(), json!("*/a"))]);
+    let removing = unroute(&handle, &only_a);
+    tokio::pin!(removing);
+    // It waits for the switch, and the last route is used up meanwhile.
+    assert!(futures_util::poll!(removing.as_mut()).is_pending());
+    let used = browser.with_tab("tab-1", |t| t.routes.take_match("https://a.example/b"));
+    assert!(used.flatten().is_some());
+    drop(held);
+    removing.await;
+    assert!(!intercepting());
+    assert_eq!(last_switch().as_deref(), Some("Fetch.disable"));
+}
+
+/// Routing a page of this computer opens this computer to that page only, never to a frame of another
+/// site inside it, whose URL the browser may not have named yet.
+#[tokio::test]
+async fn a_frame_of_another_process_is_not_taken_for_a_local_page() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), Vec::new()).await;
+    insert_tab(&browser, &ctx, "http://localhost:3000/");
+    let _handle = attached_handle(&browser);
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(7, None),
+            method: "Target.attachedToTarget".to_owned(),
+            params: json!({"sessionId": "s-ad", "waitingForDebugger": false,
+                "targetInfo": {"targetId": "f-ad", "type": "iframe", "url": ""}}),
+        },
+    );
+    let request = |id: &str, frame: &str| paused(id, "http://127.0.0.1:9000/x", frame);
+    pause_attached(&browser, Some("s-ad"), request("frame", "f-ad"));
+    pause_attached(&browser, None, request("page", "main-frame-1"));
+    assert!(
+        eventually(|| async {
+            !answers(&transport, "frame").is_empty() && !answers(&transport, "page").is_empty()
+        })
+        .await
+    );
+    assert_eq!(answers(&transport, "frame")[0].0, "Fetch.failRequest");
+    assert_eq!(answers(&transport, "page")[0].0, "Fetch.continueRequest");
+}

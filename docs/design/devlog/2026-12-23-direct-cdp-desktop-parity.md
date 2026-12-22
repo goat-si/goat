@@ -57,14 +57,31 @@ An independent reviewer read `1ddbf12d87` and found no P0 and two P1. Both are f
   continue.
 - An open dialog is answered first. Nothing is sent to an attached tab ahead of it.
 
-Left as they are: a tab's private download folder is removed while the browser state is locked, so it is always
+## Review round 2
+
+The same reviewer read `74186f1751`: both P1 fixed, one new P1 from the first round's fix, five P2. All are fixed.
+
+- P1, an attached Chrome tab dropped its open requests whenever its status said `loading`, which Chrome also reports for
+  `pushState`, a hash change and a frame. Only a committed document of the main frame ends them now.
+- A frame of another process is never judged as the page around it, so routing a page of this computer does not open this
+  computer to an embedded site.
+- A lost `Fetch.disable` is sent again by the next request that pauses. Each switch takes at most 2 s, and `unroute`
+  reads the remaining routes only once it holds the switch.
+- Leaving a hung page sends no `Network.enable` first. Recording starts when the next document is committed.
+- At most 128 replaced cookie values (32 KiB) are remembered, which bounds the time a reply takes to mask.
+
+The tests for the status, the embedded frame and the lost switch-off fail with the old behaviour put back.
+
+## Left as they are
+
+A tab's private download folder is removed while the browser state is locked, so it is always
 gone when the tab is. A popup opened by `target="_blank"` may miss adoption, which the base commit does too.
 
 ## Verification
 
 Windows, Chrome 159.
 
-- `cargo test -p goat2-host-screen`: 849 passed, 0 failed, 1 ignored (needs a signed-in browser).
+- `cargo test -p goat2-host-screen`: 852 passed, 0 failed, 1 ignored (needs a signed-in browser).
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
 - `cargo test -p goat2-host-skills -p goat2-host-mcp-catalog`: 0 failed.
 - The own-address test failed on the empty Windows list and passes with `GetAdaptersAddresses`.

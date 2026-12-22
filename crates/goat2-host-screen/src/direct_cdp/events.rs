@@ -345,11 +345,14 @@ fn on_request_paused(
             json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
         )
     };
-    let browser = browser.clone();
+    let (browser, session) = (browser.clone(), session.map(str::to_owned));
     tokio::spawn(async move {
         let _ = browser
             .call_target(&reply_target, method, verdict, Instant::now() + CALL_BUDGET)
             .await;
+        if let Some(session) = session {
+            super::ops_routes::stop_leftover(&browser, &session, &reply_target).await;
+        }
     });
 }
 
@@ -410,10 +413,13 @@ fn guard_allows(
                         && (entry.is_some_and(|t| Some(t.main_frame_id.as_str()) == frame_id)
                             || (attached_page.is_some()
                                 && frame_id.is_some_and(|f| !state.frames.parent.contains_key(f))));
+                    // A frame of another process is never taken for the page.
+                    let page_url =
+                        attached_page.filter(|_| matches!(role, Some(SessionRole::Tab(_))));
                     let frame_url = frame_id
                         .and_then(|f| state.frames.url.get(f).cloned())
                         .or(worker_url)
-                        .or(attached_page);
+                        .or(page_url);
                     let parent_url =
                         frame_id.and_then(|f| state.frames.parent_url(f).map(str::to_owned));
                     let effective_parent = super::fetch_fence::effective_child_document_parent(
@@ -601,6 +607,18 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) else {
         return;
     };
+    if parent.is_none()
+        && let Some(external) = entry.external_tab_id
+    {
+        // An attached Chrome tab does not know its main frame's id. The tab's status is no help: it
+        // also says "loading" for pushState and for frames, while the document and its requests stay.
+        entry
+            .network
+            .document_changed(loader.as_deref(), Instant::now());
+        if entry.network.take_wanted() {
+            super::ops_network::record_soon(browser, &entry.tab_id, external);
+        }
+    }
     if parent.is_some() || entry.main_frame_id != frame {
         return;
     }

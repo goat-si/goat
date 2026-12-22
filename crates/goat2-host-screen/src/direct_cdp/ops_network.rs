@@ -5,15 +5,19 @@
 //! or held before. A read that cannot learn those values is refused, and filters see only masked URLs,
 //! so a filter never tells whether a hidden value is there.
 
+use super::browser::Browser;
 use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets, forms};
 use super::network_record::{HttpEntry, PREVIEW_CHARS, Preview, SafeHeaders, WsEntry};
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::tab::TabHandle;
+use super::transport::CdpTarget;
 use goat2_contracts::screen_relay::{
     ScreenTabHarQuery, ScreenTabNetworkQuery, ScreenTabWsDirection, ScreenTabWsQuery,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::time::Instant;
 
 const DEFAULT_LIMIT: usize = 50;
@@ -28,24 +32,43 @@ const MIN_CUT_CHARS: usize = 4;
 const HAR_REDACTED: &str = "[redacted]";
 const SITE_PROBE_FN: &str = include_str!("js/site_probe.js");
 
-/// How long an attached Chrome tab may take to turn its network events on.
-const RECORD_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a read lets an attached Chrome tab take to turn its network events on (a busy page is slow).
+pub(crate) const RECORD_BUDGET: Duration = Duration::from_secs(5);
 
 /// An attached Chrome tab passes its network events on only after this, and only until its debugger
 /// detaches, so every read and every networkIdle wait asks again. A headless tab always records.
-pub(crate) async fn ensure_recording(handle: &TabHandle) -> Result<(), Value> {
-    if handle.external_tab_id.is_none() {
+pub(crate) async fn ensure_recording(handle: &TabHandle, budget: Duration) -> Result<(), Value> {
+    let Some(external) = handle.external_tab_id else {
         return Ok(());
+    };
+    let until = (Instant::now() + budget).min(handle.deadline);
+    match start_recording(&handle.browser, &handle.tab_id, external, until).await {
+        true => Ok(()),
+        false => Err(refused("unavailable")),
     }
+}
+
+async fn start_recording(browser: &Browser, tab_id: &str, external: i64, until: Instant) -> bool {
     // No response body is ever buffered.
     let buffers = json!({"maxTotalBufferSize": 0, "maxResourceBufferSize": 0});
-    handle
-        .cdp_until("Network.enable", buffers, Instant::now() + RECORD_BUDGET)
+    let page = CdpTarget::chrome_tab(external, None);
+    let started = browser
+        .call_target(&page, "Network.enable", buffers, until)
         .await
-        .map_err(|_| refused("unavailable"))?;
-    let at = chrono::Utc::now().timestamp_millis();
-    handle.with_tab(|t| t.network.recording_started(at, Instant::now()));
-    Ok(())
+        .is_ok();
+    if started {
+        let at = chrono::Utc::now().timestamp_millis();
+        browser.with_tab(tab_id, |t| t.network.recording_started(at, Instant::now()));
+    }
+    started
+}
+
+/// The same for a caller that cannot wait: the page the agent navigated to has just been committed.
+pub(crate) fn record_soon(browser: &Arc<Browser>, tab_id: &str, external: i64) {
+    let (browser, tab_id) = (browser.clone(), tab_id.to_owned());
+    tokio::spawn(async move {
+        start_recording(&browser, &tab_id, external, Instant::now() + RECORD_BUDGET).await
+    });
 }
 
 /// Masks reply text with every value the tab holds now (cookies and sensitive fields) or held before.
@@ -116,7 +139,7 @@ impl ReplyMask {
 /// Serves one record read.
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
     let query = request.get("query").cloned().unwrap_or_else(|| json!({}));
-    if let Err(refusal) = ensure_recording(handle).await {
+    if let Err(refusal) = ensure_recording(handle, RECORD_BUDGET).await {
         return refusal;
     }
     let Some(mask) = ReplyMask::read(handle).await else {

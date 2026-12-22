@@ -27,7 +27,9 @@ const MAX_HEADER_VALUE_CHARS: usize = 256;
 const MAX_MIME_CHARS: usize = 128;
 const MAX_ERROR_CHARS: usize = 200;
 /// Cookie values remembered after they were replaced, so older entries that echo them stay masked.
-const MAX_COOKIE_VALUES: usize = 512;
+/// Every reply is masked with each of them, so there are few.
+const MAX_COOKIE_VALUES: usize = 128;
+const MAX_COOKIE_BYTES: usize = 32 * 1024;
 /// Shorter values are common words and flags, and longer ones are over the browser's own limit.
 const COOKIE_VALUE_BYTES: std::ops::RangeInclusive<usize> = 6..=4_096;
 /// How long no counted request may start, end or be open before the network is idle.
@@ -155,6 +157,8 @@ pub(crate) struct NetworkRecorder {
     cookie_values: VecDeque<String>,
     /// When an attached Chrome tab's record began (epoch milliseconds); a headless tab's is complete.
     recorded_since: Option<i64>,
+    /// Turn recording on at the next document (an attached Chrome tab the agent navigates).
+    wanted: bool,
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -395,6 +399,14 @@ impl NetworkRecorder {
         }
     }
 
+    pub(crate) fn want_at_next_document(&mut self) {
+        self.wanted = true;
+    }
+
+    pub(crate) fn take_wanted(&mut self) -> bool {
+        std::mem::take(&mut self.wanted)
+    }
+
     /// The frame runs in a process of its own now, or is gone: the tab's session never hears how the
     /// requests it made here end.
     pub(crate) fn frame_left(&mut self, frame_id: &str) {
@@ -536,10 +548,11 @@ impl NetworkRecorder {
         {
             return;
         }
-        if self.cookie_values.len() >= MAX_COOKIE_VALUES {
-            self.cookie_values.pop_front();
-        }
         self.cookie_values.push_back(value.to_owned());
+        let mut bytes: usize = self.cookie_values.iter().map(String::len).sum();
+        while bytes > MAX_COOKIE_BYTES || self.cookie_values.len() > MAX_COOKIE_VALUES {
+            bytes -= self.cookie_values.pop_front().map_or(bytes, |v| v.len());
+        }
     }
 
     fn request_started(

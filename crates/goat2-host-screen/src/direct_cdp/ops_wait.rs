@@ -532,13 +532,18 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
 
 /// Runs one wait op.
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
-    // Without its requests a tab would always look idle.
+    let asked = Instant::now();
+    // Without its requests a tab would always look idle. A busy page may take the whole wait to answer.
     if request
         .get("condition")
         .is_some_and(|c| c["loadState"] == "networkIdle")
-        && let Err(refusal) = super::ops_network::ensure_recording(handle).await
     {
-        return refusal;
+        let wait = request.get("timeoutMs").and_then(Value::as_u64);
+        let wait = Duration::from_millis(wait.unwrap_or(0).min(scripts::MAX_PAGE_WAIT_MS));
+        let budget = wait.max(super::ops_network::RECORD_BUDGET);
+        if let Err(refusal) = super::ops_network::ensure_recording(handle, budget).await {
+            return refusal;
+        }
     }
     match op {
         "verify_state" => {
@@ -565,7 +570,10 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             if Instant::now() >= handle.deadline {
                 return refused("expired");
             }
-            wait_for(handle, &condition, timeout).await
+            // Asking counts as waiting.
+            let spent = asked.elapsed().as_millis() as u64;
+            let left = timeout.unwrap_or(scripts::DEFAULT_WAIT_FOR_MS);
+            wait_for(handle, &condition, Some(left.saturating_sub(spent))).await
         }
         "wait_for_function" => function::run(handle, request).await,
         _ => refused("unsupported_op"),

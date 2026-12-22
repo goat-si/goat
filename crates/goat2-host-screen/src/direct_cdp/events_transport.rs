@@ -144,7 +144,6 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 if let Some(status) = status {
                     tab.nav_phase = if status == "loading" {
                         tab.paint_state.mark_unpainted();
-                        tab.network.document_changed(None, Instant::now());
                         "loading"
                     } else {
                         "loaded"

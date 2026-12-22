@@ -33,6 +33,8 @@ const MAX_LIFETIME: Duration = Duration::from_secs(600);
 /// How long after the cell's deadline the routes go when the end-of-cell `unroute` was lost.
 const DEADLINE_GRACE: Duration = Duration::from_secs(1);
 const ANSWER_BUDGET: Duration = Duration::from_secs(10);
+/// Switching an attached tab's interception; shorter than the end of a cell waits for its `unroute`.
+const SWITCH_BUDGET: Duration = Duration::from_secs(2);
 /// Longer URLs are never matched.
 const MAX_URL_BYTES: usize = 65_536;
 
@@ -144,6 +146,11 @@ impl TabRoutes {
         self.routes.clear();
         self.expires = None;
         self.release.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// The tab still intercepts and no route needs it.
+    fn is_leftover(&self) -> bool {
+        self.intercepting && self.routes.is_empty() && self.held == 0
     }
 
     /// The debugger session is gone, and its interception with it.
@@ -406,36 +413,56 @@ pub(crate) async fn answer(
 }
 
 /// Ends an attached Chrome tab's interception once no route needs it. Headless tabs keep the guard's.
+/// False when the browser did not answer in time: the next request that pauses asks again.
 pub(crate) async fn stop_if_unused(browser: &Browser, tab_id: &str, target: &CdpTarget) -> bool {
-    let Some(switching) = browser.with_tab(tab_id, |t| t.routes.switching.clone()) else {
+    let until = Instant::now() + SWITCH_BUDGET;
+    let Some(Some(switching)) = browser.with_tab(tab_id, |t| {
+        t.routes.is_leftover().then(|| t.routes.switching.clone())
+    }) else {
         return true;
     };
-    let _switching = switching.lock().await;
-    let unused = browser.with_tab(tab_id, |t| {
-        let unused = t.routes.intercepting && t.routes.len() == 0 && t.routes.held == 0;
-        if unused {
-            t.routes.intercepting = false;
-        }
-        unused
-    });
-    if unused != Some(true) {
+    let Ok(_switching) = tokio::time::timeout_at(until, switching.lock()).await else {
+        return false;
+    };
+    stop_locked(browser, tab_id, target.external_tab_id, until).await
+}
+
+/// The caller holds the tab's `switching` lock.
+async fn stop_locked(
+    browser: &Browser,
+    tab_id: &str,
+    external: Option<i64>,
+    until: Instant,
+) -> bool {
+    if browser.with_tab(tab_id, |t| t.routes.is_leftover()) != Some(true) {
         return true;
     }
     // Interception belongs to the page's own session, whichever frame's request was the last.
     let page = CdpTarget {
-        external_tab_id: target.external_tab_id,
+        external_tab_id: external,
         session_id: None,
     };
-    let until = Instant::now() + ANSWER_BUDGET;
     let stopped = browser
         .call_target(&page, "Fetch.disable", json!({}), until)
         .await
         .is_ok();
-    if !stopped {
-        // The next paused request or unroute asks again.
-        browser.with_tab(tab_id, |t| t.routes.intercepting = true);
+    if stopped {
+        browser.with_tab(tab_id, |t| t.routes.intercepting = false);
     }
     stopped
+}
+
+/// After a request went on untouched: it may have paused only because the last switch-off was lost.
+pub(crate) async fn stop_leftover(browser: &Browser, session: &str, target: &CdpTarget) {
+    let tab_id = {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        routed_tab(&mut state, session)
+            .filter(|(tab, _)| tab.routes.is_leftover())
+            .map(|(tab, _)| tab.tab_id.clone())
+    };
+    if let Some(tab_id) = tab_id {
+        stop_if_unused(browser, &tab_id, target).await;
+    }
 }
 
 /// The same for callers that must not wait for the browser.
@@ -446,6 +473,38 @@ pub(crate) fn stop_if_unused_soon(handle: &TabHandle) {
     let (browser, tab_id) = (handle.browser.clone(), handle.tab_id.clone());
     let target = handle.target();
     tokio::spawn(async move { stop_if_unused(&browser, &tab_id, &target).await });
+}
+
+/// Makes an attached Chrome tab intercept exactly what its routes need now.
+async fn settle(handle: &TabHandle) -> bool {
+    let until = Instant::now() + SWITCH_BUDGET;
+    let Some(switching) = handle.with_tab(|t| t.routes.switching.clone()) else {
+        return true;
+    };
+    let Ok(_switching) = tokio::time::timeout_at(until, switching.lock()).await else {
+        return false;
+    };
+    let patterns = handle.with_tab(|t| {
+        (t.routes.len() > 0).then(|| {
+            t.routes.intercepting = true;
+            t.routes.patterns()
+        })
+    });
+    match patterns.flatten() {
+        Some(patterns) => handle
+            .cdp_until("Fetch.enable", json!({"patterns": patterns}), until)
+            .await
+            .is_ok(),
+        None => {
+            stop_locked(
+                &handle.browser,
+                &handle.tab_id,
+                handle.external_tab_id,
+                until,
+            )
+            .await
+        }
+    }
 }
 
 /// Switches interception on for the tab's routes. Headless tabs keep the guard's own pattern.
@@ -474,17 +533,19 @@ pub(crate) async fn prepare_attached(handle: &TabHandle, op: &str) {
     if handle.external_tab_id.is_none() || dialog || op == "dialog" {
         return;
     }
-    let _ = super::ops_network::ensure_recording(handle).await;
-    if matches!(op, "route" | "unroute") {
+    if op == "unroute" {
+        // The end of a cell waits only shortly for it.
         return;
     }
-    let Some(switching) = handle.with_tab(|t| t.routes.switching.clone()) else {
-        return;
-    };
-    let _switching = switching.lock().await;
-    let patterns = handle.with_tab(|t| (t.routes.len() > 0).then(|| t.routes.patterns()));
-    if let Some(Some(patterns)) = patterns {
-        let _ = arm(handle, patterns).await;
+    if matches!(op, "navigate" | "history" | "reload") {
+        // A hung page never answers, and the extension keeps a tab's commands in order: leaving the page
+        // comes first, and the next one is recorded as soon as it is there.
+        handle.with_tab(|t| t.network.want_at_next_document());
+    } else {
+        let _ = super::ops_network::ensure_recording(handle, SWITCH_BUDGET).await;
+    }
+    if op != "route" {
+        settle(handle).await;
     }
 }
 
@@ -586,31 +647,21 @@ pub(crate) async fn unroute(handle: &TabHandle, request: &Map<String, Value>) ->
             None => return refused("params_not_allowed"),
         },
     };
-    let Some((count, patterns, switching)) = handle.with_tab(|t| {
+    let Some(count) = handle.with_tab(|t| {
         if let Some(pattern) = &pattern {
             t.routes.routes.retain(|r| r.pattern != pattern.as_str());
         }
         if pattern.is_none() || t.routes.len() == 0 {
             t.routes.clear();
         }
-        (
-            t.routes.len(),
-            t.routes.patterns(),
-            t.routes.switching.clone(),
-        )
+        t.routes.len()
     }) else {
         return refused("tab_closed");
     };
     let mut value = json!({"routes": count});
     // An attached tab stops intercepting what no route needs. The routes are gone either way, and a
     // request that still pauses goes on.
-    let settled = if count == 0 {
-        stop_if_unused(&handle.browser, &handle.tab_id, &handle.target()).await
-    } else {
-        let _switching = switching.lock().await;
-        handle.external_tab_id.is_none() || arm(handle, patterns).await.is_ok()
-    };
-    if !settled {
+    if handle.external_tab_id.is_some() && !settle(handle).await {
         value["clearPending"] = json!(true);
     }
     dispatched_ok(&handle.request_id, Some(value))

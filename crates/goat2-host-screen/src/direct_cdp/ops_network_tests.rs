@@ -1,10 +1,11 @@
 use super::*;
+use crate::direct_cdp::events::handle_transport_event;
 use crate::direct_cdp::network_record::scrub_preview;
 use crate::direct_cdp::security_fetch_webauthn_tests::{
     RecordingTransport, insert_tab, make_test_browser,
 };
 use crate::direct_cdp::test_support::*;
-use crate::direct_cdp::transport::CdpTarget;
+use crate::direct_cdp::transport::TransportEvent;
 use futures_util::{SinkExt as _, StreamExt as _};
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite::Message;
@@ -219,7 +220,7 @@ async fn an_attached_tab_is_asked_for_its_network_events_before_it_is_read() {
         request_id: "req-1".to_owned(),
         deadline: Instant::now() + std::time::Duration::from_secs(20),
     };
-    ensure_recording(&handle).await.unwrap();
+    ensure_recording(&handle, RECORD_BUDGET).await.unwrap();
     let (target, method, params) = transport.recorded().pop().unwrap();
     assert_eq!(target, CdpTarget::chrome_tab(7, None));
     assert_eq!(method, "Network.enable");
@@ -243,4 +244,76 @@ async fn an_attached_tab_is_asked_for_its_network_events_before_it_is_read() {
         let reply = crate::direct_cdp::ops_wait::run(&handle, op, &idle).await;
         assert_eq!(reply, refused("unavailable"), "{op}");
     }
+}
+
+/// An attached tab's status says "loading" for pushState and for frames too: only a new document ends the
+/// requests of the old one, and that is also when a page the agent navigated to starts to be recorded.
+#[tokio::test]
+async fn only_a_new_document_ends_the_open_requests_of_an_attached_tab() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), Vec::new()).await;
+    insert_tab(&browser, &ctx, "https://app.example/");
+    browser.with_tab("tab-1", |t| {
+        t.external_tab_id = Some(7);
+        t.main_frame_id = "main".to_owned();
+    });
+    let event = |method: &str, params: Value| {
+        handle_transport_event(
+            &browser,
+            TransportEvent::Cdp {
+                target: CdpTarget::chrome_tab(7, None),
+                method: method.to_owned(),
+                params,
+            },
+        );
+    };
+    let quiet_later = || {
+        let later = Instant::now() + Duration::from_secs(60);
+        browser.with_tab("tab-1", |t| t.network.is_quiet(later)) == Some(true)
+    };
+    event(
+        "Network.requestWillBeSent",
+        json!({"requestId": "r", "loaderId": "doc-1", "documentURL": "https://app.example/", "frameId": "F",
+            "type": "Fetch", "request": {"url": "https://app.example/slow", "method": "GET", "headers": {}}}),
+    );
+    for status in ["loading", "complete"] {
+        handle_transport_event(
+            &browser,
+            TransportEvent::TabUpdated {
+                external_tab_id: 7,
+                url: Some("https://app.example/pushed".to_owned()),
+                title: None,
+                status: Some(status.to_owned()),
+                discarded: false,
+                minimized: false,
+            },
+        );
+    }
+    let child = json!({"frame": {"id": "C", "parentId": "F", "loaderId": "doc-c", "url": "https://app.example/c"}});
+    event("Page.frameNavigated", child);
+    assert!(!quiet_later(), "the request of this document is still open");
+
+    // Leaving the page is not held up by a command a hung page would never answer.
+    let handle = TabHandle {
+        browser: browser.clone(),
+        tab_id: "tab-1".to_owned(),
+        session_id: "sess-1".to_owned(),
+        external_tab_id: Some(7),
+        request_id: "req-1".to_owned(),
+        deadline: Instant::now() + Duration::from_secs(20),
+    };
+    crate::direct_cdp::ops_routes::prepare_attached(&handle, "navigate").await;
+    let asked = || {
+        let calls = transport.recorded();
+        calls
+            .iter()
+            .filter(|(_, m, _)| m == "Network.enable")
+            .count()
+    };
+    assert_eq!(asked(), 0);
+    let next =
+        json!({"frame": {"id": "F", "loaderId": "doc-2", "url": "https://app.example/next"}});
+    event("Page.frameNavigated", next);
+    assert!(quiet_later());
+    assert!(eventually(|| async { asked() == 1 }).await);
 }
