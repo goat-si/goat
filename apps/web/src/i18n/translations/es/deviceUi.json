@@ -82,6 +82,7 @@
   "deviceUi.sensorBusy": "El sensor multimedia del dispositivo está ocupado. Restablece la transmisión para volver a intentarlo.",
   "deviceUi.showHere": "Mostrar aquí",
   "deviceUi.small": "Pequeño",
+  "deviceUi.snapshotMode": "Modo de captura",
   "deviceUi.start": "Iniciar",
   "deviceUi.startedBy": "Iniciado por",
   "deviceUi.startedThisThread": "Iniciado por este hilo",

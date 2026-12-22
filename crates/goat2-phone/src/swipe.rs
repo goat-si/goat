@@ -451,7 +451,10 @@ mod tests {
                 "surfaceAttested": true,
             }));
             assert!(boxes.is_empty());
-            assert!(complete, "attested {trunc_key}: true should allow swipe screening");
+            assert!(
+                complete,
+                "attested {trunc_key}: true should allow swipe screening"
+            );
         }
 
         // 3) Any missing attestation, password field, malformed elements, or secure element fails closed.

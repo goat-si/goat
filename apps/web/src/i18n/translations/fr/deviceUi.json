@@ -82,6 +82,7 @@
   "deviceUi.sensorBusy": "Le capteur multimédia de l’appareil est occupé. Réinitialisez le flux pour réessayer.",
   "deviceUi.showHere": "Afficher ici",
   "deviceUi.small": "Petit",
+  "deviceUi.snapshotMode": "Mode capture",
   "deviceUi.start": "Démarrer",
   "deviceUi.startedBy": "Commencé par",
   "deviceUi.startedThisThread": "Commencé par ce fil",

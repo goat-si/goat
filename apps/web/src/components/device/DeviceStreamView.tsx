@@ -530,7 +530,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
             className="pointer-events-none absolute right-0 top-0 z-40 p-2"
           >
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
-              Snapshot mode
+              {t("deviceUi.snapshotMode")}
             </span>
           </div>
         ) : null}
