@@ -176,69 +176,7 @@ impl Host {
                 if self.fleet_hub_enabled()
                     && let Some(node) = cp.node()
                 {
-                    let metrics = node.metrics_view();
-                    let targets = node.try_read(|state| {
-                        let owner = state.hub.as_ref()?;
-                        if !owner.ready()
-                            || owner.grant.is_some()
-                            || metrics.leader.is_none()
-                            || (metrics.leading && !metrics.quorum_fresh)
-                        {
-                            return None;
-                        }
-                        let online = crate::control_plane::hub_ops::is_machine_online(
-                            &snapshot,
-                            &owner.owner,
-                        );
-                        let mut ids = Vec::new();
-                        if online {
-                            // The owner copies its bots to the target as part of the move, so an
-                            // online move needs no earlier copy.
-                            for id in metrics.voters.iter().chain(&metrics.learners) {
-                                if id != &owner.owner
-                                    && !state.pool_is_worker(id)
-                                    && owner.reservations.get(id).is_some_and(|node| {
-                                        state.entry_format_of(*node)
-                                            >= goat2_control::state::HUB_ENTRY_VERSION
-                                    })
-                                    && crate::control_plane::hub_ops::is_machine_online(
-                                        &snapshot, id,
-                                    )
-                                    && crate::control_plane::hub_ops::check_machine_eligibility(
-                                        &snapshot, id,
-                                    )
-                                    .is_ok()
-                                {
-                                    ids.push(id.clone());
-                                }
-                            }
-                            return Some(ids);
-                        }
-                        if owner.dirty.is_some() {
-                            return None;
-                        }
-                        for receipt in &owner.clean.as_ref()?.receipts {
-                            let id = &receipt.replica;
-                            let eligible = metrics.voters.contains(id) && metrics.voters.len() >= 3;
-                            if receipt.generation == owner.generation
-                                && receipt.revision == owner.revision
-                                && receipt.roster_revision == owner.roster_revision
-                                && id != &owner.owner
-                                && eligible
-                                && crate::control_plane::hub_ops::check_machine_eligibility(
-                                    &snapshot, id,
-                                )
-                                .is_ok()
-                            {
-                                ids.push(id.clone());
-                            }
-                        }
-                        Some(ids)
-                    });
-                    ready = targets.flatten().unwrap_or_default();
-                    ready.sort();
-                    ready.dedup();
-                    ready.truncate(64);
+                    ready = crate::control_plane::hub_ops::switch_targets(&node, &snapshot);
                 }
                 if let Some(control) = &mut snapshot.control_plane {
                     control.switchable_node_ids = Some(ready);

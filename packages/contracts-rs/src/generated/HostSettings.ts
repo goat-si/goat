@@ -121,6 +121,18 @@ snoozeLimitedThreads: boolean,
  */
 autoResumeLimitedThreads: boolean,
 /**
+ * Copy this machine's bots to a standby machine in the background while it is the bots' home
+ * (Auto Hub). Default false: bot archives leave this machine only when a person moves the home.
+ * A person's setting: only `update_settings` changes it. Always written, so a client can tell
+ * a host that knows the setting from an older one.
+ */
+hubStandbyReplication?: boolean,
+/**
+ * Node ids that may hold the standby copy; empty lets GOAT choose. Only read while
+ * [Self::hub_standby_replication] is on. A person's setting; left out while empty.
+ */
+hubStandbyMachines?: Array<string>,
+/**
  * Keep this machine awake while agents work (C5-35, G6 S5; v1 `keepAwakeWhileAgentsWork`,
  * settings.ts:1217 @916b5ccc1b2). Default true, so a settings.json written before reads true.
  * A person's setting (v1 agentSurface/settingsAccess.ts:64: "A person controls whether this

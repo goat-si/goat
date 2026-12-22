@@ -497,6 +497,64 @@ impl ControlPlaneHandle {
     }
 }
 
+/// Machines the bots' home can move to now, sorted, at most 64. While the home is online it copies
+/// its bots to the target as part of the move, so no earlier copy is needed. An offline home can
+/// only be taken over by a voter that holds its current verified copy.
+pub fn switch_targets(node: &ControlNode, snapshot: &FleetSnapshot) -> Vec<String> {
+    let metrics = node.metrics_view();
+    if metrics.leader.is_none() || (metrics.leading && !metrics.quorum_fresh) {
+        return Vec::new();
+    }
+    let ids = node.try_read(|state| {
+        let hub = state.hub.as_ref()?;
+        if !hub.ready() || hub.grant.is_some() {
+            return None;
+        }
+        let eligible =
+            |id: &str| id != hub.owner && check_machine_eligibility(snapshot, id).is_ok();
+        if is_machine_online(snapshot, &hub.owner) {
+            let member = |id: &str| {
+                !state.pool_is_worker(id)
+                    && hub.reservations.get(id).is_some_and(|node| {
+                        state.entry_format_of(*node) >= goat2_control::state::HUB_ENTRY_VERSION
+                    })
+            };
+            return Some(
+                metrics
+                    .voters
+                    .iter()
+                    .chain(&metrics.learners)
+                    .filter(|id| eligible(id) && member(id) && is_machine_online(snapshot, id))
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>(),
+            );
+        }
+        if hub.dirty.is_some() || metrics.voters.len() < 3 {
+            return None;
+        }
+        Some(
+            hub.clean
+                .as_ref()?
+                .receipts
+                .iter()
+                .filter(|r| {
+                    r.generation == hub.generation
+                        && r.revision == hub.revision
+                        && r.roster_revision == hub.roster_revision
+                        && metrics.voters.contains(&r.replica)
+                        && eligible(&r.replica)
+                })
+                .map(|r| r.replica.clone())
+                .collect(),
+        )
+    });
+    ids.flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .take(64)
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "hub_ops_tests.rs"]
 mod tests;

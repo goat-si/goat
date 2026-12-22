@@ -14607,6 +14607,21 @@
           "default": "needs_you",
           "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
         },
+        "hubStandbyMachines": {
+          "description": "Node ids that may hold the standby copy; empty lets GOAT choose. Only read while\n[Self::hub_standby_replication] is on. A person's setting; left out while empty.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "hubStandbyReplication": {
+          "default": false,
+          "description": "Copy this machine's bots to a standby machine in the background while it is the bots' home\n(Auto Hub). Default false: bot archives leave this machine only when a person moves the home.\nA person's setting: only `update_settings` changes it. Always written, so a client can tell\na host that knows the setting from an older one.",
+          "type": "boolean"
+        },
         "keepAwakeDisplay": {
           "description": "Also prevent display sleep (`Level::Display`) while keep-awake assertions are active\n(default false; persisted in settings.json). Left out of the JSON while false so the\ndefault costs no settings bytes. A person's setting: only the local UI's `update_settings`\nchanges it.",
           "type": "boolean"
