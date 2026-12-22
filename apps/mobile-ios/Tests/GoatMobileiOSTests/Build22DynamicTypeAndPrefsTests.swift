@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import GoatMobileiOSCore
 
 /// Build 22 I13: P1-51 (text size scales the feed and the Inbox) and P1-34 (Render math and Tool calls apply).
@@ -78,6 +81,60 @@ final class Build22DynamicTypeAndPrefsTests: XCTestCase {
         SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
         XCTAssertGreaterThan(try height(view, .large), normal)
     }
+
+    #if canImport(UIKit)
+    /// The mounted text view, after the settings change that a reader would make with the thread open.
+    func testMountedSelectableProseViewFollowsBothSizes() throws {
+        let host = UIHostingController(rootView: ThreadMarkdownProseSegmentView(
+            entries: [.block(.paragraph(id: 1, text: Self.longText))], rustDoc: nil, isMutedProse: false,
+            insideBorderedSurface: false, onOpenThreadReference: nil
+        ).frame(width: 340))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 1_600))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func mounted() throws -> (points: CGFloat, height: CGFloat) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            window.layoutIfNeeded()
+            let view = try XCTUnwrap(Self.firstTextView(in: host.view))
+            let font = try XCTUnwrap(view.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+            return (font.pointSize, view.bounds.height)
+        }
+        host.traitOverrides.preferredContentSizeCategory = .large
+        let normal = try mounted()
+        XCTAssertEqual(normal.points, 16)
+        host.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        let system = try mounted()
+        XCTAssertEqual(system.points, 31, accuracy: 0.5)
+        XCTAssertGreaterThan(system.height, normal.height * 1.5)
+        host.traitOverrides.preferredContentSizeCategory = .large
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
+        let inApp = try mounted()
+        XCTAssertEqual(inApp.points, 22)
+        XCTAssertGreaterThan(inApp.height, normal.height)
+    }
+
+    func testSelectableParagraphFontsFollowTheTextSize() throws {
+        func sizes() -> [CGFloat] {
+            let text = ThreadInlineMarkdownRenderer.uiAttributedString(
+                from: [.text("a"), .inlineCode("b")],
+                font: ThreadSelectableFontSpec(size: ThreadRNFeedStyle.bodyFontSize, bold: false), menuLinks: [], palette: .light,
+                baseColor: .black, inlineCodeBackground: .gray, chipBackground: .gray, lineSpacing: 4,
+                canOpenFeedFile: false, canOpenFeedMedia: false
+            )
+            return (0..<2).compactMap { (text.attribute(.font, at: $0, effectiveRange: nil) as? UIFont)?.pointSize }
+        }
+        XCTAssertEqual(sizes(), [16, 14.5])
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
+        XCTAssertEqual(sizes(), [22, 20])
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(11)
+        XCTAssertEqual(sizes(), [12, 12], "Never below the 12 pt floor")
+    }
+
+    private static func firstTextView(in view: UIView) -> UITextView? {
+        view as? UITextView ?? view.subviews.lazy.compactMap(firstTextView).first
+    }
+    #endif
 
     // MARK: P1-51 system size and in-app size together
 
