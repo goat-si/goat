@@ -193,7 +193,7 @@ impl ForgeHost {
                 detail: primary_detail,
                 pull_requests: Some(pull_requests),
             };
-            return Ok(self.with_watching(thread_id, status).await);
+            return Ok(self.with_watching(thread_id, status));
         }
         let linked = self.linked_thread_prs(thread_id);
         if linked.is_empty() {
@@ -214,17 +214,17 @@ impl ForgeHost {
             detail: None,
             pull_requests: Some(pull_requests),
         };
-        Ok(self.with_watching(thread_id, status).await)
+        Ok(self.with_watching(thread_id, status))
     }
 
     /// Set `watching` on every summary of `status` from the watch store as it is now. The answer
     /// alone carries it: the stored links never do.
-    async fn with_watching(
+    fn with_watching(
         &self,
         thread_id: &ThreadId,
         mut status: ThreadPullRequestStatus,
     ) -> ThreadPullRequestStatus {
-        let watches = self.thread_watches(thread_id).await;
+        let watches = self.thread_watches(thread_id);
         let summaries = status
             .pull_request
             .iter_mut()
@@ -241,9 +241,11 @@ impl ForgeHost {
         status
     }
 
-    /// The thread's active watches, or `None` when the watch store cannot be read.
-    async fn thread_watches(&self, thread_id: &ThreadId) -> Option<Vec<WatchCardState>> {
-        let read = match tokio::fs::read(self.data_dir.join(PR_WATCHES_FILE)).await {
+    /// The thread's active watches, or `None` when the watch store cannot be read. Read without
+    /// yielding, as host-core reads it: a yield here lets the refresh frame a watch command causes
+    /// overtake that command's reply.
+    fn thread_watches(&self, thread_id: &ThreadId) -> Option<Vec<WatchCardState>> {
+        let read = match std::fs::read(self.data_dir.join(PR_WATCHES_FILE)) {
             Ok(bytes) => {
                 serde_json::from_slice::<Vec<Watch>>(&bytes).map_err(std::io::Error::other)
             }
