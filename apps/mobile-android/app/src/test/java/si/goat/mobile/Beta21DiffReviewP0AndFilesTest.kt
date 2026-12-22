@@ -542,7 +542,7 @@ class Beta21DiffReviewP0AndFilesTest {
             val deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos()
             while (!ready()) {
                 assertTrue("$what never appeared: ${texts()}", System.nanoTime() < deadline)
-                Thread.sleep(20)
+                Thread.sleep(20) // discipline-allow: test-fixed-sleep polls a condition with a deadline
                 settle()
             }
         }
