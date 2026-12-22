@@ -787,7 +787,7 @@ pub(super) async fn completion_summary(
 
 // ------------------------------------------------------------------ Helpers
 
-pub(super) async fn fence_caller(
+pub async fn fence_caller(
     host: &Host,
     caller: &Caller,
 ) -> Result<tokio::sync::OwnedMutexGuard<()>, SurfaceResult> {
@@ -796,10 +796,7 @@ pub(super) async fn fence_caller(
 
 /// Check caller run liveness under `fence_lock` and immediately release the lock before any remote
 /// network RPC, avoiding actor freeze or cross-peer AB-BA deadlock (P0-1).
-pub(super) async fn verify_caller_active(
-    host: &Host,
-    caller: &Caller,
-) -> Result<(), SurfaceResult> {
+pub async fn verify_caller_active(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
     let _guard = fence_caller(host, caller).await?;
     Ok(())
 }
@@ -807,10 +804,7 @@ pub(super) async fn verify_caller_active(
 /// The runtime mode a remote send carries as its ceiling: an outside client's token ceiling (none
 /// for a read-only token, which may not send), else the calling thread's current mode.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
-pub(super) fn remote_send_ceiling(
-    host: &Host,
-    caller: &Caller,
-) -> Result<RuntimeMode, SurfaceResult> {
+pub fn remote_send_ceiling(host: &Host, caller: &Caller) -> Result<RuntimeMode, SurfaceResult> {
     if let Some(client) = goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller) {
         return client.runtime_mode_ceiling().ok_or_else(|| {
             SurfaceResult::err(

@@ -9,7 +9,7 @@
         paired: ServiceClient,
         unlisted: ServiceClient,
         server_task: tokio::task::JoinHandle<()>,
-        host: Arc<crate::core::Host>,
+        host: Arc<goat2_host::core::Host>,
     }
 
     impl Drop for PhoneTestHarness {
@@ -45,9 +45,9 @@
             )
             .unwrap();
         let host = Arc::new(
-            crate::core::Host::open(
+            goat2_host::core::Host::open(
                 {
-                    let mut options = crate::core::HostOptions::new(
+                    let mut options = goat2_host::core::HostOptions::new(
                         data.clone(),
                         1,
                         "secret-ui-token".into(),
@@ -58,8 +58,8 @@
                     options
                 },
                 store.clone(),
-                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-                crate::stall::StallRecorder::open(&data).unwrap(),
+                Arc::new(goat2_host::engine::fake::FakeEngine::new(Default::default())),
+                goat2_host::stall::StallRecorder::open(&data).unwrap(),
             )
             .unwrap(),
         );
@@ -98,7 +98,7 @@
                 uploads: Some(uploads.clone()),
                 speech: Some(speech),
                 push_target: None,
-                artifacts: crate::api::WsHost::artifact_render(&*host)
+                artifacts: goat2_host::api::WsHost::artifact_render(&*host)
                     .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
                 ..PhoneServices::default()
             },
@@ -291,7 +291,7 @@
         let closes: Arc<std::sync::Mutex<Vec<ScreenTabRef>>> = Arc::default();
         let seq_cell = Arc::new(std::sync::OnceLock::<u64>::new());
         let (weak, seen, seq_for_sink) = (Arc::downgrade(&relay), closes.clone(), seq_cell.clone());
-        let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate: crate::screen::relay::WriteGate| {
+        let sink: goat2_host::screen::relay::RelaySink = Arc::new(move |frame, gate: goat2_host::screen::relay::WriteGate| {
             let (weak, seen, seq) = (weak.clone(), seen.clone(), seq_for_sink.clone());
             tokio::spawn(async move {
                 let mut frame = frame;
@@ -434,7 +434,7 @@
         let release = Arc::new(tokio::sync::Notify::new());
         let (written_tx, mut written_rx) = tokio::sync::mpsc::unbounded_channel::<bool>();
         let (q, r) = (queued.clone(), release.clone());
-        let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate: crate::screen::relay::WriteGate| {
+        let sink: goat2_host::screen::relay::RelaySink = Arc::new(move |frame, gate: goat2_host::screen::relay::WriteGate| {
             let goat2_contracts::subscribe::HostFrame::ScreenTabRequest { request, .. } = &frame else {
                 return true;
             };

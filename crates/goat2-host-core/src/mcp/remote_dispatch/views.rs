@@ -305,7 +305,7 @@ impl RemoteDispatchService {
         }
     }
 
-    pub(super) fn record_card_hold_for_node(&self, host: &Host, node: &str) {
+    pub fn record_card_hold_for_node(&self, host: &Host, node: &str) {
         let links = host.inner.mesh.pen_links();
         if let Some(device) = links.and_then(|links| links.bound_device_for_node(node)) {
             self.record_card_hold(host, &device);

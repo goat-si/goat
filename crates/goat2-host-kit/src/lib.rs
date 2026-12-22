@@ -63,6 +63,7 @@ pub mod push;
 pub mod safe_delete;
 pub mod scan_loop;
 pub mod settings;
+pub mod shell_environment;
 pub mod sleep_monitor;
 pub mod staging;
 pub mod stall;

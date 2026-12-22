@@ -3,6 +3,7 @@
 
 pub mod direct_organize;
 pub mod display_parent;
+pub mod promote;
 pub mod receipts_ops;
 pub mod timers_state;
 pub use receipts_ops::{

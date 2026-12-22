@@ -3431,7 +3431,7 @@ Verbatim lift of GOAT 1 `@916b5ccc1b2` diagnostic display/formatting primitives 
 
 | GOAT 2 file | GOAT 1 source | How |
 |---|---|---|
-| `crates/goat2-host/src/shell_environment.rs` | `apps/server/src/os-jank.ts:25-112,137-150`, `packages/shared/src/shell.ts:180-241`, `packages/shared/src/shellEnvironmentCapture.ts:8-83,106-130`, `packages/shared/src/cliPath.ts:18-53`, `packages/shared/src/shellPathEntries.ts:1-23` | Ported to Rust; Windows headless probing remains unimplemented. |
+| `crates/goat2-host-kit/src/shell_environment.rs` | `apps/server/src/os-jank.ts:25-112,137-150`, `packages/shared/src/shell.ts:180-241`, `packages/shared/src/shellEnvironmentCapture.ts:8-83,106-130`, `packages/shared/src/cliPath.ts:18-53`, `packages/shared/src/shellPathEntries.ts:1-23` | Ported to Rust; Windows headless probing remains unimplemented. |
 | `crates/goat2-host/src/main.rs` | `apps/server/src/os-jank.ts:112-150` | Adapted for single-threaded startup before the Tokio runtime. |
 | `apps/desktop/src/main.ts` | `apps/server/src/os-jank.ts:118-137` | Adapted: `GOAT2_SHELL_ENV=desktop` marks a desktop-prepared host environment. |
 | GOAT 2 path | v1 source | How |

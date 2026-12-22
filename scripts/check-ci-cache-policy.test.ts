@@ -1,6 +1,7 @@
 // Contract tests for scripts/ci-lidge-target-cache.sh and repository-wide GitHub Actions cache eviction guards.
 // Guarantees self-hosted `lidge` jobs and pull requests never upload to GitHub's shared 10 GB Actions cache
 // (preventing LRU eviction of native Windows release caches) and proves slot-local isolation + bounded disk caps.
+// Also guards the per-slot worker counts of scripts/ci-runner-env.sh (no hardcoded counts, every lidge job sized).
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -409,4 +410,74 @@ NodeTest.test("pr-cache-cleanup.yml deletes only the closed pull request's cache
   NodeAssert.equal(denied.status, 1);
   NodeAssert.deepEqual(denied.calls, [list, ...removed]);
   for (const bad of ["", "0", "7/merge", "7 8"]) NodeAssert.deepEqual(runCleanup(bad, pages).calls, [], "refuses " + JSON.stringify(bad));
+});
+const RUNNER_ENV_SCRIPT = NodePath.join(REPO_ROOT, "scripts", "ci-runner-env.sh");
+const RUNNER_ENV_ACTION = "./.github/actions/prepare-runner-env";
+const RUNNER_ENV_NAMES = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "VITEST_MAX_WORKERS", "GOMAXPROCS"];
+const RUNNER_ENV_INPUTS = [
+  ["slots", "LIDGE_RUNNER_SLOTS"],
+  ...RUNNER_ENV_NAMES.map((name) => [name.toLowerCase().replaceAll("_", "-"), "CI_" + name] as const),
+] as const;
+
+/** Lines of a workflow or action that set a worker count to a literal number (YAML env or a shell assignment). */
+function hardcodedWorkerCounts(yml: string): string[] {
+  const literal = new RegExp("(?<![A-Z_])(?:" + RUNNER_ENV_NAMES.join("|") + ")(?:=|:\\s*)[\"']?\\d");
+  return yml.split("\n").filter((line) => !/^\s*#/.test(line) && literal.test(line)).map((line) => line.trim());
+}
+
+/** Why a job with a lidge slot step is not sized by the action right after its checkout, or null when it is. */
+function runnerEnvProblem(jobBlock: string): string | null {
+  const steps = parseStepBlocks(jobBlock);
+  const checkout = steps.findIndex((step) => /uses: actions\/checkout@/.test(step));
+  if (checkout < 0) return "has no checkout step";
+  const next = steps[checkout + 1] ?? "";
+  if (!next.includes("uses: " + RUNNER_ENV_ACTION + "\n")) {
+    return "does not run " + RUNNER_ENV_ACTION + " right after checkout";
+  }
+  const missing = RUNNER_ENV_INPUTS.filter(([input, name]) => !(next + "\n").includes("\n          " + input + ": ${{ vars." + name + " }}\n"));
+  if (missing.length > 0) return "does not pass " + missing.map(([input]) => input).join(", ");
+  return /\n        if: \$\{\{ runner\.environment == 'self-hosted'(?: && [^|]+)? \}\}/.test(next) ? null : "runs the action on hosted runners too";
+}
+
+NodeTest.test("ci-runner-env.sh passes its self-test", { skip: process.platform === "linux" ? false : "reads /proc and nproc" }, () => {
+  const res = NodeChild.spawnSync("bash", [RUNNER_ENV_SCRIPT, "--self-test"], { encoding: "utf8" });
+  NodeAssert.equal(res.status, 0, res.stdout + res.stderr);
+});
+
+NodeTest.test("no workflow or action hardcodes a worker count (#6777)", () => {
+  const actions = NodePath.join(REPO_ROOT, ".github", "actions");
+  const files = [
+    ...NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).map((f) => NodePath.join(WORKFLOWS_DIR, f)),
+    ...NodeFS.readdirSync(actions).map((dir) => NodePath.join(actions, dir, "action.yml")),
+  ];
+  for (const file of files) {
+    NodeAssert.deepEqual(hardcodedWorkerCounts(NodeFS.readFileSync(file, "utf8")), [], NodePath.relative(REPO_ROOT, file) + ": use " + RUNNER_ENV_ACTION);
+  }
+  // The guard sees the forms it is meant to refuse.
+  NodeAssert.equal(hardcodedWorkerCounts('            echo CARGO_BUILD_JOBS=8\n      GOMAXPROCS: "8"\n').length, 2);
+  NodeAssert.deepEqual(hardcodedWorkerCounts("  # RUST_TEST_THREADS=8\n  CI_GOMAXPROCS: 8\n"), []);
+});
+
+NodeTest.test("every job that can run on a lidge slot runs prepare-runner-env right after checkout", () => {
+  const audited: string[] = [];
+  for (const file of NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort()) {
+    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
+    for (const [jobId, block] of parseWorkflowJobs(yml)) {
+      if (!/\n    runs-on: .*\blidge\b/.test(block)) continue;
+      const label = file + ":" + jobId;
+      audited.push(label);
+      NodeAssert.equal(runnerEnvProblem(block), null, label);
+      // A release job builds the released commit, which can be older than the action.
+      if (file === "goat2-release.yml") NodeAssert.match(block, /hashFiles\('\.github\/actions\/prepare-runner-env\/action\.yml'\) != ''/, label);
+    }
+  }
+  for (const label of ["ci.yml:rust-tests", "ci.yml:pr-web", "goat2-release.yml:host_xbuild", "goat2-release.yml:desktop_other"]) {
+    NodeAssert.ok(audited.includes(label), label + " was not audited: " + audited.join(", "));
+  }
+
+  const good = parseWorkflowJobs(NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "ci.yml"), "utf8")).get("pr-web") ?? "";
+  NodeAssert.match(runnerEnvProblem(good.replace("uses: " + RUNNER_ENV_ACTION, "uses: ./.github/actions/other")) ?? "", /right after checkout/);
+  NodeAssert.match(runnerEnvProblem(good.replace("          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}\n", "")) ?? "", /does not pass slots/);
+  const action = NodeFS.readFileSync(NodePath.join(REPO_ROOT, ".github", "actions", "prepare-runner-env", "action.yml"), "utf8");
+  for (const [input, name] of RUNNER_ENV_INPUTS) NodeAssert.ok(action.includes("        " + name + ": ${{ inputs." + input + " }}\n"), "action.yml must map " + input);
 });

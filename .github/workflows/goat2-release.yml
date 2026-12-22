@@ -836,10 +836,7 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
-          {
-            echo TMPDIR=/tmp/t
-            echo CARGO_BUILD_JOBS=8
-          } >> "$GITHUB_ENV"
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - name: Checkout tagged commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -847,6 +844,21 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
           clean: true
+
+      # A stable release rebuilds an older nightly commit, which may not have this action yet.
+      - name: Size this job's workers for its runner slot
+        if: ${{ runner.environment == 'self-hosted' && hashFiles('.github/actions/prepare-runner-env/action.yml') != '' }}
+        uses: ./.github/actions/prepare-runner-env
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
+
+      - name: Size the cross-build of a commit without the action
+        if: ${{ runner.environment == 'self-hosted' && hashFiles('.github/actions/prepare-runner-env/action.yml') == '' }}
+        run: echo "CARGO_BUILD_JOBS=$((($(nproc) + 3) / 4))" >> "$GITHUB_ENV"
 
       - name: Setup Rust 1.95
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
@@ -1147,6 +1159,17 @@ jobs:
           # The Linux release must open profiles from actual ancestral release tags before publication.
           fetch-depth: ${{ matrix.key == 'linux-x64' && '0' || '1' }}
           clean: true
+
+      # A stable release rebuilds an older nightly commit, which may not have this action yet.
+      - name: Size this job's workers for its runner slot
+        if: ${{ runner.environment == 'self-hosted' && hashFiles('.github/actions/prepare-runner-env/action.yml') != '' }}
+        uses: ./.github/actions/prepare-runner-env
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - name: Provision release updater public key
         env:

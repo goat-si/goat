@@ -43,7 +43,7 @@ pub async fn thread_unwatch(
         Ok(remote) => remote,
         Err(refusal) => return refusal,
     };
-    let dispatch = &host.inner.mesh.remote_dispatch();
+    let dispatch = &host.mesh_state().remote_dispatch();
     // Lock order: the wake admission lock first, then the caller's fence. A wake holding the
     // admission lock waits on the launcher's actor, which ends a run under that fence.
     let admission = dispatch.wake_admission(&caller.thread_id);
@@ -56,7 +56,7 @@ pub async fn thread_unwatch(
         .pause_point(&format!("unwatch-commit:{}", args.thread_id))
         .await;
     // Where the launcher's log stands now: a wait this unwatch ends is settled there.
-    let settled_seq = host.inner.store.last_seq(&caller.thread_id).unwrap_or(0);
+    let settled_seq = host.store().last_seq(&caller.thread_id).unwrap_or(0);
     let answer = match remote {
         Some(peer) => unwatch_remote(host, caller, &args.thread_id, &peer, settled_seq),
         None => unwatch_local(host, caller, &args.thread_id, settled_seq),
@@ -119,11 +119,11 @@ fn drop_held(persisted: &mut PersistedState, target: &ThreadId) -> Option<Comple
 }
 
 fn unwatch_local(host: &Host, caller: &Caller, target: &ThreadId, seq: u64) -> SurfaceResult {
-    let dispatch = &host.inner.mesh.remote_dispatch();
+    let dispatch = &host.mesh_state().remote_dispatch();
     let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
     let Some(binding) = guard.persisted.local_launches.get_mut(target.as_str()) else {
         drop(guard);
-        return match host.inner.store.card(target) {
+        return match host.store().card(target) {
             None => SurfaceResult::err(
                 ErrorCode::NotFound,
                 "thread_not_found",
@@ -187,7 +187,7 @@ fn unwatch_remote(
     peer: &str,
     seq: u64,
 ) -> SurfaceResult {
-    let dispatch = &host.inner.mesh.remote_dispatch();
+    let dispatch = &host.mesh_state().remote_dispatch();
     let mut guard = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
     let persisted = &mut guard.persisted;
     let mine: Vec<String> = persisted

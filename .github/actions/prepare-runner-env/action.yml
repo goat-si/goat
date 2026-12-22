@@ -1,0 +1,33 @@
+name: Prepare the runner environment
+description: >-
+  Sets CARGO_BUILD_JOBS, RUST_TEST_THREADS, VITEST_MAX_WORKERS and GOMAXPROCS for the rest of the job from the runner's
+  vCPUs, RAM and slot count (scripts/ci-runner-env.sh, issue 6777). Run it right after checkout. Composite actions cannot
+  read the vars context, so callers pass the repository variables as inputs. An unset variable is an empty input.
+inputs:
+  slots:
+    description: Jobs the runner box serves at once (vars.LIDGE_RUNNER_SLOTS). Empty uses the script's default.
+    default: ""
+  cargo-build-jobs:
+    description: Fixed CARGO_BUILD_JOBS (vars.CI_CARGO_BUILD_JOBS). Empty computes it.
+    default: ""
+  rust-test-threads:
+    description: Fixed RUST_TEST_THREADS (vars.CI_RUST_TEST_THREADS). Empty computes it.
+    default: ""
+  vitest-max-workers:
+    description: Fixed VITEST_MAX_WORKERS (vars.CI_VITEST_MAX_WORKERS). Empty computes it.
+    default: ""
+  gomaxprocs:
+    description: Fixed GOMAXPROCS (vars.CI_GOMAXPROCS). Empty computes it.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Size this job's workers for its runner slot
+      shell: bash
+      env:
+        LIDGE_RUNNER_SLOTS: ${{ inputs.slots }}
+        CI_CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
+        CI_RUST_TEST_THREADS: ${{ inputs.rust-test-threads }}
+        CI_VITEST_MAX_WORKERS: ${{ inputs.vitest-max-workers }}
+        CI_GOMAXPROCS: ${{ inputs.gomaxprocs }}
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/ci-runner-env.sh"

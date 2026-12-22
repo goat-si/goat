@@ -68,7 +68,7 @@ impl RemoteDispatchService {
 
     /// The caller's run delivered a terminal `origin.report`: its run end sends no wake, and a run
     /// end held from before it is settled by it.
-    pub(super) fn record_terminal_report(&self, thread_id: &ThreadId, run_id: &RunId) {
+    pub fn record_terminal_report(&self, thread_id: &ThreadId, run_id: &RunId) {
         self.update_gate(thread_id, |gate| {
             if !gate.reported_runs.contains(run_id) {
                 gate.reported_runs.push(run_id.clone());
@@ -116,7 +116,7 @@ impl RemoteDispatchService {
 
     /// The result of `correlation_id` reached the thread that waits on it (its wake is in that
     /// thread's log), or never will.
-    pub(super) fn settle_awaited(&self, host: &Host, correlation_id: &str) {
+    pub fn settle_awaited(&self, host: &Host, correlation_id: &str) {
         let waiting = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             match guard.persisted.awaited_results.get(correlation_id) {

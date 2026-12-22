@@ -141,7 +141,7 @@ pub async fn owner_interactive_remote_launch_cross_thread(
     owner_interactive_remote_launch_cross_thread_sync(host, thread_id, run_id, true)
 }
 
-pub(crate) async fn remote_cross_thread_write_fence(
+pub async fn remote_cross_thread_write_fence(
     host: &Host,
     caller: &crate::api::Caller,
     require_full_caps: bool,

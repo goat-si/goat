@@ -32,7 +32,7 @@ pub async fn task_cancel_remote(
         return RemoteCancelOutcome::NotSent(e);
     }
     let mut client =
-        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
             Ok(client) => client,
             Err(e) => return RemoteCancelOutcome::NotSent(e),
         };

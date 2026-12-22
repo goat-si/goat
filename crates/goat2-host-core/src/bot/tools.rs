@@ -18,7 +18,7 @@ pub(crate) fn owner(host: &Host, card: &ThreadCard) -> Option<BotProfile> {
     crate::core::actor::resolve_owning_bot(host, card)
 }
 
-pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
+pub fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     use goat2_host_ports::connectors::scope::BotScopeEvaluator;
     if let Some(why) = crate::gateway::bot_api::run_refusal(&host.inner.opts.data_dir, card) {
         return Some(why);
@@ -53,7 +53,7 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
 
 /// B-14: work of a bot with narrowed skills never starts on another machine: no peer is told the
 /// limits yet, so it would run there without them.
-pub(crate) fn remote_refusal(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
+pub fn remote_refusal(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
     let card = host.inner.store.card(thread)?;
     let bot = owner(host, &card).filter(|_| !skill_scope(host, &card).is_all())?;
     Some(format!(
@@ -70,7 +70,7 @@ pub(crate) fn skill_scope(host: &Host, card: &ThreadCard) -> crate::engine::Skil
 
 /// The stop reason for work launched from `thread` when that thread's bot has narrowed tools
 /// (a remote launch that answered after the narrowing, S1b).
-pub(crate) fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
+pub fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
     let card = host.inner.store.card(thread)?;
     let bot = owner(host, &card)?;
     BotTools::narrowed(None, bot.tools.as_ref()).then(|| stopped_reason(&bot))

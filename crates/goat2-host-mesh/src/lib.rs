@@ -42,6 +42,7 @@ pub mod pen_lan;
 pub mod pen_links;
 pub mod pen_node;
 pub mod pen_snapshot;
+pub mod pen_supervisor;
 pub mod phones;
 pub mod qr_crypto;
 pub mod remote_links;

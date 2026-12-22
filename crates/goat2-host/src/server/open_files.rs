@@ -76,19 +76,3 @@ pub fn raise_open_file_limit() -> (u64, u64) {
 pub fn raise_open_file_limit() -> (u64, u64) {
     (u64::MAX, u64::MAX)
 }
-
-/// Test fixtures that keep many threads' append handles open call this first: it raises the soft
-/// limit like a host start and fails the test, naming the limits, when it stays below `need`.
-#[cfg(test)]
-pub(crate) fn require_open_files(need: u64) {
-    let (before, after) = raise_open_file_limit();
-    #[cfg(unix)]
-    let hard = open_file_limits().map_or(0, |(_, hard)| hard);
-    #[cfg(not(unix))]
-    let hard = u64::MAX;
-    assert!(
-        after >= need,
-        "this test needs {need} open files: the soft limit (RLIMIT_NOFILE) is {after} after raising \
-         it from {before} toward the hard limit {hard}; raise the hard limit (ulimit -Hn) to run it"
-    );
-}

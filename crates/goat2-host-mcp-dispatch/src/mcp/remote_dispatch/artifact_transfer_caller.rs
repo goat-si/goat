@@ -27,7 +27,7 @@ fn remote_target(host: &Host, caller: &Caller, target: &str) -> Result<String, S
 /// A peer stream that serves artifacts, or `remote_outdated` before anything is sent.
 async fn artifacts_client(host: &Host, peer_host: &str) -> Result<PeerRpcClient, SurfaceResult> {
     let mut client =
-        open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await?;
+        open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await?;
     if !client.supports_artifacts {
         let name = client.peer_name.clone();
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
@@ -174,7 +174,7 @@ async fn push_inner(
             false,
         );
     }
-    let Some(card) = host.inner.store.card(&caller.thread_id) else {
+    let Some(card) = host.store().card(&caller.thread_id) else {
         return err(
             ErrorCode::NotFound,
             "thread_not_found",

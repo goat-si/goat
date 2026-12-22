@@ -1,9 +1,9 @@
 use super::*;
-use goat2_host_mesh::pen_node::{self, NodeAnswer};
+use crate::pen_node::{self, NodeAnswer};
 use goat2_mesh::pen::PenImpl;
 
 /// Default [`HealthProbe`] that connects to the local Pen node's control socket (its socket work lives in
-/// goat2_host_mesh::pen_node: the default path's status request, and the `GOAT_PEN_IMPL=rust` check).
+/// crate::pen_node: the default path's status request, and the `GOAT_PEN_IMPL=rust` check).
 #[derive(Debug, Clone)]
 pub struct ControlSocketProbe {
     node: PenNode,
