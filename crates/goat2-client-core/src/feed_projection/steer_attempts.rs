@@ -158,6 +158,19 @@ fn is_retained_reply(item: &Line) -> bool {
     }
 }
 
+/// A message the agent showed to the person with goat_message_show, by itself or through goat_call.
+fn shows_message(item: &Line) -> bool {
+    let tool = text(item, "toolName").unwrap_or_default();
+    let path = item
+        .get("input")
+        .and_then(Value::as_object)
+        .and_then(|input| text(input, "path"));
+    text(item, "status") == Some("completed")
+        && (tool.ends_with("goat_message_show")
+            || (tool.ends_with("goat_call")
+                && matches!(path, Some("message.show" | "goat_message_show"))))
+}
+
 /// Items the row never hides: what a person wrote, cards that are still useful or answerable, and
 /// host notices.
 fn stays_visible(item: &Line) -> bool {
@@ -167,14 +180,17 @@ fn stays_visible(item: &Line) -> bool {
             text(item, "status"),
             Some("pending" | "running" | "waiting")
         ),
-        "dynamic_tool" => item
-            .get("outputMeta")
-            .and_then(Value::as_object)
-            .is_some_and(|meta| {
+        "dynamic_tool" => {
+            let has_card = |meta: &Line| {
                 ["htmlRender", "goatMcpApp"]
                     .iter()
                     .any(|key| meta.get(*key).is_some_and(|card| !card.is_null()))
-            }),
+            };
+            item.get("outputMeta")
+                .and_then(Value::as_object)
+                .is_some_and(has_card)
+                || shows_message(item)
+        }
         _ => false,
     }
 }

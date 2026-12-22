@@ -134,8 +134,8 @@ impl ComposerOutboxHandle {
     /// Whether an uncertain message waits for the person instead of being sent again by itself.
     ///
     /// Off by default. Turn it on only in an app that shows Check, Resend and Discard, on every
-    /// start and before the first dispatch: a held message also holds the later messages of its
-    /// thread. Approvals and triage actions are always sent again.
+    /// start and before the first dispatch: a held message also holds every later entry of its
+    /// thread, approvals included. An uncertain approval or triage action is never held itself.
     pub fn set_hold_uncertain_outbox_messages(&self, hold: bool) -> Result<(), FfiOutboxError> {
         self.lock_state_outbox()?
             .outbox

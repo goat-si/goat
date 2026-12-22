@@ -165,6 +165,15 @@ fn cards_people_still_need_stay_outside_the_fold() {
             json!({"outputMeta": {"goatMcpApp": {"server": "x"}}}),
         ),
     ];
+    let shown = [
+        ("goat.goat_message_show", json!(null)),
+        ("mcp__goat__goat_message_show", json!(null)),
+        ("goat.goat_call", json!({"path": "message.show"})),
+    ];
+    for (seq, (tool, input)) in (20..).zip(shown) {
+        let call = json!({"toolName": tool, "input": input});
+        items.push(item(seq, tool, "dynamic_tool", call));
+    }
     assert_eq!(project(&log("interrupt", redirected(), items.clone())), []);
     items.push(item(10, "done", "subagent", json!({})));
     items.push(item(
@@ -173,9 +182,11 @@ fn cards_people_still_need_stay_outside_the_fold() {
         "dynamic_tool",
         json!({"outputMeta": null}),
     ));
+    let unsent = json!({"toolName": "goat.goat_message_show", "status": "failed"});
+    items.push(item(12, "unsent", "dynamic_tool", unsent));
     let found = project(&log("interrupt", redirected(), items));
     assert_eq!(found[0].anchor_item_id, "done");
-    assert_eq!(found[0].hidden_item_ids, ["done", "tool"]);
+    assert_eq!(found[0].hidden_item_ids, ["done", "tool", "unsent"]);
 }
 
 #[test]

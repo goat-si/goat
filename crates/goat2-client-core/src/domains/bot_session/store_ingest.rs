@@ -30,19 +30,17 @@ fn has_non_null_machine(obj: &Map<String, Value>) -> bool {
     obj.get("machine").is_some_and(|v| !v.is_null())
 }
 
-/// The log lines of a read_page answer, oldest first.
+/// The log lines of a read_page answer.
 fn page_lines(raw_page_json: &str) -> Result<Vec<Value>, BotSessionDomainError> {
     let root: Value =
         serde_json::from_str(raw_page_json).map_err(|e| BotSessionDomainError::InvalidJson {
             reason: e.to_string(),
         })?;
     let page = root.get("page").unwrap_or(&root);
-    let mut lines = ["lines", "items", "messages"]
+    Ok(["lines", "items", "messages"]
         .iter()
         .find_map(|key| page.get(*key).and_then(Value::as_array).cloned())
-        .unwrap_or_default();
-    lines.sort_by_key(|line| line.get("seq").and_then(Value::as_u64));
-    Ok(lines)
+        .unwrap_or_default())
 }
 
 /// Checks whether a cards-subscription frame matches `env.cards_sub_id` (binding it on first
@@ -71,13 +69,8 @@ impl BotSessionStore {
         thread_id: &str,
         raw_page_json: &str,
     ) -> Result<(), BotSessionDomainError> {
-        let mut page = MessageDeliveryTracker::default();
-        for line in page_lines(raw_page_json)? {
-            if let Some(line) = line.as_object() {
-                page.apply_line(line)?;
-            }
-        }
-        self.deliveries(env_id, thread_id).join(page)
+        let lines = page_lines(raw_page_json)?;
+        self.deliveries(env_id, thread_id).join_page(&lines)
     }
 
     /// Ingests one raw host WebSocket JSON frame for `environment_id`.

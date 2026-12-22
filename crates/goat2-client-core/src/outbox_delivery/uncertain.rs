@@ -104,9 +104,10 @@ impl OutboxDeliveryEngine {
     /// Whether an uncertain message waits for the person instead of being sent again by itself.
     ///
     /// Off by default. Turn it on once the app shows Check, Resend and Discard, because without
-    /// them a held message, and every later message of its thread, would wait forever. Approvals
-    /// and triage actions have no such controls and are always sent again. Not stored: set it on
-    /// every start, before the first dispatch.
+    /// them a held message, and every later entry of its thread, would wait forever. Uncertain
+    /// approvals and triage actions have no such controls and are never held themselves, but one
+    /// queued behind a held message of the same thread waits with it. Not stored: set it on every
+    /// start, before the first dispatch.
     pub fn set_hold_uncertain_messages(&mut self, hold: bool) {
         self.hold_uncertain_messages = hold;
     }
