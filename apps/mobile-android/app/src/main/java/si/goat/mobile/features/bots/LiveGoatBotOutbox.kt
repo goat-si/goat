@@ -42,19 +42,21 @@ internal object LiveGoatBotOutbox {
         val entryId = "$ENTRY_PREFIX$clientRequestId"
         val bridge = runtime.bridge
         val saved = bridge.enqueueOutboxMessage(entryId, clientRequestId, environmentId, rawThreadId, params.toString(), runtime.clockMs())
-        return when (val answer = runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)) {
+        val outcome = when (val answer = runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)) {
             is CoreValueResult.Success -> {
                 if (saved) bridge.ackOutboxDelivered(clientRequestId, runtime.clockMs())
                 Outcome.Delivered(answer.value)
             }
             is CoreValueResult.Failure -> if (saved && answer.isUnavailable && answer.errorCode != "revoked") {
-                runtime.refreshOutboxSnapshots()
                 Outcome.Kept
             } else {
                 if (saved) bridge.cancelOutboxEntry(entryId, runtime.clockMs())
                 Outcome.Refused(answer)
             }
         }
+        // Something else may have read the outbox during the call and still show the message as waiting.
+        if (saved) runtime.refreshOutboxSnapshots()
+        return outcome
     }
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */

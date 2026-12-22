@@ -642,6 +642,21 @@ class Beta22BotsAndNotesTest {
     }
 
     @Test
+    fun ts06_aRowSeenWaitingDuringTheSendIsNotWaitingAfterIt() {
+        openChat()
+        answers = { req ->
+            // Another refresh can read the outbox while the host still answers.
+            if (req.method == "send_input") client.runtime.refreshOutboxSnapshots()
+            null
+        }
+        type("Quick one")
+        viewModel.send()
+        idle(20)
+        val row = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single()
+        assertEquals("Quick one" to GoatBotDelivery.SENT, row.text to row.delivery)
+    }
+
+    @Test
     fun ts06_anUnsentMessageCanBeTakenBack() {
         openChat()
         disconnect()
