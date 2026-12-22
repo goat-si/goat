@@ -191,12 +191,13 @@ fn a_compact_replay_and_a_checkpoint_bring_the_queue() {
     );
     assert_eq!(deliveries(&store), ["in1:sent", "in2:queued"]);
 
-    // A message the host's own queue no longer lists went into a turn.
+    // Lines are missing, and the host's own queue no longer lists in2. It was sent or cancelled, so
+    // it is not listed until the missing lines say which.
     feed(
         &mut store,
         json!([{"seq": 9, "type": "checkpoint", "fold": fold(json!([]))}]),
     );
-    assert_eq!(deliveries(&store), ["in1:sent", "in2:sent"]);
+    assert_eq!(deliveries(&store), ["in1:sent"]);
 
     frame(
         &mut store,
@@ -216,10 +217,12 @@ fn repeated_lines_and_an_older_page_never_bring_a_state_back() {
         json!([
             {"seq": 5, "type": "run.finished", "runId": "r1", "outcome": "completed"},
             {"seq": 6, "type": "run.started", "runId": "r2", "inputIds": ["in2"]},
-            {"seq": 7, "type": "run.finished", "runId": "r2", "outcome": "completed"},
+            {"seq": 7, "type": "input.delivered", "inputId": "in2", "runId": "r2", "as": "turn", "outcome": "accepted"},
+            {"seq": 8, "type": "run.finished", "runId": "r2", "outcome": "completed"},
         ]),
     );
-    let settled = deliveries(&store);
+    let settled = ["in1:sent", "in2:sent"];
+    assert_eq!(deliveries(&store), settled);
     feed(&mut store, json!([late]));
     assert_eq!(deliveries(&store), settled);
     store
@@ -228,14 +231,23 @@ fn repeated_lines_and_an_older_page_never_bring_a_state_back() {
     assert_eq!(deliveries(&store), settled);
 
     let newer = json!({"page": {"lines": [
-        {"seq": 9, "type": "run.started", "runId": "r3", "inputIds": ["in3"]},
-        accepted(8, "in3", json!({})),
-        accepted(10, "in4", json!({})),
+        {"seq": 10, "type": "run.started", "runId": "r3", "inputIds": ["in3"]},
+        accepted(9, "in3", json!({})),
+        accepted(11, "in4", json!({})),
     ]}});
     store
         .ingest_thread_page_json(ENV, CHAT, &newer.to_string(), true)
         .expect("page");
-    assert_eq!(deliveries(&store), ["in3:sent", "in4:queued"]);
+    let joined = ["in1:sent", "in2:sent", "in3:sent", "in4:queued"];
+    assert_eq!(deliveries(&store), joined);
+
+    // Lines are missing before this page: the last known states stay.
+    let far = json!({"lines": [accepted(40, "in9", json!({}))]});
+    store
+        .ingest_thread_page_json(ENV, CHAT, &far.to_string(), true)
+        .expect("page");
+    let last_known = [&joined[..], &["in9:queued"]].concat();
+    assert_eq!(deliveries(&store), last_known);
 }
 
 #[test]
@@ -291,7 +303,7 @@ fn a_page_and_the_live_lines_around_it_are_joined() {
     let all = ["in1:sent", "in2:queued", "in3:queued", "in4:queued"];
     assert_eq!(deliveries(&store), all);
 
-    // An empty page and a page far behind say nothing new.
+    // An empty page says nothing new, and one far behind only adds its own messages.
     let empty = json!({"lines": []});
     let old = json!({"lines": [accepted(1, "in0", json!({}))]});
     feed(&mut store, json!([accepted(9, "in5", json!({}))]));
@@ -309,5 +321,38 @@ fn a_page_and_the_live_lines_around_it_are_joined() {
     fresh
         .ingest_thread_page_json(ENV, CHAT, &old.to_string(), true)
         .expect("page");
-    assert_eq!(deliveries(&fresh), ["in5:queued"]);
+    assert_eq!(deliveries(&fresh), ["in0:queued", "in5:queued"]);
+}
+
+#[test]
+fn a_message_settled_in_a_replay_gap_is_unknown_until_the_backfill() {
+    let gap = |settled: Value| {
+        let mut store = running();
+        feed(&mut store, json!([accepted(4, "in2", json!({}))]));
+        // The connection came back past line 5: only the host's fold tells what waits now.
+        frame(
+            &mut store,
+            json!({"type": "thread_caught_up", "threadId": CHAT, "cursor": {"epoch": "e", "seq": 20},
+                   "fold": fold(json!([]))}),
+        );
+        assert_eq!(deliveries(&store), ["in1:sent"]);
+        feed(&mut store, json!([accepted(21, "in3", json!({}))]));
+        store
+            .ingest_thread_page_json(ENV, CHAT, &json!({"lines": settled}).to_string(), true)
+            .expect("backfill");
+        deliveries(&store)
+    };
+    let cancelled =
+        json!([{"seq": 5, "type": "input.changed", "inputId": "in2", "cancelled": true}]);
+    assert_eq!(gap(cancelled), ["in1:sent", "in3:queued"]);
+    let sent = json!([
+        {"seq": 5, "type": "input.steering", "inputId": "in2", "runId": "r1"},
+        {"seq": 6, "type": "input.delivered", "inputId": "in2", "runId": "r1", "as": "steer", "outcome": "accepted"},
+    ]);
+    assert_eq!(gap(sent), ["in1:sent", "in2:sent", "in3:queued"]);
+    let refused = json!([
+        {"seq": 5, "type": "input.steering", "inputId": "in2", "runId": "r1"},
+        {"seq": 6, "type": "input.delivered", "inputId": "in2", "runId": "r1", "as": "steer", "outcome": "refused"},
+    ]);
+    assert_eq!(gap(refused), ["in1:sent", "in2:refused", "in3:queued"]);
 }

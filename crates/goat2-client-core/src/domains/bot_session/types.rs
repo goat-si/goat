@@ -475,7 +475,7 @@ pub struct BotSessionProjection {
     pub pending_approval_count: i32,
     pub is_bots_syncing: bool,
     /// Messages of the active chat a person sent, oldest first, as far as its lines are loaded. A
-    /// message that is not listed has not been seen by this client yet.
+    /// message that is not listed was not seen yet, or left the queue in lines still missing here.
     #[serde(default)]
     pub message_deliveries: Vec<BotMessageDelivery>,
 }

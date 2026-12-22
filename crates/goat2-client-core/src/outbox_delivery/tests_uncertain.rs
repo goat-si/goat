@@ -277,3 +277,47 @@ fn a_restart_ends_a_check_and_reads_older_uncertain_entries() {
     let entry = engine.get_entry("e1").expect("entry");
     assert_eq!(entry.last_error.as_deref(), Some(DELIVERY_UNCERTAIN_ERROR));
 }
+
+#[test]
+fn no_other_reason_releases_a_held_or_checked_message() {
+    let path = "/tmp/a.png".to_owned();
+    for hold in [true, false] {
+        let mut engine = OutboxDeliveryEngine::default();
+        engine.set_hold_uncertain_messages(hold);
+        enqueue(&mut engine, "e1", "thr-1", OutboxEntryKind::ThreadMessage);
+        engine
+            .edit_before_send("e1", "{\"text\":\"hi\"}".into(), vec![path.clone()], 1_100)
+            .expect("attach");
+        dispatch(&mut engine, 1, 2_000);
+        engine
+            .on_socket_disconnected(ENV, 1, 3_000)
+            .expect("disconnect");
+        if !hold {
+            engine.begin_uncertain_check("e1", 3_100).expect("begin");
+        }
+        for reason in [Some(OutboxWaitReason::Offline), None] {
+            engine
+                .set_wait_reason("e1", reason, 3_200)
+                .expect("set reason");
+        }
+        engine
+            .record_attachment_upload_failure(
+                "req-e1",
+                None,
+                vec![path.clone()],
+                Vec::new(),
+                "upload failed".into(),
+                false,
+                3_300,
+            )
+            .expect("late upload failure");
+        assert_eq!(cause(&engine), OutboxUncertainCause::ConnectionLost);
+        assert_eq!(dispatch(&mut engine, 2, 900_000), Vec::<String>::new());
+    }
+    // Without a hold or a check the app may still set its own reason.
+    let mut engine = uncertain(false);
+    let entry = engine
+        .set_wait_reason("e1", Some(OutboxWaitReason::Offline), 3_200)
+        .expect("set reason");
+    assert_eq!(entry.wait_reason, Some(OutboxWaitReason::Offline));
+}

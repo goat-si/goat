@@ -143,35 +143,19 @@ struct TrackedMessage {
 pub(super) struct MessageDeliveryTracker {
     queue: ThreadControlFoldProjector,
     messages: Vec<TrackedMessage>,
-    /// The lines from first_seq to last_seq were all seen, and recent holds their queue lines.
-    first_seq: Option<u64>,
     last_seq: Option<u64>,
+    /// The newest lines the queue rules read, to rebuild the chat when a page brings older ones.
     recent: VecDeque<Object>,
 }
 
 impl MessageDeliveryTracker {
-    /// Joins this chat's lines with those of a page. When lines are missing between the two, the
-    /// newer side is kept alone.
-    pub(super) fn join(&mut self, mut page: Self) -> Result<(), BotSessionDomainError> {
-        let (Some(first), Some(last)) = (page.first_seq, page.last_seq) else {
-            return Ok(());
-        };
-        let (Some(own_first), Some(own_last)) = (self.first_seq, self.last_seq) else {
-            *self = page;
-            return Ok(());
-        };
-        if first > own_last.saturating_add(1) {
-            *self = page;
-        } else if own_first <= first {
-            self.replay(page.recent)?;
-        } else if own_first <= last.saturating_add(1) {
-            page.replay(std::mem::take(&mut self.recent))?;
-            *self = page;
-        }
-        Ok(())
-    }
-
-    fn replay(&mut self, lines: VecDeque<Object>) -> Result<(), BotSessionDomainError> {
+    /// Rebuilds the chat from its own recent lines and those of a page.
+    pub(super) fn join(&mut self, page: Self) -> Result<(), BotSessionDomainError> {
+        // The page goes first: of two lines with one seq, the host's fold comes last.
+        let mut lines: Vec<Object> = page.recent.into_iter().collect();
+        lines.extend(std::mem::take(&mut self.recent));
+        lines.sort_by_key(seq_of);
+        *self = Self::default();
         lines.iter().try_for_each(|line| self.apply_line(line))
     }
 
@@ -185,10 +169,8 @@ impl MessageDeliveryTracker {
             return;
         }
         self.recent.push_back(line);
-        if self.recent.len() > MAX_RECENT_LINES
-            && let Some(dropped) = self.recent.pop_front().as_ref().and_then(seq_of)
-        {
-            self.first_seq = Some(dropped.saturating_add(1));
+        if self.recent.len() > MAX_RECENT_LINES {
+            self.recent.pop_front();
         }
     }
 
@@ -226,16 +208,26 @@ impl MessageDeliveryTracker {
             if self.last_seq.is_some_and(known) {
                 return Ok(());
             }
-            self.first_seq.get_or_insert(seq);
             self.last_seq = Some(seq);
         }
         let Some(slim) = slim_line(line) else {
             return Ok(());
         };
         let input_id = text(&slim, "inputId");
+        let mut waited = HashSet::new();
         match kind {
             "checkpoint" => {
+                waited = self.waiting();
                 if let Some(fold) = slim.get("fold").and_then(Value::as_object) {
+                    for input_id in fold
+                        .get("activeRunInputIds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        waited.remove(input_id);
+                    }
                     self.track_fold(fold);
                 }
             }
@@ -267,6 +259,13 @@ impl MessageDeliveryTracker {
         if let Value::Object(slim) = slim {
             self.remember(slim);
         }
+        if !waited.is_empty() {
+            // Such a message left the queue in lines this client missed. Whether it was sent,
+            // cancelled or refused is unknown, so it is not listed until those lines arrive.
+            let waits = self.waiting();
+            self.messages
+                .retain(|m| !waited.contains(&m.input_id) || waits.contains(&m.input_id));
+        }
         self.trim();
         Ok(())
     }
@@ -280,6 +279,23 @@ impl MessageDeliveryTracker {
             line.insert("seq".to_owned(), seq.clone());
         }
         self.apply_line(&line)
+    }
+
+    /// Every message the queue still holds, in whatever way.
+    fn waiting(&self) -> HashSet<String> {
+        let snapshot = self.queue.snapshot();
+        let held = snapshot
+            .open_resend_items
+            .into_iter()
+            .flat_map(|item| item.held_inputs);
+        snapshot
+            .visible_queued_inputs
+            .into_iter()
+            .chain(snapshot.starting_inputs)
+            .chain(snapshot.pending_steers)
+            .chain(held)
+            .map(|input| input.input_id)
+            .collect()
     }
 
     fn forget_held(&mut self, request_id: Option<&str>) {
