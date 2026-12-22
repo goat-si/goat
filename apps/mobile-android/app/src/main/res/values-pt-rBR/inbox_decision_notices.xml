@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">Da sua notificação</string>
+    <string name="decisions_target_missing">Esta solicitação não está mais pendente ou o computador dela está indisponível.</string>
+    <string name="decisions_target_open_task">Abrir a tarefa</string>
+    <string name="decisions_notice_update_machine">Atualize o GOAT 2 em %1$s</string>
+    <string name="decisions_notice_machine_settings">Configurações da máquina</string>
+    <string name="decisions_notice_check_again">Verificar novamente</string>
+    <string name="decisions_notice_unreadable">%1$s não conseguiu ler as solicitações desta conversa.</string>
+    <string name="decisions_notice_show_request">Mostrar solicitação</string>
+    <string name="decisions_notice_retry">Tentar novamente</string>
+    <string name="inbox_search_placeholder">Buscar solicitações</string>
+    <string name="inbox_search_clear">Limpar busca</string>
+    <string name="inbox_search_no_match_detail">Limpe a busca ou os filtros para ver todas as solicitações pendentes.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="one">Não foi possível ler mais %1$d conversa.</item>
+        <item quantity="many">Não foi possível ler mais %1$d conversas.</item>
+        <item quantity="other">Não foi possível ler mais %1$d conversas.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="one">%1$d aprovação mais antiga não aparece aqui. Ela está na própria conversa, que a lista de conversas mostra aguardando você.</item>
+        <item quantity="many">%1$d aprovações mais antigas não aparecem aqui. Cada uma está na própria conversa, que a lista de conversas mostra aguardando você.</item>
+        <item quantity="other">%1$d aprovações mais antigas não aparecem aqui. Cada uma está na própria conversa, que a lista de conversas mostra aguardando você.</item>
+    </plurals>
+</resources>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">알림에서 연 요청</string>
+    <string name="decisions_target_missing">이 요청은 더 이상 대기 중이 아니거나 해당 컴퓨터에 연결할 수 없습니다.</string>
+    <string name="decisions_target_open_task">작업 열기</string>
+    <string name="decisions_notice_update_machine">%1$s에서 GOAT 2를 업데이트하세요</string>
+    <string name="decisions_notice_machine_settings">컴퓨터 설정</string>
+    <string name="decisions_notice_check_again">다시 확인</string>
+    <string name="decisions_notice_unreadable">%1$s에서 이 스레드의 요청을 읽지 못했습니다.</string>
+    <string name="decisions_notice_show_request">요청 보기</string>
+    <string name="decisions_notice_retry">다시 시도</string>
+    <string name="inbox_search_placeholder">요청 검색</string>
+    <string name="inbox_search_clear">검색어 지우기</string>
+    <string name="inbox_search_no_match_detail">검색어나 필터를 지우면 대기 중인 요청이 모두 표시됩니다.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="other">읽지 못한 스레드가 %1$d개 더 있습니다.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="other">이전 승인 요청 %1$d개는 여기에 표시되지 않습니다. 각 요청은 해당 스레드에 있으며, 스레드 목록에 대기 중으로 표시됩니다.</item>
+    </plurals>
+</resources>

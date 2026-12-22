@@ -6,6 +6,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.threads.list.ClearManualUnreadOnOpen
 import si.goat.mobile.features.threads.newtask.NewTaskListFilters
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewDestination
@@ -59,6 +60,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         val entryKey = LocalGoatEntryKey.current
         val paneVisible = LocalWorkspacePaneVisible.current
         val ref = checkNotNull(route.threadRef)
+        ClearManualUnreadOnOpen(ref.environmentId, ref.threadId)
         ProvideThreadWidgetVisibility(
             hostVisible = paneVisible && isGoatEntryOnTop(navigator.stack, entryKey),
         ) {

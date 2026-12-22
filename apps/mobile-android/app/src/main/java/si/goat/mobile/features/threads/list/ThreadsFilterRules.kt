@@ -3,11 +3,18 @@ package si.goat.mobile.features.threads.list
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.features.settings.SettingsProjectGrouping
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.newTaskPendingDraftTitle
+import si.goat.mobile.features.threads.newtask.resolveDraftProject
 
 /** RN features/home/ThreadListFilters.tsx:25,323-326. */
 internal fun usesProjectSheet(projectCount: Int): Boolean = projectCount > 8
@@ -170,6 +177,7 @@ internal fun buildThreadProjectOptions(
     threads: List<ThreadSummary>,
     hosts: List<HostConnectionSummary>,
     selectedMachineId: String?,
+    grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
 ): List<ThreadProjectOption> {
     val hostLabelsById = hosts.associate { it.id to it.name }
     val activeThreads = threads.filter { thread ->
@@ -180,6 +188,7 @@ internal fun buildThreadProjectOptions(
         val key: String,
         val label: String,
         val scratch: Boolean,
+        val root: String,
         val machineNames: LinkedHashSet<String> = linkedSetOf(),
         var latestEpochMs: Long = Long.MIN_VALUE,
     )
@@ -190,12 +199,8 @@ internal fun buildThreadProjectOptions(
         .filter { !it.archived && (selectedMachineId == null || it.environmentId == selectedMachineId) }
         .forEach { project ->
             val rawTitle = project.title.trim()
-            val canonicalKey = canonicalRepositoryIdentity(
-                workspaceRoot = project.workspaceRoot,
-                projectName = rawTitle,
-            )
-            val isScratch = canonicalKey == null || canonicalKey == SCRATCH_PROJECT_KEY || project.id == SCRATCH_PROJECT_KEY
-            val key = if (isScratch) SCRATCH_PROJECT_KEY else canonicalKey!!
+            val key = grouping.projectKey(project)
+            val isScratch = key == SCRATCH_PROJECT_KEY
             val label = if (isScratch) {
                 "No project"
             } else {
@@ -204,16 +209,12 @@ internal fun buildThreadProjectOptions(
                     projectName = rawTitle,
                 ) ?: rawTitle
             }
-            val acc = byKey.getOrPut(key) { Accumulator(key = key, label = label, scratch = isScratch) }
+            val acc = byKey.getOrPut(key) { Accumulator(key = key, label = label, scratch = isScratch, root = project.workspaceRoot) }
             hostLabelsById[project.environmentId]?.takeIf { it.isNotBlank() }?.let(acc.machineNames::add)
         }
 
     activeThreads.forEach { thread ->
-        val key = canonicalRepositoryIdentity(
-            workspaceRoot = thread.workspaceRoot ?: thread.threadCwd,
-            projectName = thread.projectName,
-        ) ?: SCRATCH_PROJECT_KEY
-        val acc = byKey[key] ?: return@forEach
+        val acc = byKey[grouping.threadKey(thread)] ?: return@forEach
         if (thread.updatedEpochMs > acc.latestEpochMs) acc.latestEpochMs = thread.updatedEpochMs
     }
 
@@ -228,7 +229,9 @@ internal fun buildThreadProjectOptions(
         .map { acc ->
             val shared = (titleCounts[acc.label.lowercase()] ?: 0) > 1
             val machinesLabel = if (!acc.scratch && (acc.machineNames.size > 1 || (shared && acc.machineNames.isNotEmpty()))) {
-                acc.machineNames.joinToString(", ")
+                val machines = acc.machineNames.joinToString(", ")
+                // Projects kept apart by path can share a name on one machine, so the path tells them apart.
+                if (shared && grouping.mode != SettingsProjectGrouping.REPOSITORY) "$machines · ${acc.root}" else machines
             } else {
                 null
             }
@@ -246,6 +249,7 @@ internal const val SCRATCH_PROJECT_KEY = "__scratch__"
 internal fun normalizeProjectKey(projectName: String): String {
     val trimmed = projectName.trim()
     if (trimmed == SCRATCH_PROJECT_KEY) return SCRATCH_PROJECT_KEY
+    if (isPathProjectKey(trimmed)) return trimmed
     return stripManagedBareRepoSuffix(trimmed).lowercase()
 }
 
@@ -260,11 +264,41 @@ internal fun threadMatchesMachine(
     return thread.environmentName == selectedName
 }
 
-internal fun threadMatchesProject(thread: ThreadSummary, selectedProjectKey: String?): Boolean {
-    if (selectedProjectKey == null) return true
-    val key = canonicalRepositoryIdentity(
-        workspaceRoot = thread.workspaceRoot ?: thread.threadCwd,
-        projectName = thread.projectName,
-    ) ?: SCRATCH_PROJECT_KEY
-    return key == normalizeProjectKey(selectedProjectKey)
+internal fun threadMatchesProject(
+    thread: ThreadSummary,
+    selectedProjectKey: String?,
+    grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
+    metadata: ThreadListItemMetadata? = null,
+): Boolean = selectedProjectKey == null || grouping.threadKey(thread, metadata) == normalizeProjectKey(selectedProjectKey)
+
+/** Whether an unsent task is in the machine and project the list shows. */
+internal fun pendingDraftInScope(draft: PendingThreadDraft, input: ThreadListV2Input): Boolean =
+    (input.selectedMachineId == null || draft.environmentId == input.selectedMachineId) &&
+        (input.selectedProjectKey == null || input.projectGrouping.draftKey(draft) == normalizeProjectKey(input.selectedProjectKey))
+
+/**
+ * The saved new-task drafts in the list's machine, project and search scope (RN `useThreadListV2.ts:440-457`).
+ * A draft without a project belongs to no machine or project, so either filter hides it.
+ */
+internal fun filterNewTaskDrafts(
+    drafts: List<NewTaskDraftState>,
+    catalog: NewTaskCatalog,
+    selectedMachineId: String?,
+    selectedProjectKey: String?,
+    searchQuery: String,
+    grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
+): List<NewTaskDraftState> {
+    val query = searchQuery.trim()
+    return drafts.filter { draft ->
+        (selectedMachineId == null || draft.project?.environmentId == selectedMachineId) &&
+            (selectedProjectKey == null || draftProjectKey(draft, catalog, grouping) == normalizeProjectKey(selectedProjectKey)) &&
+            (query.isEmpty() || newTaskPendingDraftTitle(draft).contains(query, ignoreCase = true))
+    }
+}
+
+/** The same key [buildThreadProjectOptions] gives the draft's project in the filter. */
+private fun draftProjectKey(draft: NewTaskDraftState, catalog: NewTaskCatalog, grouping: ThreadProjectGrouping): String? {
+    val project = resolveDraftProject(catalog, draft.project) ?: return null
+    if (project.isScratch || project.id == SCRATCH_PROJECT_KEY) return SCRATCH_PROJECT_KEY
+    return grouping.projectKey(PaletteProject(project.environmentId, project.id, project.title, project.workspaceRoot))
 }

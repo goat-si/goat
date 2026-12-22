@@ -32,6 +32,12 @@ sealed interface ThreadRowAction {
     data class NewThreadOnBranch(val branch: String) : ThreadRowAction
     data object ForkCurrent : ThreadRowAction
     data object ForkNewWorktree : ThreadRowAction
+
+    /** Opens the picker for the thread to move under. */
+    data object ChooseParent : ThreadRowAction
+
+    /** Moves the thread under [parentThreadId], or to the top level when it is null. */
+    data class SetParent(val parentThreadId: String?) : ThreadRowAction
 }
 
 /** Semantic icon roles mapped to Material Icons in UI composables. */
@@ -55,6 +61,8 @@ enum class ThreadRowActionIcon {
     COPY,
     BRANCH,
     FORK,
+    MOVE_UNDER,
+    MOVE_TO_TOP,
 }
 
 data class ThreadRowSwipeAction(
@@ -99,6 +107,7 @@ data class ThreadRowActionContext(
     val canMoveUp: Boolean = entry.canMoveUp,
     val canMoveDown: Boolean = entry.canMoveDown,
     val canStartThreadOnBranch: Boolean = false,
+    val canSetParent: Boolean = false,
 ) {
     val isRemote: Boolean get() = metadata?.isRemoteMachine == true
     val canOperate: Boolean get() = metadata?.canOperate ?: true

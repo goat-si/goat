@@ -120,7 +120,7 @@ object ThreadRowActionResolver {
         val delete = if (ThreadListActionCall.DELETE in ctx.availableCalls) {
             listOf(ThreadRowMenuEntry("delete", "Delete", ThreadRowAction.Delete, ThreadRowActionIcon.DELETE, destructive = true))
         } else emptyList()
-        val titles = buildTitleEntries(ctx)
+        val titles = buildTitleEntries(ctx) + buildParentEntries(ctx)
         val autoSettle = buildAutoSettleEntries(ctx)
 
         return when {
@@ -248,6 +248,15 @@ object ThreadRowActionResolver {
         }
     }
 
+    /** Web `threadMenu.ts:790-799`: move under another thread, or back to the top level when it has a parent. */
+    private fun buildParentEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
+        if (!ctx.canSetParent) return@buildList
+        add(ThreadRowMenuEntry("move-under-thread", "Move under thread…", ThreadRowAction.ChooseParent, ThreadRowActionIcon.MOVE_UNDER))
+        if (hasDisplayParent(ctx.metadata)) {
+            add(ThreadRowMenuEntry("unparent", "Move to top level", ThreadRowAction.SetParent(null), ThreadRowActionIcon.MOVE_TO_TOP))
+        }
+    }
+
     private fun buildAutoSettleEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> {
         val meta = ctx.metadata
         if ((meta?.autoSettleOptOutSupported ?: true).not() || ThreadListActionCall.AUTO_SETTLE !in ctx.availableCalls) {
@@ -302,6 +311,7 @@ object ThreadRowActionResolver {
         if (ThreadListActionCall.RENAME in ctx.availableCalls) {
             add(ThreadRowMenuEntry("rename", "Rename", ThreadRowAction.Rename, ThreadRowActionIcon.RENAME))
         }
+        addAll(buildParentEntries(ctx))
         addAll(buildAutoSettleEntries(ctx))
     }
 }
