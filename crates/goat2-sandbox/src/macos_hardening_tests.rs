@@ -115,9 +115,61 @@ fn seatbelt_denies_control_files_after_every_allow_even_when_they_do_not_exist()
         }
     }
     // The name in another case is the same folder on most Macs.
-    assert!(profile.contains(
-        "(deny file-write* (regex #\"^/[tT][mM][pP]/[wW][sS]\\.1/\\.[gG][iI][tT](/|$)\"))\n"
-    ));
+    for root in [
+        r"/[tT][mM][pP]",
+        r"/[pP][rR][iI][vV][aA][tT][eE]/[tT][mM][pP]",
+        r"/[sS][yY][sS][tT][eE][mM]/[vV][oO][lL][uU][mM][eE][sS]/[dD][aA][tT][aA]/[tT][mM][pP]",
+    ] {
+        assert_caseless_deny(&profile, &format!(r"{root}/[wW][sS]\.1/\.[gG][iI][tT]"));
+    }
+}
+
+/// The caseless rules of a folder deny every kind of write to exactly the name `regex` stands for.
+fn assert_caseless_deny(profile: &str, regex: &str) {
+    for operation in ["file-write*", "file-link", "file-clone"] {
+        let start = format!("(deny {operation} (regex #\"^(");
+        let found = profile.lines().any(|line| {
+            line.strip_prefix(&start)
+                .and_then(|rest| rest.strip_suffix(")(/|$)\"))"))
+                .is_some_and(|names| names.split('|').any(|name| name == regex))
+        });
+        assert!(
+            found,
+            "no caseless {operation} rule for {regex} in\n{profile}"
+        );
+    }
+}
+
+/// Like `/tmp` on a Mac, which is a link to `/private/tmp`.
+#[cfg(unix)]
+#[test]
+fn seatbelt_ignores_case_under_every_name_of_a_linked_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(base.join("real/1")).unwrap();
+    std::os::unix::fs::symlink("real", base.join("link")).unwrap();
+    let policy = SandboxPolicy {
+        write_paths: vec![base.join("link/1")],
+        ..Default::default()
+    };
+    let profile = compile_seatbelt_profile_for_homes(&policy, &[]).unwrap();
+    let base = caseless(base.to_str().unwrap());
+    for name in ["[rR][eE][aA][lL]", "[lL][iI][nN][kK]"] {
+        assert_caseless_deny(&profile, &format!(r"{base}/{name}/1/\.[gG][iI][tT]"));
+    }
+}
+
+#[cfg(unix)]
+fn caseless(path: &str) -> String {
+    path.chars()
+        .map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' => {
+                format!("[{}{}]", ch.to_ascii_lowercase(), ch.to_ascii_uppercase())
+            }
+            '0'..='9' | '/' | '-' | '_' => ch.to_string(),
+            _ => format!("\\{ch}"),
+        })
+        .collect()
 }
 
 #[test]

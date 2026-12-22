@@ -9,11 +9,24 @@ use crate::policy::SandboxPolicy;
 use crate::unix_paths::normalize_lexical_unix;
 use crate::workspace_protect::{ProtectedKind, ProtectedState, resolve_workspace_protection};
 
-/// A Seatbelt regex matching `path` and, for a folder, everything in it, without regard to ASCII case.
-/// macOS file systems usually ignore case, so a missing `.goat2` could otherwise be made as `.GOAT2`.
-fn sbpl_caseless_regex(path: &str, kind: ProtectedKind) -> Result<String, SandboxError> {
-    let mut out = String::from("^");
-    for ch in path.chars() {
+/// A Seatbelt regex matching any of `names` and, for a folder, everything in it, without regard to ASCII
+/// case. macOS file systems usually ignore case, so a missing `.goat2` could otherwise be made as
+/// `.GOAT2`. One regex holds every name of a path, because a policy can have hundreds of paths.
+fn sbpl_caseless_regex(names: &[String], kind: ProtectedKind) -> Result<String, SandboxError> {
+    let names = names
+        .iter()
+        .map(|name| caseless(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let end = match kind {
+        ProtectedKind::File => "$",
+        ProtectedKind::Directory => "(/|$)",
+    };
+    Ok(format!("^({}){end}", names.join("|")))
+}
+
+fn caseless(name: &str) -> Result<String, SandboxError> {
+    let mut out = String::new();
+    for ch in name.chars() {
         if ch.is_control() {
             return Err(SandboxError::SbplEscapeError(format!(
                 "forbidden control character U+{:04X} in SBPL regex",
@@ -35,10 +48,6 @@ fn sbpl_caseless_regex(path: &str, kind: ProtectedKind) -> Result<String, Sandbo
             ch => out.push(ch),
         }
     }
-    out.push_str(match kind {
-        ProtectedKind::File => "$",
-        ProtectedKind::Directory => "(/|$)",
-    });
     Ok(out)
 }
 
@@ -72,8 +81,9 @@ pub(super) fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<Strin
             ProtectedKind::File => "literal",
             ProtectedKind::Directory => "subpath",
         };
-        for name in names(&entry.path)? {
-            let escaped = escape_sbpl_string(&name)?;
+        let names = names(&entry.path)?;
+        for name in &names {
+            let escaped = escape_sbpl_string(name)?;
             for operation in ["file-write*", "file-link", "file-clone"] {
                 out.push_str(&format!("(deny {operation} ({matcher} \"{escaped}\"))\n"));
             }
@@ -84,8 +94,8 @@ pub(super) fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<Strin
                 .path
                 .components()
                 .any(|part| part == Component::Normal("worktrees".as_ref()));
-        if !numbered && let Some(path) = entry.path.to_str() {
-            let regex = sbpl_caseless_regex(path, entry.kind)?;
+        if !numbered {
+            let regex = sbpl_caseless_regex(&names, entry.kind)?;
             for operation in ["file-write*", "file-link", "file-clone"] {
                 out.push_str(&format!("(deny {operation} (regex #\"{regex}\"))\n"));
             }
