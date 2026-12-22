@@ -69,6 +69,7 @@ describe("web entry chunk isolation", () => {
     ["components/files/BrowserDocumentFrame.tsx", "components/chat/LiveVisualFrame.tsx"],
     ["components/chat/HtmlRenderFrame.tsx", "components/chat/HtmlRenderDialog.tsx"],
     ["components/chat/LiveVisualFrame.tsx", "components/chat/LiveVisualFullscreenDialog.tsx"],
+    ["details/V1ThreadDetailsPopover.tsx", "preview-sessions/PreviewSessionStack.tsx"],
     ["slot-features/media-studio/feature.tsx", "slot-features/media-studio/MediaMaskPainter.tsx"],
   ])("keeps optional overlays out of the static graph of %s", (entry, overlay) => {
     const modules = staticGraph(join(src, entry));
