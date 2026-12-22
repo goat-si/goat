@@ -419,6 +419,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(token) }
 
+        // Offline, because a message queued while connected is sent at once and could be gone before the cancel.
+        _ = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-1") }
         let entry = try await client.queueOutboxMessage(threadID: "env-1::thr-42", text: "queued hello", attachments: [])
         try await client.cancelOutboxMessage(entryID: entry.id)
 
@@ -667,7 +669,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         XCTAssertTrue(vm.canForkThread)
         XCTAssertTrue(vm.canClearSession)
 
-        // Queue a message and begin editing it
+        // Queue a message and begin editing it. Offline, because a message queued while connected is sent at once.
+        let socketID = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-1") }
         vm.draftText = "initial queued"
         await vm.queueCurrentDraftToOutbox()
         let entry = try XCTUnwrap(vm.outboxEntries.first)
@@ -682,6 +685,7 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         XCTAssertNil(vm.editingQueuedEntry)
         XCTAssertEqual(vm.draftText, "")
         XCTAssertEqual(vm.outboxEntries.first?.text, "updated queued")
+        client.lock.withLock { client.socketIDByEnv["env-1"] = socketID }
 
         // Fork and clear session
         let forked = await vm.forkThread(runID: "r1")
