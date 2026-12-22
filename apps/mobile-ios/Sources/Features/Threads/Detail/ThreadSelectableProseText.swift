@@ -18,7 +18,7 @@ struct ThreadSelectableProseText: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = NativeInlineMathTextView()
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -96,7 +96,7 @@ extension ThreadInlineMarkdownRenderer {
         canOpenFeedMedia: Bool
     ) -> NSAttributedString {
         let size = spec.size
-        let body = UIFont.systemFont(ofSize: size, weight: spec.bold ? .bold : .regular)
+        let body = UIFont.systemFont(ofSize: size, weight: spec.bold ? .bold : spec.isSemibold ? .semibold : .regular)
         let bold = UIFont.systemFont(ofSize: size, weight: spec.bold ? .bold : .semibold)
         func italic(_ font: UIFont) -> UIFont {
             let traits = font.fontDescriptor.symbolicTraits.union(.traitItalic)
@@ -127,11 +127,12 @@ extension ThreadInlineMarkdownRenderer {
                     .backgroundColor: UIColor(inlineCodeBackground),
                 ])
             case .inlineMath(let value):
-                append("\u{00A0}\(value)\u{00A0}", [
-                    .font: UIFont.monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular),
-                    .foregroundColor: UIColor(palette.foreground.color),
-                    .backgroundColor: UIColor(inlineCodeBackground),
-                ])
+                result.append(NativeInlineMathAttachment.attributedString(
+                    for: value, font: body, color: base,
+                    sourceFont: .monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular),
+                    sourceColor: UIColor(palette.foreground.color), sourceBackground: UIColor(inlineCodeBackground),
+                    attributes: [.paragraphStyle: paragraph]
+                ))
             case .link(let label, let href), .boldLink(let label, let href):
                 let linkFont: UIFont = if case .boldLink = span { bold } else { body }
                 let hasMenu = menuLinks.contains(ThreadFeedLinkMenu.lookupKey(href))
@@ -189,6 +190,8 @@ enum ThreadSelectableLinkStyle: Equatable {
 struct ThreadSelectableFontSpec: Equatable {
     let size: CGFloat
     let bold: Bool
+    /// The weight of a table header and of a fold's summary.
+    var isSemibold = false
 }
 
 extension ThreadInlineMarkdownRenderer {
