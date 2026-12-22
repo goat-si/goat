@@ -274,6 +274,15 @@ fun TerminalScreen(
                 ),
             )
             add(
+                GoatMenuAction(
+                    id = "terminal-open-tui",
+                    title = TerminalTuiStrings.openTuiTitle(),
+                    subtitle = TerminalTuiStrings.openTuiSubtitle(),
+                    icon = Icons.Rounded.Terminal,
+                    onClick = { viewModel.openTuiSession() },
+                ),
+            )
+            add(
                 GoatMenuGroup(
                     id = "terminal-tools",
                     inline = true,
