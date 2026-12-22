@@ -82,16 +82,12 @@ const MAX_BATCH_ROWS: usize = 512;
 /// Stores `puts` and removes `deletes` of one namespace in one transaction. A delete is a row that is already expired,
 /// so reads stop seeing it together with the writes; dropping the row itself afterwards may fail.
 pub(super) fn commit_shell_rows(
+    class: CacheWriteClass,
     shell: &CacheShellHandle,
     namespace: &str,
     puts: Vec<FfiKvWrite>,
     deletes: &[String],
 ) -> Result<(), CacheShellError> {
-    let class = if deletes.is_empty() {
-        CacheWriteClass::Optional
-    } else {
-        CacheWriteClass::Essential
-    };
     let expired = deletes.iter().map(|key| FfiKvWrite {
         namespace: namespace.to_owned(),
         key: key.clone(),
@@ -154,7 +150,10 @@ impl BotOutboxKv for ShellBotKv {
                 None => deletes.push(key.clone()),
             }
         }
-        commit_shell_rows(&self.0, BOT_OUTBOX_KV_NAMESPACE, puts, &deletes).map_err(storage_error)
+        // The person's messages are kept even while the app is leaving the foreground.
+        let class = CacheWriteClass::Essential;
+        commit_shell_rows(class, &self.0, BOT_OUTBOX_KV_NAMESPACE, puts, &deletes)
+            .map_err(storage_error)
     }
 }
 
@@ -782,11 +781,14 @@ mod tests {
         let late = handle.apply_bot_outbox_event_json(env(), submit("m4"));
         assert!(matches!(late, Err(FfiBotOutboxError::Removed { .. })));
         shell.shutdown();
-        let (_shell, handle) = open();
+        let (shell, handle) = open();
         assert_eq!(
             read(handle.project_bot_outbox(env()).expect("view"))["entries"],
             json!([])
         );
+        shell.will_resign_active();
+        let view = handle.apply_bot_outbox_event_json(env(), submit("m5"));
+        assert_eq!(read(view.expect("submit while leaving"))["saved"], true);
         assert!(
             handle
                 .apply_bot_outbox_event_json(env(), "{}".to_owned())

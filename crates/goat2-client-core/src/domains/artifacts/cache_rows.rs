@@ -18,6 +18,9 @@ pub const ARTIFACT_CACHE_KEY_PREFIX: &str = "artifacts:v1";
 /// How long a copy lives after it was last written.
 pub const ARTIFACT_CACHE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
+/// Rows deleted at once when an environment is cleared.
+const CLEAR_PAGE: u32 = 8;
+
 /// One row to store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactCachePut {
@@ -32,6 +35,8 @@ pub struct ArtifactCachePut {
 pub struct ArtifactCacheBatch {
     pub puts: Vec<ArtifactCachePut>,
     pub deletes: Vec<String>,
+    /// Something was deleted, so the store takes this even while the app is leaving the foreground.
+    pub essential: bool,
 }
 
 impl ArtifactCacheBatch {
@@ -44,8 +49,8 @@ impl ArtifactCacheBatch {
 pub trait ArtifactCacheKv {
     /// The value of `key`, unless it is missing or expired at `now_ms`.
     fn get(&self, key: &str, now_ms: i64) -> Result<Option<String>, ArtifactStoreError>;
-    /// Every key that starts with `prefix`, expired or not.
-    fn keys(&self, prefix: &str) -> Result<Vec<String>, ArtifactStoreError>;
+    /// The first `limit` keys that start with `prefix`, expired ones included until they are deleted.
+    fn keys(&self, prefix: &str, limit: u32) -> Result<Vec<String>, ArtifactStoreError>;
     /// Applies the whole batch or nothing.
     fn commit(&self, batch: ArtifactCacheBatch) -> Result<(), ArtifactStoreError>;
 }
@@ -386,18 +391,26 @@ impl<K: ArtifactCacheKv> EnvironmentRows<'_, K> {
         Ok(())
     }
 
-    /// Deletes every row of the environment.
+    /// Deletes every row of the environment, also expired ones. Goes in pages, because the store refuses to scan many
+    /// large rows at once.
     pub fn clear(&self) -> Result<(), ArtifactStoreError> {
-        let deletes: Vec<String> = self
-            .kv
-            .keys(&self.keys.base)?
-            .into_iter()
-            .filter(|key| self.keys.owns(key))
-            .collect();
-        self.commit(ArtifactCacheBatch {
-            deletes,
-            puts: Vec::new(),
-        })
+        for part in ["list", "detail", "text"] {
+            let prefix = format!("{}{part}", self.keys.base);
+            loop {
+                let page = self.kv.keys(&prefix, CLEAR_PAGE);
+                let mut deletes = page.or_else(|_| self.kv.keys(&prefix, 1))?;
+                deletes.retain(|key| self.keys.owns(key));
+                if deletes.is_empty() {
+                    break;
+                }
+                self.commit(ArtifactCacheBatch {
+                    deletes,
+                    essential: true,
+                    ..ArtifactCacheBatch::default()
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn commit(&self, batch: ArtifactCacheBatch) -> Result<(), ArtifactStoreError> {

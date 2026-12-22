@@ -52,14 +52,23 @@ impl ArtifactCacheKv for Disk {
         Ok(live.map(|(value, _)| value.clone()))
     }
 
-    fn keys(&self, prefix: &str) -> Result<Vec<String>, ArtifactStoreError> {
+    fn keys(&self, prefix: &str, limit: u32) -> Result<Vec<String>, ArtifactStoreError> {
         self.check()?;
         let rows = self.rows.borrow();
-        Ok(rows
-            .keys()
-            .filter(|key| key.starts_with(prefix))
-            .cloned()
-            .collect())
+        let page = rows.iter().filter(|(key, _)| key.starts_with(prefix));
+        let page: Vec<_> = page.take(limit as usize).collect();
+        // The real store refuses a scan of more than 8 MiB.
+        if page
+            .iter()
+            .map(|(_, (value, _))| value.len())
+            .sum::<usize>()
+            > 8 << 20
+        {
+            return Err(ArtifactStoreError::Persistence {
+                reason: "scan too large".to_owned(),
+            });
+        }
+        Ok(page.into_iter().map(|(key, _)| key.clone()).collect())
     }
 
     fn commit(&self, batch: ArtifactCacheBatch) -> Result<(), ArtifactStoreError> {
@@ -362,6 +371,58 @@ fn a_deleted_artifact_does_not_come_back() {
 }
 
 #[test]
+fn a_delete_learned_from_a_list_or_followed_by_an_empty_one_holds_too() {
+    for by_event in [true, false] {
+        let disk = Disk::default();
+        let mut store = open(&disk);
+        store
+            .apply_list_snapshot(ENV, vec![record(1, 1)], true, NOW)
+            .expect("list");
+        if by_event {
+            store
+                .apply_changed_event(ENV, &event(1, 1, true), NOW)
+                .expect("delete");
+        }
+        store
+            .apply_list_snapshot(ENV, vec![], true, NOW)
+            .expect("empty list");
+        store
+            .apply_detail_snapshot(ENV, detail(1, 1), NOW + 10)
+            .expect("late detail");
+        assert!(
+            !store
+                .put_text(ENV, &id(1), "artv_1", "sha", "late".to_owned(), NOW + 10)
+                .expect("late text")
+        );
+        assert!(listed(&mut store, NOW + 10).is_empty(), "{by_event}");
+        assert!(listed(&mut open(&disk), NOW + 10).is_empty(), "{by_event}");
+    }
+    // An old list reply hid a new artifact. The next list shows it at once, and its detail is kept again.
+    let mut store = open(&Disk::default());
+    store
+        .apply_changed_event(ENV, &event(1, 1, false), NOW)
+        .expect("created");
+    for (records, count) in [(vec![], 0), (vec![record(1, 1)], 1)] {
+        store
+            .apply_list_snapshot(ENV, records, true, NOW + 1)
+            .expect("list");
+        assert_eq!(listed(&mut store, NOW + 1).len(), count);
+    }
+    store
+        .apply_detail_snapshot(ENV, detail(1, 1), NOW + 2)
+        .expect("detail");
+    assert!(store.memory().get_detail(ENV, &id(1)).is_some());
+    // iOS clears an environment by removing each artifact and then applying an empty list. Signing in again works.
+    store.remove_artifact(ENV, &id(1)).expect("remove");
+    for records in [vec![], vec![record(1, 1)]] {
+        store
+            .apply_list_snapshot(ENV, records, true, NOW + 3)
+            .expect("list");
+    }
+    assert_eq!(listed(&mut store, NOW + 3), ["A1"]);
+}
+
+#[test]
 fn clearing_retiring_and_reopening_an_environment() {
     let disk = Disk::default();
     let mut store = filled(&disk);
@@ -383,6 +444,14 @@ fn clearing_retiring_and_reopening_an_environment() {
             .map(|list| list.len()),
         Some(1)
     );
+
+    // Rows left from long ago, too large to scan together, do not block a clear.
+    for n in 0..12 {
+        let old = json!("x".repeat(1 << 20));
+        disk.seed(&format!("text:{}:artv_1:sha", id(n)), &old);
+    }
+    store.clear_environment(ENV).expect("clear");
+    assert_eq!(disk.rows.borrow().len(), 1);
 
     // The same account signs in again.
     store

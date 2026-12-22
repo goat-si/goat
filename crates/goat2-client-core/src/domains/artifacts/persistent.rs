@@ -63,6 +63,17 @@ pub struct ArtifactCacheStatus {
     pub last_failure: Option<String>,
 }
 
+/// How a delete became known. It decides what makes the artifact exist again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// The computer said so. Only an event or time ends it.
+    Event,
+    /// The app forgot it, also to clear a whole environment. An empty complete list ends it too.
+    Call,
+    /// A complete list left it out. The list may have been older than the artifact, so any list ends it.
+    List,
+}
+
 #[derive(Debug, Default)]
 struct Sync {
     hydrated: bool,
@@ -80,13 +91,13 @@ struct Sync {
     /// Latest time a caller gave, for the calls that carry none.
     clock_ms: i64,
     /// Deleted artifacts, with the time their late replies started to be watched for.
-    removed: BTreeMap<String, Option<i64>>,
+    removed: BTreeMap<String, (Removal, Option<i64>)>,
 }
 
 impl Sync {
     /// True when `artifact_id` was deleted so recently that this reply must have started before.
     fn is_late(&mut self, artifact_id: &str, now_ms: i64) -> bool {
-        let Some(since) = self.removed.get_mut(artifact_id) else {
+        let Some((_, since)) = self.removed.get_mut(artifact_id) else {
             return false;
         };
         let late = now_ms.saturating_sub(*since.get_or_insert(now_ms)) < LATE_REPLY_MS;
@@ -265,6 +276,7 @@ impl<K: ArtifactCacheKv> PersistentArtifactStore<K> {
             )?;
         }
         if sync.prune_dirty {
+            batch.essential = true;
             rows.prune(&mut batch, |id| {
                 records
                     .binary_search_by(|record| record.artifact_id.as_str().cmp(id))
@@ -334,7 +346,7 @@ impl<K: ArtifactCacheKv> PersistentArtifactStore<K> {
         let sync = self.sync(environment_id);
         if outcome.deleted {
             sync.removed
-                .insert(outcome.artifact_id.clone(), Some(now_ms));
+                .insert(outcome.artifact_id.clone(), (Removal::Event, Some(now_ms)));
             sync.prune_dirty = true;
         } else {
             // Events arrive in order, so the artifact exists again.
@@ -358,20 +370,38 @@ impl<K: ArtifactCacheKv> PersistentArtifactStore<K> {
         }
         let sync = self.sync_at(environment_id, now_ms);
         if complete && records.is_empty() {
-            sync.removed.clear();
+            sync.removed
+                .retain(|_, (removal, _)| *removal != Removal::Call);
         }
-        records.retain(|record| !sync.is_late(&record.artifact_id, now_ms));
+        records.retain(|record| {
+            let id = &record.artifact_id;
+            if matches!(sync.removed.get(id), Some((Removal::List, _))) {
+                sync.removed.remove(id);
+            }
+            !sync.is_late(id, now_ms)
+        });
         self.settled(environment_id);
+        let known = self.store.records(environment_id).into_iter();
+        let known: Vec<String> = known.map(|record| record.artifact_id.clone()).collect();
         let epoch = self
             .store
             .apply_list_snapshot(environment_id, records, complete, now_ms)?;
-        let sync = self.sync(environment_id);
+        let sync = self
+            .environments
+            .entry(environment_id.to_owned())
+            .or_default();
         sync.live = true;
         sync.list_saved_at_ms = Some(now_ms);
         sync.list_dirty = true;
         if complete {
             sync.complete = true;
             sync.prune_dirty = true;
+            let store = &self.store;
+            let gone = known
+                .into_iter()
+                .filter(|id| store.get_record(environment_id, id).is_none());
+            sync.removed
+                .extend(gone.map(|id| (id, (Removal::List, Some(now_ms)))));
         }
         self.settled(environment_id);
         Ok(epoch)
@@ -620,7 +650,8 @@ impl<K: ArtifactCacheKv> PersistentArtifactStore<K> {
         let read = self.settle(environment_id);
         let epoch = self.store.remove_artifact(environment_id, artifact_id)?;
         let sync = self.sync(environment_id);
-        sync.removed.insert(artifact_id.to_owned(), None);
+        sync.removed
+            .insert(artifact_id.to_owned(), (Removal::Call, None));
         sync.prune_dirty = true;
         read.and_then(|()| self.settle(environment_id))
             .inspect_err(|error| self.failed(error))?;

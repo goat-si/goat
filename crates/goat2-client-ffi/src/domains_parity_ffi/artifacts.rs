@@ -23,7 +23,7 @@ use goat2_client_core::domains::artifacts::{
 use serde::Serialize;
 
 use super::bot_session::commit_shell_rows;
-use crate::cache::CacheReadClass;
+use crate::cache::{CacheReadClass, CacheWriteClass};
 use crate::cache_shell_ffi::{
     CacheShellHandle,
     types::{CacheShellError, FfiKvDurability, FfiKvWrite},
@@ -227,7 +227,7 @@ impl ArtifactCacheKv for ShellArtifactKv {
         Ok(row.map(|row| row.value))
     }
 
-    fn keys(&self, prefix: &str) -> Result<Vec<String>, ArtifactStoreError> {
+    fn keys(&self, prefix: &str, limit: u32) -> Result<Vec<String>, ArtifactStoreError> {
         let (generation, class) = (self.0.generation(), CacheReadClass::Required);
         let namespace = ARTIFACT_CACHE_NAMESPACE.to_owned();
         let rows = self
@@ -237,7 +237,7 @@ impl ArtifactCacheKv for ShellArtifactKv {
                 class,
                 namespace,
                 prefix.to_owned(),
-                Some(1_000),
+                Some(limit),
                 0,
             )
             .map_err(storage_error)?;
@@ -253,7 +253,13 @@ impl ArtifactCacheKv for ShellArtifactKv {
             expires_at_ms: Some(put.expires_at_ms),
             updated_at_ms: put.updated_at_ms,
         });
+        let class = if batch.essential {
+            CacheWriteClass::Essential
+        } else {
+            CacheWriteClass::Optional
+        };
         commit_shell_rows(
+            class,
             &self.0,
             ARTIFACT_CACHE_NAMESPACE,
             puts.collect(),
@@ -921,7 +927,6 @@ mod tests {
                 handle.read_text_through(env.clone(), aid.clone(), artv_id('1'), "sha".into(), now);
             json(text.expect("text"))
         };
-        // Attached late, as the iOS singleton is.
         let first = shell();
         let handle = ArtifactStoreHandle::new();
         let list = serde_json::json!([artifact]).to_string();
@@ -947,7 +952,6 @@ mod tests {
         };
         assert_eq!(put(&handle), Ok(true));
         first.shutdown();
-
         let second = shell();
         let handle =
             ArtifactStoreHandle::open_with_shell_cache(Arc::clone(&second), None).expect("open");

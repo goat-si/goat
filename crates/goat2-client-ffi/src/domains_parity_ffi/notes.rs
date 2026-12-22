@@ -755,16 +755,17 @@ mod outbox_tests {
         sh.shutdown();
         // Two drafts of one note stay two rows. A lone one moves to the canonical key.
         let (sh, h) = open(&dir);
+        enq(&h, "e1", nfd, "newer", 4).expect("edit the other draft");
         let moved = pair("r\u{e9}.md", "moved");
         assert_eq!(
             held(&h),
-            [pair(nfc, "old"), pair(nfd, "new"), moved.clone()]
+            [pair(nfc, "old"), moved.clone(), pair(nfd, "newer")]
         );
         assert!(h.remove_note_outbox("e1".into(), nfc.into()).expect("rm"));
         sh.shutdown();
         // The other draft takes the canonical key once it is free. Removed by either spelling, it stays gone.
         let (sh, h) = open(&dir);
-        assert_eq!(held(&h), [pair(nfc, "new"), moved.clone()]);
+        assert_eq!(held(&h), [moved.clone(), pair(nfc, "newer")]);
         assert!(h.remove_note_outbox("e1".into(), nfd.into()).expect("rm"));
         sh.shutdown();
         assert_eq!(held(&open(&dir).1), [moved]);

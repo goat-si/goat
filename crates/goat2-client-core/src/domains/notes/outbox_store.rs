@@ -379,14 +379,16 @@ impl<K: NoteOutboxKv> NoteOutbox<K> {
     /// Queues an edit, over the one already queued for the same note.
     pub fn enqueue(&mut self, edit: NoteOutboxEdit) -> Res<NoteOutboxRow> {
         check_pair(&edit.environment_id, &edit.path)?;
-        let edit = edit.validated()?;
+        // The exact spelling first, so an edit of one of two kept drafts does not replace the other.
+        let key = self.key_of(&edit.environment_id, &edit.path);
+        let mut edit = edit.validated()?;
+        edit.path.clone_from(&key.1);
         let env = &edit.environment_id;
         if self.is_blocked(env, edit.now_ms) || self.retired.contains(env) {
             return Err(NoteOutboxError::Revoked {
                 environment_id: env.clone(),
             });
         }
-        let key = (env.clone(), edit.path.clone());
         let previous = self.entries.get(&key);
         if previous.is_none() && self.entries.len() >= MAX_NOTE_OUTBOX_ENTRIES {
             return Err(capacity("note_outbox full"));
