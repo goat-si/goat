@@ -187,29 +187,31 @@ impl Host {
                         {
                             return None;
                         }
-                        let online = crate::control_plane::hub_ops::is_machine_online(
-                            &snapshot,
-                            &owner.owner,
-                        );
+                        use crate::control_plane::hub_ops;
+                        let online_member = |id: &str| hub_ops::is_machine_online(&snapshot, id);
+                        let allowed =
+                            |id: &str| hub_ops::check_machine_eligibility(&snapshot, id).is_ok();
+                        let online = online_member(&owner.owner);
+                        let receipts = &owner.clean.as_ref()?.receipts;
                         let mut ids = Vec::new();
-                        for receipt in &owner.clean.as_ref()?.receipts {
-                            let id = &receipt.replica;
+                        for (id, node) in &owner.reservations {
                             let voter = metrics.voters.contains(id);
+                            let holder = receipts.iter().any(|receipt| {
+                                &receipt.replica == id
+                                    && receipt.generation == owner.generation
+                                    && receipt.revision == owner.revision
+                                    && receipt.roster_revision == owner.roster_revision
+                            });
+                            // A planned move seals a new copy to its target. A takeover needs one.
                             let eligible = if online {
-                                voter || metrics.learners.contains(id)
+                                (voter || metrics.learners.contains(id))
+                                    && (holder || online_member(id))
+                                    && state.entry_format_of(*node) >= 4
+                                    && !state.pool_is_worker(id)
                             } else {
-                                voter && metrics.voters.len() >= 3
+                                holder && voter && metrics.voters.len() >= 3
                             };
-                            if receipt.generation == owner.generation
-                                && receipt.revision == owner.revision
-                                && receipt.roster_revision == owner.roster_revision
-                                && id != &owner.owner
-                                && eligible
-                                && crate::control_plane::hub_ops::check_machine_eligibility(
-                                    &snapshot, id,
-                                )
-                                .is_ok()
-                            {
+                            if id != &owner.owner && eligible && allowed(id) {
                                 ids.push(id.clone());
                             }
                         }

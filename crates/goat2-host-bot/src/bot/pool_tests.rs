@@ -1529,6 +1529,37 @@ async fn issue_6135_slow_replica_does_not_block_finishing_or_new_writes() {
 }
 
 #[tokio::test]
+async fn auto_hub_flush_admits_bot_writes_while_a_receiver_is_slow() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::flush_admits_writes(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_stalled_receiver_delays_no_other_copy_and_gives_up() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::stalled_receiver(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_copies_only_to_the_voter_quorum() {
+    let names = ["first", "second", "third", "alpha", "bravo", "charlie"];
+    let (_dirs, hosts) = solo_hosts(&names).await;
+    crate::bot::auto_hub::tests::copies_only_to_the_quorum(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn issue_6394_sleeps_not_auto_promoted_and_voters_demote_and_repromote() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     crate::bot::auto_hub::voters::tests::issue_6394_voter_policy_demote_and_repromote(&hosts).await;

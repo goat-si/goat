@@ -45,6 +45,9 @@ pub(crate) struct Coordinator {
     // Only startup can recover a marker left by an older process.
     join_started: std::sync::OnceLock<()>,
     pub(crate) wake: tokio::sync::Notify,
+    /// Keeps the transfer locks and their retry delays between passes ([transfer] shares them by
+    /// data folder and holds only a weak reference).
+    gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
