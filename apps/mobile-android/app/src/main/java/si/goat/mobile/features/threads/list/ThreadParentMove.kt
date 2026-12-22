@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -23,15 +24,25 @@ internal fun canHaveDisplayParent(thread: ThreadSummary, metadata: ThreadListIte
 /** Web `hasDisplayParent` (`threadParent.ts:11-13`): the row sits under another thread in the list. */
 internal fun hasDisplayParent(metadata: ThreadListItemMetadata?): Boolean = metadata?.launchedByThreadId != null
 
+internal fun threadsHiddenUnderBots(
+    threads: List<ThreadSummary>,
+    metadataByThreadId: Map<String, ThreadListItemMetadata>,
+    bots: List<BotSummary>,
+): Set<String> =
+    ThreadsBotVisibility.computeHiddenBotThreadIds(threads, metadataByThreadId, ThreadsBotVisibility.knownBotSessionKeys(bots))
+
 /** Finds the threads that a thread can move under. Built once per picker, because it indexes the whole list. */
 internal class ThreadParentRules(
     private val threads: List<ThreadSummary>,
     private val metadataByThreadId: Map<String, ThreadListItemMetadata>,
+    bots: List<BotSummary> = emptyList(),
 ) {
+    // The list hides a bot's conversations with everything under them, so a thread moved there would disappear.
+    private val hiddenThreadIds = threadsHiddenUnderBots(threads, metadataByThreadId, bots)
     private val byMachineAndId = threads.associateBy { it.environmentId to rawThreadIdOf(it.id) }
 
     fun candidatesFor(source: ThreadSummary): List<ThreadSummary> =
-        threads.filter { canNest(source, it) }.sortedByDescending { it.updatedEpochMs }
+        threads.filter { it.id !in hiddenThreadIds && canNest(source, it) }.sortedByDescending { it.updatedEpochMs }
 
     /**
      * Web `canNestThread` (`threadParent.ts:15-34`): both threads are on one machine, and walking up from [target]
@@ -45,9 +56,15 @@ internal class ThreadParentRules(
         repeat(MAX_PARENT_DEPTH) {
             if (at.environmentId != source.environmentId || !seen.add(at.id)) return false
             val metadata = metadataByThreadId[at.id]
-            val owner = metadata?.directParentThreadId
-            val next = owner ?: metadata?.launchedByThreadId ?: return true
-            val nextMachine = metadata?.launchedByEnvironmentId.takeIf { owner == null } ?: source.environmentId
+            val (next, machine) = when {
+                metadata == null -> return true
+                metadata.directParentThreadId != null -> metadata.directParentThreadId to null
+                metadata.launchedByThreadId != null -> metadata.launchedByThreadId to metadata.launchedByEnvironmentId
+                metadata.launchedByDetached || metadata.rawLaunchedByThreadId == null -> return true
+                // The list does not fold every launched thread, but the host still counts its launcher as the parent.
+                else -> metadata.rawLaunchedByThreadId to metadata.rawLaunchedByEnvironmentId
+            }
+            val nextMachine = machine ?: source.environmentId
             if (nextMachine != source.environmentId) return false
             at = byMachineAndId[nextMachine to rawThreadIdOf(next)] ?: return false
         }
@@ -69,17 +86,20 @@ internal suspend fun setThreadParentOnHost(
     val params = JSONObject()
         .put("threadId", rawThreadIdOf(thread.id))
         .put("parentThreadId", parentThreadId?.let(::rawThreadIdOf) ?: JSONObject.NULL)
-    val route = access.routes[thread.environmentId]
-    val direct = route == null || thread.environmentId in access.byEnvironment
-    if (direct) {
-        val result = rpc.send(thread.environmentId.ifBlank { null }, params)
-        // The machine's own connection may be down while a paired host still reaches it.
-        if (route == null || result !is CoreActionResult.Unavailable) return result
+    val routes = access.routesTo(thread.environmentId)
+    var result: CoreActionResult? = null
+    if (routes.isEmpty() || thread.environmentId in access.byEnvironment) {
+        result = rpc.send(thread.environmentId.ifBlank { null }, params)
     }
-    val machine = JSONObject()
-        .put("nodeId", route!!.machineNodeId)
-        .put("name", route.machineName ?: route.machineNodeId)
-    return rpc.send(route.transportEnvironmentId, params.put("machine", machine))
+    // One connection to the machine may be down while another paired host still reaches it.
+    for (route in routes) {
+        if (result != null && result !is CoreActionResult.Unavailable) return result
+        val machine = JSONObject()
+            .put("nodeId", route.machineNodeId)
+            .put("name", route.machineName ?: route.machineNodeId)
+        result = rpc.send(route.transportEnvironmentId, JSONObject(params.toString()).put("machine", machine))
+    }
+    return checkNotNull(result)
 }
 
 private suspend fun LiveViewHostRpc.send(environmentId: String?, params: JSONObject): CoreActionResult =
@@ -98,12 +118,13 @@ internal fun ThreadParentPicker(
     source: ThreadListV2Entry.ThreadRow?,
     threads: List<ThreadSummary>,
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
+    bots: () -> List<BotSummary>,
     onDismiss: () -> Unit,
     onPick: (source: ThreadListV2Entry.ThreadRow, parentThreadId: String) -> Unit,
 ) {
     if (source == null) return
     val options = remember(source.thread, threads, metadataByThreadId) {
-        ThreadParentRules(threads, metadataByThreadId).candidatesFor(source.thread)
+        ThreadParentRules(threads, metadataByThreadId, bots()).candidatesFor(source.thread)
             .map { ThreadPickerOption(id = it.id, title = it.title, subtitle = it.projectName) }
     }
     val ko = rememberGroupsKorean()

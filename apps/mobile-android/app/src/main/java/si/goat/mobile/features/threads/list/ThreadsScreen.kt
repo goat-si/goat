@@ -574,7 +574,10 @@ fun ThreadsScreen(
 
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
                                     entry = entry,
-                                    onMarkAllRead = activeViewModel::markAllPriorityRead,
+                                    onMarkAllRead = {
+                                        ManualUnreadThreads.clear(entry.rowThreadIds)
+                                        activeViewModel.markAllPriorityRead()
+                                    },
                                     onClearRead = activeViewModel::clearReadPriority,
                                 )
 
@@ -660,6 +663,7 @@ fun ThreadsScreen(
             source = choosingParentFor,
             threads = state.allThreads,
             metadataByThreadId = state.metadataByThreadId,
+            bots = { coreClient.workspace.value.bots },
             onDismiss = { choosingParentFor = null },
             onPick = { source, parentId ->
                 choosingParentFor = null

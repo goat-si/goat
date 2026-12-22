@@ -33,11 +33,26 @@ internal data class ThreadHostRoute(
 
 internal data class ThreadHostAccessSnapshot(
     val byEnvironment: Map<String, ThreadHostAccess> = emptyMap(),
-    val routes: Map<String, ThreadHostRoute> = emptyMap(),
+    /** The ways to reach a machine, one for each paired host that relays it. */
+    val routes: Map<String, List<ThreadHostRoute>> = emptyMap(),
 ) {
-    /** The access that applies to a thread on [environmentId]: its own host's, else its relaying host's. */
+    /** The access that applies to a thread on [environmentId]: its own host's, else the relaying host's that allows most. */
     fun accessFor(environmentId: String): ThreadHostAccess? =
-        byEnvironment[environmentId] ?: routes[environmentId]?.let { byEnvironment[it.transportEnvironmentId] }
+        byEnvironment[environmentId] ?: routesTo(environmentId).firstNotNullOfOrNull { byEnvironment[it.transportEnvironmentId] }
+
+    /** The routes to a machine, starting with the paired host that allows most there. */
+    fun routesTo(environmentId: String): List<ThreadHostRoute> =
+        routes[environmentId].orEmpty().sortedByDescending { route ->
+            val access = byEnvironment[route.transportEnvironmentId]
+            when {
+                access?.canOperate == true -> if (access.remoteThreadCommands == true) 3 else 2
+                access?.canOperate == null -> 1
+                else -> 0
+            }
+        }
+
+    fun routeThrough(transportEnvironmentId: String?, environmentId: String): ThreadHostRoute? =
+        routes[environmentId]?.firstOrNull { it.transportEnvironmentId == transportEnvironmentId }
 }
 
 /**
@@ -64,8 +79,11 @@ internal object ThreadHostAccessStore {
     }
 
     fun recordRoute(environmentId: String, route: ThreadHostRoute) {
-        if (_snapshot.value.routes[environmentId] == route) return
-        _snapshot.update { it.copy(routes = it.routes + (environmentId to route)) }
+        if (_snapshot.value.routeThrough(route.transportEnvironmentId, environmentId) == route) return
+        _snapshot.update { state ->
+            val others = state.routes[environmentId].orEmpty().filter { it.transportEnvironmentId != route.transportEnvironmentId }
+            state.copy(routes = state.routes + (environmentId to others + route))
+        }
     }
 
     fun clearForTesting() {

@@ -1,35 +1,17 @@
 package si.goat.mobile
 
-import android.os.Looper
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.AccessibilityAction
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.SemanticsPropertyKey
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
-import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -45,15 +27,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
-import si.goat.mobile.core.transport.PersistedPairedHost
-import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
@@ -63,7 +41,8 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.registerInboxDestinations
@@ -73,42 +52,51 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.list.ComposeTestScreen as Screen
 import si.goat.mobile.features.threads.list.ManualUnreadThreads
 import si.goat.mobile.features.threads.list.SCRATCH_PROJECT_KEY
-import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
-import si.goat.mobile.features.threads.list.ThreadHostAccess
-import si.goat.mobile.features.threads.list.ThreadHostAccessStore
-import si.goat.mobile.features.threads.list.ThreadHostRoute
-import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
-import si.goat.mobile.features.threads.list.ThreadParentRules
-import si.goat.mobile.features.threads.list.ThreadRowActionContext
-import si.goat.mobile.features.threads.list.ThreadRowActionResolver
-import si.goat.mobile.features.threads.list.filterNewTaskDrafts
-import si.goat.mobile.features.threads.list.setThreadParentOnHost
-import si.goat.mobile.features.threads.list.threadGroupCards
-import si.goat.mobile.features.threads.list.withHostAccess
-import si.goat.mobile.features.threads.list.withManualUnread
-import si.goat.mobile.features.threads.newtask.NewTaskDraftState
 import si.goat.mobile.features.threads.list.ThreadGroupCardInfo
+import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
 import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
 import si.goat.mobile.features.threads.list.ThreadGroupsSection
+import si.goat.mobile.features.threads.list.ThreadHostAccess
+import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
+import si.goat.mobile.features.threads.list.ThreadHostRoute
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
+import si.goat.mobile.features.threads.list.ThreadParentRules
 import si.goat.mobile.features.threads.list.ThreadRowAction
+import si.goat.mobile.features.threads.list.ThreadRowActionContext
+import si.goat.mobile.features.threads.list.ThreadRowActionResolver
 import si.goat.mobile.features.threads.list.ThreadsListGroupsMountState
 import si.goat.mobile.features.threads.list.ThreadsRowActionsController
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.features.threads.list.filterNewTaskDrafts
+import si.goat.mobile.features.threads.list.setThreadParentOnHost
+import si.goat.mobile.features.threads.list.threadGroupCards
+import si.goat.mobile.features.threads.list.threadsHiddenUnderBots
 import si.goat.mobile.features.threads.list.threadsListAttentionAndGroupsHeader
+import si.goat.mobile.features.threads.list.withHostAccess
+import si.goat.mobile.features.threads.list.withManualUnread
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .21 lane D: thread list groups, parent menu, delete dialog, decisions row, drafts and row action scope. */
-@OptIn(ExperimentalCoroutinesApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi")
+// The app class loads preferences in the background, which can outlive a test and fail the next one.
+@Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class Beta21ThreadListAndDecisionsTest {
     private lateinit var originalLocale: Locale
 
@@ -277,99 +265,6 @@ class Beta21ThreadListAndDecisionsTest {
 
     // ---- tapping through the real composables ----
 
-    /** Finds nodes in every open window, so dialogs and menus can be tapped like the screen itself. */
-    private class Screen(content: @Composable () -> Unit) : AutoCloseable {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-
-        // Compose's shared frame clock stops after the first test in a class, so each screen drives its own.
-        private val frameClock = BroadcastFrameClock()
-        private val job = Job()
-        private val scope = CoroutineScope(job + Dispatchers.Unconfined + frameClock)
-        private val recomposer = Recomposer(scope.coroutineContext)
-        private var frameNanos = 0L
-
-        init {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-            val activity = controller.get()
-            activity.setContentView(
-                ComposeView(activity).apply {
-                    setParentCompositionContext(recomposer)
-                    setContent { GoatNativeTheme { content() } }
-                },
-            )
-            settle()
-        }
-
-        fun settle() {
-            repeat(60) {
-                Snapshot.sendApplyNotifications()
-                frameNanos += 16_000_000L
-                frameClock.sendFrame(frameNanos)
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-            }
-        }
-
-        private fun nodes(): List<SemanticsNode> {
-            val global = Class.forName("android.view.WindowManagerGlobal")
-            val instance = global.getMethod("getInstance").invoke(null)
-            @Suppress("UNCHECKED_CAST")
-            val roots = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<android.view.View>
-            val found = mutableListOf<SemanticsNode>()
-            fun visit(node: SemanticsNode) {
-                found += node
-                node.children.forEach(::visit)
-            }
-            fun walk(view: android.view.View) {
-                if (view is ViewRootForTest) {
-                    view.measureAndLayoutForTest()
-                    visit(view.semanticsOwner.rootSemanticsNode)
-                }
-                if (view is android.view.ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-            roots.toList().filter { it.isAttachedToWindow }.forEach(::walk)
-            return found.asReversed()
-        }
-
-        private fun labels(node: SemanticsNode): List<String> =
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        fun texts(): List<String> = nodes().flatMap(::labels)
-
-        fun awaitText(label: String) {
-            repeat(50) {
-                if (texts().any { it.contains(label) }) return
-                Thread.sleep(50)
-                settle()
-            }
-            throw AssertionError("No '$label' in ${texts()}")
-        }
-
-        fun tap(label: String) = act(label, SemanticsActions.OnClick)
-
-        fun longPress(label: String) = act(label, SemanticsActions.OnLongClick)
-
-        private fun act(label: String, key: SemanticsPropertyKey<AccessibilityAction<() -> Boolean>>) {
-            val node = nodes().firstOrNull { node ->
-                node.config.getOrNull(key)?.action != null && labels(node).any { it.contains(label) }
-            } ?: throw AssertionError("Nothing to press for '$label' in ${texts()}")
-            assertTrue("Press on '$label' was not handled", node.config[key].action!!.invoke())
-            settle()
-        }
-
-        fun type(text: String) {
-            val field = nodes().first { it.config.getOrNull(SemanticsActions.SetText)?.action != null }
-            field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
-            settle()
-        }
-
-        override fun close() {
-            recomposer.cancel()
-            job.cancel()
-            controller.pause().stop().destroy()
-        }
-    }
-
     private fun threadsScreen(client: GoatCoreClient): Screen {
         val registry = GoatDestinationRegistry().apply { registerInboxDestinations(client) }
         val navigator = GoatNavigator(GoatNavigationState(), registry)
@@ -386,11 +281,11 @@ class Beta21ThreadListAndDecisionsTest {
             request.getString("op") to request.getJSONObject("input")
         }
 
-    private fun liveMount(controller: ThreadGroupsAndAttentionController, cards: List<ThreadGroupCardInfo>, canEdit: Boolean = true): @Composable () -> Unit = {
+    private fun liveMount(controller: ThreadGroupsAndAttentionController, cards: List<ThreadGroupCardInfo>, canEdit: Boolean = true, onOpen: (String, String) -> Unit = { _, _ -> }): @Composable () -> Unit = {
         val groups by controller.groupsState.collectAsState()
         val attention by controller.attentionState.collectAsState()
         LazyColumn {
-            threadsListAttentionAndGroupsHeader(ThreadsListGroupsMountState(controller, groups, attention, cards, canEdit), "env_1") { _, _ -> }
+            threadsListAttentionAndGroupsHeader(ThreadsListGroupsMountState(controller, groups, attention, cards, canEdit), "env_1", onOpen)
         }
     }
 
@@ -492,10 +387,10 @@ class Beta21ThreadListAndDecisionsTest {
     fun onlyThreadsTheGroupsHostCanReachMayJoin() {
         val threads = listOf(summary("env_1::a", "env_1"), summary("env_2::b", "env_2"), summary("env_3::c", "env_3"))
         val routes = mapOf(
-            "env_2" to ThreadHostRoute("env_1", "node_2", "Laptop"),
-            "env_3" to ThreadHostRoute("env_9", "node_3", "Other"),
+            "env_2" to listOf(ThreadHostRoute("env_1", "node_2", "Laptop"), ThreadHostRoute("env_9", "node_2b", "Laptop")),
+            "env_3" to listOf(ThreadHostRoute("env_9", "node_3", "Other")),
         )
-        val cards = threadGroupCards(threads, emptyMap(), "env_1", routes)
+        val cards = threadGroupCards(threads, emptyMap(), "env_1", ThreadHostAccessSnapshot(routes = routes))
         assertEquals(listOf(true, true, false), cards.map { it.canJoinGroup })
         assertEquals(listOf(null, "node_2", null), cards.map { it.wireMachineId })
     }
@@ -599,7 +494,7 @@ class Beta21ThreadListAndDecisionsTest {
     @Test
     fun remoteRowsOfferForwardedActionsOnlyWhenTheRelayingHostForwardsThem() {
         val remote = metadata(card("machine" to JSONObject().put("nodeId", "node_2").put("name", "Laptop")), cardEnv = "env_2")
-        assertEquals(ThreadHostRoute("env_1", "node_2", "Laptop"), ThreadHostAccessStore.snapshot.value.routes["env_2"])
+        assertEquals(listOf(ThreadHostRoute("env_1", "node_2", "Laptop")), ThreadHostAccessStore.snapshot.value.routes["env_2"])
         hello("env_1", "orchestration:operate")
         status("env_1")
         assertEquals(listOf("copy-thread", "copy-thread-id"), menuIds(remote.withHostAccess(access("env_2"))))
@@ -787,5 +682,95 @@ class Beta21ThreadListAndDecisionsTest {
         assertEquals(listOf("d"), ids(project = SCRATCH_PROJECT_KEY))
         assertEquals(listOf("a", "c", "e"), ids(query = "  fix "))
         assertEquals(listOf("c"), ids(machine = "env_1", project = "site", query = "FIX"))
+    }
+
+    // ---- review round 1 ----
+
+    @Test
+    fun threadsHiddenWithABotAreNotOfferedAsParentOrGroupMember() {
+        val threads = listOf(summary("env_1::a"), summary("env_1::b"), summary("env_1::bot"), summary("env_1::under-bot"), summary("env_1::session"))
+        val metadata = mapOf(
+            "env_1::bot" to ThreadListItemMetadata("env_1::bot", "env_1", isBotSession = true),
+            "env_1::under-bot" to child("env_1::under-bot", "bot").copy(launchedByKind = "launch", rawLaunchedByThreadId = "bot"),
+        )
+        val bot = PreviewGoatCoreClient().workspace.value.bots.first().copy(rosterEnvironmentId = "env_1", sessionThreadId = "session")
+        assertEquals(listOf("env_1::b"), ThreadParentRules(threads, metadata, listOf(bot)).candidatesFor(threads[0]).map { it.id })
+        val hidden = threadsHiddenUnderBots(threads, metadata, listOf(bot))
+        val cards = threadGroupCards(threads, metadata, "env_1", ThreadHostAccessSnapshot(), hidden)
+        assertEquals(listOf("env_1::a", "env_1::b"), cards.filter { it.canJoinGroup }.map { it.threadId })
+        assertEquals("A hidden thread already in a group keeps its card", 5, cards.size)
+    }
+
+    @Test
+    fun aThreadDoesNotMoveUnderOneItLaunchedEvenWhenTheListShowsThatAtTheTop() {
+        val threads = listOf(summary("env_1::a"), summary("env_1::promoted"))
+        val launched = ThreadListItemMetadata("env_1::promoted", "env_1", launchedByKind = "promotion", rawLaunchedByThreadId = "a")
+        assertFalse(ThreadParentRules(threads, mapOf(launched.threadId to launched)).canNest(threads[0], threads[1]))
+        val detached = launched.copy(launchedByDetached = true)
+        assertTrue(ThreadParentRules(threads, mapOf(detached.threadId to detached)).canNest(threads[0], threads[1]))
+    }
+
+    @Test
+    fun openingAThreadScreenFromAnywhereClearsItsMark() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val stored = JSONObject().put("env_1::thr_1", 1_000L).put("env_2::thr_1", 1_000L).toString()
+        context.getSharedPreferences("goat2_manual_unread_threads", android.content.Context.MODE_PRIVATE)
+            .edit().putString("threads", stored).commit()
+        val client = PreviewGoatCoreClient()
+        val registry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(client, ThreadDraftStore(), isPreviewDemoActive = false, lastOpenedThreadId = { null })
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        // A notification names the thread by the host's own id, and the list has not loaded the marks yet.
+        val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env_1", "thr_1")))
+        Screen { CompositionLocalProvider(LocalGoatNavigator provides navigator) { registry.Content(route) } }.use {
+            assertEquals("The same id on another machine keeps its mark", setOf("env_2::thr_1"), ManualUnreadThreads.marks.value.keys)
+        }
+    }
+
+    @Test
+    fun theAttentionStripOpensTheThreadByThePhonesId() {
+        val controller = ThreadGroupsAndAttentionController(LiveShapedClient(PreviewGoatCoreClient()), "env_1", CoroutineScope(Dispatchers.Unconfined))
+        val event = JSONObject().put("eventId", "ev_1").put("botId", "bot_1").put("botName", "Scout").put("threadId", "thr_1")
+            .put("kind", "needs_input").put("sequence", 1L).put("occurredAt", "2026-12-22T00:00:00Z")
+        controller.onHostFrame(JSONObject().put("type", "attention").put("subId", "s2").put("events", JSONArray().put(event)))
+        val cards = listOf(ThreadGroupCardInfo("env_2::thr_1", "env_2", "Other", "idle"), ThreadGroupCardInfo("env_1::thr_1", "env_1", "Mine", "idle"))
+        val opened = mutableListOf<Pair<String, String>>()
+        Screen(liveMount(controller, cards) { environmentId, threadId -> opened += environmentId to threadId }).use { it.tap("Scout") }
+        assertEquals(listOf("env_1" to "env_1::thr_1"), opened)
+    }
+
+    @Test
+    fun aReadOnlyPhoneIsNotOfferedGroupMemberChanges() {
+        val controller = ThreadGroupsAndAttentionController(LiveShapedClient(PreviewGoatCoreClient()), "env_1", CoroutineScope(Dispatchers.Unconfined))
+        controller.onHostFrame(groupsFrame(groupJson("g1")))
+        Screen(liveMount(controller, emptyList(), canEdit = false)).use { screen ->
+            screen.tap("Group actions")
+            assertFalse(screen.texts().any { it == "Add thread…" || it == "Remove thread…" })
+        }
+    }
+
+    @Test
+    fun twoHubsThatRelayOneMachineKeepTheirOwnRoutes() = runTest {
+        val viaHub1 = ThreadHostRoute("env_1", "node_2", "Laptop")
+        val viaHub2 = ThreadHostRoute("env_9", "node_2", "Laptop")
+        ThreadHostAccessStore.recordRoute("env_2", viaHub1)
+        ThreadHostAccessStore.recordRoute("env_2", viaHub2)
+        ThreadHostAccessStore.recordRoute("env_2", viaHub1)
+        val snapshot = { ThreadHostAccessStore.snapshot.value }
+        assertEquals(viaHub1, snapshot().routeThrough("env_1", "env_2"))
+        assertEquals(viaHub2, snapshot().routeThrough("env_9", "env_2"))
+
+        hello("env_9", "orchestration:read")
+        hello("env_1", "orchestration:operate")
+        status("env_1", "remoteThreadCommands" to true)
+        assertEquals("The hub that may change threads decides", ThreadHostAccess(true, null, true), access("env_2"))
+
+        hello("env_9", "orchestration:operate")
+        val client = LiveShapedClient(PreviewGoatCoreClient()) {
+            if (it.environmentId == "env_1") CoreValueResult.Failure("Host is not connected.", isUnavailable = true) else CoreValueResult.Success("{}")
+        }
+        assertEquals(CoreActionResult.Accepted, setThreadParentOnHost(client, summary("env_2::thr_2", "env_2"), null, snapshot()))
+        assertEquals(listOf("env_1", "env_9"), client.rpcCalls.map { it.environmentId })
     }
 }

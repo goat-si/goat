@@ -15,7 +15,7 @@ internal fun openThreadViaNavigatorOrCallback(
     threadId: String,
     fallback: (String) -> Unit,
 ) {
-    ManualUnreadThreads.clear(threadId)
+    ManualUnreadThreads.clear(environmentId, threadId)
     val route = GoatRoute.Thread(
         GoatThreadTarget.Existing(GoatThreadRef(environmentId = environmentId, threadId = threadId)),
     )

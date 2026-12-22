@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /**
@@ -41,7 +42,13 @@ internal object ManualUnreadThreads {
 
     fun clear(threadId: String) = commit { it - threadId }
 
-    /** Drops marks of threads read after they were marked, wherever they were opened from. */
+    fun clear(threadIds: Collection<String>) = commit { it - threadIds.toSet() }
+
+    /** Clears the mark of a thread named by a route, whose id may be the host's own. */
+    fun clear(environmentId: String, threadId: String) =
+        clear(listOf(threadId, HostScopedThreadId.format(environmentId, rawThreadIdOf(threadId))))
+
+    /** Drops marks of threads that were marked read later, for example with Mark all read. */
     fun dropRead(metadataByThreadId: Map<String, ThreadListItemMetadata>) = commit { current ->
         current.filterNot { (id, markedAt) -> (metadataByThreadId[id]?.lastVisitedAtEpochMs ?: 0L) > markedAt }
     }
@@ -70,7 +77,7 @@ internal object ManualUnreadThreads {
     }
 }
 
-/** The marks, loaded from this phone and kept in step with threads opened elsewhere in the app. */
+/** The marks, loaded from this phone, without the ones for threads that were marked read since. */
 @Composable
 internal fun rememberManualUnreadThreads(metadataByThreadId: Map<String, ThreadListItemMetadata>): Map<String, Long> {
     val context = LocalContext.current
@@ -78,6 +85,16 @@ internal fun rememberManualUnreadThreads(metadataByThreadId: Map<String, ThreadL
     LaunchedEffect(metadataByThreadId) { ManualUnreadThreads.dropRead(metadataByThreadId) }
     val marks by ManualUnreadThreads.marks.collectAsStateWithLifecycle()
     return marks
+}
+
+/** Clears the mark of the thread that a screen just opened. The app may open it before the list has loaded the marks. */
+@Composable
+internal fun ClearManualUnreadOnOpen(environmentId: String, threadId: String) {
+    val context = LocalContext.current
+    LaunchedEffect(environmentId, threadId) {
+        ManualUnreadThreads.attach(context)
+        ManualUnreadThreads.clear(environmentId, threadId)
+    }
 }
 
 /** An unread card shows its title in bold and no time (see `buildThreadRowEntry`). */

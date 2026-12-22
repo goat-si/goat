@@ -57,8 +57,12 @@ internal fun rememberThreadsListGroupsMountState(
     val groups by controller.groupsState.collectAsStateWithLifecycle()
     val attention by controller.attentionState.collectAsStateWithLifecycle()
     val access by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
-    val cards = remember(allThreads, metadataByThreadId, environmentId, access.routes) {
-        threadGroupCards(allThreads, metadataByThreadId, environmentId, access.routes)
+    val hasGroups = groups.groups.isNotEmpty()
+    val hiddenThreadIds = remember(allThreads, metadataByThreadId, hasGroups) {
+        if (hasGroups) threadsHiddenUnderBots(allThreads, metadataByThreadId, coreClient.workspace.value.bots) else emptySet()
+    }
+    val cards = remember(allThreads, metadataByThreadId, environmentId, access.routes, hiddenThreadIds) {
+        threadGroupCards(allThreads, metadataByThreadId, environmentId, access, hiddenThreadIds)
     }
     return ThreadsListGroupsMountState(
         controller = controller,
@@ -71,22 +75,21 @@ internal fun rememberThreadsListGroupsMountState(
 
 /**
  * The thread cards a group can show. A thread can join when the groups' host has it: its own threads, or those of a
- * machine it relays, which the host knows by that machine's id.
+ * machine it relays, which the host knows by that machine's id. Threads the list hides cannot join.
  */
 internal fun threadGroupCards(
     threads: List<ThreadSummary>,
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
     groupsEnvironmentId: String?,
-    routes: Map<String, ThreadHostRoute>,
+    access: ThreadHostAccessSnapshot,
+    hiddenThreadIds: Set<String> = emptySet(),
 ): List<ThreadGroupCardInfo> = threads
     .filterNot { isSubagentExcludedFromThreadsList(metadataByThreadId[it.id]) }
     .map { thread ->
         val meta = metadataByThreadId[thread.id]
         val status = meta?.status
         val onGroupsHost = thread.environmentId == groupsEnvironmentId
-        val wireMachineId = routes[thread.environmentId]
-            ?.takeIf { !onGroupsHost && it.transportEnvironmentId == groupsEnvironmentId }
-            ?.machineNodeId
+        val wireMachineId = if (onGroupsHost) null else access.routeThrough(groupsEnvironmentId, thread.environmentId)?.machineNodeId
         ThreadGroupCardInfo(
             threadId = thread.id,
             machineId = thread.environmentId.ifBlank { null },
@@ -95,7 +98,8 @@ internal fun threadGroupCards(
             needsYou = thread.needsAttention || status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT,
             openPrCount = if (thread.pullRequestNumber != null) 1 else 0,
             wireMachineId = wireMachineId,
-            canJoinGroup = !thread.isArchived && groupsEnvironmentId != null && (onGroupsHost || wireMachineId != null),
+            canJoinGroup = !thread.isArchived && thread.id !in hiddenThreadIds &&
+                groupsEnvironmentId != null && (onGroupsHost || wireMachineId != null),
         )
     }
 
@@ -106,9 +110,10 @@ internal fun LazyListScope.threadsListAttentionAndGroupsHeader(
 ) {
     if (mount == null) return
     val openThread: (String) -> Unit = { tid ->
+        // Attention events carry the host's own thread id; cards carry the phone's.
         val card = mount.cards.firstOrNull { it.threadId == tid }
-        val envId = card?.machineId ?: defaultEnvironmentId
-        onOpenThreadByRef(envId, tid)
+            ?: mount.cards.firstOrNull { it.machineId == defaultEnvironmentId && rawThreadIdOf(it.threadId) == tid }
+        onOpenThreadByRef(card?.machineId ?: defaultEnvironmentId, card?.threadId ?: tid)
     }
     if (mount.attention.visibleEvents.isNotEmpty() || mount.attention.gap != null) {
         item(key = "threads-live-attention", contentType = ThreadsListItemContentType.LIVE_ATTENTION) {
@@ -136,8 +141,8 @@ internal fun LazyListScope.threadsListAttentionAndGroupsHeader(
                 onForceStop = { tid, machineId, ownerMachine ->
                     mount.controller.forceStopMember(tid, machineId, ownerMachine)
                 },
-                onAddMember = mount.controller::addMember,
-                onRemoveMember = mount.controller::removeMember,
+                onAddMember = if (mount.canEditGroups) mount.controller::addMember else null,
+                onRemoveMember = if (mount.canEditGroups) mount.controller::removeMember else null,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
