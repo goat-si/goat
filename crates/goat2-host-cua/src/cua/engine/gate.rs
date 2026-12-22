@@ -355,6 +355,7 @@ impl CuaAppEngine {
         if let Some(pid) = inner.bound.get(key).map(|b| b.pid) {
             for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
                 bound.browser_surface.clear();
+                bound.frames_outdated = true;
             }
         }
         let overlay_target = inner.bound.get_mut(key).and_then(|bound| {

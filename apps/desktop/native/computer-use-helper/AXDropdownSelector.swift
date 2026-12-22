@@ -37,15 +37,18 @@ struct AXDropdownResult: Equatable {
 protocol AXDropdownPort: AnyObject {
   /// The value the control shows, or nil when it shows none.
   func shownValue() -> String?
-  /// The option titles in menu order, or nil when no menu is exposed.
+  /// The option titles in menu order, or nil when no menu is exposed or a title could not be read.
   func options() -> [String]?
   func menuIsOpen() -> Bool
   /// Whether the control is on screen and no secure input or lock forbids acting.
   func mayAct() -> Bool
   func showMenu() -> AXDropdownAction
   func press() -> AXDropdownAction
-  func pressOption(_ index: Int) -> AXDropdownAction
-  func pickOption(_ index: Int) -> AXDropdownAction
+  /// Both act only while the option at index still has this title.
+  func pressOption(_ index: Int, title: String) -> AXDropdownAction
+  func pickOption(_ index: Int, title: String) -> AXDropdownAction
+  /// Whether the caller's time is used up, after which no option may be activated.
+  func timeIsUp() -> Bool
   func cancelMenu()
   func pause(_ milliseconds: Int)
 }
@@ -99,15 +102,17 @@ enum AXDropdownSelector {
         recovered = true
         _ = port.press()
         guard waitForMenu(port, open: true) else {
+          // It may still open after this.
+          port.cancelMenu()
           return AXDropdownResult(status: "menu_did_not_open", recoveryAttempted: true)
         }
       }
     }
-    let options = port.options() ?? []
     func refuse(_ status: String, _ count: Int? = nil) -> AXDropdownResult {
       port.cancelMenu()
       return AXDropdownResult(status: status, recoveryAttempted: recovered, matchCount: count)
     }
+    guard let options = port.options() else { return refuse("control_not_actionable") }
     switch pick(target, match, from: options) {
     case .missing: return refuse("option_not_found")
     case .ambiguous(let count): return refuse("prefix_collision_ambiguous", count)
@@ -121,7 +126,13 @@ enum AXDropdownSelector {
     _ index: Int, title: String, on port: AXDropdownPort, recovered: Bool
   ) -> AXDropdownResult {
     let before = port.shownValue()
-    if port.pressOption(index) == .unsupported { _ = port.pickOption(index) }
+    if port.timeIsUp() {
+      port.cancelMenu()
+      return AXDropdownResult(status: "timed_out", recoveryAttempted: recovered)
+    }
+    if port.pressOption(index, title: title) == .unsupported {
+      _ = port.pickOption(index, title: title)
+    }
     if !waitForMenu(port, open: false) { port.cancelMenu() }
     let after = port.shownValue()
     let status: String
@@ -147,6 +158,26 @@ enum AXDropdownSelector {
   }
 }
 
+/// What the agent saw of the control. Its place alone does not tell two rows of a list apart.
+struct AXDropdownIdentity {
+  let identifier: String
+  let label: String
+  let value: String
+
+  /// Every part the agent saw must still be there. A label is compared only with a control that has one,
+  /// because the driver can name a control from text beside it.
+  func matches(identifier seenIdentifier: String?, labels: [String], value seenValue: String?) -> Bool {
+    if !identifier.isEmpty && identifier != seenIdentifier { return false }
+    if !value.isEmpty
+      && AXDropdownSelector.normalize(value) != AXDropdownSelector.normalize(seenValue ?? "")
+    {
+      return false
+    }
+    let seen = labels.map(AXDropdownSelector.normalize).filter { !$0.isEmpty }
+    return label.isEmpty || seen.isEmpty || seen.contains(AXDropdownSelector.normalize(label))
+  }
+}
+
 // MARK: - Live control
 
 /// The control the host named: the one drop-down of this app whose frame it saw, in the window it bound.
@@ -157,13 +188,19 @@ final class AXLiveDropdown: AXDropdownPort {
 
   private let element: AXUIElement
   private let role: String
+  private let end: DispatchTime
 
-  private init(element: AXUIElement, role: String) {
+  private init(element: AXUIElement, role: String, end: DispatchTime) {
     self.element = element
     self.role = role
+    self.end = end
   }
 
-  static func find(pid: Int32, windowID: UInt32, role: String, frame: CGRect) -> AXLiveDropdown? {
+  static func find(
+    pid: Int32, windowID: UInt32, role: String, frame: CGRect, identity: AXDropdownIdentity,
+    budgetMs: Int
+  ) -> AXLiveDropdown? {
+    let end = DispatchTime.now() + .milliseconds(budgetMs)
     guard AXIsProcessTrusted(), roles.contains(role) else { return nil }
     let (app, releaseLease) = AXPidRefcountPool.shared.acquireApplication(pid: pid)
     defer { releaseLease() }
@@ -178,7 +215,11 @@ final class AXLiveDropdown: AXDropdownPort {
         near(own, frame), boolean(candidate, kAXEnabledAttribute) == true,
         let window = child(candidate, kAXWindowAttribute), belongs(window, pid: pid, windowID: windowID)
       {
-        return AXLiveDropdown(element: candidate, role: role)
+        let found = AXLiveDropdown(element: candidate, role: role, end: end)
+        let labels = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { string(candidate, $0) }
+        return identity.matches(
+          identifier: string(candidate, kAXIdentifierAttribute), labels: labels,
+          value: string(candidate, kAXValueAttribute)) ? found : nil
       }
       hit = child(candidate, kAXParentAttribute)
     }
@@ -190,7 +231,19 @@ final class AXLiveDropdown: AXDropdownPort {
     return Self.string(element, kAXValueAttribute) ?? Self.string(element, kAXTitleAttribute)
   }
 
-  func options() -> [String]? { items()?.map { Self.string($0, kAXTitleAttribute) ?? "" } }
+  func options() -> [String]? {
+    guard let items = items() else { return nil }
+    var titles: [String] = []
+    for item in items {
+      var value: CFTypeRef?
+      // A separator has no title. A read that ran out of time must not look like one.
+      guard AXIPC.copy(item, kAXTitleAttribute, &value) != .cannotComplete else { return nil }
+      titles.append(value as? String ?? "")
+    }
+    return titles
+  }
+
+  func timeIsUp() -> Bool { DispatchTime.now() >= end }
 
   func menuIsOpen() -> Bool {
     guard let menu = menu(), let frame = Self.frame(menu) else { return false }
@@ -206,13 +259,19 @@ final class AXLiveDropdown: AXDropdownPort {
 
   func showMenu() -> AXDropdownAction { Self.action(AXIPC.perform(element, kAXShowMenuAction)) }
   func press() -> AXDropdownAction { Self.action(AXIPC.perform(element, kAXPressAction)) }
-  func pressOption(_ index: Int) -> AXDropdownAction { perform(index, kAXPressAction) }
-  func pickOption(_ index: Int) -> AXDropdownAction { perform(index, kAXPickAction) }
+  func pressOption(_ index: Int, title: String) -> AXDropdownAction {
+    perform(index, title, kAXPressAction)
+  }
+  func pickOption(_ index: Int, title: String) -> AXDropdownAction {
+    perform(index, title, kAXPickAction)
+  }
   func cancelMenu() { if let menu = menu() { _ = AXIPC.perform(menu, kAXCancelAction) } }
   func pause(_ milliseconds: Int) { usleep(useconds_t(milliseconds * 1_000)) }
 
-  private func perform(_ index: Int, _ action: String) -> AXDropdownAction {
-    guard let items = items(), items.indices.contains(index) else { return .failed }
+  private func perform(_ index: Int, _ title: String, _ action: String) -> AXDropdownAction {
+    guard let items = items(), items.indices.contains(index),
+      Self.string(items[index], kAXTitleAttribute) == title
+    else { return .failed }
     return Self.action(AXIPC.perform(items[index], action))
   }
 

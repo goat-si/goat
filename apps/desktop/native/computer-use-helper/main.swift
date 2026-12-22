@@ -1212,7 +1212,10 @@ func selectDropdownOption(_ params: [String: Any]) throws -> [String: Any] {
     !title.isEmpty, title.utf16.count <= 512,
     let match = AXDropdownMatch(rawValue: params["match"] as? String ?? "exact"),
     let x = side("x"), let y = side("y"), let w = side("w"), let h = side("h"),
-    [x, y, w, h].allSatisfy({ $0.isFinite }), w > 0, h > 0
+    [x, y, w, h].allSatisfy({ $0.isFinite }), w > 0, h > 0,
+    let identifier = params["identifier"] as? String, let label = params["label"] as? String,
+    let value = params["value"] as? String, let budget = params["budgetMs"] as? Int,
+    (1...10_000).contains(budget)
   else {
     throw HelperError(
       code: "bad_request", message: "selectDropdownOption needs windowId, role, frame, title and match.")
@@ -1222,7 +1225,9 @@ func selectDropdownOption(_ params: [String: Any]) throws -> [String: Any] {
   }
   guard
     let control = AXLiveDropdown.find(
-      pid: pid, windowID: window, role: role, frame: CGRect(x: x, y: y, width: w, height: h))
+      pid: pid, windowID: window, role: role, frame: CGRect(x: x, y: y, width: w, height: h),
+      identity: AXDropdownIdentity(identifier: identifier, label: label, value: value),
+      budgetMs: budget)
   else {
     throw HelperError(code: "control_not_found", message: "No enabled drop-down matches this element.")
   }

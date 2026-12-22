@@ -13,6 +13,8 @@
 //!      `(role, name)` occurs more than once in the window (prevents mis-clicking shifted list/table
 //!      "Delete" buttons).
 
+use std::collections::HashMap;
+
 use super::ax_text::is_secure_ax_role_or_subrole;
 use super::frames::Rect;
 use super::observe_read::DesktopRow;
@@ -239,9 +241,82 @@ pub fn recover_element(
     None
 }
 
+/// Where each token of an earlier read of a window went in a later one. A driver retires every token
+/// when it reads the window again. Rows that are the same in order pair by place; otherwise a row
+/// pairs only when it is the one match in both reads. A token without a certain match is left out.
+pub fn carried_tokens(before: &[DesktopRow], after: &[DesktopRow]) -> HashMap<String, String> {
+    let alike = |a: &DesktopRow, b: &DesktopRow| {
+        a.role == b.role
+            && a.id == b.id
+            && a.name == b.name
+            && a.index == b.index
+            && a.parent == b.parent
+    };
+    let mut carried = HashMap::new();
+    if before.len() == after.len() && before.iter().zip(after).all(|(a, b)| alike(a, b)) {
+        carried.extend(
+            before
+                .iter()
+                .zip(after)
+                .map(|(a, b)| (a.driver_token.clone(), b.driver_token.clone())),
+        );
+    } else {
+        let candidates = |rows: &[DesktopRow]| -> Vec<RecoveryCandidate> {
+            rows.iter()
+                .map(|row| RecoveryCandidate {
+                    driver_token: row.driver_token.clone(),
+                    fingerprint: fingerprint_from_row(row, rows, None, None),
+                })
+                .collect()
+        };
+        let (old, new) = (candidates(before), candidates(after));
+        for row in &old {
+            let only = |rows: &[RecoveryCandidate]| recover_element(&row.fingerprint, rows, true);
+            if only(&old).is_some_and(|own| own.driver_token == row.driver_token)
+                && let Some(now) = only(&new)
+            {
+                carried.insert(row.driver_token.clone(), now.driver_token);
+            }
+        }
+    }
+    carried.retain(|old, new| !old.is_empty() && !new.is_empty());
+    carried
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(index: usize, token: &str, name: &str) -> DesktopRow {
+        DesktopRow {
+            role: "AXButton".into(),
+            name: name.into(),
+            driver_token: token.into(),
+            index: Some(index),
+            ..DesktopRow::default()
+        }
+    }
+
+    #[test]
+    fn tokens_carry_over_only_to_a_certain_match() {
+        let before = [
+            row(0, "a", "Delete"),
+            row(1, "b", "Delete"),
+            row(2, "c", "Save"),
+        ];
+        let same = [
+            row(0, "x", "Delete"),
+            row(1, "y", "Delete"),
+            row(2, "z", "Save"),
+        ];
+        let carried = carried_tokens(&before, &same);
+        assert_eq!((carried["a"].as_str(), carried["b"].as_str()), ("x", "y"));
+        assert_eq!(carried["c"], "z");
+        // One Delete is gone, and nothing says which.
+        let fewer = [row(0, "x", "Delete"), row(1, "z", "Save")];
+        assert!(!carried_tokens(&before, &fewer).contains_key("a"));
+        assert!(!carried_tokens(&before, &fewer).contains_key("b"));
+    }
 
     fn cand(
         token: &str,

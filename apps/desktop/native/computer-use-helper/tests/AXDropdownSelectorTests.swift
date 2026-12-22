@@ -11,6 +11,8 @@ final class FakeDropdown: AXDropdownPort {
   var closesAfterChoice = true
   var actionable = true
   var open = false
+  var late = false
+  var unreadable = false
   var log: [String] = []
 
   init(_ titles: [String], value: String?) {
@@ -19,7 +21,7 @@ final class FakeDropdown: AXDropdownPort {
   }
 
   func shownValue() -> String? { value }
-  func options() -> [String]? { open || listsWhenClosed ? titles : nil }
+  func options() -> [String]? { !unreadable && (open || listsWhenClosed) ? titles : nil }
   func menuIsOpen() -> Bool { open }
   func mayAct() -> Bool { actionable }
   func showMenu() -> AXDropdownAction {
@@ -32,12 +34,12 @@ final class FakeDropdown: AXDropdownPort {
     if opensOn == "press" { open = true }
     return .done
   }
-  func pressOption(_ index: Int) -> AXDropdownAction {
+  func pressOption(_ index: Int, title: String) -> AXDropdownAction {
     log.append("option \(index)")
     if itemPress == .done { choose(index) }
     return itemPress
   }
-  func pickOption(_ index: Int) -> AXDropdownAction {
+  func pickOption(_ index: Int, title: String) -> AXDropdownAction {
     log.append("pick \(index)")
     choose(index)
     return .done
@@ -47,6 +49,7 @@ final class FakeDropdown: AXDropdownPort {
     open = false
   }
   func pause(_ milliseconds: Int) {}
+  func timeIsUp() -> Bool { late }
 
   private func choose(_ index: Int) {
     if takesChoice && value != nil { value = titles[index] }
@@ -111,7 +114,7 @@ enum AXDropdownSelectorTests {
       "a menu that stays closed is refused",
       S.select("Green", match: .exact, on: stuck)
         == .init(status: "menu_did_not_open", recoveryAttempted: true))
-    check("after exactly one recovery", stuck.log == ["show", "press"])
+    check("after one recovery, and a late menu is closed", stuck.log == ["show", "press", "cancel"])
 
     let missing = FakeDropdown(["Red"], value: "Red")
     check("a missing option closes the menu", S.select("Blue", match: .exact, on: missing).status == "option_not_found")
@@ -134,6 +137,24 @@ enum AXDropdownSelectorTests {
     check(
       "a blocked control is left alone",
       S.select("Green", match: .exact, on: blocked).status == "control_not_actionable" && blocked.log.isEmpty)
+    let slowApp = FakeDropdown(["Red", "Green"], value: "Red")
+    slowApp.late = true
+    check(
+      "nothing is chosen once the time is up",
+      S.select("Green", match: .exact, on: slowApp) == .init(status: "timed_out")
+        && slowApp.log == ["show", "cancel"])
+    let unread = FakeDropdown(["Red", "Green"], value: "Red")
+    unread.unreadable = true
+    check(
+      "titles that cannot be read are never guessed from",
+      S.select("Gr", match: .prefix, on: unread).status == "control_not_actionable" && !unread.open)
+
+    let row = AXDropdownIdentity(identifier: "row-3", label: "Sound", value: "On")
+    check("the same control matches", row.matches(identifier: "row-3", labels: ["sound"], value: "On"))
+    check("another row does not", !row.matches(identifier: "row-4", labels: ["Sound"], value: "On"))
+    check("another label does not", !row.matches(identifier: "row-3", labels: ["Alerts"], value: "On"))
+    check("another value does not", !row.matches(identifier: "row-3", labels: ["Sound"], value: "Off"))
+    check("a control without its own label may match", row.matches(identifier: "row-3", labels: [], value: "On"))
     exit(failed ? 1 : 0)
   }
 }

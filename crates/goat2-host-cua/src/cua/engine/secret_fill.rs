@@ -471,6 +471,9 @@ impl CuaAppEngine {
                 ));
             }
         }
+        for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
+            bound.frames_outdated = true;
+        }
         self.activity_handle().touch_session(&ctx.thread);
         if window_id > 0
             && let Ok(pid32) = u32::try_from(pid)

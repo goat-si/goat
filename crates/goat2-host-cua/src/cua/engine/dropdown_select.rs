@@ -8,6 +8,7 @@
 )]
 
 use super::*;
+use crate::cua::desktop::guards::{SendPolicy, chat_app_name, send_policy};
 
 const TOOL: &str = "select_option";
 /// Helper feature that offers the call.
@@ -16,7 +17,10 @@ const ROLES: &[&str] = &["AXPopUpButton", "AXMenuButton", "AXComboBox"];
 const MAX_TITLE_UTF16: usize = 512;
 /// The helper bounds each Accessibility request itself; this bounds the whole choice.
 const RPC_LIMIT: Duration = Duration::from_secs(10);
-const MIN_REMAINING: Duration = Duration::from_secs(2);
+/// What the helper may use before it activates an option, and the time left for it to finish and answer.
+const HELPER_BUDGET: Duration = Duration::from_secs(6);
+const ANSWER_TIME: Duration = Duration::from_secs(4);
+const MIN_REMAINING: Duration = Duration::from_secs(5);
 
 fn refused(code: &'static str, message: &'static str, next: &'static str) -> AppError {
     not_sent(code, message, next)
@@ -49,6 +53,13 @@ fn option_reply(answer: &Value) -> Result<AppReply, AppError> {
                 "menu_did_not_open",
                 "The control's menu did not open, also after one more try; nothing was chosen.",
                 "Observe the window, then try app.setValue(target, title).",
+            ));
+        }
+        ("timed_out", false) => {
+            return Err(refused(
+                "deadline",
+                "The app answered too slowly; nothing was chosen.",
+                "Observe the window, then try again.",
             ));
         }
         ("control_not_actionable", false) => {
@@ -159,7 +170,11 @@ impl CuaAppEngine {
                     "Use app.setValue(target, title) instead.",
                 )
             })?;
-        let params = Self::option_params(inner, ctx, &key, args)?;
+        let strict_guards = self.strict_input_guards();
+        if let Some(bound) = inner.bound.get_mut(&key) {
+            bound.apply_input_guard_policy(Some(strict_guards));
+        }
+        let mut params = Self::option_params(inner, ctx, &key, args)?;
         let need = need_for(
             TOOL,
             &json!({"pid": pid, "window_id": window_id}),
@@ -189,12 +204,15 @@ impl CuaAppEngine {
                 "Call selectOption in a new cell.",
             ));
         }
+        let wait = left.min(RPC_LIMIT);
+        params["budgetMs"] = json!((wait - ANSWER_TIME).min(HELPER_BUDGET).as_millis() as u64);
         inner.leases.record_use(&ctx.thread, &need, now);
         if let Ok(pid32) = u32::try_from(pid) {
             self.promote_live_target(&ctx.thread, pid32, window_id);
         }
         for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
             bound.browser_surface.clear();
+            bound.frames_outdated = true;
         }
         if let Some(bound) = inner.bound.get_mut(&key) {
             bound
@@ -219,7 +237,7 @@ impl CuaAppEngine {
             window_yield: self.window_yield.clone(),
         };
         let answer = crate::cua::helper::HelperServiceManager::global()
-            .call_active_service_rpc(&helper, "selectDropdownOption", params, left.min(RPC_LIMIT))
+            .call_active_service_rpc(&helper, "selectDropdownOption", params, wait)
             .await;
         drop(span);
         if self.is_emergency_stopped() {
@@ -331,6 +349,34 @@ impl CuaAppEngine {
                     "Name a control with one of those roles.",
                 )
             })?;
+        let sends = |method: &str, args: Value| {
+            let args = args.as_object().cloned().unwrap_or_default();
+            send_policy(method, &args, Some(&token), Some(element), false) != SendPolicy::Allow
+        };
+        if bound.strict_input_guards_enabled()
+            && chat_app_name(&bound.app_id, bound.bundle_id.as_deref()).is_some()
+            && (matching == "prefix"
+                || sends("click", json!({}))
+                || sends("invoke_menu", json!({"path": [title]})))
+        {
+            return Err(refused(
+                "permission_denied",
+                "This option could send a message in a chat app; nothing was chosen.",
+                "Pass the exact title of an option that sends nothing. If the person asked you to send, click the send button with { send: true }.",
+            ));
+        }
+        // The helper finds the control by its place, so a place from before another input is no proof.
+        if bound.frames_outdated {
+            return Err(stale());
+        }
+        let shown = bound
+            .rows
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .find(|row| row.driver_token == token)
+            .and_then(|row| row.text.as_deref())
+            .unwrap_or("");
         let frame = bound
             .frames
             .as_ref()
@@ -345,6 +391,9 @@ impl CuaAppEngine {
             "role": role,
             "title": title,
             "match": matching,
+            "identifier": element.identifier,
+            "label": element.non_value_label,
+            "value": shown,
             "frame": {"x": frame.x, "y": frame.y, "w": frame.w, "h": frame.h},
         }))
     }

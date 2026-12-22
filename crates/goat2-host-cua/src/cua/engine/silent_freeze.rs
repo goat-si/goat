@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::cua::desktop::driver_replies::{driver_error, driver_value};
+use crate::cua::desktop::element_recovery::carried_tokens;
 use crate::cua::desktop::silent_freeze::{FreezeKey, FrozenWrite, windows_in_front};
 use crate::cua::desktop::tree_effect::tree_change;
 use crate::cua::desktop::window_stack::{FULLY_COVERED, target_occlusion_coverage};
@@ -28,6 +29,7 @@ const WATCHED: &[&str] = &[
 /// Time one extra read may take, and what a call must have left for the reads to be made at all.
 const READ_LIMIT: Duration = Duration::from_secs(2);
 const MIN_REMAINING_MS: i64 = 4_000;
+const REPAINT_WAIT: Duration = Duration::from_millis(200);
 
 fn frozen_error(effect: Effect) -> AppError {
     let detail = SafeRefusalCode::parse_or_unknown("target_100pct_occluded_unchanged_frame");
@@ -43,7 +45,7 @@ fn frozen_error(effect: Effect) -> AppError {
 }
 
 impl CuaAppEngine {
-    fn freeze_key(inner: &Inner, key: &(ThreadId, String)) -> Option<FreezeKey> {
+    pub(super) fn freeze_key(inner: &Inner, key: &(ThreadId, String)) -> Option<FreezeKey> {
         let bound = inner.bound.get(key)?;
         (bound.window_id > 0).then(|| FreezeKey {
             thread: key.0.clone(),
@@ -86,7 +88,7 @@ impl CuaAppEngine {
     }
 
     /// Whether other windows hide the whole target; None when the window list does not say.
-    async fn fully_covered(
+    pub(super) async fn fully_covered(
         &self,
         inner: &mut Inner,
         ctx: &AppCallCtx,
@@ -159,12 +161,13 @@ impl CuaAppEngine {
             .await?;
         let generation = inner.generation.to_string();
         Ok(reply.and_then(|reply| {
-            let state = driver_value(&reply.envelope)?.as_object()?;
+            let mut state = driver_value(&reply.envelope)?.as_object()?.clone();
+            let _ = scrub_secure_elements_in_tree(&mut state);
             let whole = state.get("window_id").and_then(Value::as_u64) == Some(key.window_id)
                 && state.get("degraded") != Some(&Value::Bool(true))
                 && state.get("truncated") != Some(&Value::Bool(true))
                 && state.get("elements_complete") != Some(&Value::Bool(false));
-            let rows = parse_desktop_tree_state(state, false, None, false).rows;
+            let rows = parse_desktop_tree_state(&state, false, None, false).rows;
             (whole && !rows.is_empty()).then_some(TreeBaseline {
                 rows,
                 window_id: key.window_id,
@@ -284,8 +287,15 @@ impl CuaAppEngine {
         };
         tracing::warn!(target: "goat2_host::cua", may_recover, "silent_freeze_occluded");
         if may_recover && self.recover_frozen(inner, ctx, &freeze, before).await? {
+            // Raising a window repaints it, so this does not show that the write itself landed.
+            reply.effect = Effect::Unknown;
             if let Some(map) = reply.value.as_object_mut() {
                 map.insert("foregroundEscalationAttempted".into(), json!(true));
+                map.insert("category".into(), json!("unverifiable"));
+                map.insert(
+                    "warnings".into(),
+                    json!(["The covered window was raised after it stopped reacting. Observe it before any other input."]),
+                );
             }
             return Ok(reply);
         }
@@ -302,7 +312,13 @@ impl CuaAppEngine {
         before: [u8; 32],
         tree: Option<TreeBaseline>,
     ) -> Result<Option<bool>, AppError> {
-        let Some(after) = self.frame_hash(inner, ctx, key, Effect::Unknown).await? else {
+        let mut after = self.frame_hash(inner, ctx, key, Effect::Unknown).await?;
+        if after == Some(before) {
+            // Some apps repaint a little after the driver answered.
+            tokio::time::sleep(REPAINT_WAIT).await;
+            after = self.frame_hash(inner, ctx, key, Effect::Unknown).await?;
+        }
+        let Some(after) = after else {
             return Ok(None);
         };
         if after != before {
@@ -312,6 +328,14 @@ impl CuaAppEngine {
         let Some(now) = self.freeze_tree(inner, ctx, key).await? else {
             return Ok(None);
         };
+        // That read retired the tokens behind the agent's references.
+        if let Some(bound) = Self::bound_key(ctx).and_then(|key| inner.bound.get_mut(&key)) {
+            let carried = carried_tokens(bound.rows.as_deref().unwrap_or(&[]), &now.rows);
+            bound.carry_tokens(&carried);
+            if let Some(seen) = inner.observations.get_mut(&ctx.thread) {
+                seen.index.carry_tokens(&bound.target_id, &carried);
+            }
+        }
         let comparable = tree.filter(|t| t.connection_generation == now.connection_generation);
         let changed = comparable.map(|t| tree_change(&t.rows, &now.rows).is_some());
         if changed == Some(true) {
@@ -333,12 +357,15 @@ impl CuaAppEngine {
         if std::env::var(ESCALATION_ENV).is_ok_and(|v| v.trim() == "0") {
             return Ok(false);
         }
-        let held = inner.foreground_window_leases.clone();
         let raised = self
             .input(inner, ctx, "bring_to_front", &json!({}), None)
             .await;
-        // The recovery is one step: only leases the agent already held remain.
-        inner.foreground_window_leases = held;
+        // The recovery is one step and keeps no lease. The window had none: may_watch checks that.
+        inner.foreground_window_leases.remove(&(
+            ctx.thread.clone(),
+            ctx.run_id.clone(),
+            key.window_id,
+        ));
         match raised {
             Ok(reply) if reply.effect.may_have_landed() => {}
             Err(error) if error.effect().may_have_landed() => {
@@ -351,7 +378,8 @@ impl CuaAppEngine {
         let after = self.frame_hash(inner, ctx, key, Effect::Unknown).await?;
         let thawed = after.is_some_and(|after| after != before);
         if thawed {
-            inner.silent_freeze.changed(key);
+            // The recovery stays spent until a later write visibly changes something.
+            inner.silent_freeze.uncovered(key);
         }
         Ok(thawed)
     }

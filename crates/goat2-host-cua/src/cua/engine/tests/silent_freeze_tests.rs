@@ -38,16 +38,22 @@ impl FreezeRig {
                 [{{"type":"text","text":"ok"}},{{"type":"image","mimeType":"image/png","data":base64.b64encode(png).decode()}}])}})
             handled = True
         elif name == "get_window_state":
+            # Like the pinned driver, each read retires the tokens of the one before.
+            reads = globals().get("reads", 0) + 1
+            globals()["reads"] = reads
             send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{{"x":0,"y":0,"width":500,"height":400}},
                 "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
                 "elements_complete":True,"snapshot_id":"snap-1",
                 "elements":[
-                    {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
-                    {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Save","identifier":"save","actions":["AXPress"],"frame":{{"x":20,"y":20,"w":80,"h":30}}}}
+                    {{"element_index":0,"element_token":f"t0-{{reads}}","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
+                    {{"element_index":1,"element_token":f"t1-{{reads}}","parent_index":0,"role":"AXButton","label":"Save","identifier":"save","actions":["AXPress"],"frame":{{"x":20,"y":20,"w":80,"h":30}}}}
                 ]
             }})}})
+            handled = True
+        elif name == "click" and args.get("element_token") != "t1-%d" % globals()["reads"]:
+            send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"stale_element_token","effect":"refused"}})}})
             handled = True
         elif name == "click":
             send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
@@ -141,6 +147,8 @@ async fn an_approved_recovery_thaws_the_window_once() {
     rig.click().await.expect("counted");
     let recovered = rig.click().await.expect("the recovery brought the window back");
     assert_eq!(recovered.value["foregroundEscalationAttempted"], true);
+    assert_eq!(recovered.value["category"], "unverifiable", "a repaint is no proof");
+    assert_eq!(recovered.effect, Effect::Unknown);
     assert_eq!((rig.sent("click"), rig.sent("bring_to_front")), (2, 1));
     let inner = rig.engine.inner.lock().await;
     assert!(inner.foreground_window_leases.is_empty(), "the recovery keeps no foreground lease");
@@ -205,6 +213,47 @@ async fn a_latched_window_refuses_every_other_input_path() {
         (rig.sent("press_key"), rig.sent("invoke_menu"), rig.sent("select_text")),
         (0, 0, 0)
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn references_outlive_the_detectors_own_read() {
+    let rig = FreezeRig::start(500, false).await;
+    rig.click().await.expect("counted, and the tree was read again");
+    let context = startup_ctx_from(bound_ctx());
+    let key = CuaAppEngine::bound_key(&context).unwrap();
+    let inner = rig.engine.inner.lock().await;
+    let bound = &inner.bound[&key];
+    let index = &inner.observations[&context.thread].index;
+    let token = index
+        .resolve_element(&crate::cua::desktop::observations::ElementRef {
+            id: rig.button["id"].as_str().unwrap().into(),
+            target_id: rig.button["targetId"].as_str().unwrap().into(),
+            observation_id: rig.button["observationId"].as_str().unwrap().into(),
+            surface_generation: rig.button["surfaceGeneration"].as_u64().unwrap(),
+        })
+        .expect("the agent's reference still resolves");
+    assert_ne!(token, "t1-1", "the driver retired the first token");
+    assert!(bound.elements_by_token.as_ref().unwrap().contains_key(token));
+    assert!(bound.frames.as_ref().unwrap().get(token).is_some());
+    assert!(bound.frames_outdated, "where things are is still from before the click");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn keys_to_a_covered_window_are_not_batched() {
+    let batch = async |cover: u32| {
+        let rig = FreezeRig::start(cover, false).await;
+        let keys = [20, 21].map(|id| {
+            let mut context = bound_ctx();
+            context.call_id = id;
+            (context, json!({"key": "2"}))
+        });
+        let batched = rig.engine.call_press_key_batch(&keys).await.is_some();
+        (batched, rig.sent("run_steps"), rig.sent("press_key"))
+    };
+    assert_eq!(batch(500).await, (false, 0, 0));
+    assert_eq!(batch(10).await, (true, 1, 0));
 }
 
 #[cfg(unix)]
