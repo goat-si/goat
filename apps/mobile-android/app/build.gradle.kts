@@ -628,6 +628,13 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta19SubagentVsSubthreadTest",
     "si.goat.mobile.Beta20DeadRpcsRecoveryGroupsTest",
     "si.goat.mobile.Beta20SubagentRnParityTest",
+    "si.goat.mobile.Beta21BotsFullParityTest",
+    "si.goat.mobile.Beta21BotsWiringTest",
+    "si.goat.mobile.Beta21ComposerBannersSlashBgWorkTest",
+    "si.goat.mobile.Beta21IntegratorWiringTest",
+    "si.goat.mobile.Beta21LiveVoiceParityTest",
+    "si.goat.mobile.Beta21NewTaskScreensTest",
+    "si.goat.mobile.Beta21ThreadDetailWiringTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
@@ -751,7 +758,7 @@ tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that
 // daemon ran out of its 4 GB heap (runs 50444216277 and 50450296545). On CI the Kotlin compile tasks therefore take
 // one shared slot at a time and their daemon gets 6 GB: Gradle 4 GB + Kotlin 6 GB stays well inside the 16 GB
-// runner and leaves room for the test JVMs. Shared build hosts keep the 4 GB defaults in gradle.properties.
+// runner and leaves room for the test JVMs. Shared build hosts use the same sizes from gradle.properties, without the slot.
 abstract class KotlinCompileSlot : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
 if (System.getenv("CI") == "true") {
     val kotlinCompileSlot = gradle.sharedServices.registerIfAbsent("kotlinCompileSlot", KotlinCompileSlot::class.java) {

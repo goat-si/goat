@@ -64,8 +64,7 @@ import si.goat.mobile.core.transport.MissingMigratedPhoneKeyException
 import si.goat.mobile.core.transport.PairingHostPersistence
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
-import si.goat.mobile.features.bots.chat.HostBackedGoatBotLiveVoiceController
-import si.goat.mobile.features.bots.chat.rememberGoatBotLiveVoiceController
+import si.goat.mobile.features.bots.chat.rememberGoatBotLiveVoiceEntry
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.terminal.openTerminalTuiForClient
 import si.goat.mobile.features.liveview.RustLiveViewAccessMode
@@ -86,13 +85,14 @@ import si.goat.mobile.features.voice.live.LiveV2ErrorCode
 import si.goat.mobile.features.voice.live.LiveV2Offer
 import si.goat.mobile.features.voice.live.LiveV2ServerPayload
 import si.goat.mobile.features.voice.live.LiveV2StartRequest
+import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
 import si.goat.mobile.features.voice.live.LiveVoiceV2Codec
 import si.goat.mobile.features.voice.live.LiveVoiceV2Error
 import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
 import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
 import si.goat.mobile.features.voice.live.RustLiveVoiceState
 import si.goat.mobile.features.voice.live.hostLiveVoiceWireClient
-import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceController
+import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
@@ -391,8 +391,8 @@ class Beta21ClientIdentityAndVoiceTest {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
             activity.get().setContent {
-                threadWire = (rememberThreadLiveVoiceController(chain.overlay, ENV, "thr-1") as HostBackedLiveVoiceSessionController).wireClient
-                botWire = (rememberGoatBotLiveVoiceController(chain.overlay, ENV, "thr-1", "bot-1") as HostBackedGoatBotLiveVoiceController).wireClient
+                threadWire = wireOf(rememberThreadLiveVoiceEntry(chain.overlay, ENV, "thr-1", "Thread"))
+                botWire = wireOf(rememberGoatBotLiveVoiceEntry(chain.overlay, ENV, "thr-1", "bot-1", "Bot"))
             }
             shadowOf(Looper.getMainLooper()).idle()
             // JVM tests have no native library, so the only step left to fail is the Rust handle itself.
@@ -402,6 +402,11 @@ class Beta21ClientIdentityAndVoiceTest {
         } finally {
             activity.pause().stop().destroy()
         }
+    }
+
+    private fun wireOf(entry: LiveVoiceCallEntry?): LiveVoiceV2WireClient {
+        val controller = entry!!.createController(CoroutineScope(Dispatchers.Main.immediate))
+        return (controller as HostBackedLiveVoiceSessionController).wireClient
     }
 
     private fun assertPenDial(options: PenOpenSocketRequest, wsPath: String) {

@@ -9,6 +9,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.threads.list.ClearManualUnreadOnOpen
 import si.goat.mobile.features.threads.newtask.NewTaskListFilters
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devtools.diff.registerDevToolsDestinations
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
@@ -92,7 +93,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             val browserRoute = route as GoatRoute.ThreadBrowserPreview
             val navigator = LocalGoatNavigator.current
             RemoteBrowserDestination(
-                threadId = browserRoute.ref.threadId,
+                threadId = browserPreviewThreadKey(browserRoute.ref, isPreviewDemoActive),
                 source = remoteBrowserSource,
                 tabId = browserRoute.tabId,
                 surface = browserRoute.surface,
@@ -118,6 +119,16 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     registerThreadAgentsForClient(coreClient)
     registerThreadSheetDestinations(coreClient, draftStore)
     registerProjectOverviewDestination(coreClient)
+}
+
+/**
+ * The thread key the full browser view opens with. It names the paired machine and keeps a `goat2-remote:` thread's own
+ * machine, so frames, control and Close tab reach that machine; a bare thread id falls back to the active one. Not
+ * [GoatCoreClient.threadKey], which drops the relaying machine. The demo source knows its thread by the bare id.
+ */
+internal fun browserPreviewThreadKey(ref: GoatThreadRef, isPreviewDemoActive: Boolean): String = when {
+    isPreviewDemoActive || ref.environmentId.isBlank() || HostScopedThreadId.DELIMITER in ref.threadId -> ref.threadId
+    else -> HostScopedThreadId.format(ref.environmentId, ref.threadId)
 }
 
 /**

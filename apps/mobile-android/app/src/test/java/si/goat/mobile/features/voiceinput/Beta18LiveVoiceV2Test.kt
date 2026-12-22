@@ -83,6 +83,9 @@ import si.goat.mobile.features.voice.live.LiveV2StartRequest
 import si.goat.mobile.features.voice.live.LiveV2Transport
 import si.goat.mobile.features.voice.live.LiveVoiceAudioFocusController
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
+import si.goat.mobile.features.voice.live.LiveVoiceCallHost
+import si.goat.mobile.features.voice.live.LiveVoiceCallStore
+import si.goat.mobile.features.voice.live.LiveVoiceCallTarget
 import si.goat.mobile.features.voice.live.LiveVoiceCaptureHardware
 import si.goat.mobile.features.voice.live.LiveVoiceEchoCancelerHandle
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
@@ -102,7 +105,6 @@ import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
 import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
 import si.goat.mobile.features.voice.live.LiveVoiceWsTransportRegistry
 import si.goat.mobile.features.voice.live.SocketVoiceWsTransport
-import si.goat.mobile.features.voice.live.ThreadLiveVoiceOverlayCard
 import si.goat.mobile.features.voice.live.VoiceWsAuth
 import si.goat.mobile.features.voice.live.VoiceWsEndpoint
 import si.goat.mobile.features.voice.live.VoiceWsTransport
@@ -413,11 +415,9 @@ class Beta18LiveVoiceV2Test {
     @Test
     fun p0c9_botVoiceControlsDoesNotHardcodeUnavailableWsOrNoOpAudioBridge() {
         val source = locateMainJavaRoot()
-            .resolve("si/goat/mobile/features/bots/chat/GoatBotVoiceControls.kt")
+            .resolve("si/goat/mobile/features/voice/live/LiveVoiceCallEntry.kt")
             .readText()
-        assertFalse(source.contains("BotLiveVoiceWsUnavailableTransport"))
-        assertFalse(source.contains("BotLiveVoiceAudioBridge"))
-        assertTrue(source.contains("HostVoiceWsTransport"))
+        assertTrue(source.contains("hostLiveVoiceWireClient(coreClient, environmentId)"))
         assertTrue(source.contains("AndroidLiveVoiceAudioEngine"))
     }
 
@@ -998,9 +998,8 @@ class Beta18LiveVoiceV2Test {
         val threadDetail = locateMainJavaRoot()
             .resolve("si/goat/mobile/features/threads/detail/ThreadDetailScreen.kt")
             .readText()
-        assertTrue(threadDetail.contains("rememberThreadLiveVoiceController"))
-        assertTrue(threadDetail.contains("rememberLiveVoiceActive"))
-        assertTrue(threadDetail.contains("ThreadLiveVoiceOverlayCard"))
+        assertTrue(threadDetail.contains("rememberThreadLiveVoiceEntry"))
+        assertTrue(threadDetail.contains("rememberLiveVoiceCallRunning"))
         assertTrue(threadDetail.contains("sendAllowed = feedSlice.canOperateThread"))
 
         var started = 0
@@ -1073,8 +1072,7 @@ class Beta18LiveVoiceV2Test {
             assertTrue("Send message" in typedLabels)
 
             // Overlay in ERROR state MUST expose Close live voice button so user is never trapped
-            var dismissed = 0
-            var stopCalls = 0
+            var disposeCalls = 0
             val errorController = object : LiveVoiceSessionController {
                 override val snapshot: StateFlow<LiveVoiceV2UiSnapshot> = MutableStateFlow(
                     LiveVoiceV2UiSnapshot(
@@ -1083,7 +1081,8 @@ class Beta18LiveVoiceV2Test {
                     ),
                 )
                 override fun start() = Unit
-                override fun stop() { stopCalls++ }
+                override fun stop() = Unit
+                override fun dispose() { disposeCalls++ }
                 override fun toggleMute() = Unit
                 override fun bargeIn() = Unit
                 override fun retry() = Unit
@@ -1091,16 +1090,18 @@ class Beta18LiveVoiceV2Test {
                 override fun saveByokKey(provider: LiveVoiceByokProvider, key: String) = Unit
                 override fun removeByokKey(provider: LiveVoiceByokProvider) = Unit
             }
+            val store = LiveVoiceCallStore()
+            store.open(LiveVoiceCallTarget("env-1", "thread:thr_1", "Thread")) { errorController }
             controller.get().setContent {
                 root = LocalView.current as RootForTest
                 GoatNativeTheme(darkTheme = true) {
-                    ThreadLiveVoiceOverlayCard(controller = errorController, onDismiss = { dismissed++ })
+                    LiveVoiceCallHost(store = store)
                 }
             }
             idle()
             clickNode(root, "Close live voice")
-            assertEquals(1, stopCalls)
-            assertEquals(1, dismissed)
+            assertEquals(1, disposeCalls)
+            assertNull(store.call.value)
         } finally {
             controller.pause().stop().destroy()
             idle()

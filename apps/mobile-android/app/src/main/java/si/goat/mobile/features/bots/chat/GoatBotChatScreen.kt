@@ -78,6 +78,8 @@ import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallExpanded
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -115,8 +117,8 @@ fun GoatBotChatScreen(
     richContentScope: RichContentScope? = null,
     /** Voice dictation transcriber for [GoatBotComposerBar] (`S1-04`). */
     voiceTranscriber: VoiceTranscriber? = null,
-    /** Optional LiveVoiceV2 controller enabling empty-draft hands-free voice (`S1-04`). */
-    liveVoiceController: GoatBotLiveVoiceController? = null,
+    /** Opens the app's live call for this bot, enabling empty-draft hands-free voice (`S1-04`). */
+    liveVoiceEntry: LiveVoiceCallEntry? = null,
     /** Host presence client notified when this bot chat enters/leaves foreground (`S1-01`). */
     presenceClient: ClientPresenceClient? = null,
     /** Biometric check a typed "yes" passes before it approves a card; without it only the card approves. */
@@ -136,7 +138,7 @@ fun GoatBotChatScreen(
             canOpenThread = canOpenThread,
             onOpenThread = onOpenThread,
             voiceTranscriber = voiceTranscriber,
-            liveVoiceController = liveVoiceController,
+            liveVoiceEntry = liveVoiceEntry,
             presenceClient = presenceClient,
             approvalAuthorizer = approvalAuthorizer,
         )
@@ -173,7 +175,7 @@ private fun GoatBotChatScreenContent(
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
     voiceTranscriber: VoiceTranscriber?,
-    liveVoiceController: GoatBotLiveVoiceController?,
+    liveVoiceEntry: LiveVoiceCallEntry?,
     presenceClient: ClientPresenceClient?,
     approvalAuthorizer: M4CBiometricAuthorizer?,
 ) {
@@ -182,7 +184,7 @@ private fun GoatBotChatScreenContent(
     val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
     val avatarLoader: suspend (String) -> ByteArray? = remember(viewModel) { { url -> viewModel.loadAvatarImage(url) } }
     val stepsOpenState = remember { GoatBotStepsOpenState() }
-    var liveVoiceOpen by remember { mutableStateOf(false) }
+    val liveVoiceOpen = rememberLiveVoiceCallExpanded()
     var pendingHomeNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
     val navigateAfterClosingHomeSheet: (() -> Unit) -> Unit = remember(viewModel) {
         { action ->
@@ -405,12 +407,6 @@ private fun GoatBotChatScreenContent(
                 }
             }
         }
-        if (liveVoiceOpen && liveVoiceController != null) {
-            GoatBotLiveVoiceOverlayCard(
-                controller = liveVoiceController,
-                onDismiss = { liveVoiceOpen = false },
-            )
-        }
         state.actionErrorMessage?.let { message ->
             GoatBotNotice(message = message, danger = true, onDismiss = viewModel::dismissBanners)
         }
@@ -451,12 +447,7 @@ private fun GoatBotChatScreenContent(
             botName = botName,
             viewModel = viewModel,
             voiceTranscriber = voiceTranscriber,
-            onStartLiveVoice = liveVoiceController?.let { controller ->
-                {
-                    liveVoiceOpen = true
-                    controller.start()
-                }
-            },
+            onStartLiveVoice = liveVoiceEntry?.let { entry -> entry::open },
             isFocused = !state.homeSheetOpen && !liveVoiceOpen,
             approvalAuthorizer = approvalAuthorizer,
         )

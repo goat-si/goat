@@ -65,9 +65,8 @@ import si.goat.mobile.features.threads.composer.ThreadDraftAttachmentStrip
 import si.goat.mobile.features.threads.composer.rememberComposerSendChoice
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
-import si.goat.mobile.features.voice.live.ThreadLiveVoiceOverlayCard
-import si.goat.mobile.features.voice.live.rememberLiveVoiceActive
-import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceController
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
+import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
@@ -653,12 +652,7 @@ private fun ThreadComposerSection(
         }
     }
 
-    val liveVoice = rememberThreadLiveVoiceController(coreClient, environmentId, threadId)
-    var liveVoiceOpen by remember(coreClient, threadId) { mutableStateOf(false) }
-    val liveVoiceActive = rememberLiveVoiceActive(liveVoice)
-    if (liveVoiceOpen && liveVoice != null) {
-        ThreadLiveVoiceOverlayCard(controller = liveVoice, onDismiss = { liveVoiceOpen = false })
-    }
+    val liveVoice = rememberThreadLiveVoiceEntry(coreClient, environmentId, threadId, state.title)
 
     val send = remember(viewModel, wave11f, onOpenThread) {
         { viewModel.sendMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread) }
@@ -727,8 +721,8 @@ private fun ThreadComposerSection(
             dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
             sendAllowed = feedSlice.canOperateThread,
             hasPendingApproval = feedSlice.hasPendingApproval,
-            onStartLiveVoice = liveVoice?.let { c -> { liveVoiceOpen = true; if (!c.snapshot.value.isActive) c.start() } },
-            liveVoiceActive = liveVoiceActive,
+            onStartLiveVoice = liveVoice?.let { entry -> entry::open },
+            liveVoiceActive = rememberLiveVoiceCallRunning(),
         )
     }
 }

@@ -66,11 +66,12 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
         val environmentId = snapshot?.environmentId
-        val liveVoiceController = rememberGoatBotLiveVoiceController(
+        val liveVoiceEntry = rememberGoatBotLiveVoiceEntry(
             coreClient = coreClient,
             environmentId = environmentId,
             threadId = snapshot?.activeThreadId,
             botId = snapshot?.botId,
+            title = snapshot?.botName?.takeIf { it.isNotBlank() } ?: "GOAT Bot",
         )
         val canOpenSettingsGoatBot = navigator.canOpen(GoatRouteName.SettingsGoatBot)
         val customizeTarget = GoatBotHomeTargets.customizeTarget(snapshot, canOpenSettingsGoatBot)
@@ -126,7 +127,7 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             voiceTranscriber = remember(coreClient) {
                 wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
             },
-            liveVoiceController = liveVoiceController,
+            liveVoiceEntry = liveVoiceEntry,
             presenceClient = coreClient as? ClientPresenceClient,
             approvalAuthorizer = rememberGoatBotBiometricAuthorizer(),
         )

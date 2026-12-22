@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -48,11 +49,13 @@ import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
+import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
 import si.goat.mobile.features.voice.VoicePermission
+import si.goat.mobile.features.voice.live.LiveVoiceCallHost
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -158,6 +161,7 @@ class MainActivity : FragmentActivity() {
         }
         setContent {
             if (demoClient == null) si.goat.mobile.core.push.RequestPairedPhonePermission(client)
+            NotesOutboxWorkerEffect(client)
             val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -167,16 +171,20 @@ class MainActivity : FragmentActivity() {
 
             val workspaceContent: @Composable () -> Unit = {
                 ComputerThemedApp(client, preferences, darkTheme) {
-                    GoatWorkspaceApp(
-                        coreClient = client,
-                        cutoverStateFlow = app.cutoverMigrationState,
-                        onRetryCutover = { app.retryLegacySecureStoreMigration() },
-                        isPreviewDemoActive = demoClient != null,
-                        // RN has no in-app demo switch, so the Library and Pairing toggle stays hidden.
-                        onTogglePreviewDemo = null,
-                        biometricAuthorizer = biometricAuthorizer,
-                        navigation = shell.navigation,
-                    )
+                    Box {
+                        GoatWorkspaceApp(
+                            coreClient = client,
+                            cutoverStateFlow = app.cutoverMigrationState,
+                            onRetryCutover = { app.retryLegacySecureStoreMigration() },
+                            isPreviewDemoActive = demoClient != null,
+                            // RN has no in-app demo switch, so the Library and Pairing toggle stays hidden.
+                            onTogglePreviewDemo = null,
+                            biometricAuthorizer = biometricAuthorizer,
+                            navigation = shell.navigation,
+                        )
+                        // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
+                        LiveVoiceCallHost()
+                    }
                 }
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
