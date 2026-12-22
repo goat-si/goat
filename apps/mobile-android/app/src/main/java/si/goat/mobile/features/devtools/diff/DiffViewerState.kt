@@ -9,6 +9,7 @@ import si.goat.mobile.features.devtools.DiffLineKind
 import si.goat.mobile.features.devtools.DiffScope
 import si.goat.mobile.features.devtools.DiffSnapshot
 import si.goat.mobile.features.devtools.PrReviewCommentItem
+import si.goat.mobile.features.prs.files.isPullRequestTestFile
 import java.util.concurrent.atomic.AtomicReference
 
 const val MAX_DIFF_ROW_WIDTH_DP = 4096f
@@ -263,6 +264,14 @@ fun estimateDiffLineColumns(content: String): Int {
     return cols
 }
 
+/** One line of the open file a comment can name. */
+data class DiffCommentLine(val hunkId: String, val line: DiffLineItem)
+
+/** The lines picked for a comment, as positions in [DiffViewerUiState.commentLines]. [end] is null until it is picked. */
+data class DiffRangeSelection(val anchor: Int, val end: Int? = null) {
+    val indices: IntRange get() = minOf(anchor, end ?: anchor)..maxOf(anchor, end ?: anchor)
+}
+
 data class DiffViewerUiState(
     val selectedScope: DiffScope = DiffScope.WORKING_TREE,
     val selectedRunId: String? = null,
@@ -277,7 +286,8 @@ data class DiffViewerUiState(
     val reviewComments: List<PrReviewCommentItem> = emptyList(),
     val isRefreshing: Boolean = false,
     val wordWrap: Boolean = false,
-    val isSubmittingComment: Boolean = false,
+    val hideTestFiles: Boolean = false,
+    val rangeSelection: DiffRangeSelection? = null,
     val actionBannerMessage: String? = null,
     val lastCopiedText: String? = null,
 ) {
@@ -287,9 +297,34 @@ data class DiffViewerUiState(
     val selectedFileDetail: DiffFileDetail?
         get() = (fileState as? DiffFileLoadState.Loaded)?.detail
 
+    /** The changed files the review counts and lists: all of them, or all but the tests. */
+    val shownFiles: List<DiffFileSummaryItem>
+        get() {
+            val files = snapshot?.files.orEmpty()
+            return if (hideTestFiles) files.filterNot { isPullRequestTestFile(it.path) } else files
+        }
+
+    val hiddenTestFileCount: Int
+        get() = (snapshot?.files?.size ?: 0) - shownFiles.size
+
+    /** Every line of the open file, across its hunks, so a range may span hunks as in RN. */
+    val commentLines: List<DiffCommentLine>
+        get() = selectedFileDetail?.hunks.orEmpty().flatMap { hunk ->
+            hunk.lines.filter { it.kind != DiffLineKind.NO_NEWLINE }.map { DiffCommentLine(hunk.id, it) }
+        }
+
+    /** What a finished range comments on; null while its other end is still to be picked. */
+    val rangeTarget: DiffLineCommentTarget?
+        get() {
+            val range = rangeSelection?.takeIf { it.end != null && it.end != it.anchor } ?: return null
+            val path = selectedFileDetail?.summary?.path ?: return null
+            val lines = commentLines.map { it.line }.slice(range.indices)
+            return DiffLineCommentTarget(path, lines.first(), lines, range.indices.first)
+        }
+
     val filteredFiles: List<DiffFileSummaryItem>
         get() {
-            val files = snapshot?.files ?: return emptyList()
+            val files = shownFiles
             val needle = searchQuery.trim().lowercase()
             return files.filter { file ->
                 val passesReview = when (reviewFilter) {
@@ -312,6 +347,13 @@ data class DiffViewerUiState(
         }
 }
 
+internal fun diffLinePrefix(kind: DiffLineKind): String = when (kind) {
+    DiffLineKind.ADDITION -> "+"
+    DiffLineKind.DELETION -> "-"
+    DiffLineKind.CONTEXT -> " "
+    DiffLineKind.NO_NEWLINE -> "\\"
+}
+
 object DiffClipboardFormatter {
     fun formatFile(detail: DiffFileDetail): String {
         val lines = mutableListOf<String>()
@@ -327,13 +369,7 @@ object DiffClipboardFormatter {
     fun formatHunk(hunk: DiffHunkItem): String {
         val out = mutableListOf(hunk.header)
         for (line in hunk.lines) {
-            val prefix = when (line.kind) {
-                DiffLineKind.ADDITION -> "+"
-                DiffLineKind.DELETION -> "-"
-                DiffLineKind.CONTEXT -> " "
-                DiffLineKind.NO_NEWLINE -> "\\"
-            }
-            out.add("$prefix${line.content}")
+            out.add("${diffLinePrefix(line.kind)}${line.content}")
         }
         return out.joinToString("\n")
     }
@@ -380,43 +416,26 @@ object ReviewCommentFormatter {
         val resolvedPath = target?.filePath?.takeIf { it.isNotBlank() }
             ?: filePath?.takeIf { it.isNotBlank() }
             ?: scopeTitle
-        val line = target?.line
-        val lineNum = target?.unifiedLineNumber
-        val marker = when (line?.kind) {
-            DiffLineKind.ADDITION -> "+"
-            DiffLineKind.DELETION -> "-"
-            else -> ""
-        }
-        val rangeLabel = when {
-            lineNum != null -> "$marker$lineNum"
-            !filePath.isNullOrBlank() -> "file"
-            else -> "review"
-        }
-        val startIdx = (lineNum ?: 0).coerceAtLeast(0)
+        val rangeLabel = target?.rangeLabel ?: if (!filePath.isNullOrBlank()) "file" else "review"
+        val startIdx = (target?.startIndex ?: target?.unifiedLineNumber ?: 0).coerceAtLeast(0)
+        val endIdx = startIdx + (target?.lines?.size ?: 1) - 1
         val headerAttrs = buildString {
             append("<review_comment")
             append(" sectionId=\"").append(escapeAttr(scopeId)).append('"')
             append(" sectionTitle=\"").append(escapeAttr(scopeTitle)).append('"')
             append(" filePath=\"").append(escapeAttr(resolvedPath)).append('"')
             append(" startIndex=\"").append(startIdx).append('"')
-            append(" endIndex=\"").append(startIdx).append('"')
+            append(" endIndex=\"").append(endIdx).append('"')
             append(" rangeLabel=\"").append(escapeAttr(rangeLabel)).append('"')
             append(">")
         }
-        if (line == null) {
+        if (target == null) {
             return "$headerAttrs\n$trimmed\n</review_comment>"
         }
-        val oldStart = line.oldLine ?: 0
-        val oldCount = if (line.oldLine != null) 1 else 0
-        val newStart = line.newLine ?: 0
-        val newCount = if (line.newLine != null) 1 else 0
-        val diffPrefix = when (line.kind) {
-            DiffLineKind.ADDITION -> "+"
-            DiffLineKind.DELETION -> "-"
-            DiffLineKind.CONTEXT -> " "
-            DiffLineKind.NO_NEWLINE -> "\\"
-        }
-        val diffBlock = "@@ -$oldStart,$oldCount +$newStart,$newCount @@\n$diffPrefix${line.content}"
+        val oldLines = target.lines.mapNotNull { it.oldLine }
+        val newLines = target.lines.mapNotNull { it.newLine }
+        val hunkHeader = "@@ -${oldLines.firstOrNull() ?: 0},${oldLines.size} +${newLines.firstOrNull() ?: 0},${newLines.size} @@"
+        val diffBlock = target.lines.joinToString("\n", prefix = "$hunkHeader\n") { "${diffLinePrefix(it.kind)}${it.content}" }
         val longestBacktickRun = Regex("`+").findAll(diffBlock).maxOfOrNull { it.value.length } ?: 0
         val fence = "`".repeat(maxOf(3, longestBacktickRun + 1))
         return buildString {

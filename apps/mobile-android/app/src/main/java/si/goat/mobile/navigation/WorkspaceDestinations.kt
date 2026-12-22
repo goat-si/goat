@@ -112,9 +112,9 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         }
     }
     registerRichContentDestinations(coreClient)
-    registerDevToolsDestinations(coreClient)
+    registerDevToolsDestinations(coreClient, draftStore)
     registerThreadAgentsForClient(coreClient)
-    registerThreadSheetDestinations(coreClient)
+    registerThreadSheetDestinations(coreClient, draftStore)
     registerProjectOverviewDestination(coreClient)
 }
 

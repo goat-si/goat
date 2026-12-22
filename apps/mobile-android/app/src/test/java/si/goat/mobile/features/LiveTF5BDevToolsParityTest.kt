@@ -21,6 +21,7 @@ import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.auth.ClientCacheSummary
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.DiffFileStatus
 import si.goat.mobile.features.devtools.DiffLineItem
@@ -533,30 +534,27 @@ class LiveTF5BDevToolsParityTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun s6_05_diffViewerSubmitsHeaderAndLineReviewCommentsWithContextAndSurfacesErrors() =
+    fun s6_05_diffViewerAddsHeaderAndLineReviewCommentsToTheDraftWithContextAndSurfacesErrors() =
         runTest(UnconfinedTestDispatcher()) {
             val sentMessages = mutableListOf<Pair<String, String>>()
-            var rejectNext = false
             val base = PreviewGoatCoreClient()
             val spyClient = object : GoatCoreClient by base {
                 override fun threadKey(environmentId: String, threadId: String): String = "$environmentId::$threadId"
                 override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
-                    if (rejectNext) {
-                        rejectNext = false
-                        return CoreActionResult.Rejected("Thread is read-only")
-                    }
                     sentMessages += threadId to text
                     return CoreActionResult.Accepted
                 }
             }
-
-            val vm = DiffViewerViewModel(
+            val drafts = ThreadDraftStore(persistence = null)
+            fun viewModel(store: ThreadDraftStore?) = DiffViewerViewModel(
                 threadId = "env-1::thr-review",
                 coreClient = spyClient,
                 scope = backgroundScope,
                 environmentId = "env-1",
-            )
-            vm.load()
+                draftStore = store,
+            ).also { it.load() }
+
+            val vm = viewModel(drafts)
             val selectedPath = vm.uiState.value.selectedFilePath!!
 
             // 1. Line review comment carries real file path, line number, diff block, and comment body.
@@ -564,26 +562,27 @@ class LiveTF5BDevToolsParityTest {
                 filePath = selectedPath,
                 line = DiffLineItem("l-1", DiffLineKind.ADDITION, oldLine = null, newLine = 42, content = "val x = 1"),
             )
-            vm.submitReviewComment(lineTarget, "Please rename x to count")
-            assertEquals(1, sentMessages.size)
-            assertEquals("env-1::thr-review", sentMessages[0].first)
-            assertTrue(sentMessages[0].second.contains("<review_comment"))
-            assertTrue(sentMessages[0].second.contains("filePath=\"$selectedPath\""))
-            assertTrue(sentMessages[0].second.contains("rangeLabel=\"+42\""))
-            assertTrue(sentMessages[0].second.contains("Please rename x to count"))
-            assertTrue(sentMessages[0].second.contains("+val x = 1"))
+            assertTrue(vm.addReviewCommentToDraft(lineTarget, "Please rename x to count"))
+            val first = drafts.get("env-1::thr-review").draftText
+            assertTrue(first.contains("<review_comment"))
+            assertTrue(first.contains("filePath=\"$selectedPath\""))
+            assertTrue(first.contains("rangeLabel=\"+42\""))
+            assertTrue(first.contains("Please rename x to count"))
+            assertTrue(first.contains("+val x = 1"))
             assertTrue(vm.uiState.value.reviewComments.any { it.body == "Please rename x to count" && it.line == 42 })
 
-            // 2. Header comment (target == null) also submits with file context instead of dropping.
-            vm.submitReviewComment(target = null, commentBody = "Overall looks solid")
-            assertEquals(2, sentMessages.size)
-            assertTrue(sentMessages[1].second.contains("filePath=\"$selectedPath\""))
-            assertTrue(sentMessages[1].second.contains("Overall looks solid"))
+            // 2. Header comment (target == null) also joins with file context instead of dropping.
+            assertTrue(vm.addReviewCommentToDraft(target = null, commentBody = "Overall looks solid"))
+            val both = drafts.get("env-1::thr-review").draftText
+            assertTrue("the first comment stays", both.startsWith(first))
+            assertTrue(both.removePrefix(first).contains("filePath=\"$selectedPath\""))
+            assertTrue(both.contains("Overall looks solid"))
 
-            // 3. Rejection surfaces error banner instead of silently dropping.
-            rejectNext = true
-            vm.submitReviewComment(lineTarget, "Should surface rejection")
-            assertEquals("Thread is read-only", vm.uiState.value.actionBannerMessage)
+            // 3. Without a draft to add to, the reason is shown and the caller keeps the text.
+            val detached = viewModel(store = null)
+            assertFalse(detached.addReviewCommentToDraft(lineTarget, "Should surface the reason"))
+            assertEquals("Open this review from a thread to add a comment.", detached.uiState.value.actionBannerMessage)
+            assertEquals("a review comment is never sent", emptyList<Pair<String, String>>(), sentMessages)
             ReviewCommentSelectionStore.clear()
         }
 

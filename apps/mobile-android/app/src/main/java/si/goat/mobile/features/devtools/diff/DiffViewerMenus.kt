@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.diff
 
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -169,6 +170,7 @@ internal fun buildReviewSectionMenuItems(
     reviewFilter: DiffReviewFilter,
     searchVisible: Boolean,
     wordWrap: Boolean,
+    hideTestFiles: Boolean,
     filesGroupTitle: String,
     searchFilesLabel: String,
     addCommentLabel: String,
@@ -179,6 +181,7 @@ internal fun buildReviewSectionMenuItems(
     onSelectReviewFilter: (DiffReviewFilter) -> Unit,
     onToggleSearch: () -> Unit,
     onToggleWordWrap: () -> Unit,
+    onToggleHideTestFiles: () -> Unit,
     onAddComment: () -> Unit,
     onRefresh: () -> Unit,
 ): List<GoatMenuItem> = buildList {
@@ -244,7 +247,13 @@ internal fun buildReviewSectionMenuItems(
                     selected = filter == reviewFilter,
                     onClick = { onSelectReviewFilter(filter) },
                 )
-            },
+            } + GoatMenuAction(
+                id = "hide-tests",
+                title = "Hide test files",
+                icon = Icons.Rounded.FilterList,
+                selected = hideTestFiles,
+                onClick = onToggleHideTestFiles,
+            ),
         ),
     )
     add(
