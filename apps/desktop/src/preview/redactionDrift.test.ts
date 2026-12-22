@@ -49,6 +49,16 @@ describe("a screenshot of a page that moves", () => {
     assert.equal(isGrey(png, 20, 70), false);
   });
 
+  it("covers a secret inside an iframe that went one way and came back past where it started", async () => {
+    const at = (x: number) => ({ childFrameRects: { child: box(x, 50, 100, 100) } });
+    const png = await capture([
+      // Painted at 200, last seen at 100.
+      { ...TOP_FRAME, verify: [verified([box(150, 50, 104, 104)]), verified([], at(150)), verified([], { ...at(100), childFrameDrift: { child: 100 } })] },
+      { frameId: "child", parentId: "top", ownerBackendNodeId: 7, verify: [verified([box(10, 10)])] },
+    ]);
+    for (let x = 210; x < 250; x += 1) assert.equal(isGrey(png, x, 70), true, `x=${x}`);
+  });
+
   it("does not take an iframe it showed for a box that disappeared", async () => {
     const shown = verified([], { childFrameRects: { child: box(150, 50, 100, 100) } });
     await capture([

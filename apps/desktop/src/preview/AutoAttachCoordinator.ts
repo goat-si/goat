@@ -33,6 +33,8 @@ export interface AutoAttachLeaseOptions {
   readonly paused?: boolean;
   /** Sends this lease's commands (a holder with its own deadlines); default: the debugger itself. */
   readonly send?: (method: string, params: Record<string, unknown>, sessionId: string | undefined) => Promise<unknown>;
+  /** A frame attached, or its address changed. Told once the event was handled, so it may drop the session. */
+  readonly onTarget?: (target: AttachedFrameTarget) => void;
   /** A session ended (detached, its frame removed or its parent session gone). */
   readonly onSessionGone?: (sessionId: string) => void;
   /** The debugger detached: the lease, auto-attach and every session are gone. */
@@ -84,8 +86,18 @@ const createAutoAttachCoordinator = (debuggee: AutoAttachDebuggee): AutoAttachCo
   };
 
   const resume = (sessionId: string): void => {
-    const [holder] = holders;
-    void holder?.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+    // Not through a holder: a screenshot does not send to a session that missed one of its deadlines.
+    void debuggee.sendCommand("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+  };
+
+  /** After the event was handled: Chromium crashes when a session is detached from inside the event that reports it. */
+  const announce = (sessionId: string): void => {
+    setImmediate(() => {
+      for (const holder of [...holders]) {
+        const target = attached.get(sessionId);
+        if (target) holder.options.onTarget?.(target);
+      }
+    });
   };
 
   const onMessage: MessageListener = (_event, method, params, rawSessionId) => {
@@ -107,16 +119,18 @@ const createAutoAttachCoordinator = (debuggee: AutoAttachDebuggee): AutoAttachCo
       });
       // Attached for a holder that has gone since: nobody else would let the frame run.
       if (value.waitingForDebugger === true && !wantsPaused()) resume(value.sessionId);
+      announce(value.sessionId);
     } else if (method === "Target.detachedFromTarget") {
       if (typeof value.sessionId === "string") forgetSession(value.sessionId);
     } else if (method === "Target.targetInfoChanged") {
-      for (const [sessionId, target] of attached) {
+      for (const [sessionId, target] of [...attached]) {
         if (target.targetId !== info?.targetId) continue;
         attached.set(sessionId, {
           ...target,
           ...(typeof info.url === "string" ? { url: info.url } : {}),
           ...(typeof info.parentFrameId === "string" ? { parentFrameId: info.parentFrameId } : {}),
         });
+        announce(sessionId);
       }
     }
   };

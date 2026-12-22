@@ -144,6 +144,7 @@ interface FrameRecord {
   viewportWidth: number | undefined;
   viewportHeight: number | undefined;
   hasRectGeometry: boolean;
+  hiddenOwners: number;
 }
 
 const randomToken = (): string => {
@@ -319,6 +320,7 @@ export const prepareCaptureRedaction = async (input: {
         expression: `globalThis[${JSON.stringify(key)}].${method}(...${JSON.stringify(args)})`,
         contextId: frame.contextId,
         returnByValue: true,
+        awaitPromise: method === "painted",
       },
       frame.sessionId,
       method === "collect" ? documentTimeoutMs : commandTimeoutMs,
@@ -552,6 +554,7 @@ export const prepareCaptureRedaction = async (input: {
       if (typeof result.viewportHeight === "number" && Number.isFinite(result.viewportHeight) && result.viewportHeight > 0) {
         frame.viewportHeight = result.viewportHeight;
       }
+      frame.hiddenOwners = result.hiddenOwners ?? 0;
       frame.state = "verified";
     }
   };
@@ -637,6 +640,7 @@ export const prepareCaptureRedaction = async (input: {
           viewportWidth: undefined,
           viewportHeight: undefined,
           hasRectGeometry: false,
+          hiddenOwners: 0,
         });
         for (const child of node.childFrames ?? []) walk(child, node.frame.id, false);
       };
@@ -797,10 +801,22 @@ export const prepareCaptureRedaction = async (input: {
     };
   };
 
+  let framesPainted = false;
+  /** Waits until every frame has painted since the first check froze its page: pixels from before would not match it. */
+  const waitForPaint = async (): Promise<void> => {
+    if (framesPainted) return;
+    framesPainted = true;
+    await Promise.all([...frames.values()].filter((frame) => frame.state === "verified").map((frame) =>
+      callHelper(frame, "painted")
+        // The check after the capture refuses a frame that is gone or stuck.
+        .catch((cause: unknown) => log(`capture redaction: no paint seen in frame ${frame.frameId}: ${String(cause)}`))));
+  };
+
   return {
     verify: async () => {
       try {
         await verifyFrames();
+        await waitForPaint();
       } catch (error) {
         throw error instanceof PreviewCaptureRedactionError ? error : refuse("verification-mismatch", error);
       }
@@ -825,7 +841,8 @@ export const prepareCaptureRedaction = async (input: {
       hidSomething ||
       navigatedFrames.size > 0 ||
       [...frames.values()].some(
-        (frame) => frame.state !== "verified" || (!frame.isTop && !frame.ownerShown) || isSensitiveSubframeUrl(frame.url),
+        // An iframe that stays masked may have no record here: observation detached its session (a payment frame).
+        (frame) => frame.state !== "verified" || frame.hiddenOwners > 0 || (!frame.isTop && !frame.ownerShown) || isSensitiveSubframeUrl(frame.url),
       ),
   };
 };

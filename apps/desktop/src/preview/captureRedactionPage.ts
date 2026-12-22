@@ -81,10 +81,12 @@ export function captureRedactionPage(
   let domMutatedSinceFreeze = false;
   let animDriftedSinceFreeze = false;
   let captureWatchFrame = 0;
-  // A screenshot tolerates small motion (redactionDrift.ts paints over everywhere a box was): every frame samples the
-  // boxes, and motion counts as seen only while the samples come often enough to have missed nothing.
-  const MAX_DRIFT_PX = 64, MAX_SAMPLE_GAP_MS = 100;
-  let watch = { samples: 0, at: 0, moving: false, swept: [] as RedactionRect[], ownerDrift: {} as Record<string, number>,
+  // A screenshot tolerates small motion as long as every place a box was painted at is known (redactionDrift.ts paints
+  // over them all). A style or class write is reported before the next paint, so it is measured there; motion from any
+  // other cause (a scroll, a script-started animation, a stylesheet) may have been painted unseen and is refused.
+  const MAX_DRIFT_PX = 64;
+  type Edges = [number, number, number, number];
+  let watch = { swept: [] as RedactionRect[], owners: {} as Record<string, { min: Edges; max: Edges }>,
     last: { rects: [] as RedactionRect[], childFrameRects: {} as Record<string, RedactionRect> } };
   let pausedAnimations: Array<{ readonly anim: Animation; readonly time: unknown }> = [];
 
@@ -121,9 +123,23 @@ export function captureRedactionPage(
     if (isLive || typeof document.getAnimations !== "function") return;
     try {
       for (const anim of document.getAnimations()) {
-        if (anim.playState === "running") { anim.pause(); pausedAnimations.push({ anim, time: anim.currentTime }); }
+        if (anim.playState !== "running") continue;
+        anim.pause();
+        // A pause waits for the next frame and the time runs on until then; setting the time ends it here and now.
+        anim.currentTime = anim.currentTime;
+        pausedAnimations.push({ anim, time: anim.currentTime });
       }
     } catch { animDriftedSinceFreeze = true; }
+  };
+  /** Pauses the transitions and animations a style write just started; false when one was already running (and painted). */
+  const pauseUnpainted = (): boolean => {
+    if (typeof document.getAnimations !== "function") return true;
+    try {
+      if (document.getAnimations().some((anim) => anim.playState === "running" && !anim.pending && Number(anim.currentTime) !== 0)) return false;
+      pausedAnimations = pausedAnimations.filter((entry) => entry.anim.playState !== "idle");
+    } catch { return false; }
+    freezeAnimations();
+    return true;
   };
   const resumeAnimations = (): void => {
     if (captureWatchFrame !== 0 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(captureWatchFrame);
@@ -131,6 +147,33 @@ export function captureRedactionPage(
     for (const entry of pausedAnimations) { try { entry.anim.play(); } catch { /* best-effort */ } }
     pausedAnimations = [];
   };
+  let nudging = false;
+  /** Sets every paused animation this many ms from its paused time. */
+  const nudgePaused = (off: number): void => {
+    for (const { anim, time } of pausedAnimations) {
+      if (typeof time !== "number") continue;
+      try { anim.currentTime = time + off; } catch { animDriftedSinceFreeze = true; }
+    }
+  };
+  /** Resolves once the frozen page is on screen. The compositor may have run an animation past its paused time and keeps
+   * showing that until the page paints another place: so each one is painted a frame away first, then put back. */
+  const painted = (): Promise<boolean> => new Promise((done) => {
+    // Two frames: one may be under way. A page that paints nothing (hidden, off screen) does not hold this up.
+    const afterPaint = (then: () => void): void => {
+      let ran = false;
+      const once = (): void => { if (!ran) { ran = true; then(); } };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(once));
+      setTimeout(once, 100);
+    };
+    if (pausedAnimations.length === 0) { afterPaint(() => done(true)); return; }
+    nudging = true;
+    nudgePaused(17);
+    afterPaint(() => {
+      nudgePaused(0);
+      nudging = false;
+      afterPaint(() => done(true));
+    });
+  });
   const animationsClean = (): boolean => {
     if (typeof document.getAnimations !== "function") return true;
     try {
@@ -289,18 +332,19 @@ export function captureRedactionPage(
     return el !== null && isSkippedElement(el);
   };
 
-  /** A style or class write can only move what is masked already; any other change could show something new. */
-  const noteFrozenMutation = (record: MutationRecord): void => {
-    if (isNodeInsideSkipped(record.target)) return;
+  /** True for a style or class write: it can only move or reveal what is masked. Any other change could show something new. */
+  const isFrozenRestyle = (record: MutationRecord): boolean => {
+    if (record.target === overlayHost || isNodeInsideSkipped(record.target)) return false;
     const restyled = record.type === "attributes" && (record.attributeName === "style" || record.attributeName === "class");
-    if (restyled && !shownElements.has(record.target as Element)) watch.moving = true;
-    else domMutatedSinceFreeze = true;
+    if (restyled && !shownElements.has(record.target as Element)) return true;
+    domMutatedSinceFreeze = true;
+    return false;
   };
   const observer = new MutationObserver((records) => {
-    let dirty = false;
+    let dirty = false, restyled = false;
     for (const record of records) {
       if (record.target === overlayHost) continue;
-      if (!isLive && captureFrozen !== null) noteFrozenMutation(record);
+      if (!isLive && captureFrozen !== null && isFrozenRestyle(record)) restyled = true;
       if (record.type === "characterData") {
         maskText(record.target, true);
         dirty = true;
@@ -328,6 +372,7 @@ export function captureRedactionPage(
       }
     }
     if (isLive && dirty) syncOverlay();
+    if (restyled && captureFrozen !== null && !sampleMotion(collectMaskGeometry(), true)) animDriftedSinceFreeze = true;
   });
   const observed: MutationObserverInit = {
     subtree: true,
@@ -466,6 +511,7 @@ export function captureRedactionPage(
     readonly rects: RedactionRect[];
     readonly childFrameRects: Record<string, RedactionRect>;
     readonly failures: number;
+    readonly hiddenOwners: number;
     readonly viewportWidth: number;
     readonly viewportHeight: number;
     readonly dpr: number;
@@ -476,7 +522,7 @@ export function captureRedactionPage(
         ? window.devicePixelRatio
         : 1;
     const rects: RedactionRect[] = [];
-    let failures = 0;
+    let failures = 0, hiddenOwners = 0;
 
     for (const element of allFields()) {
       if (!element.isConnected || shownElements.has(element)) continue;
@@ -487,6 +533,7 @@ export function captureRedactionPage(
 
     for (const element of all(OWNERS)) {
       if (!element.isConnected || shownOwners.has(element)) continue;
+      hiddenOwners += 1;
       const res = elementRect(element, vp.width, vp.height);
       if (res.failed) failures += 1;
       else if (res.rect) rects.push(res.rect);
@@ -548,46 +595,53 @@ export function captureRedactionPage(
       }
     }
 
-    return { rects, childFrameRects, failures, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
+    return { rects, childFrameRects, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
   };
 
-  const clock = (): number => (typeof performance === "object" ? performance.now() : Number.NaN);
-  const edgeDrift = (a: RedactionRect | undefined, b: RedactionRect): number =>
-    a === undefined ? Number.NaN : Math.max(
-      Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.x + a.width - b.x - b.width), Math.abs(a.y + a.height - b.y - b.height));
-  /** One look at the frozen page: false when a box moved further than MAX_DRIFT_PX or moved while nobody looked. */
-  const sampleMotion = (geom: ReturnType<typeof collectMaskGeometry>): boolean => {
+  const edgesOf = (r: RedactionRect): Edges => [r.x, r.y, r.x + r.width, r.y + r.height];
+  const edgeDrift = (a: RedactionRect | undefined, b: RedactionRect): number => {
+    const from = a && edgesOf(a);
+    return from ? Math.max(...edgesOf(b).map((edge, i) => Math.abs(edge - (from[i] ?? Number.NaN)))) : Number.NaN;
+  };
+  /** How far each iframe's edges were from where they are now, at most: the boxes inside it were off by that much. */
+  const ownerReach = (now: Record<string, RedactionRect>): Record<string, number> => {
+    const reach: Record<string, number> = {};
+    for (const [id, { min, max }] of Object.entries(watch.owners)) {
+      const rect = now[id];
+      if (rect) reach[id] = Math.max(...edgesOf(rect).flatMap((edge, i) => [edge - (min[i] ?? edge), (max[i] ?? edge) - edge]));
+    }
+    return reach;
+  };
+  const addToSweep = (geom: ReturnType<typeof collectMaskGeometry>): void => {
+    for (const [i, rect] of geom.rects.entries()) {
+      const swept = watch.swept[i] ?? rect, x = Math.min(swept.x, rect.x), y = Math.min(swept.y, rect.y);
+      const right = Math.max(swept.x + swept.width, rect.x + rect.width), bottom = Math.max(swept.y + swept.height, rect.y + rect.height);
+      watch.swept[i] = { x, y, width: right - x, height: bottom - y };
+    }
+    for (const [id, rect] of Object.entries(geom.childFrameRects)) {
+      const owner = (watch.owners[id] ??= { min: edgesOf(rect), max: edgesOf(rect) });
+      edgesOf(rect).forEach((edge, i) => { owner.min[i] = Math.min(owner.min[i] ?? edge, edge); owner.max[i] = Math.max(owner.max[i] ?? edge, edge); });
+    }
+  };
+  /** One look at the frozen page, beforePaint: right after a write. False when a box is past the cap or moved unseen. */
+  const sampleMotion = (geom: ReturnType<typeof collectMaskGeometry>, beforePaint: boolean): boolean => {
     const from = captureFrozen;
     if (
       from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 ||
       Math.abs(from.viewportWidth - geom.viewportWidth) > 0.5 || Math.abs(from.viewportHeight - geom.viewportHeight) > 0.5 ||
-      from.rects.length !== geom.rects.length ||
+      from.rects.length !== geom.rects.length || from.hiddenOwners !== geom.hiddenOwners ||
       Object.keys(from.childFrameRects).length !== Object.keys(geom.childFrameRects).length
     ) return false;
-    let moved = watch.moving;
-    for (const [i, rect] of geom.rects.entries()) {
-      if (!(edgeDrift(from.rects[i], rect) <= MAX_DRIFT_PX)) return false;
-      // Grown by the last step: the box may have overshot between two looks.
-      const step = edgeDrift(watch.last.rects[i], rect), swept = watch.swept[i] ?? rect;
-      if (step > 0.5) moved = true;
-      const x = Math.min(swept.x, rect.x - step), y = Math.min(swept.y, rect.y - step);
-      const right = Math.max(swept.x + swept.width, rect.x + rect.width + step), bottom = Math.max(swept.y + swept.height, rect.y + rect.height + step);
-      watch.swept[i] = { x, y, width: right - x, height: bottom - y };
+    const allowed = (start: RedactionRect | undefined, last: RedactionRect | undefined, now: RedactionRect): boolean =>
+      edgeDrift(start, now) <= MAX_DRIFT_PX && edgeDrift(last, now) <= (beforePaint ? Infinity : 0.5);
+    if (!geom.rects.every((rect, i) => allowed(from.rects[i], watch.last.rects[i], rect))) return false;
+    if (!Object.entries(geom.childFrameRects).every(([id, rect]) => allowed(from.childFrameRects[id], watch.last.childFrameRects[id], rect))) return false;
+    addToSweep(geom);
+    if (beforePaint) {
+      watch.last = geom;
+      if (!pauseUnpainted()) return false;
     }
-    for (const [id, rect] of Object.entries(geom.childFrameRects)) {
-      const drift = edgeDrift(from.childFrameRects[id], rect), step = edgeDrift(watch.last.childFrameRects[id], rect);
-      if (!(drift <= MAX_DRIFT_PX)) return false;
-      if (step > 0.5) moved = true;
-      watch.ownerDrift[id] = Math.max(watch.ownerDrift[id] ?? 0, drift + step);
-    }
-    if (!animationsClean()) {
-      moved = true;
-      pausedAnimations = pausedAnimations.filter((e) => e.anim.playState === "paused").map((e) => ({ anim: e.anim, time: e.anim.currentTime }));
-      freezeAnimations();
-    }
-    const at = clock(), seen = !moved || (watch.samples > 0 && at - watch.at <= MAX_SAMPLE_GAP_MS);
-    watch.at = at; watch.last = geom; watch.moving = false;
-    return seen;
+    return animationsClean();
   };
 
   const isHiddenEmptyField = (el: Element, val: string): boolean => {
@@ -699,7 +753,7 @@ export function captureRedactionPage(
   };
   const onViewportEvent = () => {
     if (isLive) syncOverlay();
-    else watch.moving = true;
+    else if (captureFrozen !== null) animDriftedSinceFreeze = true;
   };
   const onTopLayerEvent = () => { if (isLive) syncOverlay(); };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -919,11 +973,10 @@ export function captureRedactionPage(
       return true;
     },
     verify: (): FrameVerification => {
+      let restyled = false;
       if (typeof observer.takeRecords === "function") {
         const pending = observer.takeRecords();
-        if (pending.length > 0 && !isLive && captureFrozen !== null) {
-          for (const rec of pending) if (rec.target !== overlayHost) noteFrozenMutation(rec);
-        }
+        if (!isLive && captureFrozen !== null) for (const rec of pending) if (isFrozenRestyle(rec)) restyled = true;
       }
       pruneDisconnectedRoots();
       revalidateShownFields();
@@ -935,17 +988,17 @@ export function captureRedactionPage(
           domMutatedSinceFreeze = false;
           animDriftedSinceFreeze = false;
           captureFrozen = geom;
-          watch = { samples: 0, at: clock(), moving: false, swept: [...geom.rects], ownerDrift: {}, last: geom };
+          watch = { swept: [...geom.rects], owners: {}, last: geom };
+          addToSweep(geom);
           if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
             const watchTick = () => {
               if (captureFrozen === null) { captureWatchFrame = 0; return; }
-              watch.samples += 1;
-              if (!sampleMotion(collectMaskGeometry())) animDriftedSinceFreeze = true;
+              if (!nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
               captureWatchFrame = requestAnimationFrame(watchTick);
             };
             captureWatchFrame = requestAnimationFrame(watchTick);
           }
-        } else if (domMutatedSinceFreeze || animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom))) {
+        } else if (domMutatedSinceFreeze || animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom, restyled))) {
           failures += 1;
         }
       } else {
@@ -968,9 +1021,10 @@ export function captureRedactionPage(
       return {
         ok: failures === 0, forced: 0, failures, rects: geom.rects, childFrameRects: geom.childFrameRects,
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
-        ...(isLive ? {} : { sweptRects: watch.swept, childFrameDrift: watch.ownerDrift }),
+        hiddenOwners: geom.hiddenOwners, ...(isLive ? {} : { sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects) }),
       };
     },
+    painted,
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
       holdFrame = 0; resumeAnimations();

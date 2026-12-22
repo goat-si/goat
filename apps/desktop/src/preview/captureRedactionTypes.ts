@@ -56,9 +56,11 @@ export interface FrameVerification {
   readonly rects?: ReadonlyArray<RedactionRect>;
   /** Viewport-clipped content-box offsets of shown child iframe owners keyed by frameId. */
   readonly childFrameRects?: Readonly<Record<string, RedactionRect>>;
-  /** Screenshots: per rect, the box around every position sampled since the masks were first verified. */
+  /** Iframe, object and embed elements that stay masked, rendered or not. */
+  readonly hiddenOwners?: number;
+  /** Screenshots: per rect, the box around every position it had since the masks were first verified. */
   readonly sweptRects?: ReadonlyArray<RedactionRect>;
-  /** Screenshots: how far an edge of each child iframe's box moved since then, in CSS pixels. */
+  /** Screenshots: how far an edge of each child iframe's box was since then, at most, from where it is now (CSS pixels). */
   readonly childFrameDrift?: Readonly<Record<string, number>>;
   /** Frame devicePixelRatio at verification time. */
   readonly dpr?: number;

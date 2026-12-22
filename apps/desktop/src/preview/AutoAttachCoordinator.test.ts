@@ -66,6 +66,24 @@ describe("AutoAttachCoordinator", () => {
     await observation.release();
   });
 
+  it("resumes a waiting frame although a holder's own channel is stuck", async () => {
+    const cdp = makeAutoAttachDebugger({ oopifs: [FRAME] });
+    const coordinator = autoAttachCoordinatorFor(cdp.debuggee);
+    const asked: string[] = [];
+    const capture = coordinator.acquire({
+      send: (method, params, sessionId) => {
+        asked.push(method);
+        return method === "Runtime.runIfWaitingForDebugger" ? new Promise(() => undefined) : cdp.debuggee.sendCommand(method, params, sessionId);
+      },
+    });
+    const recording = coordinator.acquire({ paused: true });
+    await recording.enable();
+    await recording.release();
+    assert.ok(cdp.commands.some((command) => command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === cdp.sessionOf("oopif")));
+    assert.equal(asked.includes("Runtime.runIfWaitingForDebugger"), false);
+    await capture.release();
+  });
+
   it("keeps a session another lease may use when one holder drops it, and detaches it after", async () => {
     const cdp = makeAutoAttachDebugger({ oopifs: [FRAME] });
     const coordinator = autoAttachCoordinatorFor(cdp.debuggee);

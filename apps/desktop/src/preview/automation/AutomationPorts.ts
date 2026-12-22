@@ -254,7 +254,7 @@ export function createAutomationPorts(deps: {
         tab.remoteHumanTakeover = false;
         clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
-        fence.onGuestReplaced(runtimeTabId);
+        if (state.webContentsId !== tab.webContentsId) fence.onGuestReplaced(runtimeTabId); // a crashed guest keeps its history, and a failed-closed fence
         collabGuards.clearTab(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop(); tab.logs = undefined; tab.network = undefined;

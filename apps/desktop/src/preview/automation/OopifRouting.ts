@@ -326,11 +326,19 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
    */
   const leaseByTab = new Map<string, { readonly debuggerOf: FlattenedDebugger; readonly lease: AutoAttachLease }>();
 
+  /** Observes reading cross-process frames right now, per tab. */
+  const stitching = new Map<string, number>();
+
   const leaseFor = (tabId: string, debuggerOf: FlattenedDebugger): AutoAttachLease => {
     const held = leaseByTab.get(tabId);
     if (held?.debuggerOf === debuggerOf && held.lease.active()) return held.lease;
     void held?.lease.release().catch(() => undefined);
     const lease = autoAttachCoordinatorFor(debuggerOf).acquire({
+      // Between observes a sign-in or payment frame is let go as soon as it attaches or navigates there; an observe
+      // running now lists it as left out first and then does the same.
+      onTarget: (target) => {
+        if (!stitching.has(tabId) && !isBlankOrSrcdoc(target.url) && (originOfUrl(target.url) === null || isSensitiveOopifOrigin(target.url))) lease.dropSession(target.sessionId);
+      },
       onSessionGone: (sessionId) => {
         const perTab = sessionsByTab.get(tabId);
         for (const [frameId, sid] of [...(perTab ?? [])]) if (sid === sessionId) perTab?.delete(frameId);
@@ -602,7 +610,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     const topOrigin = frameTree?.frame?.url ? originOfUrl(frameTree.frame.url) : null;
     const emptySnapUrls = new Map<string, string>();
     const ancestorCache = new Map<string, string | null>();
-    return async (baseDraft) => {
+    const stitch = async (baseDraft: ObservationDraft) => {
       const lease = leaseFor(tabId, debuggerOf);
       const attachedTargets: OopifTargetDescriptor[] = [];
       const ownerNodeByFrame = new Map<string, number>();
@@ -897,6 +905,16 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
         for (const [fid, sid] of sessionByFrame) perTab.set(fid, sid);
       }
       return { draft: stitched, sensitiveValues: collectedSensitiveValues, cookies: collectedCookies };
+    };
+    return async (baseDraft) => {
+      stitching.set(tabId, (stitching.get(tabId) ?? 0) + 1);
+      try {
+        return await stitch(baseDraft);
+      } finally {
+        const left = (stitching.get(tabId) ?? 1) - 1;
+        if (left > 0) stitching.set(tabId, left);
+        else stitching.delete(tabId);
+      }
     };
   };
 

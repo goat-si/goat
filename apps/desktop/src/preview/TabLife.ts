@@ -319,8 +319,9 @@ export const createTabLife = (deps: {
       const canGoForward = wc.navigationHistory.canGoForward();
       const current = store.get().get(tabId);
       if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc) return;
+      const crash = preserveLoadFailure && computedNavStatus.kind === "Success" ? crashRecovery.failureOf(wc) : undefined;
       // did-stop-loading follows did-fail-load without proving successful navigation.
-      const navStatus =
+      const navStatus = crash ? { kind: "LoadFailed" as const, title: wc.getTitle(), ...crash } :
         preserveLoadFailure &&
         current.navStatus.kind === "LoadFailed" &&
         computedNavStatus.kind === "Success"

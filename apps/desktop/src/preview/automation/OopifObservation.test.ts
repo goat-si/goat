@@ -161,6 +161,25 @@ describe("cross-process frames in an observation", () => {
     router.clearTab("tab");
   });
 
+  it("lets a sign-in or payment frame go between observes, as soon as it shows up", async () => {
+    const cdp = makeAutoAttachDebugger({ oopifs: [EMBED], answer: answers({ embed: embedPage }) });
+    const router = createOopifRouter();
+    await observe(router, cdp);
+    const detached = () => cdp.commands.filter((command) => command.method === "Target.detachFromTarget").map((command) => command.params["sessionId"]);
+    const info = (targetId: string, url: string) => ({ targetId, type: "iframe", url, parentFrameId: "top" });
+    cdp.emit("Target.attachedToTarget", { sessionId: "pay", targetInfo: info("pay", "https://pay.kcp.co.kr/checkout"), waitingForDebugger: false });
+    cdp.emit("Target.attachedToTarget", { sessionId: "ad", targetInfo: info("ad", "https://ads.example/"), waitingForDebugger: false });
+    assert.deepEqual(detached(), [], "Chromium crashes when a session is detached inside the event that reports it");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(detached(), ["pay"]);
+    // A frame that was harmless when it attached goes to a sign-in page.
+    cdp.emit("Target.targetInfoChanged", { targetInfo: info("embed", "https://accounts.google.com/gsi") });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cdp.attachedFrames().includes("embed"), false);
+    assert.equal(detached().length, 2);
+    router.clearTab("tab");
+  });
+
   it("leaves out frames below one that was left out, even when a recording attached them", async () => {
     const signIn: FakeOopif = { ...EMBED, frameId: "signin", url: "https://accounts.google.com/gsi" };
     const below = { frameId: "below", parentFrameId: "unlisted", under: "signin", url: "https://harmless.example/", ownerBackendNodeId: 11, box: [0, 0, 100, 100] as const };

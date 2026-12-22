@@ -14,10 +14,12 @@ const URL_A = "https://app.example/page";
 const makeGuest = () => {
   const events = new EventEmitter();
   const debuggerEvents = new EventEmitter();
-  const guest = { alive: true, attached: false, attaches: 0, waiting: new Set<(error: Error) => void>() };
+  const guest = { alive: true, loading: false, attached: false, attaches: 0, waiting: new Set<(error: Error) => void>() };
   const wc = Object.assign(makeTestPreviewWebContents(42), {
     getURL: () => URL_A,
     getTitle: () => "Page",
+    isCrashed: () => !guest.alive,
+    isLoadingMainFrame: () => guest.loading,
     on: (event: string, listener: () => void) => void events.on(event, listener),
     off: (event: string, listener: () => void) => void events.off(event, listener),
     once: (event: string, listener: () => void) => void events.once(event, listener),
@@ -113,10 +115,35 @@ describe("a crashed renderer", () => {
     assert.ok(await control.ensureControlSession(other.wc as never));
   });
 
-  it("stays failed while a reload is aborted, and recovers on an error page's renderer", async () => {
+  for (const [what, aborted] of [["was stopped", true], ["was answered without a page", false]] as const)
+    it(`keeps showing the crash after a load that ${what}, with a working debugger`, async () => {
+      const { crash, control, events, guest, life, status } = await setup();
+      crash();
+      const failed = status();
+      guest.loading = true;
+      events.emit("did-start-loading");
+      assert.equal(status()?.kind, "Loading");
+      guest.alive = true;
+      if (aborted) events.emit("did-fail-load", {}, -3, "ERR_ABORTED", URL_A, true);
+      guest.loading = false;
+      events.emit("did-stop-loading");
+      await flush();
+      assert.deepEqual(status(), failed);
+      assert.ok(control.get(42), "the new renderer has a control session");
+      events.emit("page-title-updated");
+      assert.deepEqual(status(), failed);
+      await life.reloadAndWait("tab", false);
+      await flush();
+      assert.equal(status()?.kind, "Success");
+      events.emit("did-stop-loading");
+      assert.equal(status()?.kind, "Success");
+    });
+
+  it("attaches nothing while an aborted reload left the renderer dead, and recovers on an error page's renderer", async () => {
     const { crash, control, events, guest } = await setup();
     crash();
     events.emit("did-fail-load", {}, -3, "ERR_ABORTED", URL_A, true);
+    events.emit("did-stop-loading");
     await flush();
     assert.equal(control.get(42), undefined);
     guest.alive = true;
@@ -133,6 +160,26 @@ describe("a crashed renderer", () => {
     await life.registerWebview("late", 42);
     const navStatus = store.get().get("late")?.navStatus;
     assert.ok(navStatus && isRendererGone(navStatus), JSON.stringify(navStatus));
+  });
+
+  it("keeps the fence of a secret whose document could not be told", async () => {
+    // The harness knows no document identity, so the fill fences the tab until it closes or gets another guest.
+    const h = harness(1000, 5_000, { fillSecretField: async () => "ok" });
+    const port = h.ports.portFor(THREAD);
+    const opening = port.openAgentTab({ requestId: `${h.ports.epoch}.host-crash:1`, url: URL_A });
+    await flush();
+    const id = h.attach();
+    const ref = await opening;
+    assert.ok("generation" in ref);
+    const filled = await port.fillSecret(`${h.ports.epoch}.host-crash:2`, ref, { origin: "https://app.example" }, "correct horse battery");
+    assert.equal(filled.kind, "dispatched");
+    assert.equal(h.ports.posterSecretGuard(id).fenced, true);
+    h.set(id, state(id, { webContentsId: 7, controller: "agent", navStatus: { kind: "LoadFailed", url: URL_A, title: "", code: RENDERER_GONE_CODE, description: "ERR_RENDERER_CRASHED" } }));
+    h.set(id, state(id, { webContentsId: 7, controller: "agent", navStatus: { kind: "Success", url: URL_A, title: "" } }));
+    await flush();
+    assert.equal(h.ports.posterSecretGuard(id).fenced, true);
+    h.set(id, state(id, { webContentsId: 8, controller: "agent", navStatus: { kind: "Success", url: URL_A, title: "" } }));
+    assert.equal(h.ports.posterSecretGuard(id).fenced, false, "another guest never held the secret");
   });
 
   it("makes the agent's refs stale, once per crash", async () => {

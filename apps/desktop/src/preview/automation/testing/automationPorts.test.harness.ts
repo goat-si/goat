@@ -42,6 +42,8 @@ export function harness(
   opts: {
     readonly now?: () => number;
     readonly partition?: string | null | (() => string | null);
+    /** Answers fillSecret; without it the build has none. */
+    readonly fillSecretField?: Parameters<typeof createAutomationPorts>[0]["tabs"]["fillSecretField"];
     readonly onOpen?: (request: { threadKey: string; tabId: string; url: string }) => void;
   } = {},
 ) {
@@ -117,6 +119,7 @@ export function harness(
       },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
+      ...(opts.fillSecretField ? { fillSecretField: opts.fillSecretField } : {}),
       ...("partition" in opts ? { guestPartition: () => (typeof opts.partition === "function" ? opts.partition() : opts.partition ?? null) } : {}),
     },
   });
