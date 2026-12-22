@@ -3,7 +3,7 @@
 
 use super::browser::Browser;
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
-use super::redact::{redact_observed_text, redact_url};
+use super::redact::{redact_observed_with, redact_url_with};
 use super::tab::{Controller, OpError, TabEntry, TabHandle};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -133,11 +133,11 @@ pub(crate) async fn safe_page_text(
         let withheld = crate::secrets::redact::replacement().to_owned();
         return (withheld.clone(), withheld);
     };
-    let (url, title) = (redact_url(raw_url), redact_observed_text(raw_title));
-    match super::dynamic_secrets::DynamicSecretRedactor::new(&secrets) {
-        Some(redactor) => (redactor.redact_text(&url), redactor.redact_text(&title)),
-        None => (url, title),
-    }
+    let redactor = super::dynamic_secrets::DynamicSecretRedactor::new(&secrets);
+    (
+        redact_url_with(raw_url, redactor.as_ref()),
+        redact_observed_with(raw_title, redactor.as_ref()),
+    )
 }
 
 /// A handle on another tab for a read (summaries); None when it closed.

@@ -53,7 +53,7 @@ impl<'a> FrameSecrets<'a> {
     pub(super) fn new(secrets: &'a DynamicSecrets) -> Self {
         Self {
             values: &secrets.sensitive_values,
-            redactor: DynamicSecretRedactor::new(secrets),
+            redactor: DynamicSecretRedactor::strict(secrets),
         }
     }
 }

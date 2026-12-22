@@ -3,7 +3,7 @@ use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use crate::direct_cdp::redact::redact_screenshot::FrameSecrets;
 
 fn cleaned(text: &str, secrets: &DynamicSecrets) -> String {
-    clean(text, DynamicSecretRedactor::new(secrets).as_ref(), false)
+    clean(text, DynamicSecretRedactor::strict(secrets).as_ref(), false)
 }
 
 fn matches(text: &str, secrets: &DynamicSecrets) -> bool {
@@ -214,4 +214,57 @@ fn one_list_names_sensitive_hosts() {
     }
     assert!(!is_sensitive_subframe_url("https://www.example/login"));
     assert!(!is_sensitive_origin("https://www.example/login", &[]));
+}
+
+/// A token may hold digits that pass the card check: it is hidden whole, whether it is known or not.
+#[test]
+fn a_card_number_inside_a_secret_never_exposes_the_rest_of_it() {
+    let token = "u4532015112830366x9fKq2LmZpWv7";
+    let known = DynamicSecrets::of_cookies(&[("session_id", token)]);
+    for secrets in [&known, &DynamicSecrets::default()] {
+        assert_eq!(
+            cleaned(&format!("id {token} end"), secrets),
+            "id [REDACTED] end"
+        );
+        let redactor = DynamicSecretRedactor::new(secrets);
+        let mut value = json!({"id": token, "list": [token]});
+        redact_unknown_value(&mut value, redactor.as_ref());
+        assert_eq!(value, json!({"id": "[REDACTED]", "list": ["[REDACTED]"]}));
+    }
+    let url = format!("https://a.example/s/{token}/x");
+    assert_eq!(
+        redact_url_with(&url, DynamicSecretRedactor::new(&known).as_ref()),
+        "https://a.example/s/[REDACTED]/x"
+    );
+    // A value the tab knows is matched before the digits inside it are cut out.
+    let dashed = DynamicSecrets::of_values(&["ab-4532015112830366-cd"]);
+    assert_eq!(
+        cleaned("x ab-4532015112830366-cd y", &dashed),
+        "x [REDACTED] y"
+    );
+    let github = "ghp_4532015112830366abcdefghijklmnopqrstuv";
+    assert_eq!(redact_observed_text(github), "[REDACTED]");
+}
+
+/// Codes stay hidden with a particle or a label attached, as Korean and compact interfaces write them.
+#[test]
+fn observations_hide_short_codes_attached_to_other_text() {
+    let secrets = DynamicSecrets {
+        cookies: vec![("sid".to_owned(), "48213".to_owned())],
+        sensitive_values: vec!["482913".to_owned()],
+    };
+    for (text, expected) in [
+        (
+            "\u{c778}\u{c99d}\u{bc88}\u{d638}\u{b294} 482913\u{c785}\u{b2c8}\u{b2e4}",
+            "\u{c778}\u{c99d}\u{bc88}\u{d638}\u{b294} [REDACTED]\u{c785}\u{b2c8}\u{b2e4}",
+        ),
+        ("OTP482913", "OTP[REDACTED]"),
+        (
+            "48213\u{c785}\u{b2c8}\u{b2e4}",
+            "[REDACTED]\u{c785}\u{b2c8}\u{b2e4}",
+        ),
+    ] {
+        assert_eq!(cleaned(text, &secrets), expected);
+        assert!(matches(text, &secrets), "{text}");
+    }
 }

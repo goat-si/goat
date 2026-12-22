@@ -127,20 +127,8 @@ pub(crate) async fn fetch_value(
         return Err(refused("redaction_refused"));
     };
     let redactor = DynamicSecretRedactor::new(&secrets);
-    let scrub_text = |s: &str| {
-        let text = super::redact::redact_observed_text(s);
-        match &redactor {
-            Some(redactor) => redactor.redact_text(&text),
-            None => text,
-        }
-    };
-    let scrub_url = |s: &str| {
-        let url = super::redact::redact_url(s);
-        match &redactor {
-            Some(redactor) => redactor.redact_text(&url),
-            None => url,
-        }
-    };
+    let scrub_text = |s: &str| super::redact::redact_observed_with(s, redactor.as_ref());
+    let scrub_url = |s: &str| super::redact::redact_url_with(s, redactor.as_ref());
     if fetched.get("kind").and_then(Value::as_str) == Some("err") {
         let message = fetched.get("message").and_then(Value::as_str).unwrap_or("");
         let cross_origin = fetched.get("crossOrigin") == Some(&Value::Bool(true));

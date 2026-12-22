@@ -1,4 +1,5 @@
 //! Redaction for observed page data and screenshot decisions.
+use super::dynamic_secrets::DynamicSecretRedactor;
 use goat2_host_secrets::redact::{self, FieldAttributes};
 use serde_json::{Value, json};
 
@@ -131,8 +132,8 @@ pub(crate) fn contains_luhn_card_number(s: &str) -> bool {
     !card_number_spans(s).is_empty()
 }
 /// Byte ranges of the payment card numbers in s, in order and without overlaps. From each start the
-/// longest run of 13 to 19 digits that passes the Luhn check counts, to the end of its digit group, so a
-/// shorter run that passes by chance never leaves the last digits of a number in view.
+/// longest run of 13 to 19 digits that passes the Luhn check counts, with the ASCII letters and digits
+/// glued to it, so neither the last digits of a number nor the rest of a token that holds one stays in view.
 fn card_number_spans(s: &str) -> Vec<(usize, usize)> {
     let bytes = s.as_bytes();
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -171,8 +172,12 @@ fn card_number_spans(s: &str) -> Vec<(usize, usize)> {
         let Some(mut end) = end else {
             continue;
         };
-        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        while bytes.get(end).is_some_and(glued) {
             end += 1;
+        }
+        let mut start = start;
+        while start > 0 && glued(&bytes[start - 1]) {
+            start -= 1;
         }
         match spans.last_mut() {
             Some(last) if start <= last.1 => last.1 = last.1.max(end),
@@ -437,8 +442,67 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
 }
 
 pub(crate) fn redact_observed_text(raw: &str) -> String {
-    let masked = mask_card_numbers(&mask_password_bullets(raw));
-    let raw = masked.as_str();
+    redact_observed_with(raw, None)
+}
+/// [redact_observed_text] with the tab's known values.
+pub(crate) fn redact_observed_with(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
+    redact_layers(raw, redactor, redact_static_text)
+}
+/// A page's URL as it may leave the host, with the tab's known values.
+pub(crate) fn redact_url_with(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
+    redact_layers(raw, redactor, redact_url)
+}
+/// The static rules, then the known values, then card numbers. A token can hold digits that look like a card
+/// number, and the static rules cut those out too, which would keep the rest of the token from matching.
+/// Text with such digits therefore gives up its known values first and loses whatever is glued to a cut.
+pub(crate) fn redact_layers(
+    raw: &str,
+    redactor: Option<&DynamicSecretRedactor>,
+    rules: fn(&str) -> String,
+) -> String {
+    let known = |text: String| match redactor {
+        Some(redactor) => redactor.redact_text(&text),
+        None => text,
+    };
+    if !has_card_length_digits(raw) {
+        return mask_card_numbers(&known(rules(raw)));
+    }
+    let cut = absorb_glued(&known(raw.to_owned()));
+    known(mask_card_numbers(&absorb_glued(&rules(&cut))))
+}
+/// Whether raw holds 13 or more digits in a row, spaces and dashes between them aside: anything a card rule,
+/// here or in the static rules, could cut.
+fn has_card_length_digits(raw: &str) -> bool {
+    let mut digits = 0;
+    raw.bytes().any(|b| {
+        if b.is_ascii_digit() {
+            digits += 1;
+        } else if b != b' ' && b != b'-' {
+            digits = 0;
+        }
+        digits >= 13
+    })
+}
+fn glued(b: &u8) -> bool {
+    b.is_ascii_alphanumeric() || *b == b'_'
+}
+/// Widens every redaction mark in text over the ASCII letters and digits glued to it.
+fn absorb_glued(text: &str) -> String {
+    const MARK: &str = "[REDACTED]";
+    let mut parts = text.split(MARK);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let kept = out.trim_end_matches(|c: char| u8::try_from(c).is_ok_and(|b| glued(&b)));
+        out.truncate(kept.len());
+        out.push_str(MARK);
+        out.push_str(part.trim_start_matches(|c: char| u8::try_from(c).is_ok_and(|b| glued(&b))));
+    }
+    out
+}
+/// The static rules without card numbers: password bullets, URLs and known secret formats.
+fn redact_static_text(raw: &str) -> String {
+    let bullet_masked = mask_password_bullets(raw);
+    let raw = bullet_masked.as_str();
     let mut out = String::new();
     for part in raw.split_inclusive(char::is_whitespace) {
         if let Some(sep) = part.find("://") {
@@ -464,26 +528,30 @@ pub(crate) fn redact_observed_text(raw: &str) -> String {
     }
     redact::redact_text(&out)
 }
-/// Answers how many values past the depth cap were replaced by `"[max-depth]"`.
-pub(crate) fn redact_unknown_value(value: &mut Value) -> usize {
-    fn walk(v: &mut Value, depth: usize, cut: &mut usize) {
+/// Redacts every string and key of a page value as [redact_observed_with] does text, and the numbers the
+/// redactor knows. Answers how many values past the depth cap were replaced by `"[max-depth]"`.
+pub(crate) fn redact_unknown_value(
+    value: &mut Value,
+    redactor: Option<&DynamicSecretRedactor>,
+) -> usize {
+    fn walk(v: &mut Value, depth: usize, cut: &mut usize, redact: &dyn Fn(&str) -> String) {
         if depth > 16 {
             *v = json!("[max-depth]");
             *cut += 1;
             return;
         }
         match v {
-            Value::String(s) => *s = redact_observed_text(s),
+            Value::String(s) => *s = redact(s),
             Value::Array(a) => {
                 for v in a {
-                    walk(v, depth + 1, cut);
+                    walk(v, depth + 1, cut, redact);
                 }
             }
             Value::Object(m) => {
                 let old = std::mem::take(m);
                 for (k, mut v) in old {
-                    walk(&mut v, depth + 1, cut);
-                    let key = redact_observed_text(&k);
+                    walk(&mut v, depth + 1, cut, redact);
+                    let key = redact(&k);
                     let mut target = key.clone();
                     let mut i = 2;
                     while m.contains_key(&target) {
@@ -497,7 +565,10 @@ pub(crate) fn redact_unknown_value(value: &mut Value) -> usize {
         }
     }
     let mut cut = 0;
-    walk(value, 0, &mut cut);
+    walk(value, 0, &mut cut, &|s| redact_observed_with(s, redactor));
+    if let Some(redactor) = redactor {
+        redactor.redact_value(value);
+    }
     cut
 }
 

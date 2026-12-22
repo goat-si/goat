@@ -107,10 +107,13 @@ fn secret_name(s: &str) -> bool {
         "otp",
         "cvc",
         "cvv",
+        "jwt",
     ]
     .iter()
     .any(|v| s.contains(v))
-        || s == "auth"
+        || ["auth", "pin"].contains(&s.as_str())
+        || s.ends_with("_pin")
+        || s.ends_with("-pin")
         || s == "sid"
         || s.ends_with(".sid")
         || s.ends_with("_sid")
@@ -207,13 +210,13 @@ fn low(s: &str) -> bool {
     s.len() < 3
         || ["on", "off", "true", "false", "yes", "no"].contains(&s.to_ascii_lowercase().as_str())
 }
-/// Whether a value looks like a credential whatever its cookie is called: a run of 16 or more token
+/// Whether a value looks like a credential whatever its cookie is called: a run of 12 or more token
 /// characters with both letters and digits, or a value the static secret rules mask.
 fn opaque(value: &str) -> bool {
     value
         .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-".contains(c)))
         .any(|run| {
-            run.len() >= 16
+            run.len() >= 12
                 && run.bytes().any(|b| b.is_ascii_digit())
                 && run.bytes().any(|b| b.is_ascii_alphabetic())
         })
@@ -234,9 +237,26 @@ fn cookie_boundary(name: &str, value: &str) -> Option<bool> {
 fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
+/// Whether text[start..end] stands as a word of its own. Korean, Japanese and Chinese attach particles
+/// straight to a value, so a letter outside ASCII never continues an ASCII one.
 pub(crate) fn word_boundaries(text: &str, start: usize, end: usize) -> bool {
-    !text[..start].chars().next_back().is_some_and(word)
-        && !text[end..].chars().next().is_some_and(word)
+    let continues = |neighbor: Option<char>, edge: Option<char>| {
+        neighbor.is_some_and(|c| word(c) && (c.is_ascii() || !edge.is_some_and(|e| e.is_ascii())))
+    };
+    let value = &text[start..end];
+    !continues(text[..start].chars().next_back(), value.chars().next())
+        && !continues(text[end..].chars().next(), value.chars().next_back())
+}
+/// The JSON number a value of digits and phone or card punctuation reads as.
+fn as_number(value: &str) -> Option<u64> {
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+().-".contains(c))
+    {
+        return None;
+    }
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    digits.parse::<f64>().ok().map(f64::to_bits)
 }
 fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
     let Some(part) = text.get(pos..pos + needle.len()) else {
@@ -275,6 +295,15 @@ pub(crate) struct DynamicSecretRedactor {
 }
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
+        Self::build(snapshot, false)
+    }
+    /// [Self::new] for what is read off the page as a whole (observations, screenshots, prints): every
+    /// value of four or more bytes matches anywhere, also inside a longer word or number.
+    pub(crate) fn strict(snapshot: &DynamicSecrets) -> Option<Self> {
+        Self::build(snapshot, true)
+    }
+    fn build(snapshot: &DynamicSecrets, strict: bool) -> Option<Self> {
+        let bounded = |s: &str| s.len() < 4 || (!strict && short_digits(s));
         let mut needles: HashMap<String, bool> = HashMap::new();
         let mut raw_secrets: Vec<(String, bool)> = Vec::new();
         let mut numbers = HashSet::new();
@@ -287,30 +316,22 @@ impl DynamicSecretRedactor {
             if trimmed.is_empty() {
                 continue;
             }
-            let short = trimmed.len() < 4 || short_digits(trimmed);
+            let short = bounded(trimmed);
             raw_secrets.push((raw.clone(), short));
             for form in forms(raw) {
                 if !form.is_empty() {
-                    let w = short || form.len() < 4 || short_digits(&form);
+                    let w = short || bounded(&form);
                     add(form, w);
                 }
             }
-            if trimmed
-                .chars()
-                .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+().-".contains(c))
-            {
-                let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
-                if !digits.is_empty()
-                    && let Ok(v) = digits.parse::<f64>()
-                {
-                    numbers.insert(v.to_bits());
-                }
-            }
+            numbers.extend(as_number(trimmed));
         }
         for (name, val) in &snapshot.cookies {
             let Some(w) = cookie_boundary(name, val) else {
                 continue;
             };
+            let w = w && (!strict || val.trim().len() < 4);
+            numbers.extend(as_number(val.trim()));
             raw_secrets.push((val.clone(), w));
             for form in forms(val) {
                 if form.len() >= 3 {

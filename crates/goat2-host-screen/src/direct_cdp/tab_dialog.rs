@@ -52,18 +52,17 @@ pub(crate) fn redact_dialog_location_field(
     if max_chars == 0 {
         return String::new();
     }
-    let mut s = if is_origin {
-        if super::super::redact::contains_luhn_card_number(raw) {
+    let redactor = DynamicSecretRedactor::new(secrets);
+    let s = if is_origin {
+        let s = if super::super::redact::contains_luhn_card_number(raw) {
             crate::secrets::redact::replacement().to_owned()
         } else {
             super::super::redact::mask_password_bullets(&crate::secrets::redact::redact_text(raw))
-        }
+        };
+        redactor.as_ref().map_or(s.clone(), |r| r.redact_text(&s))
     } else {
-        super::super::redact::redact_observed_text(raw)
+        super::super::redact::redact_observed_with(raw, redactor.as_ref())
     };
-    if let Some(redactor) = DynamicSecretRedactor::new(secrets) {
-        s = redactor.redact_text(&s);
-    }
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {

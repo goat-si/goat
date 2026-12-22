@@ -170,6 +170,22 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
         assert_eq!(outcome, expected, "{details}");
         assert!(!is_unknown(&outcome), "{details} latched the tab");
     }
+    // The extension transport reports no stack, so nothing there proves the expression never ran.
+    let mut extension = Fixture::new(&[], |method, _| match method {
+        "Runtime.evaluate" => Some(Ok(json!({
+            "result": {},
+            "exceptionDetails": {"text": "Uncaught", "exception": {"className": "SyntaxError"}},
+        }))),
+        "Network.getCookies" => Some(Ok(json!({"cookies": []}))),
+        _ => None,
+    })
+    .await;
+    extension.handle.external_tab_id = Some(42);
+    let outcome = extension
+        .op("evaluate", json!({"expression": "go()"}))
+        .await;
+    assert_eq!(outcome, threw);
+
     let lost = Fixture::new(&[], |method, _| {
         (method == "Runtime.evaluate").then_some(Err(CdpError::Closed))
     })

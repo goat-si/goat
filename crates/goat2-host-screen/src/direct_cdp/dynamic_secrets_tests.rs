@@ -98,3 +98,22 @@ fn secret_values_follow_the_cookie_rule() {
     );
     assert_eq!(secrets.secret_values(), ["hunter2", "abc"]);
 }
+#[test]
+fn numeric_cookies_hide_the_same_json_number() {
+    let r = DynamicSecretRedactor::new(&snap(
+        &[],
+        &[("session_id", "84213377"), ("beta", "1"), ("view", "240")],
+    ))
+    .unwrap();
+    let mut v = json!({"id": 84213377, "beta": 1, "view": 240});
+    r.redact_value(&mut v);
+    assert_eq!(v, json!({"id": "[REDACTED]", "beta": 1, "view": 240}));
+}
+#[test]
+fn a_letter_outside_ascii_ends_an_ascii_word() {
+    let r = DynamicSecretRedactor::new(&snap(&["482913"], &[("pin", "4821")])).unwrap();
+    assert_eq!(
+        r.redact_text("482913\u{c785}\u{b2c8}\u{b2e4} 4821\u{c740} 14829134 a4821"),
+        "[REDACTED]\u{c785}\u{b2c8}\u{b2e4} [REDACTED]\u{c740} 14829134 a4821"
+    );
+}

@@ -1,7 +1,7 @@
 //! Observation finalization, limits enforcement, cross-frame split-fragment redaction,
 //! exact numeric field value preservation, and read-page formatting split from `redact.rs`.
 
-use super::{ROLES, is_sensitive_subframe_url, redact_observed_text, redact_url};
+use super::{ROLES, is_sensitive_subframe_url, redact_observed_with, redact_url_with};
 use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use crate::direct_cdp::sensitive_redaction::redact_cross_frame_fragments;
 use serde::Serialize;
@@ -56,14 +56,10 @@ pub(super) fn secret_needles(secret: &str) -> Vec<String> {
 
 /// The static rules, then the tab's known values in every form [DynamicSecretRedactor] searches.
 pub(super) fn clean(s: &str, redactor: Option<&DynamicSecretRedactor>, url: bool) -> String {
-    let s = if url {
-        redact_url(s)
+    if url {
+        redact_url_with(s, redactor)
     } else {
-        redact_observed_text(s)
-    };
-    match redactor {
-        Some(redactor) => redactor.redact_text(&s),
-        None => s,
+        redact_observed_with(s, redactor)
     }
 }
 
@@ -90,7 +86,7 @@ pub(crate) fn finalize_observation(
     limits: &ObserveLimits,
     secrets: &DynamicSecrets,
 ) -> (Value, bool) {
-    let redactor = DynamicSecretRedactor::new(secrets);
+    let redactor = DynamicSecretRedactor::strict(secrets);
     let redactor = redactor.as_ref();
     let mut budget = limits.max_text_chars;
     let mut truncated = false;

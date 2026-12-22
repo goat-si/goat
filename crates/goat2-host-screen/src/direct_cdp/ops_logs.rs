@@ -439,12 +439,9 @@ fn finalize(
 
 /// The static secret rules, then the tab's known values.
 fn redact_tokens(text: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
-    let stripped = strip_data_urls(text);
-    let shared = crate::secrets::redact::redact_text(&stripped);
-    match redactor {
-        Some(redactor) => redactor.redact_text(&shared),
-        None => shared,
-    }
+    super::redact::redact_layers(text, redactor, |text| {
+        crate::secrets::redact::redact_text(&strip_data_urls(text))
+    })
 }
 
 /// A log URL without credentials, query values or fragment; empty when it does not parse or is

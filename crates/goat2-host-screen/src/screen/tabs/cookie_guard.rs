@@ -355,7 +355,7 @@ fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
 /// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with
 /// text, and every string literal that names a blocked API is read as code itself
 /// ([MAX_STRING_DEPTH] levels).
-fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
+fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8, host_access: bool) -> bool {
     let in_string = depth > 0;
     let plain = plain_const_objects(tokens);
     let callbacks = timer_callbacks(tokens);
@@ -370,7 +370,7 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
     let member_of = |access: usize, host: &str| {
         access >= 2 && ident_at(tokens, access - 1) == Some(host) && is_dot(tokens.get(access - 2))
     };
-    if !in_string && uses_blocked_api(tokens, &base_is_plain) {
+    if host_access && uses_blocked_api(tokens, &base_is_plain) {
         return true;
     }
     let (mut lookup, mut reflect_name) = (false, false);
@@ -460,7 +460,9 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                 if !in_string && is_javascript_url(text) {
                     return true;
                 }
-                if depth < MAX_STRING_DEPTH && is_blocked_at_depth(text, depth + 1, regex_depth) {
+                if depth < MAX_STRING_DEPTH
+                    && is_blocked_at_depth(text, depth + 1, regex_depth, false)
+                {
                     return true;
                 }
             }
@@ -471,7 +473,7 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
 }
 
 pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
-    is_blocked_at_depth(expression, 0, 0)
+    is_blocked_at_depth(expression, 0, 0, true)
 }
 
 /// [is_blocked_cookie_evaluate_expression] for code (`depth` 0) or a string literal's text read as
@@ -482,7 +484,10 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
 /// reads is judged as code at the same `depth` too, because should V8 read a division where the
 /// tokenizer read a regular expression (a token it misreads), that body runs
 /// (`x++ /(c = document.cookie)/ 1`).
-fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8) -> bool {
+///
+/// `host_access` applies the [host_access] rules: to code, and to the body of a regular expression V8 might
+/// read as a division; never to a string or to a body that is certainly a pattern (`match(/fetch/i)`).
+fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access: bool) -> bool {
     if expression.is_empty() {
         return false;
     }
@@ -491,13 +496,16 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8) -> bool {
     if tokenized.ambiguous_regex {
         return true;
     }
-    for body in &tokenized.regex_bodies {
-        if regex_depth >= MAX_REGEX_DEPTH || is_blocked_at_depth(body, depth, regex_depth + 1) {
+    for (body, only_operand) in &tokenized.regex_bodies {
+        let may_run = host_access && !(regex_depth == 0 && *only_operand);
+        if regex_depth >= MAX_REGEX_DEPTH
+            || is_blocked_at_depth(body, depth, regex_depth + 1, may_run)
+        {
             return true;
         }
     }
     let tokens = Toks::new(tokenized.tokens);
-    if blocks_without_aliases(&tokens, depth, regex_depth) {
+    if blocks_without_aliases(&tokens, depth, regex_depth, host_access) {
         return true;
     }
     let in_string = depth > 0;
@@ -505,7 +513,7 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8) -> bool {
     let sensitive = build_sensitive_target_prefix(&tokens, &aliases);
     let reflect_strs = build_str_prefix(&tokens, BLOCKED_REFLECT_PROPS);
     let names_host = sensitive.last().is_some_and(|&count| count > 0);
-    if !in_string && reads_host_wholesale(&tokens, &aliases, names_host) {
+    if host_access && reads_host_wholesale(&tokens, &aliases, names_host) {
         return true;
     }
     let is_blocked_at =

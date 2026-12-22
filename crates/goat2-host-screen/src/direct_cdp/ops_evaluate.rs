@@ -65,7 +65,10 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     if evaluated.get("exceptionDetails").is_some() {
         // As the desktop answers: an expression that did not parse ran nothing and is refused; one
         // that threw may have acted before it did, so it is never reported as unsent.
-        return if failed_to_parse(&evaluated) {
+        // Chromium reports the stack only where Runtime is enabled. The extension transport never enables
+        // it, so there a parse error and a throw look alike and neither may be reported as unsent.
+        let has_stacks = handle.external_tab_id.is_none();
+        return if has_stacks && failed_to_parse(&evaluated) {
             refused("evaluation_failed")
         } else {
             evaluation_failed()
@@ -80,10 +83,8 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     let Some(after) = super::ops::known_secrets(handle).await else {
         return lost_channel();
     };
-    let cut = super::redact::redact_unknown_value(&mut result);
-    if let Some(redactor) = DynamicSecretRedactor::new(&merge(&before, &after)) {
-        redactor.redact_value(&mut result);
-    }
+    let redactor = DynamicSecretRedactor::new(&merge(&before, &after));
+    let cut = super::redact::redact_unknown_value(&mut result, redactor.as_ref());
     // Values past the depth cap came back as a marker: say so, so the cut result is never read as the whole.
     let value = if cut > 0 {
         json!({"result": result, "truncated": true, "omittedValues": cut})

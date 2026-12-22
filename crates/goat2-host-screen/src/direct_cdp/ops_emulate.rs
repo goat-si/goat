@@ -251,7 +251,7 @@ impl PrintSecrets {
         let mut known = known;
         known.sensitive_values.retain(|v| v.chars().count() >= 4);
         Self {
-            redactor: DynamicSecretRedactor::new(&known),
+            redactor: DynamicSecretRedactor::strict(&known),
             values: known.sensitive_values,
         }
     }

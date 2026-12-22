@@ -311,6 +311,18 @@ impl SensitiveAliases {
         }
     }
 
+    /// Whether a member of this name holds a host object whatever it is read from (`frame.contentWindow`).
+    pub(super) fn is_host_prop(&self, name: &str) -> bool {
+        [
+            &self.doc_props,
+            &self.global_props,
+            &self.nav_props,
+            &self.perf_props,
+        ]
+        .iter()
+        .any(|props| props.contains(name))
+    }
+
     pub(super) fn var_kind(&self, name: &str) -> Option<HostKind> {
         if self.doc.contains(name) {
             Some(HostKind::Doc)
@@ -491,7 +503,14 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
         }
         if matches!(
             tok,
-            Some(EvalTok::Comma | EvalTok::Other | EvalTok::Colon | EvalTok::Eq | EvalTok::Arrow)
+            Some(
+                EvalTok::Comma
+                    | EvalTok::Other
+                    | EvalTok::Semi
+                    | EvalTok::Colon
+                    | EvalTok::Eq
+                    | EvalTok::Arrow
+            )
         ) {
             break;
         }
