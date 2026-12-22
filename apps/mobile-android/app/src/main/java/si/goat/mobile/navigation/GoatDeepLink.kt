@@ -42,9 +42,12 @@ sealed interface GoatDeepLink {
 
     companion object {
         val schemes: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview", BuildConfig.APP_SCHEME)
+        /** Allowlisted HTTPS App Link hosts matching `crates/goat2-client-core/src/links/parser.rs`. */
+        val allowedHttpsHosts: Set<String> = setOf("goat.si", "app.goat.si", "trygoat.ai", "app.trygoat.ai")
         val appScheme: String get() = BuildConfig.APP_SCHEME
         internal val PAIRING_ROUTES = setOf(GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew)
         private val PAIRING_TARGET_KEYS = setOf("routeFor", "preferRoute", "intent", "replaceEnvironmentId")
+        private const val MAX_HTTPS_APP_LINK_LENGTH: Int = 2048
 
         /** Cold-start deep-link buffer backed by Rust `DeepLinkRouterHandle`. */
         val coldStartRouter: RustDeepLinkRouter = RustDeepLinkRouterBridge.createRouter(maxEntries = 16)
@@ -68,6 +71,61 @@ sealed interface GoatDeepLink {
             if (colon <= 0 || url.substring(0, colon).lowercase() !in schemes) return null
             val rest = url.substring(colon + 1).substringBefore('#')
             return parse(rest.substringBefore('?'), parseQuery(rest.substringAfter('?', "")))
+        }
+
+        /**
+         * Parses an incoming OS link across both custom GOAT schemes and allowlisted `https://`
+         * App Links (`U-P0-11`), failing closed on untrusted hosts, ports, userinfo, traversal,
+         * control characters, or blocked routes.
+         */
+        fun parseAppLink(url: String): GoatDeepLink? =
+            parse(url) ?: parseHttpsAppLink(url)
+
+        /** Parses an allowlisted `https://` App Link (`goat.si`, `app.goat.si`, `trygoat.ai`, `app.trygoat.ai`). */
+        fun parseHttpsAppLink(url: String): GoatDeepLink? =
+            normalizeHttpsAppLink(url)?.let(::parse)
+
+        /**
+         * Validates an `https://` App Link against [allowedHttpsHosts] and strict fail-closed
+         * URI security checks, normalizing it to `${appScheme}://<path>[?<query>]` for routing.
+         * Returns `null` for non-HTTPS schemes, untrusted hosts, custom ports, userinfo, unsafe
+         * percent escapes, path traversal, blocked routes, or unroutable web paths.
+         */
+        fun normalizeHttpsAppLink(rawUrl: String): String? {
+            if (rawUrl.isEmpty() || rawUrl.length > MAX_HTTPS_APP_LINK_LENGTH) return null
+            if (rawUrl.any { it.isISOControl() || it == '\\' }) return null
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || !trimmed.startsWith("https://", ignoreCase = true)) return null
+            val lower = trimmed.lowercase()
+            if (hasUnsafePercentEscape(lower) || lower.contains("%2f")) return null
+            val afterScheme = trimmed.substring("https://".length)
+            if (afterScheme.isEmpty() || afterScheme.startsWith("/")) return null
+            val beforeFragment = afterScheme.substringBefore('#')
+            val authorityAndPath = beforeFragment.substringBefore('?')
+            if (authorityAndPath.contains('@')) return null
+            val rawAuthority = authorityAndPath.substringBefore('/')
+            if (rawAuthority.isEmpty() || rawAuthority.contains(':') || rawAuthority.any(Char::isWhitespace)) return null
+            val host = rawAuthority.lowercase()
+            if (host !in allowedHttpsHosts) return null
+            val rawPath = authorityAndPath.substringAfter('/', "")
+            if (rawPath.isEmpty()) return null
+            val normalizedPath = rawPath.trim('/')
+            if (normalizedPath.isEmpty() || isBlockedNotificationPath(normalizedPath)) return null
+            val parsedUri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            if (!"https".equals(parsedUri.scheme, ignoreCase = true)) return null
+            if (parsedUri.host?.lowercase() != host) return null
+            if (parsedUri.port != -1 || !parsedUri.rawUserInfo.isNullOrEmpty()) return null
+            val rawQuery = beforeFragment.substringAfter('?', "")
+            val candidate = buildString {
+                append(appScheme)
+                append("://")
+                append(normalizedPath)
+                if (rawQuery.isNotEmpty()) {
+                    append('?')
+                    append(rawQuery)
+                }
+            }
+            return candidate.takeIf { parse(it) != null }
         }
 
         fun parse(rawPath: String, query: Map<String, String> = emptyMap()): GoatDeepLink? {
@@ -183,6 +241,9 @@ sealed interface GoatDeepLink {
                     val p = t.substringBefore('#').substringBefore('?')
                     if (t.startsWith("//") || p.contains('@') || isBlockedNotificationPath(p)) return null
                     "${appScheme}://${t.removePrefix("/")}"
+                }
+                t.startsWith("https://", ignoreCase = true) -> {
+                    return normalizeHttpsAppLink(t)
                 }
                 t.contains("://") -> {
                     val scheme = t.substringBefore("://").lowercase()
@@ -421,7 +482,7 @@ private fun linkRoutes(link: GoatDeepLink): List<GoatRoute> = when (link) {
     is GoatDeepLink.Detail -> listOf(link.route); is GoatDeepLink.Draft -> listOfNotNull(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft)), link.then); is GoatDeepLink.Route -> listOf(link.route)
 }
 
-fun GoatNavigator.open(url: String): Boolean = GoatDeepLink.parse(url)?.let(::open) ?: false
+fun GoatNavigator.open(url: String): Boolean = GoatDeepLink.parseAppLink(url)?.let(::open) ?: false
 
 private fun GoatNavigator.pairingFormLinkTarget(link: GoatDeepLink): GoatRoute? {
     if (stack.lastOrNull()?.route?.name !in GoatDeepLink.PAIRING_ROUTES) return null

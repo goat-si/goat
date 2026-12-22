@@ -26,22 +26,44 @@ fun interface WindowFoldSource {
     fun folds(activity: Activity): Flow<WindowFold?>
 }
 
-/** Jetpack WindowManager: the first FoldingFeature of the window, converted to window dp. */
+/** Jetpack WindowManager: the primary FoldingFeature of the window, converted to live window dp. */
 object JetpackWindowFoldSource : WindowFoldSource {
     override fun folds(activity: Activity): Flow<WindowFold?> {
-        val density = activity.resources.displayMetrics.density
-        return WindowInfoTracker.getOrCreate(activity)
-            .windowLayoutInfo(activity)
-            .map { info -> info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()?.toWindowFold(density) }
+        val trackerFlow = runCatching {
+            WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity)
+        }.getOrNull() ?: return flowOf(null)
+        return trackerFlow
+            .map { info ->
+                // Read displayMetrics.density per emission so cover/inner display density switches
+                // on foldables never produce stale dp coordinates (`U-P0-8` / `U-P2-3`).
+                val density = activity.resources.displayMetrics.density
+                selectPrimaryFoldingFeature(info.displayFeatures.filterIsInstance<FoldingFeature>())
+                    ?.toWindowFold(density)
+            }
             .distinctUntilChanged()
     }
 }
 
+/**
+ * Selects the highest-priority [FoldingFeature] when a window reports multiple display features:
+ * occluding hinges first, then separating/half-opened folds, then any remaining fold feature.
+ */
+internal fun selectPrimaryFoldingFeature(features: List<FoldingFeature>): FoldingFeature? =
+    features.firstOrNull { it.occlusionType == FoldingFeature.OcclusionType.FULL }
+        ?: features.firstOrNull { it.isSeparating || it.state == FoldingFeature.State.HALF_OPENED }
+        ?: features.firstOrNull()
+
 /** A FoldingFeature in window dp (lib/adaptive-viewport.ts WindowFoldFeature). */
 internal fun FoldingFeature.toWindowFold(density: Float): WindowFold {
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
     val rect = bounds
     return WindowFold(
-        bounds = FoldRect(rect.left / density, rect.top / density, rect.width() / density, rect.height() / density),
+        bounds = FoldRect(
+            rect.left / safeDensity,
+            rect.top / safeDensity,
+            rect.width() / safeDensity,
+            rect.height() / safeDensity,
+        ),
         axis = if (orientation == FoldingFeature.Orientation.VERTICAL) FoldAxis.VERTICAL else FoldAxis.HORIZONTAL,
         halfOpened = state == FoldingFeature.State.HALF_OPENED,
         isSeparating = isSeparating,
@@ -51,6 +73,9 @@ internal fun FoldingFeature.toWindowFold(density: Float): WindowFold {
 
 /** The fold source of the running workspace. */
 val LocalWindowFoldSource = staticCompositionLocalOf<WindowFoldSource> { JetpackWindowFoldSource }
+
+/** The resolved [FoldPosture] provided by [AdaptiveWorkspaceLayout] for posture-aware descendants. */
+val LocalWindowFoldPosture = staticCompositionLocalOf<FoldPosture> { FoldPosture.FLAT }
 
 /**
  * The current fold of the activity window. Collected only while the activity is at least STARTED, and the
@@ -65,6 +90,18 @@ fun rememberWindowFold(): State<WindowFold?> {
         if (activity == null) flowOf(null) else source.folds(activity)
     }
     return flow.collectAsStateWithLifecycle(initialValue = null)
+}
+
+/** Observes the live [FoldPosture] derived from [rememberWindowFold] (`FLAT`, `BOOK`, `TABLETOP`, `DUAL_SCREEN`). */
+@Composable
+fun rememberWindowFoldPosture(): State<FoldPosture> {
+    val context = LocalContext.current
+    val source = LocalWindowFoldSource.current
+    val flow = remember(context, source) {
+        val activity = context.findActivity()
+        if (activity == null) flowOf(FoldPosture.FLAT) else source.folds(activity).map(::foldPosture).distinctUntilChanged()
+    }
+    return flow.collectAsStateWithLifecycle(initialValue = FoldPosture.FLAT)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
