@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::trim_non_empty;
+use super::turn_state::TurnControlState;
 
 /// Item id prefix of a runless engine session request (`crates/goat2-host-core/src/core/actor/support.rs`).
 pub const SESSION_REQUEST_ITEM_PREFIX: &str = "engine-session:";
@@ -130,6 +131,9 @@ pub struct ThreadControlFoldSnapshot {
     pub all_open_requests: Vec<ProjectedOpenRequest>,
     pub start_hold: Option<ProjectedStartHold>,
     pub switch_blocker: SwitchBlockerState,
+    /// The running turn as a device sees it that knows nothing of its own. Use
+    /// ThreadControlFoldProjector::turn_control to add the clock, setting and rights.
+    pub turn: TurnControlState,
 }
 
 #[derive(Debug, Clone)]

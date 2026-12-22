@@ -8,15 +8,25 @@
 //!   `startingInputIds`, `startHold`) and live log events producing structured snapshots of
 //!   visible queued inputs, open unconfirmed resend holds, open runless requests, start holds,
 //!   and host-parity switch-blocker state.
+//! - **Wave 22-R R1 (`turn_state`, `turn_signals`, `provider_wait`, `compaction`)**: Stop and Force
+//!   stop, steering, follow-up mode, the wait for a model, compaction and the starting label.
+//! - **Wave 22-R R1 (`tool_visibility`, `tool_failure`)**: which activity rows the person's
+//!   tool-call setting shows.
 //!
 //! Pure, deterministic, sync-only, zero `.unwrap()`/`.expect()` in production paths.
 
+mod compaction;
 mod composer_config;
 mod model_descriptors;
 pub mod model_switch;
 pub mod model_switch_guard;
+mod provider_wait;
 pub mod resend_fold;
 pub mod resend_fold_types;
+mod tool_failure;
+pub mod tool_visibility;
+mod turn_signals;
+pub mod turn_state;
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +38,10 @@ mod tests_guard_model;
 mod tests_hold;
 #[cfg(test)]
 mod tests_options;
+#[cfg(test)]
+mod tests_turn;
+#[cfg(test)]
+mod tests_visibility;
 
 use thiserror::Error;
 
@@ -59,6 +73,12 @@ pub enum ThreadControlError {
     LimitExceeded { field: String, max_items: usize },
 }
 
+pub use compaction::{
+    COMPACTION_SUGGESTION_MIN_TOKENS, CompactBeforeSendBlock, CompactBeforeSendDecision,
+    CompactBeforeSendInput, CompactionPhase, CompactionState, IdleCompactionMode,
+    RESUME_COMPACTION_FALLBACK_MS, compact_before_send, compaction_state, format_token_count,
+    is_compact_command, resolve_idle_compaction, resume_compaction_dismissed,
+};
 pub use model_switch::{
     MappedModelOption, ModelSwitchKind, ModelSwitchPlan, SanitizedModelOption,
     model_selections_match, model_switch_plan, sanitize_model_options,
@@ -69,11 +89,26 @@ pub use model_switch_guard::{
     ModelSwitchReconcileAction, ModelSwitchReconcileResult, PendingModelSwitch, PendingSwitchPhase,
     SwitchConfirmOutcome, SwitchConfirmResult, SwitchFailOutcome, SwitchFailResult,
 };
+pub use provider_wait::{
+    PROVIDER_WAIT_TIME_PLACEHOLDER, ProviderWaitDetailPart, ProviderWaitPresentation,
+    ProviderWaitState, ProviderWaitTone, SILENCE_ACTIVITY_MARGIN_MS, present_provider_wait_json,
+};
 pub use resend_fold::{ThreadControlFoldProjector, project_thread_control_fold};
 pub use resend_fold_types::{
     ProjectedOpenRequest, ProjectedQueuedInput, ProjectedResendItem, ProjectedStartHold,
     SESSION_REQUEST_ITEM_PREFIX, StartHoldReasonKind, SwitchBlockerKind, SwitchBlockerState,
     ThreadControlFoldSnapshot,
+};
+pub use tool_failure::output_text_indicates_failure;
+pub use tool_visibility::{
+    ToolCallVisibility, ToolVisibilityDecision, ToolVisibilityItem, ToolVisibilityReason,
+    tool_visibilities_json, tool_visibility, tool_visibility_json,
+};
+pub use turn_state::{
+    FollowUpBehavior, FollowUpDecision, FollowUpMode, FollowUpModeInput, LocalStopRequest,
+    LocalTurnInput, RunStopInput, RunStopPhase, RunStopSignal, RunStopState, STOP_UNRESPONSIVE_MS,
+    SteerBlockReason, SteerInput, TurnControlState, force_stop_supported, provider_starting_label,
+    resolve_follow_up_mode, resolve_run_stop, steer_block_reason,
 };
 
 pub(crate) fn trim_non_empty(raw: &str) -> Option<&str> {
