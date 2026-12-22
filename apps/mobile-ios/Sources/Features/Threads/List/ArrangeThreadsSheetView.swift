@@ -119,7 +119,7 @@ struct ArrangeThreadsSheetView: View {
     let workspace: WorkspaceViewModel
     let refresh: @MainActor () async -> Void
     let onClose: () -> Void
-    @State private var model = ArrangeThreadsModel()
+    @State var model = ArrangeThreadsModel()
 
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)

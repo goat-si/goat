@@ -44,8 +44,8 @@ struct ThreadsGroupsMountHostView: View {
     }
 
     private func open(_ event: ThreadAttentionEventRecord) {
-        viewModel.groupsAndAttention.dismissAttention(through: event)
-        if let match = namedThreads.first(where: { $0.id == event.scopedThreadID }) {
+        let match = viewModel.groupsAndAttention.takeThread(of: event, from: namedThreads)
+        if let match {
             onOpenThread(match)
         } else {
             _ = workspace.navigator.navigate(

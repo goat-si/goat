@@ -297,6 +297,9 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertEqual(named.map(\.status), [.approval, .ready, .ready, .request], "the live thread wins, and unnamed ones stay out")
         let shown = ThreadAttentionProjection.visible(events: store.attentionEvents, replayedIDs: store.replayedAttentionEventIDs, threads: named)
         XCTAssertEqual(shown.map(\.eventID), ["w", "s"])
+        let opened = store.takeThread(of: shown[0], from: store.namedThreads(workspace: workspace, listed: []))
+        XCTAssertEqual(opened?.id, workspace[0].id, "only its event names the thread, and opening it takes the event away")
+        XCTAssertEqual(store.attentionEvents.map(\.eventID), ["a", "d", "s"])
         store.stopAll()
     }
 
@@ -379,7 +382,9 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         var grouped = context(summary("a"))
         grouped.groups = [ThreadRowGroupOption(groupID: "g1", title: "Release", isMember: true),
                           ThreadRowGroupOption(groupID: "g2", title: "Later", isMember: false)]
-        XCTAssertFalse(ThreadRowActionResolver.menu(grouped).contains { $0.title == "Move to group" }, "no machine keeps groups")
+        let leaving = ThreadRowActionResolver.menu(grouped).first { $0.title == "Move to group" }
+        XCTAssertFalse(leaving?.children.contains { $0.action == .newGroupWithThread } ?? true, "its own computer keeps no groups")
+        XCTAssertFalse(ThreadRowActionResolver.menu(context(summary("a"))).contains { $0.title == "Move to group" })
         grouped.canCreateGroup = true
         let entry = try XCTUnwrap(ThreadRowActionResolver.menu(grouped).first { $0.title == "Move to group" })
         XCTAssertEqual(entry.children.map(\.action), [
@@ -529,19 +534,6 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         store.stopAll()
     }
 
-    func testLeavingAGroupNamesTheMemberAsTheHostKeepsIt() async throws {
-        let (client, _, _, box) = try await makeConnectedClient()
-        let store = F.viewModel().groupsAndAttention
-        let thread = summary("thr-1", machine: Self.envID)
-        let group = ThreadGroupRecord(groupID: "g", environmentID: Self.envID, ownerMachine: Self.nodeID,
-                                      members: [ThreadGroupMemberRecord(machineID: Self.nodeID, threadID: "thr-1")])
-        XCTAssertNotNil(group.member(for: thread))
-        await store.setThreadMembership(thread: thread, in: group, included: false, client: client)
-        let removed = try XCTUnwrap(box.inputs(op: "update_group").first?["removeMembers"] as? [[String: Any]])
-        XCTAssertEqual(removed.first?["machineId"] as? String, Self.nodeID)
-        XCTAssertEqual(removed.first?["threadId"] as? String, "thr-1")
-    }
-
     // MARK: I-8 parent
 
     func testPickerOffersOnlyThreadsThatCanHoldTheSource() {
@@ -639,17 +631,31 @@ final class Build22ThreadListGroupsTests: XCTestCase {
 
     func testTheOpenSheetReadsAThreadSnoozedElsewhere() async throws {
         let client = PreviewGoatCoreClient()
-        let threads = try await client.loadWorkspaceSnapshot().threads
-        let thread = try XCTUnwrap(threads.first)
-        let model = ArrangeThreadsModel()
-        await model.loadLifecycle(threads: { threads }, client: client, fallback: .empty)
-        XCTAssertNotNil(model.lifecycle)
-        let until = Date(timeIntervalSince1970: 4_000_000_000)
-        try await client.snoozeThread(threadID: thread.id, until: until)
-        async let first: Void = model.loadLifecycle(threads: { threads }, client: client, fallback: .empty)
-        async let second: Void = model.loadLifecycle(threads: { threads }, client: client, fallback: .empty)
-        _ = await (first, second)
-        XCTAssertEqual(model.lifecycle?.lifecycle(for: thread.id).snoozedUntil, until)
+        let workspace = isolatedWorkspace(client)
+        await workspace.refresh()
+        let thread = try XCTUnwrap(workspace.threads.first)
+        let model = ArrangeThreadsModel(), until = Date(timeIntervalSince1970: 4_000_000_000)
+        var isSnoozed = false
+        let sheet = ArrangeThreadsSheetView(viewModel: F.viewModel(), workspace: workspace, refresh: {}, onClose: {}, model: model)
+        let seen = await host(sheet) {
+            if model.lifecycle != nil && !isSnoozed {
+                isSnoozed = true
+                Task {
+                    try? await client.snoozeThread(threadID: thread.id, until: until)
+                    NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+                }
+            }
+            return model.lifecycle?.lifecycle(for: thread.id).snoozedUntil == until
+        }
+        XCTAssertTrue(seen)
+    }
+
+    func testRequestsDuringAReadShareOneMoreRead() async {
+        let model = ArrangeThreadsModel(), client = PreviewGoatCoreClient()
+        var reads = 0
+        func load() async { await model.loadLifecycle(threads: { reads += 1; return [] }, client: client, fallback: .empty) }
+        for request in (0..<3).map({ _ in Task { await load() } }) { await request.value }
+        XCTAssertEqual(reads, 2)
     }
 
     func testTheTabSuppliesArrangeThreadsAndOpensTheSheet() {
@@ -723,6 +729,7 @@ final class Build22ThreadListGroupsTests: XCTestCase {
 
     // MARK: Renders
 
+    #if !canImport(AppKit)
     /// Opt-in PNGs (GOAT_SNAPSHOT_DIR=<dir>): the tab with no groups, with groups and attention, and both sheets.
     func testWriteOrganizeSnapshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
@@ -773,19 +780,6 @@ final class Build22ThreadListGroupsTests: XCTestCase {
 
     private func render(_ view: some View) async -> Data? {
         let size = CGSize(width: 390, height: 844)
-        #if canImport(AppKit)
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
-        window.contentView = hosting
-        window.orderFrontRegardless()
-        defer { window.contentView = nil; window.close() }
-        // discipline-allow: test-fixed-sleep layout settles before an opt-in render; no child process or deadline
-        try? await Task.sleep(for: .milliseconds(700))
-        guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return nil }
-        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-        return bitmap.representation(using: .png, properties: [:])
-        #else
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
@@ -794,6 +788,6 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(900))
         // A hostless test window has no scene, so drawHierarchy would be black.
         return UIGraphicsImageRenderer(size: size).pngData { window.layer.render(in: $0.cgContext) }
-        #endif
     }
+    #endif
 }

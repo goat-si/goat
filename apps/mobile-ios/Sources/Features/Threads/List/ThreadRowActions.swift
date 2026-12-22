@@ -325,7 +325,8 @@ public enum ThreadRowActionResolver {
 
     /// Web "Move to section" (`sectionMenu.ts`): the other groups, a new one, then leaving the group it is in.
     private static func groupEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
-        guard ctx.canCreateGroup else { return [] }
+        // A thread another computer's group holds can leave it, even when its own computer keeps no groups.
+        guard ctx.canCreateGroup || ctx.groups.contains(where: \.isMember) else { return [] }
         let others = ctx.groups.filter { !$0.isMember }.map { group in
             ThreadRowMenuEntry(group.title, .setGroupMembership(groupID: group.groupID, included: true))
         }
@@ -333,8 +334,10 @@ public enum ThreadRowActionResolver {
             ThreadRowMenuEntry(ThreadOrganizeCopy.removeFromGroup(group.title, ctx.locale),
                                .setGroupMembership(groupID: group.groupID, included: false), image: "folder.badge.minus")
         }
-        let new = ThreadRowMenuEntry(ThreadOrganizeCopy.newGroupWithThread(ctx.locale), .newGroupWithThread, image: "folder.badge.plus")
-        return [ThreadRowMenuEntry(ThreadOrganizeCopy.moveToGroup(ctx.locale), nil, image: "folder", children: others + [new] + held)]
+        let new = !ctx.canCreateGroup ? [] : [
+            ThreadRowMenuEntry(ThreadOrganizeCopy.newGroupWithThread(ctx.locale), .newGroupWithThread, image: "folder.badge.plus"),
+        ]
+        return [ThreadRowMenuEntry(ThreadOrganizeCopy.moveToGroup(ctx.locale), nil, image: "folder", children: others + new + held)]
     }
 
     private static func autoSettleEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {

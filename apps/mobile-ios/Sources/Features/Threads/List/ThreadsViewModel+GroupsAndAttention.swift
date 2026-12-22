@@ -245,6 +245,13 @@ public final class ThreadsGroupsAndAttentionStore {
         if !old.isEmpty { replayedAttentionEventIDs.formUnion(old) }
     }
 
+    /// The thread an opened event is about. The event goes only after the lookup, which finds threads by what names them.
+    func takeThread(of event: ThreadAttentionEventRecord, from named: @autoclosure () -> [ThreadSummary]) -> ThreadSummary? {
+        let match = named().first { $0.id == event.scopedThreadID }
+        dismissAttention(through: event)
+        return match
+    }
+
     /// Dismisses an event and the older ones of its thread, which would otherwise take its place in the strip.
     func dismissAttention(through event: ThreadAttentionEventRecord) {
         guard var reducer = attentionReducersByEnv[event.environmentID] else { return }
