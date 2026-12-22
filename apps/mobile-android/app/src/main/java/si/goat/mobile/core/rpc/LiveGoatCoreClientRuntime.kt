@@ -27,6 +27,7 @@ import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.LiveHostLinkCheck
+import si.goat.mobile.core.transport.LiveOutboxRetryTimer
 import si.goat.mobile.core.transport.LiveRemoteThreadRecovery
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -127,6 +128,8 @@ internal class LiveGoatCoreClientRuntime(
     )
 
     internal val linkCheck = LiveHostLinkCheck(this)
+    /** Reads the saved computers again when launch could not. */
+    @Volatile internal var readSavedHosts: (() -> Unit)? = null
     private val remoteThreads = LiveRemoteThreadRecovery(this)
     internal val rpc = LiveGoatCoreClientRpc(bridge, ::resolveAttachedSocket, clockMs)
     internal val rpcCoordinator = LiveHostRpcSessionCoordinator(LiveHostRpcSessionCoordinator.DEFAULT_MAX_PENDING_PER_ENV)
@@ -151,6 +154,7 @@ internal class LiveGoatCoreClientRuntime(
     )
 
     init {
+        outboxSync.onDeliveryRound = LiveOutboxRetryTimer(this)::arm
         frames.onCardsCursorUpdated = { envId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
             persistCardsCursor(envId, cursorJson)
@@ -222,7 +226,10 @@ internal class LiveGoatCoreClientRuntime(
         rpcCoordinator.clearRevocation(environmentId)
     }
 
-    fun retryOfflineHostsImmediately(reason: String, supersedePending: Boolean = true) = reconnect.retryOfflineHostsImmediately(reason, supersedePending)
+    fun retryOfflineHostsImmediately(reason: String, supersedePending: Boolean = true) {
+        reconnect.retryOfflineHostsImmediately(reason, supersedePending)
+        if (allHostsProvider().isEmpty()) readSavedHosts?.invoke()
+    }
     fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = frames.inboxResolutionMeta(itemId)
     fun threadRequestTarget(requestId: String): Pair<String, String>? = frames.threadRequestTarget(requestId)
     fun hasPendingSocket(environmentId: String): Boolean = pendingSockets.containsKey(environmentId)
@@ -539,7 +546,7 @@ internal class LiveGoatCoreClientRuntime(
     private fun dispatchSubscription(
         scopeId: String, environmentId: String?, topic: String, params: JSONObject?, cursor: String?, fallbackToScopeIdOnBlankSubId: Boolean,
     ): String? {
-        val attached = resolveAttachedSocket(environmentId) ?: return null
+        val attached = resolveAttachedSocket(environmentId) ?: return keepForNextConnection(scopeId, environmentId, topic, params)
         val sanitizedParams = if (topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && !cursor.isNullOrBlank()) {
             LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(cursor, existingParamsJson = params?.toString())
         } else params
@@ -552,13 +559,22 @@ internal class LiveGoatCoreClientRuntime(
         return sendSubscriptionFrame(attached, scopeId, topic, paramsStr, cursor, fallback)
     }
 
+    /** A Git or pull request screen that opens while its machine is away: the next connection subscribes for it. */
+    private fun keepForNextConnection(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? {
+        if (topic !in SCREEN_TOPICS || environmentId.isNullOrBlank() || hostLookup(environmentId) == null) return null
+        rpcCoordinator.registerSubscription(
+            scopeId = scopeId, environmentId = environmentId, socketId = "", topic = topic, paramsJson = params?.toString(), cursor = null,
+        ) ?: return null
+        return "waiting-${RpcScopeIdCompactor.compact(scopeId)}".also { rpcCoordinator.bindSubscriptionId(environmentId, scopeId, it) }
+    }
+
     fun unsubscribeOnHost(environmentId: String?, subId: String) {
         if (subId.isBlank()) return
         val attached = resolveAttachedSocket(environmentId)
-        rpcCoordinator.unregisterSubscription(attached?.environmentId ?: environmentId.orEmpty(), subId)
-        val removedByRust = runCatching { bridge.unsubscribeStream(attached?.socketId.orEmpty(), subId, attached != null) }.getOrNull()
+        val wireId = rpcCoordinator.unregisterSubscription(attached?.environmentId ?: environmentId.orEmpty(), subId)
+        val removedByRust = runCatching { bridge.unsubscribeStream(attached?.socketId.orEmpty(), wireId, attached != null) }.getOrNull()
         if (removedByRust == null && attached != null) {
-            sendFireAndForgetFrame(attached.environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
+            sendFireAndForgetFrame(attached.environmentId, JSONObject().put("type", "unsubscribe").put("subId", wireId))
         }
     }
 
@@ -604,6 +620,9 @@ internal class LiveGoatCoreClientRuntime(
         private const val MAX_V3_HYDRATE_PAGES_PER_MACHINE: Int = 64
         const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
         const val MAX_CACHED_THREAD_FLOWS: Int = 16
+        private val SCREEN_TOPICS = setOf(
+            "subscribe_vcs_branch", "subscribe_workspace", "subscribe_vcs_status", "subscribe_pull_request", "subscribe_pull_request_refreshes",
+        )
 
         private fun isTestDispatcher(dispatcher: CoroutineDispatcher): Boolean =
             dispatcher.javaClass.name.contains("TestDispatcher")

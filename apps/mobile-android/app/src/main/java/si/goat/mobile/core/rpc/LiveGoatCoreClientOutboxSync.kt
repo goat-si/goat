@@ -50,6 +50,7 @@ internal class LiveGoatCoreClientOutboxSync(
     @Volatile internal var attachmentUploader: ((String) -> si.goat.mobile.core.media.LiveAttachmentUpload)? = null
     @Volatile internal var onAttachmentBoundToLogicalEnv: ((String, String, String, String) -> Unit)? = null
     @Volatile internal var appStorageDirsProvider: () -> List<java.io.File> = { emptyList() }
+    @Volatile internal var onDeliveryRound: ((LiveGoatCoreClientRuntime.AttachedSocket) -> Unit)? = null
 
     @Volatile private var baselineSurfacesOverride: LiveGoatCoreClientSurfaces? = null
     @Volatile private var cachedDirectBaselineStore: RustThreadBaselineStore? = null
@@ -620,6 +621,7 @@ internal class LiveGoatCoreClientOutboxSync(
             }
         }
         refreshOutboxSnapshots()
+        onDeliveryRound?.invoke(attached)
         targetOutcome
     }
 

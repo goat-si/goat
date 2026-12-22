@@ -61,7 +61,11 @@ internal class LiveHostRpcSessionCoordinator(
         var cursor: String?,
         var ffiSubscriptionId: String? = null,
         var bridgeSubscriptionId: String? = null,
-    )
+        /** The id the subscriber got; a reconnect gives the scope a new one, but it still ends it with this one. */
+        var firstSubscriptionId: String? = null,
+    ) {
+        fun hasId(id: String) = bridgeSubscriptionId == id || ffiSubscriptionId == id || firstSubscriptionId == id
+    }
 
     private val lock = Any()
     private val effectiveMaxPending = maxPendingPerEnv.coerceAtLeast(1)
@@ -167,7 +171,7 @@ internal class LiveHostRpcSessionCoordinator(
         }
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 1L
         val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
-        val rustSub = runCatching {
+        val rustSub = if (socketId.isBlank()) null else runCatching {
             ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
         }.onFailure { err ->
             GoatCoreLog.w(
@@ -190,7 +194,10 @@ internal class LiveHostRpcSessionCoordinator(
     }
 
     fun bindSubscriptionId(environmentId: String, scopeId: String, subscriptionId: String) = synchronized(lock) {
-        desiredByEnv[environmentId]?.get(scopeId)?.bridgeSubscriptionId = subscriptionId
+        desiredByEnv[environmentId]?.get(scopeId)?.let {
+            it.bridgeSubscriptionId = subscriptionId
+            if (it.firstSubscriptionId == null) it.firstSubscriptionId = subscriptionId
+        }
     }
 
     fun subscriptionIdForScope(environmentId: String, scopeId: String): String? = synchronized(lock) {
@@ -210,11 +217,10 @@ internal class LiveHostRpcSessionCoordinator(
         }
     }
 
-    fun unregisterSubscription(environmentId: String, subscriptionId: String) = synchronized(lock) {
+    /** Forgets the subscription and returns the id the host knows it by now. */
+    fun unregisterSubscription(environmentId: String, subscriptionId: String): String = synchronized(lock) {
         val bucket = desiredByEnv[environmentId]
-        val matched = bucket?.values?.firstOrNull {
-            it.bridgeSubscriptionId == subscriptionId || it.ffiSubscriptionId == subscriptionId
-        }
+        val matched = bucket?.values?.firstOrNull { it.hasId(subscriptionId) }
         if (matched != null) {
             bucket.remove(matched.scopeId)
             matched.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
@@ -222,6 +228,7 @@ internal class LiveHostRpcSessionCoordinator(
         } else {
             runCatching { ffi?.unsubscribe(subscriptionId) }
         }
+        matched?.bridgeSubscriptionId ?: subscriptionId
     }
 
     fun removeScope(environmentId: String, scopeId: String) = synchronized(lock) {
@@ -287,22 +294,24 @@ internal class LiveHostRpcSessionCoordinator(
                         ),
                     )
                 }
-                if (matchedFrames.isNotEmpty()) return@synchronized matchedFrames
+                // Subscriptions made while the host was away are not known to Rust yet.
+                val waiting = retained.filterIndexed { i, _ -> i !in claimed }.map(::replayOf)
+                if (matchedFrames.isNotEmpty()) return@synchronized matchedFrames + waiting
             }
         }
-        retained.map { sub ->
-            ReplayedHostSubscription(
-                subscriptionId = sub.bridgeSubscriptionId ?: sub.ffiSubscriptionId,
-                scopeId = sub.scopeId,
-                environmentId = sub.environmentId,
-                topic = sub.topic,
-                paramsJson = sub.paramsJson,
-                cursor = sub.cursor,
-                payloadJson = null,
-                fromRustFfi = false,
-            )
-        }
+        retained.map(::replayOf)
     }
+
+    private fun replayOf(sub: DesiredSubscription) = ReplayedHostSubscription(
+        subscriptionId = sub.bridgeSubscriptionId ?: sub.ffiSubscriptionId,
+        scopeId = sub.scopeId,
+        environmentId = sub.environmentId,
+        topic = sub.topic,
+        paramsJson = sub.paramsJson,
+        cursor = sub.cursor,
+        payloadJson = null,
+        fromRustFfi = false,
+    )
 
     companion object {
         const val DEFAULT_MAX_PENDING_PER_ENV: Int = 128

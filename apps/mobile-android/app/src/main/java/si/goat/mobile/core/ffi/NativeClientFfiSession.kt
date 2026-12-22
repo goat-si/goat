@@ -137,6 +137,7 @@ internal interface NativeClientFfiSession {
     )
     fun closePenSocket(socketId: String, code: Int, reason: String)
     fun clearHostRevocation(environmentId: String): Boolean = false
+    fun nextOutboxRetryDeadlineMs(environmentId: String): Long? = null
 
     fun sendRpcRequest(
         environmentId: String,

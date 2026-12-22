@@ -300,6 +300,7 @@ class UniFFINativeClientBridge internal constructor(
     override fun recordOutboxFailure(clientRequestId: String, socketGeneration: Long, error: String, permanent: Boolean, nowMs: Long) =
         session.recordOutboxFailure(clientRequestId, socketGeneration, error, permanent, nowMs)
     override fun retryOutboxEntry(entryId: String, nowMs: Long) = session.retryOutboxEntry(entryId, nowMs)
+    override fun nextOutboxRetryDeadlineMs(environmentId: String): Long? = session.nextOutboxRetryDeadlineMs(environmentId)
     override fun cancelOutboxEntry(entryId: String, nowMs: Long) = session.cancelOutboxEntry(entryId, nowMs)
     override fun listOutboxEntries(environmentId: String?) = session.listOutboxEntries(environmentId)
 

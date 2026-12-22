@@ -397,6 +397,9 @@ interface NativeClientBridge {
 
     fun retryOutboxEntry(entryId: String, nowMs: Long): Boolean
 
+    /** When the next deferred message of this host may be tried again; null when none waits. */
+    fun nextOutboxRetryDeadlineMs(environmentId: String): Long? = null
+
     fun cancelOutboxEntry(entryId: String, nowMs: Long): Boolean
 
     fun listOutboxEntries(environmentId: String? = null): List<NativeOutboxEntryRecord>
