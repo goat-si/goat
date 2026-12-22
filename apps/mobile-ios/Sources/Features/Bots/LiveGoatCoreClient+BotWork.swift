@@ -1,6 +1,4 @@
 import Foundation
-import Observation
-import SwiftUI
 
 // MARK: - Bot Work Ledger, Stall Control & Chat Approval Models
 
@@ -120,6 +118,10 @@ public struct ChatApprovalTargetBindingRecord: Sendable, Equatable {
 
 public protocol GoatBotWorkClientProtocol: Sendable {
     func listBotWork(environmentID: String?, botID: String) async throws -> [BotWorkRowRecord]
+    /// This bot's work rows and the host's stall controls, now and on every change.
+    func botWorkUpdates(environmentID: String?, botID: String) -> AsyncStream<BotWorkLiveState>
+    /// The chat's stall notices and raw open requests, read from its newest log page.
+    func loadBotChatSignals(botID: String, chatID: String) async throws -> GoatBotChatSignals
     func waitOnStalledBotWork(
         environmentID: String?,
         workerThreadID: String,
@@ -156,27 +158,39 @@ extension LiveGoatCoreClient: GoatBotWorkClientProtocol {
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let payload = (root["value"] as? [String: Any]) ?? root
         let rows = (payload["botWork"] as? [[String: Any]]) ?? []
-        return rows.compactMap { row in
-            guard let workKey = (row["workKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork,
-                  let title = (row["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork else {
-                return nil
-            }
-            let deliverables: BotWorkDeliverablesRecord? = (row["deliverables"] as? [String: Any]).map { d in
-                let done = (d["done"] as? Int) ?? (d["done"] as? NSNumber)?.intValue ?? 0
-                let total = (d["total"] as? Int) ?? (d["total"] as? NSNumber)?.intValue ?? 0
-                return BotWorkDeliverablesRecord(done: max(0, done), total: max(0, total))
-            }
-            return BotWorkRowRecord(
-                workKey: workKey,
-                threadID: (row["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork,
-                title: title,
-                state: BotWorkStateKind(wireValue: (row["state"] as? String) ?? ""),
-                since: (row["since"] as? String) ?? "",
-                machine: (row["machine"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork,
-                resumeAt: (row["resumeAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork,
-                deliverables: deliverables
-            )
+        return rows.compactMap(BotWorkRowRecord.init(wire:))
+    }
+
+    public func botWorkUpdates(environmentID: String?, botID: String) -> AsyncStream<BotWorkLiveState> {
+        let explicit = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork
+        guard let envID = explicit ?? (try? resolveEnvironmentID(explicit: nil)) else { return AsyncStream { $0.finish() } }
+        return frames.botSettings.botWork.subscribe(environmentID: envID, botID: botID)
+    }
+
+    public func loadBotChatSignals(botID: String, chatID: String) async throws -> GoatBotChatSignals {
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        var params: [String: Any] = [
+            "threadId": chatID,
+            "before": UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
+            "limit": ThreadHistoryPageMerger.defaultPageLimit,
+        ]
+        if let machine = target.remoteMachine?.wireObject { params["machine"] = machine }
+        let pageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
+        )
+        var signals = GoatBotChatSignals.parse(pageJSON: pageJSON)
+        let host = frames.botSettings.snapshot(for: target.transportEnvironmentID)
+        signals.environmentID = target.transportEnvironmentID
+        signals.canAnswerFromChat = target.remoteMachine == nil && host.isOwner && host.canOperate(connected: true)
+        // An archived worker, or one already on another run, is no longer this stall (`BotStallDock.tsx:57-60`).
+        signals.stallNotices.removeAll { notice in
+            let key = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: notice.threadID)
+            guard let card = frames.lock.withLock({ frames.cardsByEnv[target.botEnvironmentID]?[key] }) else { return false }
+            return card.summary.isArchived || (card.activeRunID.map { $0 != notice.runID } ?? false)
         }
+        return signals
     }
 
     public func waitOnStalledBotWork(
@@ -317,6 +331,22 @@ extension MobileBotWorkForwarding {
         try await mobileLiveClient(self).listBotWork(environmentID: environmentID, botID: botID)
     }
 
+    public func botWorkUpdates(environmentID: String?, botID: String) -> AsyncStream<BotWorkLiveState> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task {
+                if let live = try? await mobileLiveClient(self) {
+                    for await state in live.botWorkUpdates(environmentID: environmentID, botID: botID) { continuation.yield(state) }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func loadBotChatSignals(botID: String, chatID: String) async throws -> GoatBotChatSignals {
+        try await mobileLiveClient(self).loadBotChatSignals(botID: botID, chatID: chatID)
+    }
+
     public func waitOnStalledBotWork(
         environmentID: String?,
         workerThreadID: String,
@@ -353,7 +383,7 @@ extension MobileBotWorkForwarding {
     }
 }
 
-// MARK: - Stall Filtering & Observable Controller (`apps/web/src/bot-home/BotStallDock.tsx`)
+// MARK: - Stall Filtering (`apps/web/src/bot-home/BotStallDock.tsx`)
 
 public enum BotWorkStallFilter {
     public static func sameInstant(_ lhs: String, _ rhs: String) -> Bool {
@@ -397,196 +427,6 @@ public enum BotWorkStallFilter {
                 lastActivityAt: notice.lastActivityAt,
                 title: row.title
             )
-        }
-    }
-}
-
-@Observable
-@MainActor
-public final class BotWorkController {
-    public private(set) var rows: [BotWorkRowRecord] = []
-    public private(set) var isLoading = false
-    public private(set) var busyStallID: String?
-    public private(set) var handledStallIDs: Set<String> = []
-    public private(set) var errorMessage: String?
-
-    private let client: any GoatCoreClientProtocol
-    public let environmentID: String?
-    public let botID: String
-
-    public init(client: any GoatCoreClientProtocol, environmentID: String?, botID: String) {
-        self.client = client
-        self.environmentID = environmentID
-        self.botID = botID
-    }
-
-    public func refresh() async {
-        guard let workClient = client as? any GoatBotWorkClientProtocol else { return }
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            rows = try await workClient.listBotWork(environmentID: environmentID, botID: botID)
-            errorMessage = nil
-        } catch {
-            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: "Could not load bot work.")
-        }
-    }
-
-    public func visibleStalls(
-        from notices: [BotWorkStallNotice],
-        archivedThreadIDs: Set<String> = [],
-        activeRunIDByThreadID: [String: String] = [:]
-    ) -> [BotWorkStallNotice] {
-        BotWorkStallFilter.activeStalls(
-            notices: notices,
-            workRows: rows,
-            archivedThreadIDs: archivedThreadIDs,
-            activeRunIDByThreadID: activeRunIDByThreadID
-        ).filter { !handledStallIDs.contains($0.id) }
-    }
-
-    public func keepWaiting(on stall: BotWorkStallNotice) async {
-        await performStallAction(stall, stop: false)
-    }
-
-    public func stopStalled(_ stall: BotWorkStallNotice) async {
-        await performStallAction(stall, stop: true)
-    }
-
-    private func performStallAction(_ stall: BotWorkStallNotice, stop: Bool) async {
-        guard busyStallID == nil, let workClient = client as? any GoatBotWorkClientProtocol else { return }
-        busyStallID = stall.id
-        errorMessage = nil
-        defer { busyStallID = nil }
-        do {
-            let outcome = stop
-                ? try await workClient.stopStalledBotWork(
-                    environmentID: environmentID, workerThreadID: stall.threadID,
-                    runID: stall.runID, lastActivityAt: stall.lastActivityAt
-                )
-                : try await workClient.waitOnStalledBotWork(
-                    environmentID: environmentID, workerThreadID: stall.threadID,
-                    runID: stall.runID, lastActivityAt: stall.lastActivityAt
-                )
-            switch outcome {
-            case .applied, .alreadyCleared:
-                handledStallIDs.insert(stall.id)
-            }
-        } catch {
-            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: "Could not update stalled work.")
-        }
-    }
-}
-
-// MARK: - Bot Stall Dock & Ledger UI (`DESIGN.md` monochrome tokens, EN/KO)
-
-public struct BotStallDockView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    let stalls: [BotWorkStallNotice]
-    let busyStallID: String?
-    let errorMessage: String?
-    let onStop: (BotWorkStallNotice) -> Void
-    let onKeepWaiting: (BotWorkStallNotice) -> Void
-    let onOpenTask: (String) -> Void
-
-    public init(
-        stalls: [BotWorkStallNotice],
-        busyStallID: String?,
-        errorMessage: String? = nil,
-        onStop: @escaping (BotWorkStallNotice) -> Void,
-        onKeepWaiting: @escaping (BotWorkStallNotice) -> Void,
-        onOpenTask: @escaping (String) -> Void
-    ) {
-        self.stalls = stalls
-        self.busyStallID = busyStallID
-        self.errorMessage = errorMessage
-        self.onStop = onStop
-        self.onKeepWaiting = onKeepWaiting
-        self.onOpenTask = onOpenTask
-    }
-
-    public var body: some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        if !stalls.isEmpty {
-            VStack(spacing: 8) {
-                ForEach(stalls) { stall in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            onOpenTask(stall.threadID)
-                        } label: {
-                            Text(isKo
-                                ? "“\(stall.title)” 작업이 진행되지 않고 있습니다."
-                                : "“\(stall.title)” hasn’t shown progress recently.")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.foreground.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-
-                        if let errorMessage, !errorMessage.isEmpty {
-                            Text(errorMessage)
-                                .font(.caption)
-                                .foregroundStyle(palette.danger.color)
-                        }
-
-                        HStack(spacing: 8) {
-                            Button(isKo ? "중지" : "Stop") {
-                                onStop(stall)
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.danger.color)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(palette.screen.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .disabled(busyStallID != nil)
-
-                            Button(isKo ? "계속 기다리기" : "Keep waiting") {
-                                onKeepWaiting(stall)
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.foreground.color)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(palette.screen.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .disabled(busyStallID != nil)
-                        }
-                    }
-                    .padding(12)
-                    .background(palette.card.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-}
-
-/// Container mounting `BotStallDockView` inside `GoatBotChatView` when active bot work stalls.
-struct GoatBotStallDockContainerView: View {
-    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
-    let viewModel: GoatBotFullViewModel
-    @State private var controller: BotWorkController?
-    @State private var stallNotices: [BotWorkStallNotice] = []
-
-    var body: some View {
-        let stalls = controller?.visibleStalls(from: stallNotices) ?? []
-        BotStallDockView(
-            stalls: stalls,
-            busyStallID: controller?.busyStallID,
-            errorMessage: controller?.errorMessage,
-            onStop: { stall in Task { await controller?.stopStalled(stall) } },
-            onKeepWaiting: { stall in Task { await controller?.keepWaiting(on: stall) } },
-            onOpenTask: { threadID in viewModel.navigation.openThread(threadID) }
-        )
-        .task(id: "\(viewModel.bot?.machineID ?? "")::\(viewModel.bot?.id ?? "")") {
-            guard let workspace, let bot = viewModel.bot, !bot.id.isEmpty else { controller = nil; return }
-            let next = BotWorkController(client: workspace.client, environmentID: bot.machineID, botID: bot.id)
-            controller = next
-            await next.refresh()
         }
     }
 }

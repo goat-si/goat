@@ -67,6 +67,99 @@ public struct LiveHtmlHeightCoalescer: Sendable, Equatable {
     }
 }
 
+// MARK: - Touch gate for `sendPrompt`
+
+/// A visual's script can call `goat.sendPrompt` whenever it likes, so a prompt goes out only right after the person's own
+/// touch on the visual (RN `isRecentNativeTouch`, `LiveVisualWebView.tsx:128, 1552-1556`), once per touch.
+@MainActor
+final class LiveHtmlTouchGate {
+    static let window: TimeInterval = 1.5
+    private var lastTouchEnd: TimeInterval?
+
+    func recordTouchEnd(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) { lastTouchEnd = now }
+
+    func takePrompt(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        #if canImport(UIKit)
+        return consumeTouch(at: now)
+        #else
+        return true // Only iOS ships this view; the macOS test host has no touch.
+        #endif
+    }
+
+    func consumeTouch(at now: TimeInterval) -> Bool {
+        guard let last = lastTouchEnd, now >= last, now - last <= Self.window else { return false }
+        lastTouchEnd = nil
+        return true
+    }
+}
+
+#if canImport(UIKit) && canImport(WebKit)
+/// Reports finished touches on the web view above it. It never recognizes, so scrolling and links work as before.
+private struct LiveHtmlTouchObserver: UIViewRepresentable {
+    let gate: LiveHtmlTouchGate
+
+    func makeUIView(context: Context) -> MarkerView { MarkerView(gate: gate) }
+    func updateUIView(_ view: MarkerView, context: Context) {}
+    static func dismantleUIView(_ view: MarkerView, coordinator: ()) { view.detach() }
+
+    final class MarkerView: UIView {
+        private let recognizer: TouchEndRecognizer
+
+        init(gate: LiveHtmlTouchGate) {
+            recognizer = TouchEndRecognizer(gate: gate)
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            recognizer.marker = self
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            window?.addGestureRecognizer(recognizer)
+        }
+
+        func detach() { recognizer.view?.removeGestureRecognizer(recognizer) }
+    }
+
+    final class TouchEndRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+        private let gate: LiveHtmlTouchGate
+        weak var marker: UIView?
+
+        init(gate: LiveHtmlTouchGate) {
+            self.gate = gate
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            delegate = self
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            gate.recordTouchEnd()
+            state = .failed
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let marker, let window = marker.window,
+                  marker.convert(marker.bounds, to: window).contains(touch.location(in: window)) else { return false }
+            var view = touch.view
+            while let candidate = view, !(candidate is WKWebView) { view = candidate.superview }
+            return view != nil
+        }
+
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+}
+#endif
+
 // MARK: - LiveHtmlWebView (SwiftUI Container)
 
 /// Hardened `WKWebView` container supporting `live-html`, `svg`, `html.render`, and `McpApp` fragments/URIs.
@@ -108,6 +201,7 @@ public struct LiveHtmlWebView: View {
     @State private var isReady: Bool = false
     @State private var crashRecovery = LiveHtmlCrashRecovery()
     @State private var runtimeError: String?
+    @State private var touchGate = LiveHtmlTouchGate()
     @State private var isExpandedSheetPresented = false
     @State private var reloadGeneration: Int = 0
     @State private var bridgeSecret: String = LiveHtmlSecurityPolicy.generateBridgeSecret()
@@ -240,7 +334,7 @@ public struct LiveHtmlWebView: View {
                         } else if case .openLink(let url) = msg {
                             onOpenExternalURL?(url)
                         } else if case .sendPrompt(let prompt) = msg {
-                            onSendPrompt?(prompt)
+                            if touchGate.takePrompt() { onSendPrompt?(prompt) }
                         }
                         onMcpAppMessage?(msg)
                     },
@@ -262,6 +356,9 @@ public struct LiveHtmlWebView: View {
                 .id("\(mode.rawValue):\(sourceURL?.absoluteString ?? "inline"):\(reloadGeneration)")
                 .opacity(isReady ? 1.0 : 0.0)
                 .animation(.easeOut(duration: 0.14), value: isReady)
+                #if canImport(UIKit)
+                .background(LiveHtmlTouchObserver(gate: touchGate))
+                #endif
 
                 if !isReady {
                     ProgressView()

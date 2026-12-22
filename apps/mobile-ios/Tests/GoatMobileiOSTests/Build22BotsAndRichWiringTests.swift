@@ -1,9 +1,12 @@
 import Foundation
+import Observation
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 #if canImport(AppKit)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 
 /// Build 22 lane C: the stalled work dock and `bot_work_changed` (I-2), bot composer image paste (I-24), live HTML
@@ -120,9 +123,10 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
     }
 
     func testBotComposerWiresImagePaste() throws {
-        let composer = try source("Features/Bots/Chat/GoatBotComposerViews.swift")
-        XCTAssertTrue(composer.contains("ComposerTextEditor("), "a SwiftUI TextField cannot take pasted images")
-        XCTAssertTrue(composer.contains("onPasteImages:"))
+        XCTAssertTrue(try source("Features/Bots/Chat/GoatBotComposerViews.swift").contains("GoatBotComposerEditor("))
+        let editor = try source("Features/Bots/Chat/GoatBotComposerEditor.swift")
+        XCTAssertTrue(editor.contains("ComposerTextEditor("), "a SwiftUI TextField cannot take pasted images")
+        XCTAssertTrue(editor.contains("viewModel.stagePastedImages(payloads)"))
     }
 
     func testLiveHtmlFencePassesSendPrompt() throws {
@@ -134,5 +138,466 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         XCTAssertTrue(try source("Features/Bots/Chat/GoatBotComposerViews.swift").contains("GoatBotChatApproval"))
         XCTAssertTrue(try source("Features/Settings/Bot/SettingsBotSettingsBuilders.swift").contains("queryBotApiStatus"))
         XCTAssertTrue(try source("Features/Settings/Bot/SettingsBotSettingsPages.swift").contains("SettingsBotApi"))
+    }
+
+    // MARK: - I-2: work rows, stall notices, Stop and Keep waiting
+
+    /// Records every call and answers a bot chat's reads from a page of log lines.
+    final class Host: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [(method: String, params: [String: Any])] = []
+        private var storedLines: [[String: Any]]
+        private var refusals: [String: (code: String, message: String)] = [:]
+
+        init(lines: [[String: Any]] = []) { storedLines = lines }
+
+        var lines: [[String: Any]] {
+            get { lock.withLock { storedLines } }
+            set { lock.withLock { storedLines = newValue } }
+        }
+        func refuse(_ method: String, code: String, message: String) { lock.withLock { refusals[method] = (code, message) } }
+        func calls(_ method: String) -> [[String: Any]] { lock.withLock { recorded.filter { $0.method == method }.map(\.params) } }
+
+        func attach(to bridge: FakeNativeClientBridge) {
+            bridge.rpcStructuredResponder = { [self] method, paramsJSON in
+                let (refusal, page) = lock.withLock {
+                    recorded.append((method, LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]))
+                    return (refusals[method], storedLines)
+                }
+                if let refusal { return (false, nil, refusal.code, refusal.message) }
+                switch method {
+                case "list_bot_work": return (true, json(["botWork": [workRow()]]), nil, nil)
+                case "read_page": return (true, json(["lines": page, "hasMore": false]), nil, nil)
+                default: return (true, "{}", nil, nil)
+                }
+            }
+        }
+    }
+
+    func emit(_ frame: [String: Any], _ bridge: FakeNativeClientBridge, _ client: LiveGoatCoreClient, _ socketID: String) async {
+        bridge.emitInboundFrame(environmentID: Self.hubEnvID, socketID: socketID, rawJSON: Self.json(frame))
+        await client.waitForDrainIdle()
+    }
+
+    func testBotWorkUpdatesFollowPushedRowsCapabilitiesAndResets() async throws {
+        let bridge = FakeNativeClientBridge()
+        let (client, socket) = try await connectedHub(bridge, stallStop: false)
+        var updates = client.botWorkUpdates(environmentID: Self.hubEnvID, botID: "goat").makeAsyncIterator()
+        var other = client.botWorkUpdates(environmentID: Self.hubEnvID, botID: "helper").makeAsyncIterator()
+        let first = await updates.next()
+        XCTAssertEqual(first, BotWorkLiveState(rows: nil, stallAlerts: true, stallStop: false))
+        _ = await other.next()
+
+        await emit(["type": "bot_work_changed", "subId": "c", "botId": "goat", "rows": [
+            Self.workRow(), ["workKey": "docs", "title": "Docs", "state": "queued", "since": "2026-12-22T00:00:00Z"],
+        ]], bridge, client, socket)
+        let pushed = await updates.next()
+        XCTAssertEqual(pushed?.rows?.map(\.title), ["Build Release", "Docs"])
+        XCTAssertEqual(pushed?.rows?.map(\.state), [.noProgress, .queued])
+        XCTAssertNil(pushed?.rows?.last?.threadID)
+        let unrelated = await other.next()
+        XCTAssertNil(unrelated?.rows, "another bot's rows stay its own")
+
+        await emit(["type": "cards_reset", "subId": "c", "machine": ["nodeId": "peer"]], bridge, client, socket)
+        await emit(["type": "host_status", "botStallAlerts": true, "botStallStop": true], bridge, client, socket)
+        let upgraded = await updates.next()
+        XCTAssertEqual(upgraded?.stallStop, true)
+        XCTAssertEqual(upgraded?.rows?.count, 2, "another machine's reset keeps this machine's rows")
+
+        await emit(["type": "cards_reset", "subId": "c"], bridge, client, socket)
+        let reset = await updates.next()
+        XCTAssertNotNil(reset)
+        XCTAssertNil(reset?.rows)
+    }
+
+    /// Scripted bot work: the test owns the stream, so each step is awaited and nothing sleeps.
+    actor ScriptedWork: GoatBotWorkClientProtocol {
+        nonisolated let stream: AsyncStream<BotWorkLiveState>
+        nonisolated let updates: AsyncStream<BotWorkLiveState>.Continuation
+        var signals = GoatBotChatSignals()
+        private(set) var listed = 0
+        private(set) var signalReads = 0
+        private(set) var actions: [String] = []
+        var outcome: Result<BotStallActionOutcome, GoatCoreError> = .success(.applied)
+
+        init() { (stream, updates) = AsyncStream.makeStream() }
+        func set(signals: GoatBotChatSignals) { self.signals = signals }
+        func set(outcome: Result<BotStallActionOutcome, GoatCoreError>) { self.outcome = outcome }
+
+        nonisolated func botWorkUpdates(environmentID: String?, botID: String) -> AsyncStream<BotWorkLiveState> { stream }
+        func listBotWork(environmentID: String?, botID: String) async throws -> [BotWorkRowRecord] {
+            listed += 1
+            return [workRow()].compactMap(BotWorkRowRecord.init(wire:))
+        }
+        func loadBotChatSignals(botID: String, chatID: String) async throws -> GoatBotChatSignals {
+            signalReads += 1
+            return signals
+        }
+        func waitOnStalledBotWork(environmentID: String?, workerThreadID: String, runID: String, lastActivityAt: String) async throws -> BotStallActionOutcome {
+            actions.append("wait \(workerThreadID) \(runID) \(lastActivityAt)")
+            return try outcome.get()
+        }
+        func stopStalledBotWork(environmentID: String?, workerThreadID: String, runID: String, lastActivityAt: String) async throws -> BotStallActionOutcome {
+            actions.append("stop \(workerThreadID) \(runID) \(lastActivityAt)")
+            return try outcome.get()
+        }
+        func sendChatApproval(environmentID: String?, threadID: String, text: String, binding: ChatApprovalTargetBindingRecord) async throws {}
+    }
+
+    func follow(_ states: [BotWorkLiveState], _ work: ScriptedWork) async -> BotWorkController {
+        let controller = BotWorkController(client: work, environmentID: Self.hubEnvID, botID: "goat")
+        for state in states { work.updates.yield(state) }
+        work.updates.finish()
+        await controller.follow()
+        return controller
+    }
+
+    func testStallsShowOnlyWhileTheHostStillReportsThatQuietStretch() async throws {
+        let work = ScriptedWork()
+        await work.set(signals: GoatBotChatSignals.parse(pageJSON: Self.json(["lines": [
+            Self.stallLine(), Self.stallLine(seq: 2, threadID: "thr-other"),
+        ]])))
+        let stalled = [Self.workRow()].compactMap(BotWorkRowRecord.init(wire:))
+        let controller = await follow([BotWorkLiveState(stallAlerts: true, stallStop: true)], work)
+        let listed = await work.listed
+        XCTAssertEqual(listed, 1, "the list is read when the host has sent no rows yet")
+        XCTAssertEqual(controller.rows, stalled)
+        XCTAssertTrue(controller.currentStalls.isEmpty, "no notice, no run to act on")
+        XCTAssertEqual(controller.stallsMissingNotice.count, 1)
+        await controller.loadNotices(botID: "goat", chatID: Self.botThreadID)
+        XCTAssertEqual(controller.currentStalls.map(\.runID), ["run-w1"])
+        XCTAssertEqual(controller.currentStalls.map(\.title), ["Build Release"])
+        await controller.loadNotices(botID: "goat", chatID: Self.botThreadID)
+        let reads = await work.signalReads
+        XCTAssertEqual(reads, 1, "explained stalls read nothing again")
+
+        let moved = await follow([
+            BotWorkLiveState(rows: stalled, stallAlerts: true),
+            BotWorkLiveState(rows: [Self.workRow(state: "working")].compactMap(BotWorkRowRecord.init(wire:)), stallAlerts: true),
+        ], ScriptedWork())
+        XCTAssertEqual(moved.rows.map(\.state), [.working])
+        XCTAssertTrue(moved.stallsMissingNotice.isEmpty)
+
+        let silent = ScriptedWork()
+        let unsupported = await follow([BotWorkLiveState(rows: stalled, stallAlerts: false)], silent)
+        XCTAssertTrue(unsupported.stallsMissingNotice.isEmpty && unsupported.currentStalls.isEmpty)
+        let unsupportedLists = await silent.listed
+        XCTAssertEqual(unsupportedLists, 0)
+    }
+
+    func testStopAndKeepWaitingActOnTheExactRunAndKeepAFailedCard() async throws {
+        let work = ScriptedWork()
+        await work.set(signals: GoatBotChatSignals.parse(pageJSON: Self.json(["lines": [Self.stallLine()]])))
+        let controller = await follow([BotWorkLiveState(stallAlerts: true, stallStop: true)], work)
+        await controller.loadNotices(botID: "goat", chatID: Self.botThreadID)
+        let stall = try XCTUnwrap(controller.currentStalls.first)
+        await work.set(outcome: .failure(.rpcFailure(message: "The computer is busy.")))
+        await controller.stopStalled(stall)
+        XCTAssertEqual(controller.failedStallID, stall.id)
+        XCTAssertEqual(controller.currentStalls, [stall], "a failed stop keeps the card")
+        await work.set(outcome: .success(.applied))
+        await controller.keepWaiting(on: stall)
+        XCTAssertTrue(controller.currentStalls.isEmpty)
+        XCTAssertNil(controller.failedStallID)
+        let actions = await work.actions
+        XCTAssertEqual(actions, ["stop thr-w1 run-w1 \(Self.stalledSince)", "wait thr-w1 run-w1 \(Self.stalledSince)"])
+    }
+
+    func testStallDockCopyIsEnglishAndKorean() {
+        let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
+        XCTAssertEqual([BotStallDockCopy.stop(locale: en), BotStallDockCopy.wait(locale: en)], ["Stop", "Keep waiting"])
+        XCTAssertEqual([BotStallDockCopy.stop(locale: ko), BotStallDockCopy.wait(locale: ko)], ["중지", "계속 기다리기"])
+    }
+
+    // MARK: - I-24: pasted images
+
+    func testPastedImagesJoinTheBotDraft() async throws {
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let png = ComposerPastedImagePayload(data: Data([0x89, 0x50]), mimeType: "image/png", fileExtension: "PNG")
+        XCTAssertEqual(viewModel.stagePastedImages([png, png]), 2)
+        XCTAssertEqual(viewModel.attachments.map(\.mimeType), ["image/png", "image/png"])
+        XCTAssertTrue(viewModel.attachments.allSatisfy { $0.fileName.hasPrefix("pasted-image-") && $0.fileName.hasSuffix(".png") })
+        XCTAssertTrue(viewModel.canSubmit)
+        let oversized = ComposerPastedImagePayload(data: Data(), mimeType: "image/png", fileExtension: "png", wasOversized: true)
+        XCTAssertEqual(viewModel.stagePastedImages([oversized]), 0)
+        XCTAssertNotNil(viewModel.attachmentAlert)
+        viewModel.discardStagedAttachments()
+
+        let bot = try XCTUnwrap(viewModel.bot)
+        viewModel.bot = GoatBotFullBot(
+            id: bot.id, name: bot.name, machineName: bot.machineName, isConnected: true, chats: bot.chats, acceptsAttachments: false
+        )
+        XCTAssertEqual(viewModel.stagePastedImages([png]), 0, "a chat that takes no files drops the paste")
+        XCTAssertTrue(viewModel.attachments.isEmpty)
+    }
+
+    #if os(iOS)
+    /// The shipped path: an image on the clipboard, Paste in the bot chat's own editor, a tile on the draft.
+    func testPastingAnImageInTheBotEditorStagesIt() async throws {
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: GoatBotChatView(viewModel: viewModel).environment(\.goatPalette, .light)
+        )
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+        func editor(in view: UIView) -> ComposerKeyTextView? {
+            (view as? ComposerKeyTextView) ?? view.subviews.lazy.compactMap(editor(in:)).first
+        }
+        let field = try XCTUnwrap(editor(in: window))
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        defer { UIPasteboard.general.items = [] }
+        let staged = expectation(description: "staged")
+        withObservationTracking { _ = viewModel.attachments } onChange: { staged.fulfill() }
+        field.paste(nil)
+        await fulfillment(of: [staged], timeout: 10)
+        XCTAssertEqual(viewModel.attachments.count, 1)
+        XCTAssertEqual(viewModel.attachments.first?.mimeType.hasPrefix("image/"), true)
+        viewModel.discardStagedAttachments()
+    }
+    #endif
+
+    // MARK: - I-25: live HTML prompts
+
+    func testLiveHtmlPromptNeedsARecentTouchAndEachTouchSendsOnce() {
+        let gate = LiveHtmlTouchGate()
+        XCTAssertFalse(gate.consumeTouch(at: 10), "a script cannot send by itself")
+        gate.recordTouchEnd(at: 10)
+        XCTAssertFalse(gate.consumeTouch(at: 11.6))
+        gate.recordTouchEnd(at: 20)
+        XCTAssertTrue(gate.consumeTouch(at: 21.5))
+        XCTAssertFalse(gate.consumeTouch(at: 21.5))
+    }
+
+    func testBotLiveHtmlPromptSendsAMessageAndKeepsTheDraft() async throws {
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        viewModel.composerText = "my draft"
+        let action = try XCTUnwrap(viewModel.liveHtmlSendPrompt)
+        let handler = try XCTUnwrap(ThreadFencedBlockView.promptHandler(action))
+        handler("   ")
+        let before = viewModel.rows.count
+        handler("  Show the failing tests  ")
+        XCTAssertEqual(viewModel.rows.count, before + 1)
+        XCTAssertEqual(viewModel.rows.last?.text, "Show the failing tests")
+        XCTAssertEqual(viewModel.rows.last?.kind, .user)
+        XCTAssertEqual(viewModel.composerText, "my draft")
+
+        let other = try XCTUnwrap(viewModel.chats.last { $0.id != viewModel.chatID })
+        viewModel.selectChat(other.id)
+        let switched = viewModel.rows.count
+        handler("Late")
+        XCTAssertEqual(viewModel.rows.count, switched, "a prompt from the chat left behind goes nowhere")
+        XCTAssertNotEqual(viewModel.liveHtmlSendPrompt, action)
+        XCTAssertNil(ThreadFencedBlockView.promptHandler(nil))
+    }
+
+    func testThreadLiveHtmlPromptQueuesOnThatThread() async throws {
+        let client = PreviewGoatCoreClient()
+        let snapshot = try await client.loadWorkspaceSnapshot()
+        let viewModel = ThreadDetailViewModel(threadID: try XCTUnwrap(snapshot.threads.first).id, client: client)
+        await viewModel.load()
+        viewModel.draftText = "my draft"
+        let queued = expectation(description: "queued")
+        withObservationTracking { _ = viewModel.outboxEntries } onChange: { queued.fulfill() }
+        try XCTUnwrap(ThreadFencedBlockView.promptHandler(.thread(viewModel)))("Explain step 2")
+        await fulfillment(of: [queued], timeout: 10)
+        XCTAssertEqual(viewModel.outboxEntries.last?.text, "Explain step 2")
+        XCTAssertEqual(viewModel.draftText, "my draft")
+    }
+
+    // MARK: - I-28: typed approvals
+
+    nonisolated static func approvalLine(_ requestID: String = "req-1", seq: Int = 1, summary: String = "Run make") -> [String: Any] {
+        [
+            "v": 1, "seq": seq, "at": "2026-12-22T00:00:01.234Z", "type": "request.opened", "requestId": requestID,
+            "runId": "run-1", "itemId": NSNull(), "kind": "approval", "summary": summary,
+        ]
+    }
+
+    /// The expected digest is Node's `sha256(JSON.stringify([...]))`, the Web client's own computation.
+    func testApprovalBindingMatchesTheWebAndHostDigest() throws {
+        let request = try XCTUnwrap(GoatBotOpenRequest(wire: [
+            "requestId": "req-1", "kind": "approval", "summary": "Run \"rm -rf ./build\" \\ 배포/😀",
+            "context": "line1\nline2\t\u{01}\u{1F}\u{7F}\u{2028}", "itemId": "item-1", "expiresAt": "2026-12-22T00:30:00.500Z",
+        ], openedAt: "2026-12-22T00:00:01.234Z"))
+        let binding = try XCTUnwrap(GoatBotTypedApproval.binding(for: request))
+        XCTAssertEqual(binding.approvalContentHash, "sha256:dceca81a14f2f32f2792be8b5f3a5beaed910b89edb772f62c5b47465dd912e7")
+        XCTAssertEqual(binding.cardRevision, 1_797_897_601_234)
+        XCTAssertEqual(binding.expiresAtMs, 1_797_899_400_500)
+
+        func binds(_ change: [String: Any], openedAt: String? = "2026-12-22T00:00:01.234Z") -> ChatApprovalTargetBindingRecord? {
+            GoatBotOpenRequest(wire: Self.approvalLine().merging(change) { $1 }, openedAt: openedAt).flatMap(GoatBotTypedApproval.binding(for:))
+        }
+        XCTAssertEqual(binds([:])?.expiresAtMs, 1_797_897_601_234 + 600_000)
+        XCTAssertNil(binds(["kind": "secret"]))
+        XCTAssertNil(binds(["computerUseApp": ["name": "Mail"]]))
+        XCTAssertNil(binds([:], openedAt: nil))
+    }
+
+    func testTypedWordsAndTheOpenRequestFold() {
+        for word in ["yes", " Yes! ", "승인.", "ㅇㅇ", "no", "거절", "취소!"] { XCTAssertTrue(GoatBotTypedApproval.isAnswer(word), word) }
+        for word in ["yes please", "yes?", "", "승인해줘"] { XCTAssertFalse(GoatBotTypedApproval.isAnswer(word), word) }
+        let signals = GoatBotChatSignals.parse(pageJSON: Self.json(["lines": [
+            Self.approvalLine("old", seq: 1),
+            ["seq": 2, "type": "checkpoint", "fold": ["openRequests": [
+                Self.approvalLine("kept").merging(["openedAt": "2026-12-22T00:00:00Z"]) { $1 },
+            ]]],
+            Self.approvalLine("gone", seq: 3),
+            ["seq": 4, "type": "request.resolved", "requestId": "gone", "outcome": "accept"],
+        ]]))
+        XCTAssertEqual(signals.openRequests.map(\.requestID), ["kept"])
+        XCTAssertEqual(signals.openRequests.first?.openedAt, "2026-12-22T00:00:00Z")
+    }
+
+    /// The live client's bot chat with one approval open, its host, and the answer controller.
+    func approvalChat(trust: String = "owner") async throws -> (GoatBotFullViewModel, Host, GoatBotChatApprovalController) {
+        let bridge = FakeNativeClientBridge()
+        let host = Host(lines: [Self.approvalLine()])
+        host.attach(to: bridge)
+        let (client, _) = try await connectedHub(bridge, trust: trust)
+        let viewModel = GoatBotFullViewModel(service: ClientGoatBotFullService(client: client))
+        viewModel.liveVoiceClient = client
+        await viewModel.start()
+        await GoatBotFullTestHarness.settle(viewModel)
+        XCTAssertEqual(viewModel.approvals.map(\.requestID), ["req-1"])
+        return (viewModel, host, GoatBotChatApprovalController())
+    }
+
+    func testTypedYesAnswersTheShownCard() async throws {
+        let (viewModel, host, approval) = try await approvalChat()
+        await approval.prepare(viewModel)
+        XCTAssertEqual(approval.target?.binding.requestID, "req-1")
+        let rows = viewModel.rows.count
+        viewModel.composerText = "승인"
+        await approval.submit(viewModel)?.value
+        let sent = try XCTUnwrap(host.calls("send_chat_approval").first)
+        XCTAssertEqual(sent["threadId"] as? String, Self.botThreadID)
+        XCTAssertEqual(sent["text"] as? String, "승인")
+        XCTAssertEqual((sent["chatApprovalBinding"] as? [String: Any])?["requestId"] as? String, "req-1")
+        XCTAssertEqual(viewModel.composerText, "")
+        XCTAssertEqual(viewModel.rows.count, rows, "the answer is not also a message")
+        XCTAssertTrue(viewModel.approvalsInFlight.contains("req-1"), "the card stays locked until the log closes it")
+        XCTAssertNil(approval.error)
+    }
+
+    func testARefusedAnswerKeepsTheTextAndReleasesTheCard() async throws {
+        let (viewModel, host, approval) = try await approvalChat()
+        host.refuse("send_chat_approval", code: "chat_approval_changed", message: "Approval card changed; tap the card to review.")
+        let rows = viewModel.rows.count
+        viewModel.composerText = "yes"
+        await approval.submit(viewModel)?.value
+        XCTAssertEqual(host.calls("send_chat_approval").count, 1)
+        XCTAssertEqual(viewModel.composerText, "yes")
+        XCTAssertEqual(viewModel.rows.count, rows)
+        XCTAssertFalse(viewModel.approvalsInFlight.contains("req-1"))
+        XCTAssertNotNil(approval.error)
+    }
+
+    func testACardThatChangedSinceItWasDrawnIsNeverAnswered() async throws {
+        let (viewModel, host, approval) = try await approvalChat()
+        host.lines = [Self.approvalLine(summary: "Delete everything")]
+        viewModel.composerText = "yes"
+        await approval.submit(viewModel)?.value
+        XCTAssertTrue(host.calls("send_chat_approval").isEmpty)
+        XCTAssertEqual(viewModel.composerText, "yes")
+        XCTAssertNotNil(approval.error)
+    }
+
+    func testAnythingElseIsStillAMessage() async throws {
+        // The host takes the word but not as an answer.
+        let (refused, refusedHost, first) = try await approvalChat()
+        refusedHost.refuse("send_chat_approval", code: "invalid_params", message: "Not an answer.")
+        refused.composerText = "yes"
+        await first.submit(refused)?.value
+        XCTAssertEqual(refused.rows.last?.text, "yes")
+        XCTAssertEqual(refused.composerText, "")
+
+        // A phone without owner trust never answers from chat, and no hint offers it.
+        let (guest, guestHost, second) = try await approvalChat(trust: "standard")
+        await second.prepare(guest)
+        XCTAssertNil(second.target)
+        guest.composerText = "yes"
+        await second.submit(guest)?.value
+        XCTAssertTrue(guestHost.calls("send_chat_approval").isEmpty)
+        XCTAssertEqual(guest.rows.last?.text, "yes")
+
+        // Other words skip the approval path at once.
+        let (words, wordsHost, third) = try await approvalChat()
+        words.composerText = "yes please"
+        XCTAssertNil(third.submit(words))
+        XCTAssertEqual(words.rows.last?.text, "yes please")
+        XCTAssertTrue(wordsHost.calls("send_chat_approval").isEmpty)
+    }
+
+    // MARK: - I-28: bot API status
+
+    func testBotApiCardReadsStatusAndCallsOnly() async throws {
+        let bridge = FakeNativeClientBridge()
+        let ops = Host()
+        ops.attach(to: bridge)
+        let answer = bridge.rpcStructuredResponder
+        bridge.rpcStructuredResponder = { method, params in
+            let base = answer?(method, params)
+            guard method == "bot_api" else { return base ?? (true, "{}", nil, nil) }
+            let request = LiveGoatCoreClientProjections.parseJSONObject(params)?["request"] as? [String: Any]
+            if request?["op"] as? String == "list_attempts" {
+                return (true, Self.json(["botApi": ["kind": "attempts", "botId": "goat", "attempts": [
+                    ["at": "2026-12-22T00:00:00Z", "firstAt": "2026-12-22T00:00:00Z", "status": 401, "code": "unauthorized",
+                     "asOwner": false, "count": 3],
+                ]]]), nil, nil)
+            }
+            return (true, Self.json(["botApi": ["kind": "status", "status": [
+                "botId": "goat", "enabled": true, "keyHint": "gbak_1234", "keyGeneration": 2, "actsAsOwner": false,
+                "permissionVersion": 1, "path": "/v1/bots/goat/messages",
+            ]]]), nil, nil)
+        }
+        let (client, _) = try await connectedHub(bridge)
+        let model = try XCTUnwrap(SettingsPageDestinations.botApiModel(client))(Self.hubEnvID)
+        await model.refresh()
+        XCTAssertNil(model.statusError)
+        XCTAssertEqual(model.selectedID, "goat")
+        XCTAssertEqual(model.status?.keyHint, "gbak_1234")
+        XCTAssertNil(model.attempts, "calls load when the person opens them")
+        await model.refreshAttempts()
+        XCTAssertEqual(model.attempts?.map(\.count), [3])
+        XCTAssertEqual(
+            ops.calls("bot_api").compactMap { ($0["request"] as? [String: Any])?["op"] as? String }, ["status", "list_attempts"],
+            "a phone may only read"
+        )
+        XCTAssertNil(SettingsPageDestinations.botApiModel(PreviewGoatCoreClient()))
+        XCTAssertEqual(SettingsBotApiCopy.code("rate_limited", Locale(identifier: "ko")), "요청 제한")
+    }
+
+    func testBotApiCardDropsASlowAnswerForAnotherBot() async throws {
+        let gate = AsyncStream<Void>.makeStream(), asked = AsyncStream<Void>.makeStream()
+        func status(_ id: String) -> BotApiStatusRecord {
+            BotApiStatusRecord(botID: id, path: "", enabled: true, actsAsOwner: false, keyID: nil, keyHint: id, issuedAt: nil,
+                               keyGeneration: 1, permissionVersion: 1)
+        }
+        let model = SettingsBotApiModel(
+            bots: { [SettingsBotApiBot(id: "a", name: "A"), SettingsBotApiBot(id: "b", name: "B")] },
+            status: { id in
+                if id == "a" {
+                    asked.continuation.yield()
+                    for await _ in gate.stream { break }
+                }
+                return status(id)
+            },
+            attempts: { _ in throw GoatCoreError.rpcFailure(message: "Nope") }
+        )
+        let slow = Task { await model.refresh() }
+        for await _ in asked.stream { break }
+        await model.select("b")
+        gate.continuation.yield()
+        await slow.value
+        XCTAssertEqual(model.status?.keyHint, "b")
+        await model.refreshAttempts()
+        XCTAssertNotNil(model.attemptsError)
+        XCTAssertFalse(model.attemptsLoading)
     }
 }

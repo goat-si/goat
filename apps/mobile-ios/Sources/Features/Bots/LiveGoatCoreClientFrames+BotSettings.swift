@@ -116,6 +116,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     var onTerminalStateChanged: (@Sendable (_ environmentID: String, _ terminalID: String, _ status: TerminalStatus, _ exitCode: Int?) -> Void)?
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
+    let botWork = LiveBotWorkBroker()
     let runtimeStore = LiveThreadRuntimeStore()
     let sessionStore = RustBotSessionStoreBridge()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
@@ -143,6 +144,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         terminalOutput.clearEnvironment(environmentID)
         boardEvents.clearEnvironment(environmentID)
         gitProgress.clearEnvironment(environmentID)
+        botWork.clearEnvironment(environmentID)
         runtimeStore.clearEnvironment(environmentID)
         sessionStore.setHostState(environmentID: environmentID, machineLabel: environmentID, isOnline: false)
         LiveLoopbackAssetServer.shared.clearEnvironment(environmentID)
@@ -176,6 +178,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         for envID in envIDs {
             boardEvents.clearEnvironment(envID)
             gitProgress.clearEnvironment(envID)
+            botWork.clearEnvironment(envID)
             runtimeStore.clearEnvironment(envID)
             sessionStore.setHostState(environmentID: envID, machineLabel: envID, isOnline: false)
             LiveLoopbackAssetServer.shared.clearEnvironment(envID)
@@ -584,6 +587,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             return true
         case "host_status":
             let parsed = Self.parseHostStatus(root)
+            botWork.handleHostStatus(root, environmentID: environmentID)
             let (waiters, tasks, changed): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>], Bool) = lock.withLock {
                 let didChange = mutateEnvLocked(environmentID) { entry -> Bool in
                     let nextPoolObserved = entry.poolMembershipObserved || parsed.poolPresent
@@ -616,15 +620,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
-            lock.withLock {
-                mutateEnvLocked(environmentID) { entry in
-                    entry.botsByID.removeAll()
-                    entry.knownBotThreadIDsByBotID.removeAll()
-                    entry.knownBotThreadIDs.removeAll()
-                    entry.forwardedSessionCardThreadIDs.removeAll()
-                    entry.botsSnapshotReady = false
-                }
-            }
+            lock.withLock { mutateEnvLocked(environmentID) { $0.resetBots() } }
+            botWork.resetRows(environmentID: environmentID)
             return false
 
         case "projects", "card_changed", "cards_changed", "card_removed",
@@ -702,7 +699,11 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                     entry.rebuildKnownBotThreadIDs()
                 }
             }
+            botWork.removeBot(botID, environmentID: environmentID)
             return true
+
+        case "bot_work_changed":
+            return botWork.handleWorkChanged(root, environmentID: environmentID)
 
         case "cards_caught_up":
             ingestIntoSessionStore(

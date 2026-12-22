@@ -25,6 +25,7 @@ public struct GoatBotChatView: View {
     @State var isFollowingBottom = true
     @State private var topFadeBucket: UInt8 = 0
     @State private var isViewAppeared = false
+    @State private var chatApproval = GoatBotChatApprovalController()
 
     static let bottomAnchorID = "goat-bot-feed-bottom"
     static let scrollViewportSpace = "goat-bot-scroll-viewport"
@@ -48,6 +49,7 @@ public struct GoatBotChatView: View {
             }
         }
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
+        .environment(\.liveHtmlSendPrompt, staticLayout ? nil : viewModel.liveHtmlSendPrompt)
         .task {
             guard !staticLayout else { return }
             await viewModel.start()
@@ -229,8 +231,11 @@ public struct GoatBotChatView: View {
                 .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
-                GoatBotComposerBar(viewModel: viewModel, staticLayout: false)
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
                     .layoutPriority(2)
+                    .task(id: "\(viewModel.chatID ?? "")|\(viewModel.approvals.map(\.requestID).joined(separator: ","))") {
+                        await chatApproval.prepare(viewModel)
+                    }
             }
         }
     }
