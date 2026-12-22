@@ -377,12 +377,31 @@ export function verifyElectronBuilderYamlFeed(
   for (const entry of parsed.files) checkArtifact(entry.url, entry.sha512, entry.size);
 }
 
+/**
+ * Downloads every asset of a release. Delta patches (several per installer, release-deltas.ts) are hashed one at a time and
+ * let go: together they can weigh more than the release itself.
+ */
+export async function downloadReleaseFiles(
+  names: readonly string[],
+  download: (name: string) => Promise<Uint8Array>,
+): Promise<{ readonly files: Map<string, Uint8Array>; readonly patchDigests: Map<string, string> }> {
+  const files = new Map<string, Uint8Array>();
+  const patchDigests = new Map<string, string>();
+  for (const name of names) {
+    if (name.endsWith(".g2dt")) patchDigests.set(name, sha256Hex(await download(name)));
+    else files.set(name, await download(name));
+  }
+  return { files, patchDigests };
+}
+
 export function verifyNoRebuildArtifacts(input: {
   readonly sourceTag: string;
   readonly expectedSha: string;
   readonly expectedChannel: ReleaseChannel;
   readonly expectedVersion: string;
   readonly files: ReadonlyMap<string, Uint8Array>;
+  /** SHA-256 of the delta patches, which are not in `files` ([downloadReleaseFiles]). */
+  readonly patchDigests?: ReadonlyMap<string, string>;
   readonly trustedPublicKeyPem: string;
   readonly trustedMldsa65PublicKeyPem?: string;
   readonly requireMldsa65: boolean;
@@ -423,15 +442,15 @@ export function verifyNoRebuildArtifacts(input: {
     throw new PromotionGateError(`SHA256SUMS is missing required assets: ${missingRequired.join(", ")}.`);
   }
 
-  for (const name of input.files.keys()) {
+  for (const name of [...input.files.keys(), ...(input.patchDigests?.keys() ?? [])]) {
     if (name === "SHA256SUMS" || name === "SHA256SUMS.sig" || name === SHA256SUMS_MLDSA65_SIG_FILE) continue;
     if (!sumsMap.has(name)) throw new PromotionGateError(`Release contains unchecksummed asset outside SHA256SUMS: ${name}.`);
   }
   const verifiedDigests = new Map<string, string>();
   for (const [name, expectedDigest] of sumsMap) {
     const bytes = input.files.get(name);
-    if (!bytes) throw new PromotionGateError(`Asset listed in SHA256SUMS is missing: ${name}.`);
-    const actualDigest = sha256Hex(bytes);
+    const actualDigest = bytes ? sha256Hex(bytes) : input.patchDigests?.get(name);
+    if (actualDigest === undefined) throw new PromotionGateError(`Asset listed in SHA256SUMS is missing: ${name}.`);
     if (actualDigest !== expectedDigest) {
       throw new PromotionGateError(`SHA-256 mismatch for ${name} (expected ${expectedDigest}, got ${actualDigest}).`);
     }

@@ -282,7 +282,16 @@ pub fn start_detached_server_update_with(
     let mut claim = claim_server_updater_until(unix_ms_now(), not_after_ms)?;
     // A malformed policy variable stops the update here instead of reaching the updater as "unset".
     let mldsa65_policy = crate::update::pq::policy_from_env()?;
-    let mut argv = server_update_argv(exe, data_dir, version, not_after_ms, mldsa65_policy);
+    // Both settings travel on the command line: neither a transient systemd unit nor a one-shot Windows
+    // task inherits this host's environment.
+    let mut argv = server_update_argv(
+        exe,
+        data_dir,
+        version,
+        not_after_ms,
+        mldsa65_policy,
+        crate::update::delta_disabled_by_env(),
+    );
     match source {
         Some(UpdateSource::BaseUrl(base_url)) => {
             argv.extend(["--base-url".to_owned(), base_url.to_owned()]);

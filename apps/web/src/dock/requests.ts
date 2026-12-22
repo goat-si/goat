@@ -324,6 +324,65 @@ function buildComputerUseApprovalMeta(
   };
 }
 
+interface FixedChoiceRequest {
+  readonly requestId: RuntimeRequestId;
+  readonly createdAt: string;
+  readonly summary: string;
+  readonly context?: string | null | undefined;
+}
+
+const summaryWithContext = ({ summary, context }: FixedChoiceRequest): string =>
+  context?.trim() ? summary + "\n\n" + context.trim() : summary;
+
+/** A resend hold's two answers, for the dock and the inbox. The host refuses cancel for it, so it is not dismissible. */
+export function resendUserInput(request: FixedChoiceRequest): ThreadPendingUserInput {
+  return {
+    requestId: request.requestId,
+    createdAt: request.createdAt,
+    questions: [
+      question({
+        id: RESEND_QUESTION_ID,
+        header: webT("dock.resend.header"),
+        question: summaryWithContext(request),
+        options: [
+          { label: webT("dock.resend.resend"), value: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
+          { label: webT("dock.resend.drop"), value: DROP_LABEL, description: webT("dock.resend.dropDescription") },
+        ],
+        allowCustomAnswer: false,
+      }),
+    ],
+    responseCapability: "live",
+    dismissible: false,
+  };
+}
+
+/** The outcome a resend hold's chosen option sends, or null when neither option is chosen. */
+export function resendOutcome(chosen: unknown): { readonly outcome: "resend" | "dropped" } | null {
+  return chosen === RESEND_LABEL ? { outcome: "resend" } : chosen === DROP_LABEL ? { outcome: "dropped" } : null;
+}
+
+/** A sign-in's accept and cancel, for the dock and the inbox. */
+export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserInput {
+  return {
+    requestId: request.requestId,
+    createdAt: request.createdAt,
+    questions: [
+      question({
+        id: SIGNIN_QUESTION_ID,
+        header: webT("dock.signin.header"),
+        question: summaryWithContext(request),
+        options: [
+          { label: webT("dock.signin.continue"), value: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
+          { label: webT("dock.signin.cancel"), value: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
+        ],
+        allowCustomAnswer: false,
+      }),
+    ],
+    responseCapability: "live",
+    dismissible: true,
+  };
+}
+
 export function dockRequests(
   open: ReadonlyArray<Goat2OpenRequest>,
   items: Readonly<Record<string, TurnItem>>,
@@ -571,45 +630,10 @@ export function dockRequests(
       });
     } else if (r.kind === "resend") {
       resendRequests.add(r.requestId);
-      const context = r.context?.trim();
-      userInputs.push({
-        requestId,
-        createdAt,
-        questions: [
-          question({
-            id: RESEND_QUESTION_ID,
-            header: webT("dock.resend.header"),
-            question: context ? `${r.summary}\n\n${context}` : r.summary,
-            options: [
-              { label: webT("dock.resend.resend"), value: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
-              { label: webT("dock.resend.drop"), value: DROP_LABEL, description: webT("dock.resend.dropDescription") },
-            ],
-            allowCustomAnswer: false,
-          }),
-        ],
-        responseCapability: "live",
-        dismissible: false,
-      });
+      userInputs.push(resendUserInput({ requestId, createdAt, summary: r.summary, context: r.context }));
     } else if (r.kind === "signin") {
       signinRequests.add(r.requestId);
-      userInputs.push({
-        requestId,
-        createdAt,
-        questions: [
-          question({
-            id: SIGNIN_QUESTION_ID,
-            header: webT("dock.signin.header"),
-            question: r.context ? `${r.summary}\n\n${r.context}` : r.summary,
-            options: [
-              { label: webT("dock.signin.continue"), value: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
-              { label: webT("dock.signin.cancel"), value: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
-            ],
-            allowCustomAnswer: false,
-          }),
-        ],
-        responseCapability: "live",
-        dismissible: true,
-      });
+      userInputs.push(signinUserInput({ requestId, createdAt, summary: r.summary, context: r.context }));
     } else if (r.kind === "secret") {
       if (!r.secret) {
         notLoaded(requestId, createdAt, webT("dock.secret.header"), r.summary);
@@ -708,8 +732,7 @@ export function resolveBody(
     return null;
   }
   if (dock.resendRequests.has(requestId)) {
-    const chosen = answers[RESEND_QUESTION_ID];
-    return chosen === RESEND_LABEL ? { outcome: "resend" } : chosen === DROP_LABEL ? { outcome: "dropped" } : null;
+    return resendOutcome(answers[RESEND_QUESTION_ID]);
   }
   const decision = dock.decisionOptionIds.get(requestId);
   if (decision) {

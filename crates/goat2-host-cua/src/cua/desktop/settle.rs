@@ -12,6 +12,16 @@ pub const DEFAULT_SETTLE_TIMEOUT_MS: u64 = 1_000;
 pub const MIN_SETTLE_TIMEOUT_MS: u64 = 100;
 pub const MAX_SETTLE_TIMEOUT_MS: u64 = 5_000;
 pub const SETTLE_POLL_MS: u64 = 50;
+/// The quiet period and longest wait of the Windows UI Automation listeners.
+pub const UIA_SETTLE_QUIET_MS: u64 = 200;
+pub const UIA_SETTLE_MAX_MS: u64 = 1_500;
+
+/// Bounds for the driver's UI Automation settle: at least its quiet period, never past its longest
+/// wait nor the time the caller has.
+pub fn uia_settle_bounds(quiet_ms: u64, timeout_ms: u64) -> (u64, u64) {
+    let timeout = timeout_ms.min(UIA_SETTLE_MAX_MS);
+    (quiet_ms.max(UIA_SETTLE_QUIET_MS).min(timeout), timeout)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowSettleOptions {
@@ -68,10 +78,12 @@ pub struct WindowSettleOutcome {
     pub reason: &'static str,
     pub observed_quiet_ms: u64,
     pub samples: usize,
+    /// How the answer was reached: uia_native (Windows events), native, or bounded_poll.
+    pub mode: &'static str,
 }
 impl WindowSettleOutcome {
     pub fn to_json(&self) -> Value {
-        json!({"settled": self.settled, "outcome": self.outcome, "reason": self.reason, "observed_quiet_ms": self.observed_quiet_ms, "samples": self.samples})
+        json!({"settled": self.settled, "outcome": self.outcome, "reason": self.reason, "observed_quiet_ms": self.observed_quiet_ms, "samples": self.samples, "settleMode": self.mode})
     }
 }
 fn outcome(
@@ -86,6 +98,23 @@ fn outcome(
         reason,
         observed_quiet_ms: quiet,
         samples,
+        mode: "bounded_poll",
+    }
+}
+/// [outcome] as the driver's own event listeners reported it.
+fn native_outcome(
+    result: &'static str,
+    reason: &'static str,
+    quiet: u64,
+    samples: usize,
+) -> WindowSettleOutcome {
+    WindowSettleOutcome {
+        mode: if cfg!(windows) {
+            "uia_native"
+        } else {
+            "native"
+        },
+        ..outcome(result, reason, quiet, samples)
     }
 }
 
@@ -130,8 +159,8 @@ pub async fn wait_for_window_settle(
                 .unwrap_or(0);
             let samples = settle.get("samples").and_then(Value::as_u64).unwrap_or(0) as usize;
             return match result {
-                Some("settled") => Ok(outcome("settled", "quiet_window", quiet, samples)),
-                Some("destroyed") => Ok(outcome(
+                Some("settled") => Ok(native_outcome("settled", "quiet_window", quiet, samples)),
+                Some("destroyed") => Ok(native_outcome(
                     "destroyed",
                     if settle.get("reason").and_then(Value::as_str) == Some("window_destroyed") {
                         "window_destroyed"
@@ -141,7 +170,7 @@ pub async fn wait_for_window_settle(
                     quiet,
                     samples,
                 )),
-                Some("pending") => Ok(outcome("pending", "deadline", quiet, samples)),
+                Some("pending") => Ok(native_outcome("pending", "deadline", quiet, samples)),
                 _ => Err(Box::new(fail(
                     "downstream_failure",
                     "The native settle reply was invalid; observe the window.",
@@ -251,6 +280,26 @@ mod tests {
     }
     fn window(title: &str) -> Value {
         json!({"windows":[{"window_id":7,"pid":42,"title":title}]})
+    }
+    #[test]
+    fn uia_bounds_keep_the_quiet_period_inside_the_wait() {
+        assert_eq!(uia_settle_bounds(150, 1_000), (200, 1_000));
+        assert_eq!(uia_settle_bounds(400, 5_000), (400, 1_500));
+        assert_eq!(uia_settle_bounds(2_000, 5_000), (1_500, 1_500));
+        assert_eq!(uia_settle_bounds(150, 120), (120, 120));
+    }
+    #[tokio::test]
+    async fn the_reply_says_how_it_settled() {
+        let probe = Probe::new(vec![window("a")]);
+        let polled = wait_for_window_settle(&probe, 42, 7, opts(), 3000)
+            .await
+            .unwrap();
+        assert_eq!(polled.to_json()["settleMode"], "bounded_poll");
+        *probe.native.lock().unwrap() = Some(Ok(json!({"settle":{"outcome":"settled"}})));
+        let native = wait_for_window_settle(&probe, 42, 7, opts(), 6000)
+            .await
+            .unwrap();
+        assert_ne!(native.to_json()["settleMode"], "bounded_poll");
     }
     #[test]
     fn options_bound_and_enable() {

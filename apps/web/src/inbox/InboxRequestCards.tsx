@@ -43,7 +43,7 @@ import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
   RESEND_QUESTION_ID,
-  resolveBody,
+  resendOutcome,
   SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
   SINGLE_CALL_APPROVAL_DECISIONS,
@@ -336,6 +336,7 @@ export function HandoffCardBody({
 
 export function QuestionCardBody({
   item,
+  requestId: reqId,
   threadId,
   machine,
   cwd,
@@ -351,6 +352,8 @@ export function QuestionCardBody({
   onOpenThread,
 }: {
   readonly item: Extract<DecisionItem, { readonly kind: "user_input" }>;
+  /** The thread's own request id once it is known (liveRequestForItem), else the item's. */
+  readonly requestId: string;
   readonly threadId: string;
   readonly machine: MachineRef | undefined;
   readonly cwd: string | undefined;
@@ -370,8 +373,8 @@ export function QuestionCardBody({
   readonly onOpenThread: () => void;
 }) {
   const t = useWebT();
-  const reqId = item.request.requestId;
-  const liveInput = liveDock?.userInputs.find((u) => u.requestId === reqId) ?? item.request;
+  const loadedInput = liveDock?.userInputs.find((u) => u.requestId === reqId);
+  const liveInput = loadedInput ?? item.request;
   const firstQuestionId = liveInput.questions[0]?.id;
   const isSecret = firstQuestionId === SECRET_QUESTION_ID || Boolean(liveDock?.secretRequests.has(reqId));
   const isHandoff = firstQuestionId === HANDOFF_QUESTION_ID || Boolean(liveDock?.handoffRequests.has(reqId));
@@ -392,6 +395,11 @@ export function QuestionCardBody({
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const canRespond = liveInput.responseCapability !== "not_resumable";
   const isUnloaded = liveDock?.unloaded.has(reqId) === true;
+  const detailsPending = canRespond || loadedInput ? null : (
+    <p data-inbox-details-pending="" data-goat-skeleton-delay="" className="m-0 text-xs text-muted-foreground">
+      {t("inbox.unwatchedNotice")}
+    </p>
+  );
 
   // ratchet-allow react-effect-hooks -- binds 1-9 option keyboard shortcuts while viewing a question in Inbox
   useEffect(() => {
@@ -522,12 +530,13 @@ export function QuestionCardBody({
         <DockSigninDrawer
           prompt={signinPrompt}
           url={signinUrl}
-          disabled={disabled}
+          disabled={disabled || !canRespond}
           isResponding={submitting}
           onAccept={() => void onSubmitBody({ outcome: "accept" })}
           onCancel={() => void onSubmitBody({ outcome: "cancel" })}
           t={t}
         />
+        {detailsPending}
       </section>
     );
   }
@@ -550,15 +559,8 @@ export function QuestionCardBody({
     }
     if (!built) return;
     if (isResend) {
-      if (liveDock) {
-        const resolved = resolveBody(reqId, built, liveDock, answers);
-        if (resolved && (resolved.outcome === "resend" || resolved.outcome === "dropped")) {
-          void onSubmitBody(resolved);
-          return;
-        }
-      }
-      const chosen = built[RESEND_QUESTION_ID];
-      void onSubmitBody({ outcome: chosen === "Drop" ? "dropped" : "resend" });
+      const resend = resendOutcome(built[RESEND_QUESTION_ID]);
+      if (resend) void onSubmitBody(resend);
       return;
     }
     const cleanAnswers: Record<string, string | string[]> = {};
@@ -606,6 +608,8 @@ export function QuestionCardBody({
         lineBreaks
         className="text-sm text-foreground"
       />
+
+      {detailsPending}
 
       {activeQuestion.options.length > 0 ? (
         <div className="flex flex-col gap-2">

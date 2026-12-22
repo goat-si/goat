@@ -465,39 +465,7 @@ final class DriverService {
         result = DisplayLayoutGuard.liveReport(strict: params["strict"] as? Bool == true)
           .toDictionary()
       case "readStructuredText":
-        guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
-          throw HelperError(code: "bad_request", message: "readStructuredText needs positive pid.")
-        }
-        let targetBundle = NSRunningApplication(processIdentifier: pid32)?.bundleIdentifier
-        let ownerPids = Set(
-          [
-            Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
-            Int(getppid()), Int(getpid()),
-          ].compactMap { $0 }.filter { $0 > 1 }.compactMap { Int32(exactly: $0) })
-        let ownership = PidOwnership.classify(
-          targetPid: pid32,
-          ownerPids: ownerPids,
-          referenceBundlePath: Bundle.main.executablePath)
-        if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily
-          || targetBundle.map(HostIdentity.isGoatBundleId) == true
-          || HelperSafety.isBlockedApp(
-            bundleId: targetBundle,
-            extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
-        {
-          throw HelperError(
-            code: "app_excluded", message: "Target app is excluded from structured text reads.")
-        }
-        guard let approved = params["apps"] as? [String], !approved.isEmpty else {
-          throw HelperError(
-            code: "app_not_approved",
-            message: "readStructuredText requires a non-empty approved apps allowlist.")
-        }
-        guard let targetBundle, !targetBundle.isEmpty,
-          approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
-        else {
-          throw HelperError(
-            code: "app_not_approved", message: "Target app is not approved for structured text.")
-        }
+        let (pid, pid32) = try admittedAXTarget(params, method: "readStructuredText")
         switch AXStructuredTextReader.readFocused(pid: pid32) {
         case .success(let text):
           var payload = text.toDictionary()
@@ -506,6 +474,8 @@ final class DriverService {
         case .failure(let err):
           throw HelperError(code: err.rawValue, message: "Structured text read refused.")
         }
+      case "selectDropdownOption": result = try selectDropdownOption(params)
+      case "axWatchdogStats": result = AXWatchdog.shared.stats().toDictionary()
       case "menubarShortcuts":
         guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
           throw HelperError(code: "bad_request", message: "menubarShortcuts needs positive pid.")
@@ -1154,7 +1124,7 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"]))
+      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts", "dropdownSelect"]))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
@@ -1197,3 +1167,69 @@ WindowServer.startHelper(
   mcpServer: runMcp,
   service: runService
 )
+
+/// The app an Accessibility request names: never GOAT's own or an excluded one, and always one the host
+/// says the person approved.
+func admittedAXTarget(_ params: [String: Any], method: String) throws -> (pid: Int, pid32: Int32) {
+  guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
+    throw HelperError(code: "bad_request", message: "\(method) needs positive pid.")
+  }
+  let targetBundle = NSRunningApplication(processIdentifier: pid32)?.bundleIdentifier
+  let ownerPids = Set(
+    [
+      Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
+      Int(getppid()), Int(getpid()),
+    ].compactMap { $0 }.filter { $0 > 1 }.compactMap { Int32(exactly: $0) })
+  let ownership = PidOwnership.classify(
+    targetPid: pid32, ownerPids: ownerPids, referenceBundlePath: Bundle.main.executablePath)
+  if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily
+    || targetBundle.map(HostIdentity.isGoatBundleId) == true
+    || HelperSafety.isBlockedApp(
+      bundleId: targetBundle, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+  {
+    throw HelperError(code: "app_excluded", message: "Target app is excluded from \(method).")
+  }
+  guard let approved = params["apps"] as? [String], !approved.isEmpty else {
+    throw HelperError(
+      code: "app_not_approved", message: "\(method) requires a non-empty approved apps allowlist.")
+  }
+  guard let targetBundle, !targetBundle.isEmpty,
+    approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
+  else {
+    throw HelperError(code: "app_not_approved", message: "Target app is not approved for \(method).")
+  }
+  return (pid, pid32)
+}
+
+func selectDropdownOption(_ params: [String: Any]) throws -> [String: Any] {
+  let (_, pid) = try admittedAXTarget(params, method: "selectDropdownOption")
+  let frame = params["frame"] as? [String: Any]
+  func side(_ name: String) -> Double? {
+    (frame?[name] as? NSNumber)?.doubleValue
+  }
+  guard let window = (params["windowId"] as? NSNumber)?.uint32Value, window > 0,
+    let role = params["role"] as? String, let title = params["title"] as? String,
+    !title.isEmpty, title.utf16.count <= 512,
+    let match = AXDropdownMatch(rawValue: params["match"] as? String ?? "exact"),
+    let x = side("x"), let y = side("y"), let w = side("w"), let h = side("h"),
+    [x, y, w, h].allSatisfy({ $0.isFinite }), w > 0, h > 0,
+    let identifier = params["identifier"] as? String, let label = params["label"] as? String,
+    let value = params["value"] as? String, let budget = params["budgetMs"] as? Int,
+    (1...10_000).contains(budget)
+  else {
+    throw HelperError(
+      code: "bad_request", message: "selectDropdownOption needs windowId, role, frame, title and match.")
+  }
+  guard !AXStructuredTextReader.isOSSecureInputActive() else {
+    throw HelperError(code: "secure_input_active", message: "Secure input is active.")
+  }
+  guard
+    let control = AXLiveDropdown.find(
+      pid: pid, windowID: window, role: role, frame: CGRect(x: x, y: y, width: w, height: h),
+      identity: AXDropdownIdentity(identifier: identifier, label: label, value: value),
+      budgetMs: budget)
+  else {
+    throw HelperError(code: "control_not_found", message: "No enabled drop-down matches this element.")
+  }
+  return AXDropdownSelector.select(title, match: match, on: control).toDictionary()
+}

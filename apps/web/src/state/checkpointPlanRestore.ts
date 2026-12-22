@@ -4,7 +4,9 @@
 // (expectedPlanHash); the inline strip's Undo and Redo both call checkpoint_redo with the latest redoId. Other threads
 // keep the revert_checkpoint flow.
 import type { CheckpointRestoreAnswer, CheckpointRestorePlan, CheckpointRestoreRefusal } from "@goat2/contracts-rs";
+import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
+import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { webT } from "../i18n/index.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import {
@@ -20,13 +22,32 @@ export function checkpointIdForTurn(turn: number): string {
   return `turn:${turn}`;
 }
 
+/** Whether the host serves checkpoint_restore for this thread: its own flag for a thread on this machine, the forwarding
+ * flag for one on another machine; null while its status or the thread's card is missing. */
+export function checkpointPlanServed(client: HostClient, threadId: string): boolean | null {
+  const here = client.checkpointRestorePlan?.() ?? null;
+  const elsewhere = client.remoteConversationBranching?.() ?? null;
+  if (here !== true && elsewhere !== true) return here;
+  const card = client.getSnapshot().state.cards[threadId];
+  return card === undefined ? null : card.machine ? elsewhere : here;
+}
+
 /** Whether this thread's rollback previews and applies through checkpoint_restore. */
 export function checkpointPlanSupported(client: HostClient | null | undefined, threadId: string): boolean {
-  const here = client?.checkpointRestorePlan?.() === true;
-  const elsewhere = client?.remoteConversationBranching?.() === true;
-  if (!client || (!here && !elsewhere)) return false;
-  const card = client.getSnapshot().state.cards[threadId];
-  return card !== undefined && (card.machine ? elsewhere : here);
+  return client ? checkpointPlanServed(client, threadId) === true : false;
+}
+
+const NO_SUBSCRIBE = () => () => {};
+
+/** checkpointPlanServed while rendering: follows both the host's status and the thread's card. */
+export function useCheckpointPlanServed(client: HostClient | null | undefined, threadId: string | null): boolean | null {
+  const read = () => (client && threadId !== null ? checkpointPlanServed(client, threadId) : null);
+  useSyncExternalStore(client?.subscribe ?? NO_SUBSCRIBE, read, () => null);
+  return useHostStatusFlag(client, read);
+}
+
+export function useCheckpointPlanSupported(client: HostClient | null | undefined, threadId: string | null): boolean {
+  return useCheckpointPlanServed(client, threadId) === true;
 }
 
 export type CheckpointPreview =

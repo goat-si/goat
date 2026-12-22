@@ -747,6 +747,8 @@ describe("PreviewManager", () => {
     await manager.createTab("tab_person");
     await manager.registerWebview("tab_person", 502);
     assert.equal(manager.isAgentOrBackgroundWebContents(502), false, "person tab keeps native Save dialog");
+    assert.equal(manager.isAgentControlledWebContents(502), false, "person tab keeps browser permissions");
+    assert.equal(manager.isAgentControlledWebContents(999), true, "unknown contents count as agent-controlled");
     assert.equal(manager.agentDownloadThreadId(502), null);
 
     // Open an agent tab through AutomationPorts and attach its guest.
@@ -769,6 +771,7 @@ describe("PreviewManager", () => {
     unsubscribeAgent();
     assert.ok(!("kind" in opened), `agent tab must open: ${JSON.stringify(opened)}`);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), true, "agent tab auto-saves headlessly");
+    assert.equal(manager.isAgentControlledWebContents(501), true);
     assert.equal(manager.agentDownloadThreadId(501), "thr_dl_handoff");
 
     // Download attributed to the agent tab resolves waitForDownload with path, filename, and bytes.
@@ -823,6 +826,7 @@ describe("PreviewManager", () => {
     agentGuest.listeners.get("did-create-window")?.(popupWindow as never);
     assert.equal(manager.listPopups(opened.tabId).length, 1, "popup registered under agent opener");
     assert.equal(manager.isAgentOrBackgroundWebContents(503), true, "agent popup auto-saves headlessly");
+    assert.equal(manager.isAgentControlledWebContents(503), true);
     assert.equal(manager.agentDownloadThreadId(503), "thr_dl_handoff");
 
     // Simulate a download started on the popup before the popup closes immediately.
@@ -851,8 +855,11 @@ describe("PreviewManager", () => {
     // Explicit human takeover immediately restores native Save dialog mode.
     await manager.setExplicitHumanTakeover(opened.tabId, true);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), false, "human takeover restores Save dialog");
+    assert.equal(manager.isAgentControlledWebContents(501), false, "human takeover restores browser permissions");
+    assert.equal(manager.isAgentControlledWebContents(503), true, "a closed popup is unknown again");
     await manager.setExplicitHumanTakeover(opened.tabId, false);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), true);
+    assert.equal(manager.isAgentControlledWebContents(501), true);
 
     // Person tab remains dialog mode throughout.
     assert.equal(manager.isAgentOrBackgroundWebContents(502), false);

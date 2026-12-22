@@ -207,6 +207,28 @@ describe("checkpoint controls on a thread on another machine", () => {
     expect(key).not.toBe(card.id);
   });
 
+  it("keeps an open edit and its file restore through a reconnect, and closes it when the host no longer forwards", async () => {
+    const { client } = await mount({ panels: true, commands: true, fork: false });
+    // Only the forwarding flag counts here: this host's own restore flag is about its own threads.
+    vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(false);
+    const forwards = vi.spyOn(client, "remoteConversationBranching");
+    const status = async (value: boolean | null) => {
+      forwards.mockReturnValue(value);
+      await act(async () => statusListeners.forEach((notify) => notify(null, "status")));
+    };
+    const editor = () => container.querySelector("[data-user-message-editor]");
+    await status(true);
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>("[data-user-message-edit]")].at(-1)?.click());
+    await vi.waitFor(() => expect(editor()?.querySelector("[data-restore-files-toggle]")).toBeTruthy());
+    await status(null);
+    expect(editor()?.querySelector("[data-restore-files-toggle]")).toBeTruthy();
+    await status(true);
+    expect(editor()).not.toBeNull();
+    await status(false);
+    expect(editor()).toBeNull();
+    expect(editCount()).toBe(0);
+  });
+
   it("keeps the branch controls hidden on a remote bot chat, whose Hub owner the frame cannot name", async () => {
     const { client } = await mount({ panels: true, commands: true, fork: false, kind: "bot" });
     vi.spyOn(client, "remoteConversationBranching").mockReturnValue(true);
