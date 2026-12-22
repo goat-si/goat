@@ -321,7 +321,6 @@ function MediaTile({
       ) : null}
       {isVideo ? (
         <span className="ms-tile-badge" data-corner="bottom" data-media-video-badge="">
-          <PlayIcon className="size-2.5" />
           {duration}
           {hostedTooLarge ? <span className="ms-tile-badge-size">{formatBytes(item.sizeBytes)}</span> : null}
         </span>

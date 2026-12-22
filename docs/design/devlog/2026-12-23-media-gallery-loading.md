@@ -53,7 +53,8 @@ below the 45 thumbnails at first paint, grow only after scrolling, are thumbnail
 - Lightbox: a box with the recorded shape, as large as the stage allows and never past the real pixels. The cached
   preview fills it at once; the original loads (no neighbour prefetch) and replaces it after it decoded, in the same box.
   Videos load on open and show the still card with size while loading. Over the hosted limit the stage says the size and
-  that the desktop app opens it; the inspector's primary action becomes Copy file location.
+  that it opens on the computer where the file is stored (a desktop app on another machine cannot play it either: the
+  peer proxy rejects videos); the inspector's primary action becomes Copy file location.
 - Inspector: Model, Ratio, Pixels, Resolution, Quality, Format, Background, File size, Length, Created. When the item
   recorded its request (a resolution), a clear difference shows as "3:2 · requested 16:9"; models with approximate
   sizes (`outputSizesApproximate`) only get the shape note. The PR1 fields are read through an optional local type

@@ -66,7 +66,7 @@ export interface HostedHttp {
 let source: (() => typeof fetch | null) | null = null;
 let assetSource: (() => typeof fetch | null) | null = null;
 
-/** The result of one hosted blob load. \`cancelled\` means every caller aborted before it started, or the epoch moved. */
+/** The result of one hosted blob load. `cancelled` means every caller aborted before it started, or the epoch moved. */
 export type HostedBlobResult =
   | { readonly status: "ok"; readonly url: string; readonly bytes: number }
   | { readonly status: "offline" }
@@ -116,7 +116,7 @@ let keyedBytes = 0;
 let activeFetches = 0;
 const waitQueue: FetchWaiter[] = [];
 
-/** Takes a slot now (calls \`grant\` synchronously) or queues; the returned function removes a still-queued waiter. */
+/** Takes a slot now (calls `grant` synchronously) or queues; the returned function removes a still-queued waiter. */
 function requestFetchSlot(priority: "normal" | "high", grant: () => void): { cancel: () => boolean; promote: () => void } {
   if (activeFetches < MAX_CONCURRENT_ASSET_FETCHES) {
     activeFetches += 1;
@@ -216,7 +216,7 @@ export function notifyHostedHttpReady(): void {
   }
 }
 
-/** Revokes all cached hosted asset \`blob:\` URLs and advances the epoch so stale in-flight fetches cannot populate it. */
+/** Revokes all cached hosted asset `blob:` URLs and advances the epoch so stale in-flight fetches cannot populate it. */
 export function clearHostedAssetBlobs(): void {
   if (clearingBlobs) return;
   clearingBlobs = true;
@@ -256,7 +256,7 @@ export function retainHostedAssetBlob(key: string): () => void {
   };
 }
 
-/** The cached \`blob:\` URL for a key (a \`cacheKey\` or a normalized path), without any network work. */
+/** The cached `blob:` URL for a key (a `cacheKey` or a normalized path), without any network work. */
 export function peekHostedAssetBlob(key: string): string | null {
   const entry = blobCache.get(key);
   if (!entry) return null;

@@ -189,7 +189,7 @@
   "mediaGen.studio.uploadFailed": "Error al subir",
   "mediaGen.tile.failed": "No se cargó la vista previa",
   "mediaGen.tile.offline": "Se cargará cuando vuelva la conexión",
-  "mediaGen.tooLarge.body": "Este archivo ocupa {size}. La web abre archivos de hasta 64 MB. Ábrelo en la app de escritorio de GOAT para verlo o guardarlo.",
+  "mediaGen.tooLarge.body": "Este archivo ocupa {size}. La web abre archivos de hasta 64 MB. Ábrelo en el ordenador donde está guardado para verlo o guardarlo.",
   "mediaGen.tooLarge.title": "Demasiado grande para abrirlo en la web",
   "mediaGen.video.failed": "No se cargó el vídeo",
   "mediaGen.video.loading": "Cargando vídeo · {size}",

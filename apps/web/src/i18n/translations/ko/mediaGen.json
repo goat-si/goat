@@ -189,7 +189,7 @@
   "mediaGen.studio.uploadFailed": "업로드 실패",
   "mediaGen.tile.failed": "미리보기를 불러오지 못했어요",
   "mediaGen.tile.offline": "연결되면 불러와요",
-  "mediaGen.tooLarge.body": "이 파일은 {size}예요. 웹에서는 64 MB까지 열 수 있어요. GOAT 데스크톱 앱에서 열어 재생하거나 저장하세요.",
+  "mediaGen.tooLarge.body": "이 파일은 {size}예요. 웹에서는 64 MB까지 열 수 있어요. 파일이 저장된 컴퓨터에서 열어 재생하거나 저장하세요.",
   "mediaGen.tooLarge.title": "웹에서 열기에는 너무 커요",
   "mediaGen.video.failed": "동영상을 불러오지 못했어요",
   "mediaGen.video.loading": "동영상 불러오는 중 · {size}",

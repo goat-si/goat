@@ -189,7 +189,7 @@
   "mediaGen.studio.uploadFailed": "Échec de l’import",
   "mediaGen.tile.failed": "L’aperçu n’a pas pu être chargé",
   "mediaGen.tile.offline": "Se chargera au retour de la connexion",
-  "mediaGen.tooLarge.body": "Ce fichier fait {size}. Le web ouvre les fichiers jusqu’à 64 Mo. Ouvrez-le dans l’app de bureau GOAT pour le regarder ou l’enregistrer.",
+  "mediaGen.tooLarge.body": "Ce fichier fait {size}. Le web ouvre les fichiers jusqu’à 64 Mo. Ouvrez-le sur l’ordinateur où il est enregistré pour le regarder ou l’enregistrer.",
   "mediaGen.tooLarge.title": "Trop volumineux pour le web",
   "mediaGen.video.failed": "La vidéo n’a pas pu être chargée",
   "mediaGen.video.loading": "Chargement de la vidéo · {size}",

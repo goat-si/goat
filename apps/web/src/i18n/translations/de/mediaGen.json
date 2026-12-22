@@ -189,7 +189,7 @@
   "mediaGen.studio.uploadFailed": "Hochladen fehlgeschlagen",
   "mediaGen.tile.failed": "Vorschau wurde nicht geladen",
   "mediaGen.tile.offline": "Wird geladen, sobald die Verbindung zurück ist",
-  "mediaGen.tooLarge.body": "Diese Datei ist {size} groß. Im Web lassen sich Dateien bis 64 MB öffnen. Öffne sie in der GOAT-Desktop-App, um sie anzusehen oder zu speichern.",
+  "mediaGen.tooLarge.body": "Diese Datei ist {size} groß. Im Web lassen sich Dateien bis 64 MB öffnen. Öffne sie auf dem Computer, auf dem sie gespeichert ist, um sie anzusehen oder zu speichern.",
   "mediaGen.tooLarge.title": "Zu groß für das Web",
   "mediaGen.video.failed": "Das Video wurde nicht geladen",
   "mediaGen.video.loading": "Video wird geladen · {size}",

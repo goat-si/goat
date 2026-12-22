@@ -189,7 +189,7 @@
   "mediaGen.studio.uploadFailed": "上传失败",
   "mediaGen.tile.failed": "预览未能加载",
   "mediaGen.tile.offline": "连接恢复后加载",
-  "mediaGen.tooLarge.body": "此文件大小为 {size}。网页最多可打开 64 MB 的文件。请在 GOAT 桌面应用中打开以观看或保存。",
+  "mediaGen.tooLarge.body": "此文件大小为 {size}。网页最多可打开 64 MB 的文件。请在存放此文件的电脑上打开以观看或保存。",
   "mediaGen.tooLarge.title": "文件过大，无法在网页中打开",
   "mediaGen.video.failed": "视频未能加载",
   "mediaGen.video.loading": "正在加载视频 · {size}",

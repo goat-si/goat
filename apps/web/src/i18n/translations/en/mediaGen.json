@@ -189,7 +189,7 @@
   "mediaGen.studio.uploadFailed": "Upload failed",
   "mediaGen.tile.failed": "Preview didn't load",
   "mediaGen.tile.offline": "Loads when the connection is back",
-  "mediaGen.tooLarge.body": "This file is {size}. The web opens files up to 64 MB. Open it in the GOAT desktop app to watch or save it.",
+  "mediaGen.tooLarge.body": "This file is {size}. The web opens files up to 64 MB. Open it on the computer where it is stored to watch or save it.",
   "mediaGen.tooLarge.title": "Too large to open on the web",
   "mediaGen.video.failed": "The video didn't load",
   "mediaGen.video.loading": "Loading video · {size}",

@@ -408,14 +408,15 @@ html.dark {
   transition-duration: 0ms;
 }
 
-/* A short video tile keeps only the corner badge (it carries the play glyph), so the two never collide. */
+/* A short video tile gets a smaller play mark, so it never meets the duration badge. */
 .ms-tile[data-media-kind="video"] {
   container-type: inline-size;
 }
 
 @container (max-width: 180px) {
   .ms-tile-still .ms-still-play {
-    display: none;
+    height: 32px;
+    width: 32px;
   }
 }
 
@@ -1687,7 +1688,8 @@ html.wco .ms-lb-side {
   gap: 6px;
 }
 
-.ms-ins-primary [data-media-action="download"] {
+.ms-ins-primary [data-media-action="download"],
+.ms-ins-primary [data-media-action="copy-location"] {
   flex: 1 1 auto;
 }
 

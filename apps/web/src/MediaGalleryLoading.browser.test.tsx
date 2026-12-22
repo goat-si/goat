@@ -1,7 +1,7 @@
 // Lane G (PR4) Media Studio gallery, lightbox and loading in Chromium: the page at 1440x900 and 390x844 in light and
 // dark (screenshots for the PR, written under .vitest/lane-g/), with image tiles, video still cards and an item whose
 // delivered shape differs from the request.
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -92,6 +92,11 @@ afterEach(() => {
 
 const VIEWPORTS = [[1440, 900], [390, 844]] as const;
 
+/** What the workspace frame passes: no inline sidebar when its responsive sidebar is closed (narrow windows). */
+function frameSidebar(width: number): ((content: ReactNode) => ReactNode) | null {
+  return width < 900 ? null : (content) => content;
+}
+
 describe("Media Studio gallery and lightbox screenshots", () => {
   for (const [width, height] of VIEWPORTS) {
     for (const theme of ["light", "dark"] as const) {
@@ -107,7 +112,7 @@ describe("Media Studio gallery and lightbox screenshots", () => {
         const root = createRoot(host);
         try {
           await act(async () => {
-            root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
+            root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={frameSidebar(width)} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
           });
           await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(items.length);
           await new Promise((resolve) => setTimeout(resolve, 400));
@@ -164,16 +169,16 @@ function hostedStudio(items: ReturnType<typeof shotItems>, pen: typeof fetch) {
   return api;
 }
 
-async function mountHosted(items: ReturnType<typeof shotItems>, pen: typeof fetch) {
+async function mountHosted(items: ReturnType<typeof shotItems>, pen: typeof fetch, width = 1440, height = 900) {
   const hosted = await import("./hosted/hostedHttp.ts");
   const { mediaStudioStore } = await import("./media-gen/studio.ts");
   hosted.setHostedHttpSource(() => hostedStudio(items, pen), () => pen);
   const host = document.createElement("div");
-  host.style.cssText = "width:1440px;height:900px;display:flex;";
+  host.style.cssText = "width:" + width + "px;height:" + height + "px;display:flex;";
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => {
-    root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
+    root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={frameSidebar(width)} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
   });
   // The studio store outlives a mount (module state): load this test's library.
   await act(async () => {
@@ -307,7 +312,7 @@ describe("Media Studio hosted web states, screenshots", () => {
           const bytes = bytesById.get(url.split("-").pop() ?? "") ?? new Uint8Array([0]);
           return new Response(bytes.slice(), { status: 200, headers: { "content-type": "image/png", "content-length": String(bytes.byteLength) } });
         }) as typeof fetch;
-        const view = await mountHosted(items, pen);
+        const view = await mountHosted(items, pen, width, height);
         const name = width + "x" + height + "-" + theme;
         try {
           await new Promise((resolve) => setTimeout(resolve, 600));
@@ -350,7 +355,7 @@ describe("Media Studio gallery above the prompt dock (ledger row 9)", () => {
       const root = createRoot(host);
       try {
         await act(async () => {
-          root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
+          root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={frameSidebar(width)} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
         });
         const { mediaStudioStore } = await import("./media-gen/studio.ts");
         await act(async () => {
