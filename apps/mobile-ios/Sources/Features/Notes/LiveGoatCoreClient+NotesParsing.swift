@@ -187,7 +187,8 @@ extension LiveGoatCoreClient {
             status: status,
             pinned: pinned,
             revision: revision,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            threads: GoatNoteThreadLink.parseList(obj["threads"])
         )
     }
 
@@ -381,7 +382,8 @@ extension LiveGoatCoreClient {
             status: status,
             pinned: pinned,
             revision: revision,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            threads: GoatNoteThreadLink.parseList(fileObj["threads"])
         )
     }
 }

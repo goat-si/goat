@@ -10,8 +10,11 @@ public struct NoteDetailView: View {
     private let onOpenConflict: (() -> Void)?
     private let onStartWork: (() -> Void)?
     private let onDeleted: (() -> Void)?
+    private let onDraftDiscarded: (() -> Void)?
+    private let workspace: WorkspaceViewModel?
     @State private var showDeleteConfirm = false
     @State private var showDiscardConfirm = false
+    @State private var draftToDiscard: GoatNoteOutboxEntry?
     @State private var undoHistory: NoteUndoHistory
     @State private var editorSelection: TextSelection?
     @State private var isPreviewingMarkdown = false
@@ -23,12 +26,16 @@ public struct NoteDetailView: View {
         viewModel: NoteDetailViewModel,
         onOpenConflict: (() -> Void)? = nil,
         onStartWork: (() -> Void)? = nil,
-        onDeleted: (() -> Void)? = nil
+        onDeleted: (() -> Void)? = nil,
+        onDraftDiscarded: (() -> Void)? = nil,
+        workspace: WorkspaceViewModel? = nil
     ) {
         self.viewModel = viewModel
         self.onOpenConflict = onOpenConflict
         self.onStartWork = onStartWork
         self.onDeleted = onDeleted
+        self.onDraftDiscarded = onDraftDiscarded
+        self.workspace = workspace
         self._undoHistory = State(initialValue: NoteUndoHistory(initialText: viewModel.body))
     }
 
@@ -66,7 +73,11 @@ public struct NoteDetailView: View {
                 }
 
                 if !viewModel.isEditing {
+                    syncBar
                     actionsBar
+                    if !viewModel.threads.isEmpty {
+                        NoteLinkedThreadsView(links: viewModel.threads, environmentID: viewModel.environmentID, workspace: workspace)
+                    }
                 }
             }
             .padding(GoatTokens.Layout.screenHorizontalPadding)
@@ -77,6 +88,8 @@ public struct NoteDetailView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        // Back and swipe-back would drop typing that is stored nowhere; Cancel asks first.
+        .navigationBarBackButtonHidden(viewModel.shouldPreventLeave)
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(viewModel.title)
         .toolbar {
@@ -93,7 +106,7 @@ public struct NoteDetailView: View {
                         Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
                             viewModel.isEditing = true
                         }
-                        .disabled(viewModel.isDeleting || viewModel.isSaving)
+                        .disabled(viewModel.isDeleting || viewModel.isSaving || !viewModel.isBodyAvailable)
                     }
                 }
                 if viewModel.isEditing {
@@ -119,6 +132,23 @@ public struct NoteDetailView: View {
             }
         } message: {
             Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
+        }
+        .alert(
+            NotesL10n.discardSavedEditsTitle(locale: effectiveLocale),
+            isPresented: Binding(get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }),
+            presenting: draftToDiscard
+        ) { draft in
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+            Button(NotesL10n.discardConfirm(locale: effectiveLocale), role: .destructive) {
+                guard viewModel.discardEdits(expectedUpdatedAtMs: draft.localUpdatedAtMs) else { return }
+                if let onDraftDiscarded {
+                    onDraftDiscarded()
+                } else {
+                    Task { await viewModel.load() }
+                }
+            }
+        } message: { _ in
+            Text(NotesL10n.discardSavedEditsMessage(locale: effectiveLocale))
         }
         .sheet(isPresented: $showLinkSheet, onDismiss: { pendingLinkRange = nil }) {
             NoteLinkInsertSheet(initialTitle: linkSheetInitialTitle) { title, url in
@@ -203,7 +233,32 @@ public struct NoteDetailView: View {
                             )
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .disabled(!viewModel.canEdit || viewModel.isSaving || viewModel.isDeleting)
+                    .disabled(!viewModel.canEdit || viewModel.isSaving || viewModel.isDeleting || !viewModel.isBodyAvailable)
+                }
+            }
+        }
+    }
+
+    /// Saved-draft state, "Refresh / sync" and "Discard saved edits" (RN `NoteRouteScreen.tsx:421-478`).
+    private var syncBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if viewModel.savedDraft != nil, !viewModel.hasConflict {
+                Text(viewModel.isSyncing || viewModel.isSaving
+                    ? NotesL10n.syncing(locale: effectiveLocale)
+                    : NotesL10n.draftWaitingToSync(locale: effectiveLocale))
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            HStack(spacing: 10) {
+                NoteSecondaryButton(title: NotesL10n.refreshAndSync(locale: effectiveLocale)) {
+                    Task { await viewModel.refreshAndSync() }
+                }
+                .disabled(!viewModel.canRefresh)
+                if let draft = viewModel.savedDraft {
+                    NoteSecondaryButton(title: NotesL10n.discardSavedEdits(locale: effectiveLocale)) {
+                        draftToDiscard = draft
+                    }
+                    .disabled(viewModel.isSaving || viewModel.isDeleting || viewModel.isSyncing)
                 }
             }
         }
@@ -257,6 +312,7 @@ public struct NoteDetailView: View {
                     isMutedProse: false,
                     insideBorderedSurface: true
                 )
+                .noteFileLinks(viewModel)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -310,6 +366,7 @@ public struct NoteDetailView: View {
                             isMutedProse: false,
                             insideBorderedSurface: true
                         )
+                        .noteFileLinks(viewModel)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
@@ -415,7 +472,7 @@ public struct NoteDetailView: View {
                         )
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .disabled(viewModel.isDeleting || viewModel.isSaving)
+                .disabled(viewModel.isDeleting || viewModel.isSaving || viewModel.savedDraft != nil)
             }
         }
     }
@@ -473,7 +530,12 @@ public struct NoteDetailRouteScreen: View {
             } : nil,
             onDeleted: {
                 workspace.navigator.goBack()
-            }
+            },
+            onDraftDiscarded: {
+                workspace.navigator.goBack()
+            },
+            workspace: workspace
         )
+        .notesOutboxWorker(workspace: workspace)
     }
 }
