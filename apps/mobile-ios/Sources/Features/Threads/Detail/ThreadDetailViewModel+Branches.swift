@@ -209,6 +209,9 @@ public final class ThreadBranchState {
     public var rewindEditedText: String = ""
     public var siblingRunIDs: [String] = []
     public var currentSiblingIndex: Int = 0
+    var projection = ThreadBranchProjection.empty
+    var isDirectHostThread = false
+    var hostSupportsBranching = false
 
     public init() {}
 }
@@ -236,6 +239,20 @@ extension ThreadDetailViewModel {
     public var canUseBranchControls: Bool {
         client is any GoatThreadBranchClientProtocol && !isMachineOffline && !isStreamingActive
     }
+
+    var canShowBranchControls: Bool { false }
+
+    var branchVisibleMessages: [ThreadMessageItem] { messages }
+
+    func branchVisibleDetail(_ detail: ThreadDetailSnapshot) -> ThreadDetailSnapshot { detail }
+
+    func refreshBranchProjection() async {}
+
+    func refreshBranchSupport() async {}
+
+    func branchEditRunID(forMessageID id: String) -> String? { nil }
+
+    func branchSiblings(forMessageID id: String) -> ThreadBranchSiblings? { nil }
 
     public func beginRewindEdit(targetRunID: String, originalText: String) {
         guard canUseBranchControls, !branchState.isBranchMutating, !isRevertingCheckpoint else { return }

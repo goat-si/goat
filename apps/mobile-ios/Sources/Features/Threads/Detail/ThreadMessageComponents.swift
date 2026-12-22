@@ -100,6 +100,7 @@ public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, C
     case selectText
     case share
     case copyPromptLink
+    case editMessage
     case fork
     case read
     case editQueued
@@ -116,6 +117,7 @@ public enum ThreadMessageContextMenuSpec {
         text: String,
         hasFork: Bool,
         canRead: Bool,
+        hasEditMessage: Bool = false,
         hasEditQueued: Bool = false,
         hasPromoteQueued: Bool = false,
         hasMoveQueuedUp: Bool = false,
@@ -418,6 +420,8 @@ public struct ThreadMessageCardView: View, Equatable {
                 if let link = ThreadPromptLink.link(forMessage: actionText) {
                     Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
                 }
+            case .editMessage:
+                EmptyView()
             case .fork:
                 if let forkAction {
                     Button("Fork from this response", systemImage: "arrow.triangle.branch") {
