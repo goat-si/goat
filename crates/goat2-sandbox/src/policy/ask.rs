@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{SandboxPolicy, validate_policy_path};
 use crate::error::SandboxError;
-use crate::workspace_protect::{contains, names_protected_path, real_root};
+use crate::workspace_protect::{contains, lies_in_protected_folder, real_root};
 
 /// Most rules one policy may carry.
 pub const MAX_FILESYSTEM_ASK_RULES: usize = 64;
@@ -91,10 +91,10 @@ pub(crate) fn refuse_protected(
     recursive: bool,
 ) -> Result<(), SandboxError> {
     let real = real_root(path)?;
-    if names_protected_path(path) || names_protected_path(&real) {
+    if lies_in_protected_folder(path) || lies_in_protected_folder(&real) {
         return Err(refuse(
             path,
-            "repository control files and agent settings folders can never be approved",
+            "git folders and agent settings folders can never be approved",
         ));
     }
     #[cfg(unix)]

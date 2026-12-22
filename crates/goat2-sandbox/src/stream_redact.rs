@@ -86,7 +86,8 @@ impl StreamingPipeRedactor {
             self.withheld = true;
             return WITHHELD.to_vec();
         }
-        self.next_try = self.held.len() + self.window / 4;
+        // Grows with what is held, so the total work stays proportional to the output.
+        self.next_try = self.held.len() + (self.held.len() / 4).max(self.window / 4);
         Vec::new()
     }
 
@@ -97,10 +98,8 @@ impl StreamingPipeRedactor {
 
     fn find_cut(&self) -> Option<(usize, Vec<u8>)> {
         let mut limit = self.held.len().checked_sub(self.window)?;
-        if !self.held[..limit].contains(&b'\n') {
-            return None;
-        }
-        let whole = self.redact(&self.held);
+        // Redacted only once a cut is possible.
+        let mut whole = None;
         for _ in 0..CUT_ATTEMPTS {
             let mut cut = self.held[..limit].iter().rposition(|&b| b == b'\n')? + 1;
             if let Some(open) = open_key_block(&self.held[..cut]) {
@@ -109,10 +108,11 @@ impl StreamingPipeRedactor {
             if cut == 0 {
                 return None;
             }
+            let whole = whole.get_or_insert_with(|| self.redact(&self.held));
             let mut apart = self.redact(&self.held[..cut]);
             let released = apart.len();
             apart.extend(self.redact(&self.held[cut..]));
-            if apart == whole {
+            if apart == *whole {
                 apart.truncate(released);
                 return Some((cut, apart));
             }

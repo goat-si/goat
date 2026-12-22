@@ -65,6 +65,23 @@ fn eval_seccomp_bpf_full(
 }
 
 #[test]
+fn every_call_that_can_change_mounts_is_denied() {
+    for (arch, own) in [
+        (SeccompArch::X86_64, [165, 166, 155, 272, 308, 304]),
+        (SeccompArch::Aarch64, [40, 39, 41, 97, 268, 265]),
+    ] {
+        let plan = build_linux_plan(&SandboxPolicy::default(), arch).unwrap();
+        // open_tree, move_mount, fsopen, fsconfig, fsmount, fspick, mount_setattr, open_tree_attr.
+        for nr in [428, 429, 430, 431, 432, 433, 442, 467]
+            .into_iter()
+            .chain(own)
+        {
+            assert!(plan.seccomp.denied_syscalls.contains(&nr), "{arch:?} {nr}");
+        }
+    }
+}
+
+#[test]
 fn proxy_only_uds_seccomp_restricts_socket_to_af_unix_sock_stream_and_tcp_fails_closed() {
     let tcp_proxy = SandboxPolicy {
         network: NetworkPolicy::ProxyOnly {

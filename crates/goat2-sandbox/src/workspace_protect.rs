@@ -137,6 +137,22 @@ pub(crate) fn names_protected_path(path: &Path) -> bool {
     in_git || settings
 }
 
+/// Whether `path` is, or lies in, a git folder or an agent settings folder. Stricter than
+/// [names_protected_path], for paths an agent asks for: no approval opens any of these. A managed
+/// worktree under `.goat2/worktrees` is an ordinary folder.
+pub(crate) fn lies_in_protected_folder(path: &Path) -> bool {
+    let parts: Vec<Vec<u8>> = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(|&b| b == b'/' || b == b'\\')
+        .map(<[u8]>::to_ascii_lowercase)
+        .collect();
+    parts.iter().enumerate().any(|(i, part)| {
+        let managed = part == b".goat2" && parts.get(i + 1).is_some_and(|p| p == b"worktrees");
+        part == b".git" || (!managed && SETTINGS_DIRS.iter().any(|dir| dir.as_bytes() == part))
+    })
+}
+
 /// Resolve what must be protected in `policy`'s writable roots, reading the disk as it is now.
 pub fn resolve_workspace_protection(
     policy: &SandboxPolicy,
@@ -223,17 +239,15 @@ fn io_failed(path: &Path, source: &io::Error) -> SandboxError {
     failed(format!("cannot inspect {path:?}: {source}"))
 }
 
-fn is_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
-}
-
 fn is_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 fn is_git_dir(path: &Path) -> bool {
+    // `objects` may be a link to a shared store.
+    let objects = std::fs::metadata(join(path, "objects")).is_ok_and(|meta| meta.is_dir());
     std::fs::symlink_metadata(join(path, "HEAD")).is_ok()
-        && (is_dir(&join(path, "objects")) || is_file(&join(path, "commondir")))
+        && (objects || is_file(&join(path, "commondir")))
 }
 
 /// The path a small pointer file (`commondir`, or `.git` with its `gitdir:` prefix) names in its first
@@ -289,7 +303,12 @@ impl Resolver {
             return Ok(());
         }
         if is_git_dir(root) {
-            return self.add_git_dir(root);
+            self.add_git_dir(root)?;
+        }
+        // Looking like a git folder proves nothing: a program can put HEAD and objects in its
+        // workspace. Only a root inside a `.git` is one for certain, because the host named it.
+        if root.components().any(|part| part.as_os_str() == ".git") {
+            return Ok(());
         }
         self.add_git_entry(&join(root, ".git"))?;
         for dir in SETTINGS_DIRS {

@@ -259,7 +259,9 @@ pub(crate) fn create_placeholders(
 
 /// Whether the placeholder is there now. `false` on a read-only file system.
 fn create_placeholder(path: &Path, placeholder: Placeholder) -> Result<bool, SandboxError> {
+    // Only `.git/info`: a missing write path is an error, never something to create.
     if let Some(parent) = path.parent()
+        && parent.file_name() == Some(OsStr::new("info"))
         && std::fs::symlink_metadata(parent).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
         && !create_placeholder(parent, Placeholder::EmptyDir)?
     {

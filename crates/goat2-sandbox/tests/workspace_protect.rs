@@ -399,6 +399,47 @@ fn a_program_cannot_redirect_a_linked_worktree() {
     assert_eq!(git(&repo.linked, &["status", "--short"]), "");
 }
 
+/// A program can make its workspace look like a git folder. The next launch must not fall for it.
+#[test]
+fn a_workspace_that_looks_like_a_git_folder_stays_protected() {
+    let repo = repo();
+    let gitdir = repo.main.join(".git/worktrees/linked");
+    let mut in_linked = policy(&[&repo.linked, &gitdir]);
+    in_linked.read_paths.push(repo.main.join(".git"));
+    let in_main = policy(&[&repo.main]);
+    if refused_here(&in_main) {
+        return;
+    }
+    let disguise = "printf 'ref: refs/heads/x\n' > HEAD && mkdir objects refs";
+    let later = [
+        "printf x > .claude/settings.json",
+        "printf x > config",
+        "mv .git git",
+    ];
+    let in_git_dir = ["printf x > .git/hooks/pre-commit", "printf x > .git/config"];
+    let in_git_file = ["printf 'gitdir: /tmp' > .git", "rm -f .git"];
+    for (policy, on_git) in [(&in_main, in_git_dir), (&in_linked, in_git_file)] {
+        let first = launch(policy, Before::Nothing, &["/bin/sh", "-c", disguise]);
+        assert!(first.status.success(), "{}", stderr(&first));
+        let attacks: Vec<&str> = later.iter().chain(&on_git).copied().collect();
+        assert_eq!(
+            allowed(policy, Before::Nothing, &attacks),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn a_missing_write_path_is_not_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = std::fs::canonicalize(dir.path()).unwrap().join("a/ws");
+    let mut policy = policy(&[&missing]);
+    policy.working_dir = None;
+    let out = launch(&policy, Before::Nothing, &["/bin/sh", "-c", "echo ran"]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(!missing.parent().unwrap().exists());
+}
+
 #[test]
 fn a_working_directory_in_a_protected_folder_is_read_only_too() {
     let repo = repo();

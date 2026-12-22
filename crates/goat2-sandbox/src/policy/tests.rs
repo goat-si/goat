@@ -467,6 +467,12 @@ fn ask_rules_cannot_name_what_no_approval_may_open() {
         "/srv/ws/.git/hooks",
         "/srv/ws/.git/config",
         "/srv/ws/.claude",
+        "/srv/ws/.claude/settings.json",
+        "/home/ask-test/.claude/settings.json",
+        "/srv/ws/.git",
+        "/srv/ws/.git/info",
+        "/srv/ws/.git/worktrees/x",
+        "/home/ask-test/.goat2/worktrees/p/w/.cursor/rules",
     ] {
         assert!(check(path, false).is_err(), "{path}");
     }
@@ -475,6 +481,7 @@ fn ask_rules_cannot_name_what_no_approval_may_open() {
         "contains a masked path"
     );
     assert!(check("/srv/data", true).is_ok());
+    assert!(check("/home/ask-test/.goat2/worktrees/p/w/src", true).is_ok());
     assert!(check("/home/ask-test/Documents/plan.txt", false).is_ok());
 
     let rule = policy.filesystem_ask[0].clone();

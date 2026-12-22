@@ -9,8 +9,10 @@ use crate::error::SandboxError;
 
 mod ask;
 mod paths;
+#[cfg(target_os = "linux")]
+pub(crate) use ask::is_approved_path;
 pub use ask::{FilesystemAskAccess, FilesystemAskRule, MAX_FILESYSTEM_ASK_RULES};
-pub(crate) use ask::{is_approved_path, refuse_protected, verify_approved_paths};
+pub(crate) use ask::{refuse_protected, verify_approved_paths};
 use paths::validate_policy_path;
 pub(crate) use paths::{is_unix_absolute, is_windows_drive_absolute, validate_allowlist_host};
 

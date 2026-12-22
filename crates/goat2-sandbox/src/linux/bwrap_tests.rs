@@ -616,6 +616,8 @@ fn bwrap_open_pinned_mount_fd_verifies_ancestors_and_rejects_swap_or_symlink() {
         })
     ));
 }
+
+#[cfg(unix)]
 #[test]
 fn bwrap_plan_covers_control_files_after_the_write_binds_and_before_explicit_masks() {
     let dir = tempfile::tempdir().unwrap();
@@ -675,18 +677,15 @@ fn bwrap_plan_covers_control_files_after_the_write_binds_and_before_explicit_mas
         BwrapFdKind::BindMount { dest, read_only: true, .. } if *dest == git.join("hooks")
     )));
 
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("elsewhere", ws.join(".cursor")).unwrap();
-        policy.masked_paths.clear();
-        assert!(matches!(
-            build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false),
-            Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_workspace_protect",
-                ..
-            })
-        ));
-    }
+    std::os::unix::fs::symlink("elsewhere", ws.join(".cursor")).unwrap();
+    policy.masked_paths.clear();
+    assert!(matches!(
+        build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false),
+        Err(SandboxError::EnforcementFailed {
+            stage: "linux_bwrap_workspace_protect",
+            ..
+        })
+    ));
 }
 
 #[cfg(target_os = "linux")]

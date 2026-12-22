@@ -1,7 +1,7 @@
 //! Seatbelt rules for repository control files in writable roots, and for named loopback ports.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use super::{escape_sbpl_string, push_with_macos_firmlinks};
 use crate::error::SandboxError;
@@ -78,11 +78,13 @@ pub(super) fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<Strin
                 out.push_str(&format!("(deny {operation} ({matcher} \"{escaped}\"))\n"));
             }
         }
-        if matches!(
-            entry.state,
-            ProtectedState::Missing(_) | ProtectedState::DanglingTarget
-        ) && let Some(path) = entry.path.to_str()
-        {
+        // Existing files in `worktrees` can be many and already have their final name.
+        let numbered = entry.state == ProtectedState::Present
+            && entry
+                .path
+                .components()
+                .any(|part| part == Component::Normal("worktrees".as_ref()));
+        if !numbered && let Some(path) = entry.path.to_str() {
             let regex = sbpl_caseless_regex(path, entry.kind)?;
             for operation in ["file-write*", "file-link", "file-clone"] {
                 out.push_str(&format!("(deny {operation} (regex #\"{regex}\"))\n"));
