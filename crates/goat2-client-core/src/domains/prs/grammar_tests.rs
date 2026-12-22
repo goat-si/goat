@@ -293,9 +293,15 @@ fn menu_choices_replace_the_typed_qualifier_and_nothing_else() {
     });
     assert_eq!(approved.query, "fix  wip");
 
-    let typed = parse_pull_request_query("status:success label:bug fix").filters;
+    let typed = parse_pull_request_query("status:success review:none label:bug fix").filters;
     let shown = pull_request_menu_filters(&typed, &failing);
-    assert_eq!(shown, checks(PrChecksFilter::Passing));
+    assert_eq!(
+        shown,
+        PrListFilters {
+            review: Some(PrReviewFilter::NoReviews),
+            ..checks(PrChecksFilter::Passing)
+        }
+    );
 }
 
 #[test]
