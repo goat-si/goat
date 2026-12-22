@@ -134,6 +134,7 @@ async fn an_assistant_status_is_refreshed_while_the_run_lasts() {
     };
     wait_for(|| (shown(&h) == 1).then_some(())).await;
     tokio::time::pause();
+    // discipline-allow: test-fixed-sleep paused clock: no real time passes
     tokio::time::sleep(Duration::from_secs(200)).await;
     tokio::time::resume();
     assert_eq!(shown(&h), 3);
@@ -144,6 +145,7 @@ async fn an_assistant_status_is_refreshed_while_the_run_lasts() {
     })
     .await;
     tokio::time::pause();
+    // discipline-allow: test-fixed-sleep paused clock: no real time passes
     tokio::time::sleep(Duration::from_secs(200)).await;
     tokio::time::resume();
     assert_eq!(shown(&h), 3);

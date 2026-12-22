@@ -99,6 +99,7 @@ impl Turn {
                         "message_id":88,"chat":{"id":4455,"type":"private","username":"bob"},
                         "from":{"id":4455,"is_bot":false,"first_name":"Bob","username":"bob"},"date":1,"text":"빌드 고쳐줘"}}]),
                     "getUpdates" => {
+                        // discipline-allow: test-fixed-sleep the fake Bot API holds an empty poll open, nothing waits for it
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         json!([])
                     }
@@ -225,6 +226,7 @@ async fn a_telegram_turn_looks_the_same_in_both_modes() {
         turn.run.busy.store(false, Ordering::SeqCst);
         let finish = json!({"type":"run.finished","runId":"r","outcome":"completed"});
         turn.emit(line(5, finish));
+        // discipline-allow: test-fixed-sleep the gap between a finish line and its answer: the message must not leave in it
         tokio::time::sleep(Duration::from_millis(700)).await;
         let note = json!({"type":"user.notified","runId":"r","kind":"result","text":"고쳤어요"});
         turn.emit(line(6, note));
