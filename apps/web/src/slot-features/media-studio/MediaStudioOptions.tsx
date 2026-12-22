@@ -154,7 +154,8 @@ export function focusPopover(menu: HTMLElement | null): void {
   const target =
     menu?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
     menu?.querySelector<HTMLElement>('[role="radio"]:not([aria-disabled="true"]), button:not([aria-disabled="true"])');
-  target?.focus();
+  // Focus never scrolls the page or the sidebar behind the popover.
+  target?.focus({ preventScroll: true });
 }
 
 function ModeIcon({ mode }: { readonly mode: MediaStudioMode }) {
@@ -165,8 +166,37 @@ function ModeIcon({ mode }: { readonly mode: MediaStudioMode }) {
 
 export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode; readonly onChange: OptionPick<MediaStudioMode> }) {
   const t = useWebT();
+  const [group, setGroup] = useState<HTMLDivElement | null>(null);
+  const [compact, setCompact] = useState(false);
+  // ratchet-allow react-effect-hooks -- the three mode segments drop their icons together when a long label (German Bearbeiten) would not fit.
+  useEffect(() => {
+    if (!group || typeof ResizeObserver === "undefined") return;
+    let needed = 0;
+    const check = () => {
+      if (group.dataset.compact !== "true") {
+        if (group.scrollWidth > group.clientWidth + 1) {
+          needed = group.scrollWidth;
+          setCompact(true);
+        }
+      } else if (needed > 0 && group.clientWidth >= needed) {
+        setCompact(false);
+      }
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, [group]);
   return (
-    <div className="ms-seg" role="radiogroup" aria-label={t("mediaGen.studio.mode")} data-media-mode-picker="" onKeyDown={radioGroupKeys(MEDIA_STUDIO_MODES, mode, onChange)}>
+    <div
+      ref={setGroup}
+      className="ms-seg"
+      role="radiogroup"
+      aria-label={t("mediaGen.studio.mode")}
+      data-media-mode-picker=""
+      data-compact={compact ? "true" : undefined}
+      onKeyDown={radioGroupKeys(MEDIA_STUDIO_MODES, mode, onChange)}
+    >
       {MEDIA_STUDIO_MODES.map((m, i) => (
         <button
           key={m}
@@ -253,9 +283,14 @@ export function ModelPicker({
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
+  /** The sidebar keeps the scroll position it had before the list opened. */
+  const scrollBefore = useRef<number | null>(null);
   const close = (returnFocus: boolean) => {
     setOpen(false);
-    if (returnFocus) trigger.current?.focus();
+    if (returnFocus) trigger.current?.focus({ preventScroll: true });
+    const side = trigger.current?.closest<HTMLElement>(".ms-side");
+    if (side && scrollBefore.current !== null) side.scrollTop = scrollBefore.current;
+    scrollBefore.current = null;
   };
   usePopoverDismiss(open ? box : null, close);
   const shown = needsSelection ? null : model;
@@ -270,7 +305,14 @@ export function ModelPicker({
         aria-controls={open ? menuId : undefined}
         aria-label={shown ? t("mediaGen.studio.modelValue", { model: shown.displayName }) : t("mediaGen.studio.chooseModel")}
         data-media-model-open=""
-        onClick={() => setOpen((cur) => !cur)}
+        onClick={() => {
+          if (open) {
+            close(false);
+            return;
+          }
+          scrollBefore.current = trigger.current?.closest<HTMLElement>(".ms-side")?.scrollTop ?? null;
+          setOpen(true);
+        }}
       >
         {shown ? <MediaProviderMark provider={shown.provider} /> : null}
         <span className="ms-row-label">{shown ? shown.displayName : t("mediaGen.studio.chooseModel")}</span>
