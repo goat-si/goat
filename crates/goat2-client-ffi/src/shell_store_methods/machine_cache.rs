@@ -20,25 +20,18 @@ use goat2_client_cache::{CacheWrite, MAX_OPS_PER_BATCH, MAX_SHELL_CARDS_PAGE};
 use goat2_client_core::domains::artifacts::{ARTIFACT_CACHE_KEY_PREFIX, ARTIFACT_CACHE_NAMESPACE};
 use goat2_client_core::pipeline::types::SHELL_SNAPSHOT_NAMESPACE;
 
-use crate::cache::{
-    CARD_CURSOR_PREFIX, CacheReadClass, CacheWriteClass, ConversationCache, card_cursor_machine,
-    remove_card_cursor,
-};
+use crate::cache::{CARD_CURSOR_PREFIX, CacheReadClass, CacheWriteClass, ConversationCache};
 use crate::cache_shell_ffi::{
     CacheShellError, CacheShellHandle, FfiKvEntry, FfiShellCardCountFilter, FfiShellCardPageQuery,
 };
 use crate::native_client_ffi::{FfiNativeClientError, NativeClientHandle};
 use crate::shell_store_ffi::FfiCardQueryFilter;
 
-/// Cache keys the React Native app left in `conversations.sqlite`, or the importer moved to
-/// `legacy_kv`. This is that app's own list (`DISPOSABLE_CACHE_KV_PREFIXES` and
-/// `DISPOSABLE_CACHE_KV_KEYS` in `apps/mobile/src/persistence/rustShellStoreTypes.ts`).
-const REACT_NATIVE_CACHE_PREFIXES: [&str; 4] = [
-    "goat2:shell-",
-    "goat2:thread-",
-    "goat2:conversation-cache-",
-    "hot-shell:v1",
-];
+/// Cache keys the React Native app left in `conversations.sqlite`, or the importer moved to `legacy_kv`. These are
+/// that app's own `DISPOSABLE_CACHE_KV_PREFIXES` (`apps/mobile/src/persistence/rustShellStoreTypes.ts`). Its
+/// `hot-shell:v1` row is not here: it also holds draft texts the importer may not have copied yet.
+const REACT_NATIVE_CACHE_PREFIXES: [&str; 3] =
+    ["goat2:shell-", "goat2:thread-", "goat2:conversation-cache-"];
 const BOT_ROSTER_SCOPE: &str = "[\"bot-roster\",";
 const LEGACY_KV_NAMESPACE: &str = "legacy_kv";
 /// Snapshot rows are `{kind}:{machine id}` (`goat2_client_core::pipeline::runtime`).
@@ -54,6 +47,8 @@ const SNAPSHOT_KINDS: [&str; 8] = [
 ];
 /// Values reach 1 MiB, so rows are read a few at a time.
 const KV_PAGE: u32 = 16;
+/// Longest key of `shell-store.sqlite`.
+const MAX_KEY_BYTES: usize = 1_024;
 const SHELL_CARD_PAGE: u32 = 100;
 /// Reads rows whatever their expiry: an expired copy still takes space.
 const ANY_EXPIRY: i64 = 0;
@@ -69,7 +64,7 @@ pub struct FfiMachineCacheSize {
     /// Thread and bot rows of the lists.
     pub card_count: u32,
     pub card_bytes: u64,
-    /// Card cursor, host snapshots and offline artifacts.
+    /// Host snapshots and offline artifacts.
     pub other_bytes: u64,
     pub total_bytes: u64,
 }
@@ -78,7 +73,7 @@ pub struct FfiMachineCacheSize {
 pub struct FfiCacheSizes {
     /// Largest first.
     pub machines: Vec<FfiMachineCacheSize>,
-    /// Cached rows that belong to no single machine. Only `clear_all_caches` removes them.
+    /// Cached rows that belong to no single machine. Clearing one machine removes only the card cursors of these.
     pub shared_bytes: u64,
     /// What `clear_all_caches` removes: every machine plus `shared_bytes`.
     pub clearable_bytes: u64,
@@ -105,11 +100,15 @@ impl NativeClientHandle {
     }
 
     /// Removes one machine's offline copies and gives the space back. Unsent notes and messages, drafts,
-    /// pairings and every other machine stay. Safe to repeat after an error.
+    /// pairings and the copies of every other machine stay. Safe to repeat after an error.
     ///
-    /// The saved thread list of the machine is empty afterwards. If the machine is connected, call
-    /// `clear_card_sync_cursor`, drop the cursor held in memory and subscribe to its cards again. Until then its
-    /// cursor is not saved, so a restart loads the full list.
+    /// Afterwards ask every connected host for all its cards, not only the cleared machine: a hub's cursor also
+    /// covers the machines behind it.
+    /// 1. Drop the card cursors and card lists the app keeps itself, in memory or in its own storage.
+    /// 2. Subscribe to cards without a cursor.
+    /// 3. Call `card_sync_restarted` for that host.
+    ///
+    /// Until step 3 no cursor is saved for the host, so a restart loads its full list.
     pub fn clear_machine_cache(
         &self,
         machine_id: String,
@@ -124,10 +123,16 @@ impl NativeClientHandle {
     }
 
     /// Removes the offline copies of every machine and gives the space back. Unsent notes and messages,
-    /// drafts and pairings stay. Safe to repeat after an error. Afterwards every connected machine needs its
-    /// cards again, as after `clear_machine_cache`.
+    /// drafts and pairings stay. Safe to repeat after an error. The steps of `clear_machine_cache` follow.
     pub fn clear_all_caches(&self) -> Result<FfiCacheClearReport, FfiNativeClientError> {
         self.on_caches(|caches| caches.clear(None))
+    }
+
+    /// Says that a card subscription without a cursor was sent to `environment_id` after a cache clear, so its next
+    /// cursor describes every card and may be saved.
+    pub fn card_sync_restarted(&self, environment_id: String) {
+        self.conversation_cache()
+            .card_sync_restarted(environment_id);
     }
 }
 
@@ -213,14 +218,16 @@ fn artifact_base(machine_id: &str) -> String {
     format!("{ARTIFACT_CACHE_KEY_PREFIX}:{machine_id}:")
 }
 
-/// The machine of an artifact row. Every machine with artifacts has a `list` or `details` row.
+/// The machine of an artifact row.
 fn artifact_machine(key: &str) -> Option<&str> {
     let rest = key
         .strip_prefix(ARTIFACT_CACHE_KEY_PREFIX)?
         .strip_prefix(':')?;
-    rest.strip_suffix(":list")
-        .or_else(|| rest.strip_suffix(":details"))
-        .filter(|machine| !machine.is_empty())
+    let machine_id = [":detail:", ":text:"]
+        .iter()
+        .find_map(|row| Some(rest.split_once(row)?.0))
+        .or_else(|| rest.rsplit_once(':').map(|(machine_id, _)| machine_id))?;
+    (!machine_id.is_empty()).then_some(machine_id)
 }
 
 struct Caches {
@@ -232,6 +239,8 @@ struct Caches {
 #[derive(Default)]
 struct Contents {
     machines: BTreeMap<String, FfiMachineCacheSize>,
+    cursor_bytes: u64,
+    /// Without the cursors.
     shared_bytes: u64,
     scopes: Vec<(String, String)>,
 }
@@ -274,10 +283,11 @@ impl Caches {
         machines.retain(|machine| machine.total_bytes > 0);
         machines.sort_by_key(|machine| std::cmp::Reverse(machine.total_bytes));
         let of_machines: u64 = machines.iter().map(|machine| machine.total_bytes).sum();
+        let shared_bytes = contents.shared_bytes + contents.cursor_bytes;
         Ok(FfiCacheSizes {
             machines,
-            shared_bytes: contents.shared_bytes,
-            clearable_bytes: of_machines + contents.shared_bytes,
+            shared_bytes,
+            clearable_bytes: of_machines + shared_bytes,
             file_bytes: self.file_bytes(),
         })
     }
@@ -347,8 +357,8 @@ impl Caches {
 
     fn read_conversation_kv(&self, contents: &mut Contents) -> Result<(), FfiNativeClientError> {
         for prefix in [CARD_CURSOR_PREFIX]
-            .iter()
-            .chain(&REACT_NATIVE_CACHE_PREFIXES)
+            .into_iter()
+            .chain(REACT_NATIVE_CACHE_PREFIXES)
         {
             let mut after = None;
             loop {
@@ -357,19 +367,20 @@ impl Caches {
                     .list_kv_prefix(
                         self.conversations.generation(),
                         CacheReadClass::Required,
-                        (*prefix).to_owned(),
+                        prefix.to_owned(),
                         after,
                         None,
                         KV_PAGE,
                     )
                     .map_err(conversations_failed)?;
-                for row in &rows {
-                    let bytes = len(&row.key) + row.value.len() as u64;
-                    match card_cursor_machine(&row.key) {
-                        Some(machine) => contents.machine(machine).other_bytes += bytes,
-                        None if *prefix != CARD_CURSOR_PREFIX => contents.shared_bytes += bytes,
-                        None => {}
-                    }
+                let bytes: u64 = rows
+                    .iter()
+                    .map(|row| len(&row.key) + row.value.len() as u64)
+                    .sum();
+                if prefix == CARD_CURSOR_PREFIX {
+                    contents.cursor_bytes += bytes;
+                } else {
+                    contents.shared_bytes += bytes;
                 }
                 match rows.last() {
                     Some(row) => after = Some(row.key.clone()),
@@ -419,24 +430,52 @@ impl Caches {
         Ok(())
     }
 
-    fn scan(&self, namespace: &str, prefix: &str) -> Result<Vec<FfiKvEntry>, CacheShellError> {
-        // One scan returns at most 8 MiB and fails above it. Fewer rows then still fit.
-        let mut limit = 1_000;
-        loop {
-            let rows = self.shell.kv_prefix_scan(
-                self.shell.generation(),
-                CacheReadClass::Required,
-                namespace.to_owned(),
-                prefix.to_owned(),
-                Some(limit),
-                ANY_EXPIRY,
-            );
-            match rows {
-                Err(CacheShellError::InvalidInput { .. }) if limit > 1 => limit /= 4,
-                rows => return rows,
+    /// Calls `each` for every row under `prefix`. One read returns at most 1000 rows and fails above 8 MiB, so a
+    /// larger group is read by its next character. Keys are ASCII. A row under any other character is left out.
+    fn each_row(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        each: &mut dyn FnMut(&FfiKvEntry),
+    ) -> Result<(), CacheShellError> {
+        const MAX_ROWS: u32 = 1_000;
+        let (generation, read) = (self.shell.generation(), CacheReadClass::Required);
+        let rows = self.shell.kv_prefix_scan(
+            generation,
+            read,
+            namespace.to_owned(),
+            prefix.to_owned(),
+            Some(MAX_ROWS),
+            ANY_EXPIRY,
+        );
+        match rows {
+            Ok(rows) if rows.len() < MAX_ROWS as usize => {
+                rows.iter().for_each(each);
+                return Ok(());
             }
-            limit = limit.max(1);
+            Ok(_) | Err(CacheShellError::InvalidInput { .. }) if prefix.len() < MAX_KEY_BYTES => {}
+            Ok(_) => return Ok(()),
+            Err(error) => return Err(error),
         }
+        if !prefix.is_empty() {
+            let (namespace, key) = (namespace.to_owned(), prefix.to_owned());
+            let row = self
+                .shell
+                .kv_get(generation, read, namespace, key, ANY_EXPIRY)?;
+            row.iter().for_each(&mut *each);
+        }
+        for next in ' '..='~' {
+            self.each_row(namespace, &format!("{prefix}{next}"), each)?;
+        }
+        Ok(())
+    }
+
+    fn row_bytes(&self, namespace: &str, prefix: &str) -> Result<u64, CacheShellError> {
+        let mut bytes = 0;
+        self.each_row(namespace, prefix, &mut |row| {
+            bytes += len(&row.namespace) + len(&row.key) + len(&row.value);
+        })?;
+        Ok(bytes)
     }
 
     fn stored_bytes(&self, namespace: &str) -> Result<u64, CacheShellError> {
@@ -483,27 +522,25 @@ impl Caches {
         }
     }
 
-    /// Adds machines only a snapshot or an artifact list names. Their rows are measured later.
+    /// Adds machines only a snapshot or an artifact names. Their rows are measured later.
     fn find_shell_machines(&self, contents: &mut Contents) -> Result<(), CacheShellError> {
-        for row in self.scan(SHELL_SNAPSHOT_NAMESPACE, "")? {
+        self.each_row(SHELL_SNAPSHOT_NAMESPACE, "", &mut |row| {
             if let Some((_, machine_id)) = row.key.split_once(':') {
                 contents.machine(machine_id);
             }
-        }
-        for row in self.scan(ARTIFACT_CACHE_NAMESPACE, ARTIFACT_CACHE_KEY_PREFIX)? {
-            if let Some(machine_id) = artifact_machine(&row.key) {
-                contents.machine(machine_id);
-            }
-        }
-        Ok(())
+        })?;
+        self.each_row(
+            ARTIFACT_CACHE_NAMESPACE,
+            ARTIFACT_CACHE_KEY_PREFIX,
+            &mut |row| {
+                if let Some(machine_id) = artifact_machine(&row.key) {
+                    contents.machine(machine_id);
+                }
+            },
+        )
     }
 
     fn read_shell_kv(&self, contents: &mut Contents) -> Result<(), CacheShellError> {
-        let bytes_of = |rows: &[FfiKvEntry]| -> u64 {
-            rows.iter()
-                .map(|row| len(&row.namespace) + len(&row.key) + len(&row.value))
-                .sum()
-        };
         // What no machine is found for counts as shared, so the total is always the real one.
         let mut unassigned = self.stored_bytes(SHELL_SNAPSHOT_NAMESPACE)?
             + self.stored_bytes(ARTIFACT_CACHE_NAMESPACE)?;
@@ -517,10 +554,12 @@ impl Caches {
                     key,
                     ANY_EXPIRY,
                 )?;
-                bytes += bytes_of(row.as_slice());
+                bytes += row.map_or(0, |row| {
+                    len(&row.namespace) + len(&row.key) + len(&row.value)
+                });
             }
             for prefix in artifact_rows(&machine.machine_id) {
-                bytes += bytes_of(&self.scan(ARTIFACT_CACHE_NAMESPACE, &prefix)?);
+                bytes += self.row_bytes(ARTIFACT_CACHE_NAMESPACE, &prefix)?;
             }
             unassigned = unassigned.saturating_sub(bytes);
             if let Some(namespace) = android_artifact_namespace(&machine.machine_id) {
@@ -530,7 +569,7 @@ impl Caches {
         }
         contents.shared_bytes += unassigned;
         for prefix in REACT_NATIVE_CACHE_PREFIXES {
-            contents.shared_bytes += bytes_of(&self.scan(LEGACY_KV_NAMESPACE, prefix)?);
+            contents.shared_bytes += self.row_bytes(LEGACY_KV_NAMESPACE, prefix)?;
         }
         Ok(())
     }
@@ -544,7 +583,11 @@ impl Caches {
             .values()
             .filter(|machine| target.is_none_or(|target| machine.machine_id == target))
             .collect();
-        let mut cleared_bytes: u64 = machines.iter().map(|machine| machine.total_bytes).sum();
+        let mut cleared_bytes = contents.cursor_bytes
+            + machines
+                .iter()
+                .map(|machine| machine.total_bytes)
+                .sum::<u64>();
         if target.is_none() {
             cleared_bytes += contents.shared_bytes;
         }
@@ -583,24 +626,20 @@ impl Caches {
                 )
                 .map_err(conversations_failed)
         };
-        // One transaction, so a saved cursor never describes cards that are gone.
-        let ops = match target {
-            Some(machine_id) => {
-                let mut ops = Vec::from(remove_card_cursor(machine_id));
-                ops.push(CacheWrite::ClearShellMachine {
+        // One transaction, so a saved cursor never describes cards that are gone. All cursors go, because a
+        // hub's cursor also covers the machines behind it.
+        commit(vec![
+            CacheWrite::ClearKvPrefix {
+                prefix: CARD_CURSOR_PREFIX.to_owned(),
+            },
+            match target {
+                Some(machine_id) => CacheWrite::ClearShellMachine {
                     machine_id: machine_id.to_owned(),
-                });
-                ops
-            }
-            None => vec![
-                CacheWrite::ClearKvPrefix {
-                    prefix: CARD_CURSOR_PREFIX.to_owned(),
                 },
-                CacheWrite::ClearAllShellCards,
-            ],
-        };
-        commit(ops)?;
-        self.conversations.fence_card_cursors(target);
+                None => CacheWrite::ClearAllShellCards,
+            },
+        ])?;
+        self.conversations.fence_card_cursors();
         let scopes: Vec<CacheWrite> = contents
             .scopes
             .iter()
@@ -702,15 +741,12 @@ impl Caches {
     }
 
     fn delete_prefix(&self, namespace: &str, prefix: &str) -> Result<(), CacheShellError> {
-        loop {
-            let mut deleted = false;
-            for row in self.scan(namespace, prefix)? {
-                deleted |= self.delete_row(namespace, row.key)?;
-            }
-            if !deleted {
-                return Ok(());
-            }
+        let mut keys = Vec::new();
+        self.each_row(namespace, prefix, &mut |row| keys.push(row.key.clone()))?;
+        for key in keys {
+            self.delete_row(namespace, key)?;
         }
+        Ok(())
     }
 }
 

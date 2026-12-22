@@ -36,8 +36,8 @@ use goat2_client_cache::{CacheConfig, CacheWrite, ClientCache, LifecycleOutcome}
 mod records;
 pub use records::*;
 mod cursor_fence;
+pub(crate) use cursor_fence::CARD_CURSOR_PREFIX;
 use cursor_fence::CursorFence;
-pub(crate) use cursor_fence::{CARD_CURSOR_PREFIX, card_cursor_machine, remove_card_cursor};
 
 /// Canonical native thread baseline scope key (`"{environment_id}:{thread_id}"`).
 #[uniffi::export]
@@ -470,10 +470,9 @@ impl ConversationCache {
         kind: CacheWriteClass,
         op: CacheWrite,
     ) -> Result<CacheWriteReceipt, ConversationCacheError> {
-        let restarted = self.cursor_fence.admit(&op)?;
+        self.cursor_fence.admit(&op)?;
         let cache = self.cache_for(generation, kind == CacheWriteClass::Essential)?;
         let receipt = cache.write(generation, kind.into(), op)?;
-        self.cursor_fence.release(&restarted);
         Ok(CacheWriteReceipt {
             generation: receipt.generation,
             tx_micros: receipt.tx_micros,

@@ -116,7 +116,7 @@ fn servable_image_mime(path: &str) -> Option<&'static str> {
     }
     Some(match extension.to_ascii_lowercase().as_str() {
         "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",

@@ -33,10 +33,13 @@ Baseline `ecf48e4289` (`goat2`, 2026-12-22).
    removes. Unknown rows stay, whatever their flag says.
 4. **Export on `NativeClientHandle`.** That handle owns both databases and the write queue, so a clear runs after queued card writes and
    before the next one.
-5. **Refuse a cleared machine's card cursor until the app starts over.** An open subscription would otherwise save a newer cursor over an
-   empty card list, and the thread list would miss cards after a restart.
+5. **A clear drops every saved card cursor and refuses new ones** until the app reports a subscription without a cursor
+   (`card_sync_restarted`). An open subscription would otherwise save a newer cursor over an empty card list. A hub's cursor also
+   covers the machines behind it, so dropping only the cleared machine's cursor is not enough (review finding, P1).
 6. **Vacuum in the store's own trim** (coordinator approved the change to `crates/goat2-client-cache/src/kv/writer.rs`). A background drain already
    waits for a trim and interrupts it at the deadline.
+7. **Keep the React Native `hot-shell:v1` row.** That app lists it as disposable, but it also holds draft texts until they are
+   imported (review finding, P2).
 
 ## Active Branches/SHAs
 
@@ -53,14 +56,19 @@ Linux, targeted crates only.
   - vacuum: the file stayed at 4251648 bytes after its rows were deleted.
   - clearing with the `note_outbox` rows included: `unsent note of mac`, 0 instead of 1, for both calls.
   - clearing without the cursor rule: the later cursor was saved.
-- `cargo test -p goat2-client-cache -p goat2-client-core -p goat2-client-ffi`: PENDING_TESTS
-- `cargo clippy` for the same crates with `--all-targets -- -D warnings`: PENDING_CLIPPY
-- `check-discipline.ts` and `check-ratchets.ts`: PENDING_RATCHETS
+  - after the review, on `f647e39aba`: a hub's cursor survived clearing a machine behind it, `hot-shell:v1` was deleted, and 12
+    rows of 1 MB were not credited to their machine.
+- `cargo test -p goat2-client-cache -p goat2-client-core -p goat2-client-ffi`: 1293 passed, 0 failed (with `umask 022`).
+- `cargo clippy` for the same crates with `--all-targets -- -D warnings`: clean.
+- `check-discipline.ts` and `check-ratchets.ts`: 0 findings, and passed (134 of 134 files over 1000 lines).
 
 ## Open Gaps
 
-- No native screen calls `machine_cache_sizes`, `clear_machine_cache` or `clear_all_caches`, or reads the image list, yet. After a clear the app
-  must call `clear_card_sync_cursor`, drop its cursor in memory and subscribe to the machine's cards again.
+- No native screen calls `machine_cache_sizes`, `clear_machine_cache` or `clear_all_caches`, or reads the image list, yet. The steps after a
+  clear are in the doc comment of `clear_machine_cache`. On Android they include the `baseline:{machine}` rows of `cardsCursorStore`
+  (`LiveGoatCoreClientRuntime.kt`), or cleared cards come back from there after a restart.
+- If a machine id starts with another one and a colon, and that longer id has only conversation rows, clearing the shorter id
+  removes those offline conversations too. Real ids do not look like this.
 - A database made before incremental vacuum was turned on reuses its free pages but keeps its size.
 - Android artifacts of a machine that has no other cached row are not found. They expire after 7 days.
 - NOT RUN: Swift and Kotlin compile of the new bindings, a simulator or emulator, the full CI suite.

@@ -22,7 +22,9 @@ const WRITE: CacheWriteClass = CacheWriteClass::Essential;
 
 /// Rows of `shell-store.sqlite` only this phone has. Two are marked volatile on purpose: what a flag says
 /// does not make an unknown row disposable.
-const PRIVATE_SHELL_ROWS: [(&str, &str, FfiKvDurability); 9] = [
+const PRIVATE_SHELL_ROWS: [(&str, &str, FfiKvDurability); 10] = [
+    // The React Native snapshot also holds draft texts until they are imported.
+    ("legacy_kv", "hot-shell:v1", FfiKvDurability::Volatile),
     ("bot_outbox", "mac:bot:1", FfiKvDurability::Durable),
     ("thread_outbox", "mac-1.json", FfiKvDurability::Durable),
     ("composer_drafts", "mac:thr-1", FfiKvDurability::Durable),
@@ -50,7 +52,8 @@ const PRIVATE_SHELL_ROWS: [(&str, &str, FfiKvDurability); 9] = [
     ("some_new_feature", "mac", FfiKvDurability::Volatile),
 ];
 /// The same for `conversations.sqlite`.
-const PRIVATE_CONVERSATION_KEYS: [&str; 4] = [
+const PRIVATE_CONVERSATION_KEYS: [&str; 5] = [
+    "hot-shell:v1",
     "goat2:v3_shell_migrated_from_v2",
     "goat.catalog.metadata.v2",
     "resume-retired:mac",
@@ -315,7 +318,7 @@ fn clearing_everything_keeps_unsent_notes_drafts_and_pairings_and_shrinks_both_f
     phone.put_conversation_key("goat2:shell-cursor:mac");
     phone.put_shell(
         "legacy_kv",
-        "hot-shell:v1",
+        "goat2:thread-baseline-index",
         "{}".into(),
         FfiKvDurability::Volatile,
     );
@@ -337,7 +340,7 @@ fn clearing_everything_keeps_unsent_notes_drafts_and_pairings_and_shrinks_both_f
         );
     }
     assert!(!phone.has_conversation_key("goat2:shell-cursor:mac"));
-    assert!(!phone.has_shell("legacy_kv", "hot-shell:v1"));
+    assert!(!phone.has_shell("legacy_kv", "goat2:thread-baseline-index"));
     for file in ["conversations.sqlite", "shell-store.sqlite"] {
         let bytes = std::fs::metadata(phone.dir.path().join(file))
             .expect("stat")
@@ -370,10 +373,12 @@ fn clearing_one_machine_leaves_the_others_and_everything_unsent() {
     phone.fill_private_rows();
     let (second, mini) = (phone.size("mac:2"), phone.size("mini"));
     let own = phone.size("mac").expect("mac");
+    let cursors = phone.sizes().shared_bytes;
+    assert!(cursors > 1_800_000 && cursors < 1_801_000, "{cursors}");
     assert_eq!((own.thread_count, own.card_count), (2, 301));
     assert!(own.thread_bytes > 400_000 && own.thread_bytes < 401_000);
     assert!(own.card_bytes > 600_000 && own.card_bytes < 700_000);
-    assert!(own.other_bytes > 950_000 && own.other_bytes < 960_000);
+    assert!(own.other_bytes > 350_000 && own.other_bytes < 360_000);
     assert_eq!(
         own.total_bytes,
         own.thread_bytes + own.card_bytes + own.other_bytes
@@ -384,7 +389,8 @@ fn clearing_one_machine_leaves_the_others_and_everything_unsent() {
         .clear_machine_cache("mac".into())
         .expect("clear");
 
-    assert_eq!(report.cleared_bytes, own.total_bytes);
+    assert_eq!(report.cleared_bytes, own.total_bytes + cursors);
+    assert_eq!(phone.sizes().shared_bytes, 0);
     assert!(report.file_bytes_after + 1_000_000 < report.file_bytes_before);
     assert_eq!(phone.size("mac"), None);
     assert_eq!((phone.size("mac:2"), phone.size("mini")), (second, mini));
@@ -393,58 +399,70 @@ fn clearing_one_machine_leaves_the_others_and_everything_unsent() {
 }
 
 #[test]
-fn a_cleared_machine_saves_no_cursor_until_it_starts_over() {
+fn no_cursor_is_saved_after_a_clear_until_the_host_was_asked_for_all_cards() {
     let phone = Phone::new();
     phone.fill("mac");
     phone.fill("mini");
     let set = |machine: &str, cursor: &str| {
-        phone
-            .handle
-            .set_card_sync_cursor(machine.into(), cursor.into())
+        let handle = &phone.handle;
+        handle.set_card_sync_cursor(machine.into(), cursor.into())
     };
     let get = |machine: &str| {
-        phone
-            .handle
-            .get_card_sync_cursor(machine.into())
-            .expect("get")
+        let handle = &phone.handle;
+        handle.get_card_sync_cursor(machine.into()).expect("get")
     };
-
     phone
         .handle
         .clear_machine_cache("mac".into())
         .expect("clear");
-    assert_eq!(get("mac"), None);
-    // The open subscription still moves on. Its cursor would hide the cards that were cleared.
-    assert!(set("mac", "later").is_err());
-    assert!(
-        set("mac", &"l".repeat(600_000)).is_err(),
-        "a cursor stored in chunks"
-    );
-    assert_eq!(get("mac"), None);
-    set("mini", "other").expect("another machine is not affected");
-
+    for machine in ["mac", "mini", "never-seen"] {
+        assert_eq!(get(machine), None);
+        assert!(set(machine, "later").is_err(), "{machine}");
+        let chunked = "l".repeat(600_000);
+        assert!(set(machine, &chunked).is_err(), "{machine} in chunks");
+    }
+    // Android removes the cursor whenever a card page is missing. That asks no host for anything.
     phone
         .handle
         .clear_card_sync_cursor("mac".into())
-        .expect("start over");
-    set("mac", "fresh").expect("cursor after starting over");
+        .expect("routine reset");
+    assert!(set("mac", "later").is_err());
+
+    phone.handle.card_sync_restarted("mac".into());
+    set("mac", "fresh").expect("cursor after a full list");
     assert_eq!(get("mac").as_deref(), Some("fresh"));
+    assert!(set("mini", "later").is_err());
 
     phone.handle.clear_all_caches().expect("clear all");
-    for machine in ["mac", "mini", "never-seen"] {
-        assert!(set(machine, "later").is_err(), "{machine}");
-    }
+    assert!(set("mac", "later").is_err(), "a second clear starts over");
+}
+
+#[test]
+fn clearing_a_machine_behind_a_hub_also_drops_the_hub_cursor_that_covers_it() {
+    let phone = Phone::new();
+    phone.fill("hub");
+    phone.fill("mac");
+    let cursor =
+        r#"{"epoch":"e","cardSeq":9,"remotes":[{"nodeId":"mac","epoch":"m","cardSeq":4}]}"#;
     phone
         .handle
-        .clear_card_sync_cursor("mini".into())
-        .expect("start over");
-    set("mini", "fresh").expect("cursor");
-    assert!(set("mac", "later").is_err());
+        .set_card_sync_cursor("hub".into(), cursor.into())
+        .expect("cursor");
     phone
         .handle
-        .clear_machine_cache("mini".into())
-        .expect("clear one more");
-    assert!(set("mini", "later").is_err());
+        .clear_machine_cache("mac".into())
+        .expect("clear");
+    // With this cursor the hub would send only what changed on "mac" since card 4.
+    let saved = phone
+        .handle
+        .get_card_sync_cursor("hub".into())
+        .expect("get");
+    assert_eq!(saved, None);
+    let later = phone
+        .handle
+        .set_card_sync_cursor("hub".into(), cursor.into());
+    assert!(later.is_err());
+    assert_eq!(phone.size("hub").map(|hub| hub.card_count), Some(301));
 }
 
 #[test]
@@ -488,7 +506,8 @@ fn many_large_rows_are_measured_and_cleared() {
         );
     }
     let sizes = phone.sizes();
-    assert!(sizes.clearable_bytes > 12_000_000, "{sizes:?}");
+    assert!(sizes.machines[0].other_bytes > 12_000_000, "{sizes:?}");
+    assert_eq!(sizes.shared_bytes, 0);
     phone
         .handle
         .clear_machine_cache("mac".into())
