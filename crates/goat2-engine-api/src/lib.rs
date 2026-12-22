@@ -46,6 +46,9 @@ pub mod windows_process;
 pub mod windows_shim;
 
 pub use goat2_contracts::{RESERVED_MCP_SERVER_NAME, is_reserved_mcp_server_name};
+/// The folder beside an agent's sessions with one empty file for each session GOAT made for a single
+/// answer. The storage cleanup removes those sessions without looking for a thread that names them.
+pub const ONE_OFF_SESSIONS_DIR: &str = "goat-one-off";
 pub use process::{DEFAULT_STDERR_TAIL_BYTES, GroupGuard, StderrTail, append_char_tail};
 pub use time::{
     normalize_rfc3339, now_ms, now_rfc3339, parse_rfc3339_ms, rfc3339_after, rfc3339_ms,

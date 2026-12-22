@@ -17,7 +17,6 @@ import type { FrameOf } from "./wire.ts";
 
 export const THREAD_WRONG_FRAME_MESSAGE = "The host answered with the wrong frame.";
 /** A checkpoint restore preview or redo asked for a thread that runs on another machine (not served yet). */
-export const CHECKPOINT_RESTORE_REMOTE_MESSAGE = "Checkpoint restore previews run on the machine that owns the thread.";
 const NOT_CONNECTED = "Not connected to the host.";
 const REMOTE_MACHINE_UNAVAILABLE = "Remote machine is unavailable.";
 

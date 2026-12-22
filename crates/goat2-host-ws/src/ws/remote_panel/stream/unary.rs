@@ -14,11 +14,22 @@ pub(in crate::ws::remote_panel) async fn forward_unary(
         matches!(&*frame, ClientFrame::VcsDiff { scope, .. } if scope.as_str() == "commit");
     let is_vcs_patch = matches!(*frame, ClientFrame::VcsPatch { .. });
     let is_vcs_file_contents = matches!(*frame, ClientFrame::VcsDiffFileContents { .. });
+    let is_restore = matches!(*frame, ClientFrame::CheckpointRestore { .. });
+    let is_redo = matches!(*frame, ClientFrame::CheckpointRedo { .. });
+    // Answered by their own frame, or by `error` naming the request.
+    let frame_answer = is_vcs_commits
+        || is_vcs_diff
+        || is_vcs_patch
+        || is_vcs_file_contents
+        || is_restore
+        || is_redo;
     let req_id = match &*frame {
         ClientFrame::VcsCommits { req_id, .. }
         | ClientFrame::VcsDiff { req_id, .. }
         | ClientFrame::VcsPatch { req_id, .. }
-        | ClientFrame::VcsDiffFileContents { req_id, .. } => req_id.clone(),
+        | ClientFrame::VcsDiffFileContents { req_id, .. }
+        | ClientFrame::CheckpointRestore { req_id, .. }
+        | ClientFrame::CheckpointRedo { req_id, .. } => req_id.clone(),
         _ => match serde_json::to_value(&*frame)
             .ok()
             .and_then(|v| v.get("reqId").and_then(Value::as_str).map(str::to_owned))
@@ -37,7 +48,7 @@ pub(in crate::ws::remote_panel) async fn forward_unary(
                 Reason::InvalidRequest,
                 "remote panel request requires threadId",
             );
-            if is_vcs_commits || is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
+            if frame_answer {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));
@@ -169,6 +180,35 @@ pub(in crate::ws::remote_panel) async fn forward_unary(
                         ),
                     ),
                 }
+            } else if is_restore || is_redo {
+                match serde_json::from_value(value) {
+                    Ok(answer) if is_restore => send(
+                        &tx,
+                        HostFrame::CheckpointRestore {
+                            req_id,
+                            thread_id,
+                            answer,
+                        },
+                    ),
+                    Ok(answer) => send(
+                        &tx,
+                        HostFrame::CheckpointRedo {
+                            req_id,
+                            thread_id,
+                            answer,
+                        },
+                    ),
+                    Err(_) => error(
+                        &tx,
+                        None,
+                        Some(req_id),
+                        "remote_error",
+                        format!(
+                            "{} returned an invalid restore response",
+                            machine_label(&machine)
+                        ),
+                    ),
+                }
             } else {
                 match serde_json::from_value::<CommandValue>(value) {
                     Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
@@ -199,7 +239,7 @@ pub(in crate::ws::remote_panel) async fn forward_unary(
                     "remote checkpoint diff read failed"
                 );
             }
-            if is_vcs_commits || is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
+            if frame_answer {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));

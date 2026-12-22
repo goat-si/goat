@@ -50,6 +50,24 @@ impl AcpFlavor for Antigravity {
             .expect("antigravity sessions")
             .remove(session_id);
     }
+    /// The program cannot delete a session, so a mark beside its conversations hands this one to the
+    /// storage cleanup. A mark that cannot be written only leaves the session to the slower check.
+    fn session_was_one_off(&self, session_id: &str) {
+        let is_id = session_id.len() == 36
+            && session_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b'-');
+        let Some(launch) = self.launch.as_ref().filter(|_| is_id) else {
+            return;
+        };
+        let marks = launch
+            .profile
+            .acp_directory
+            .join(goat2_engine_api::ONE_OFF_SESSIONS_DIR);
+        // Only beside a profile that exists: create_dir, not create_dir_all.
+        let _ = std::fs::create_dir(&marks);
+        let _ = std::fs::write(marks.join(session_id), b"");
+    }
     /// A second account's profile lives in the instance's private home (v1 keeps one profile per
     /// instance, `instance_directories`; GOAT 2's host owns the folder): the same runtime, the
     /// profile prepared there (0700 folders, `settings.json` naming the sign-in method) and its

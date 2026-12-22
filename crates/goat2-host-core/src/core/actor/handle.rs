@@ -413,9 +413,10 @@ impl Actor {
                 }
                 Msg::SwitchBranch {
                     target_run_id,
+                    authority,
                     reply,
                 } => {
-                    let _ = reply.send(self.switch_branch(target_run_id).await);
+                    let _ = reply.send(self.switch_branch(target_run_id, authority).await);
                 }
                 Msg::MemoryWithdrawalFailed { pgen } => {
                     if pgen == self.pgen && self.session.is_some() {

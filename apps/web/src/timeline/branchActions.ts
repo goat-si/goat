@@ -61,6 +61,10 @@ export function resolveRewindCheckpointTurn(input: {
   return match ? match.turn : null;
 }
 
+/** Request keys of rewinds whose answer was lost. The same edit sent again names the same request, so a rewind that did
+ * run answers again instead of making a second version. Never evicted: a forgotten key could rewind twice. */
+const unsettledRewindKeys = new Map<string, string>();
+
 export async function executeSwitchBranch(input: {
   readonly client: HostClient;
   readonly threadId: string;
@@ -94,14 +98,19 @@ export async function executeRewindBranch(input: {
   readonly completedRunCount?: number | undefined;
 }): Promise<RewindBranchOutcome> {
   const { client, threadId, targetRunId, newText, restoreCheckpointTurn, expectedPlanHash, completedRunCount } = input;
+  const body = {
+    threadId,
+    targetRunId,
+    ...(newText !== undefined ? { newText } : {}),
+    ...(restoreCheckpointTurn !== undefined ? { restoreCheckpointTurn } : {}),
+    ...(expectedPlanHash !== undefined ? { expectedPlanHash } : {}),
+  };
+  const edit = JSON.stringify(body);
+  const requestKey = unsettledRewindKeys.get(edit) ?? crypto.randomUUID();
+  unsettledRewindKeys.set(edit, requestKey);
   try {
-    const result = await client.rewindBranch({
-      threadId,
-      targetRunId,
-      ...(newText !== undefined ? { newText } : {}),
-      ...(restoreCheckpointTurn !== undefined ? { restoreCheckpointTurn } : {}),
-      ...(expectedPlanHash !== undefined ? { expectedPlanHash } : {}),
-    });
+    const result = await client.rewindBranch(body, requestKey);
+    if (result.ok || result.error?.reason !== "unknown_outcome") unsettledRewindKeys.delete(edit);
     if (!result.ok) {
       toastManager.add({
         type: "error",
@@ -161,6 +170,8 @@ export function useTimelineBranchController(input: {
   readonly client: HostClient | null;
   readonly threadId: string;
   readonly isRemoteThread: boolean;
+  /** The remote thread's card has arrived, names its machine and is not a bot chat. */
+  readonly remoteMachineKnown: boolean;
   readonly stopped: boolean;
   readonly isWorking: boolean;
   readonly isRevertingCheckpoint?: boolean | undefined;
@@ -178,6 +189,7 @@ export function useTimelineBranchController(input: {
     client,
     threadId,
     isRemoteThread,
+    remoteMachineKnown,
     stopped,
     isWorking,
     isRevertingCheckpoint = false,
@@ -196,12 +208,13 @@ export function useTimelineBranchController(input: {
   // An edit belongs to its thread: leaving the thread closes it, so coming back never reopens a stale editor.
   if (dialog !== null && dialog.threadId !== threadId) setDialog(null);
   const target = dialog?.threadId === threadId ? dialog : null;
-  const branching = useHostStatusFlag(client, (c) => c.conversationBranching?.());
+  // The flag of the machine the thread runs on: this host itself, or this host forwarding to the machine that is known.
+  const branching = useHostStatusFlag(client, (c) =>
+    !isRemoteThread ? c.conversationBranching?.() : remoteMachineKnown ? c.remoteConversationBranching?.() : null);
   if (dialog !== null && branching === false) setDialog(null);
-  const branchable = !stopped && !isRemoteThread;
-  const enabled = branchable && branching === true;
+  const enabled = !stopped && branching === true;
   // A reconnect clears the flags until the host's next status: an open edit stays, with its typed text, until it says no.
-  const editWaits = branchable && branching === null && target !== null;
+  const editWaits = !stopped && branching === null && target !== null;
   const resolveLocalRunId = (projectedRunId: string) => resolveLocalBranchRunId(threadId, projectedRunId, composedRuns);
 
   const planSupported = useCheckpointPlanSupported(client, threadId);

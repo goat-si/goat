@@ -40,6 +40,9 @@ pub enum ThreadCommandKind {
     /// mcp_app_request: `ui_thread_control.mcp_apps/1`. The owner answers it as its own command,
     /// under a request key scoped to the sending peer.
     McpApp,
+    /// rewind_branch, switch_branch: `ui_thread_control.branch/1`. The owner keeps the receipt under
+    /// a key scoped to the sending peer.
+    Branch,
 }
 
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
@@ -149,6 +152,8 @@ macro_rules! forwarded {
                 $body(ThreadCommandKind::MergeReceipts)
             }
             ClientFrame::McpAppRequest { machine: $bind, .. } => $body(ThreadCommandKind::McpApp),
+            ClientFrame::RewindBranch { machine: $bind, .. }
+            | ClientFrame::SwitchBranch { machine: $bind, .. } => $body(ThreadCommandKind::Branch),
             _ => $none,
         }
     };
@@ -157,6 +162,12 @@ macro_rules! forwarded {
 /// The machine a person's thread command names, when it is one this host forwards to that machine.
 pub fn thread_command_machine(frame: &ClientFrame) -> Option<(&MachineRef, ThreadCommandKind)> {
     forwarded!(frame, machine => |kind| machine.as_ref().map(|m| (m, kind)), None)
+}
+
+/// The kind of a forwarded thread command, whether or not it still names a machine (the owner gets
+/// it without one).
+pub fn forwarded_kind(frame: &ClientFrame) -> Option<ThreadCommandKind> {
+    forwarded!(frame, _machine => Some, None)
 }
 
 /// Clears the machine before the frame goes to its owner (the owner runs it as a local command). Returns the
@@ -276,6 +287,14 @@ mod tests {
             (
                 serde_json::json!({"type":"mcp_app_request","reqId":"r","clientRequestId":"c","threadId":"t","itemId":"i","machine":machine,"request":{"op":"call_tool","name":"n","arguments":{}}}),
                 ThreadCommandKind::McpApp,
+            ),
+            (
+                serde_json::json!({"type":"rewind_branch","reqId":"r","clientRequestId":"c","threadId":"t","targetRunId":"run","machine":machine}),
+                ThreadCommandKind::Branch,
+            ),
+            (
+                serde_json::json!({"type":"switch_branch","reqId":"r","clientRequestId":"c","threadId":"t","targetRunId":"run","machine":machine}),
+                ThreadCommandKind::Branch,
             ),
         ] {
             let mut f = frame(json);
