@@ -155,12 +155,14 @@ extension GoatBotFullViewModel {
             do {
                 for try await event in stream {
                     guard let self, captured == self.generation, epoch == self.streamEpoch, !Task.isCancelled else { return }
+                    self.recovery.noteStreamEvent()
                     self.apply(event)
                 }
             } catch {
                 guard let self, captured == self.generation, epoch == self.streamEpoch,
                       !(error is CancellationError), !Task.isCancelled else { return }
-                self.banner = Self.message(for: error)
+                self.showRecoveryBanner(error)
+                self.recoverChat(after: error, generation: captured)
             }
         }
     }

@@ -58,6 +58,7 @@ extension GoatBotFullViewModel {
     public func cancelAllTasks() {
         needsResumeRefresh = true
         streamEpoch += 1
+        recovery.reset()
         startTask?.cancel()
         loadTask?.cancel()
         streamTask?.cancel()
@@ -519,7 +520,8 @@ extension GoatBotFullViewModel {
             let activity: [GoatBotHomeWorkItem.ActivityEntry] = children.map { child in
                 GoatBotHomeWorkItem.ActivityEntry(
                     id: child.id,
-                    text: child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? child.id : child.title,
+                    text: child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? MobileFeatureL10n.string(.threadsUntitled, locale: GoatL10n.activeLocale) : child.title,
                     actorLabel: child.machineName.isEmpty ? "Bot" : child.machineName,
                     at: child.updatedAt
                 )

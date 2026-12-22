@@ -114,6 +114,7 @@ public struct GoatBotRouteScreen: View {
             navigation: Self.navigation(workspace: workspace, state: state, openURL: Self.openExternal)
         )
         GoatBotOutbox.shared.attach(workspace.client)
+        GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
         model.outbox = .shared
         Self.request(route, on: model)
         model.navigation = Self.navigation(
@@ -340,6 +341,7 @@ public struct GoatBotRouteScreen: View {
     private var chat: some View {
         @Bindable var state = state
         return GoatBotChatView(viewModel: viewModel, isCoveredBySheet: state.isHomePresented)
+            .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
             .onAppear {
                 isOnScreen = true
                 models.sync(from: workspace.snapshot)

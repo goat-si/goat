@@ -40,7 +40,7 @@ struct GoatBotTaskSummaryView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityValue(isExpanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,7 +117,7 @@ struct GoatBotHomeWorkDetailsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityValue(isActivityExpanded ? "Expanded" : "Collapsed")
+                    .accessibilityValue(isActivityExpanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
 
                     if isActivityExpanded {
                         VStack(alignment: .leading, spacing: 6) {

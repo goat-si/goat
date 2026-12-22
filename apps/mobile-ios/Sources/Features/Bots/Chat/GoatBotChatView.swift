@@ -193,6 +193,7 @@ public struct GoatBotChatView: View {
                     phase: viewModel.liveStatus,
                     activeWork: viewModel.activeWork,
                     staticLayout: false,
+                    isCovered: isCoveredBySheet,
                     onOpenActiveWork: { viewModel.openActiveWork($0) },
                     onOpenAllWork: { viewModel.navigation.openHome() }
                 )
@@ -309,7 +310,7 @@ public struct GoatBotChatView: View {
     private func syncFindEntries(_ rows: [GoatBotChatRow]) {
         let entries = rows.compactMap { row -> ConversationFindEntry? in
             guard !row.text.isEmpty else { return nil }
-            return ConversationFindEntry(id: row.id, text: row.text)
+            return ConversationFindEntry(id: row.id, text: row.plainText)
         }
         findViewModel.updateEntries(entries)
     }

@@ -353,7 +353,7 @@ extension GoatBotPageProjection {
                 decision: decision, label: nonEmpty(option["label"]) ?? decision.fallbackLabel, warning: nonEmpty(option["warning"])
             )
         }
-        return options.isEmpty && !named.isEmpty ? [GoatBotApprovalOption(decision: .cancel, label: "Dismiss")] : options
+        return options.isEmpty && !named.isEmpty ? [GoatBotApprovalOption(decision: .cancel, label: BotL10n.dismiss(GoatL10n.activeLocale))] : options
     }
 
     /// card is the approval item the request names through itemId, when the page holds it.

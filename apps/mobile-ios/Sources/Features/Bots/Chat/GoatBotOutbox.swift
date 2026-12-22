@@ -37,8 +37,7 @@ final class GoatBotOutbox {
 
     /// Moves to the Rust core's store as soon as the app's client has one, and drops what a removed computer left behind.
     func attach(_ client: any GoatCoreClientProtocol) {
-        guard folder != nil, let live = client as? LiveGoatCoreClient
-            ?? (client as? any GoatCoreClientForwarding)?.readyForwardingTarget as? LiveGoatCoreClient else { return }
+        guard folder != nil, let live = unwrapReadySyncLiveBotClient(client) else { return }
         #if canImport(GoatClientCore)
         if !hasCore, let core = live.goatBotOutboxBackend(files: files) {
             backend = core
@@ -138,9 +137,16 @@ final class GoatBotOutbox {
     }
 
     func attachments(of record: GoatBotOutboxRecord) -> [ComposerAttachmentItem] {
-        picked[record.clientKey] ?? record.attachments.map { file in
-            let address = folder.map { $0.appendingPathComponent(file.path).absoluteString } ?? file.path
-            return ComposerAttachmentItem(id: file.id, fileName: file.name, mimeType: file.mimeType, sizeLabel: file.sizeLabel, localURI: address)
+        picked[record.clientKey] ?? keptAttachments(of: record)
+    }
+
+    /// The copies this outbox made. The picked files may be gone or changed by the time the message goes out.
+    private func keptAttachments(of record: GoatBotOutboxRecord) -> [ComposerAttachmentItem] {
+        record.attachments.map { file in
+            let kept = file.path.hasPrefix("files/") ? folder?.appendingPathComponent(file.path).absoluteString : nil
+            return ComposerAttachmentItem(
+                id: file.id, fileName: file.name, mimeType: file.mimeType, sizeLabel: file.sizeLabel, localURI: kept ?? file.path
+            )
         }
     }
 
@@ -158,7 +164,7 @@ final class GoatBotOutbox {
     /// False when the connection is gone, so the next message would fail the same way.
     private func deliver(_ record: GoatBotOutboxRecord, _ service: any GoatBotFullServicing) async -> Bool {
         let key = record.clientKey, environmentID = record.bot.environmentId
-        let attachments = attachments(of: record)
+        let attachments = keptAttachments(of: record)
         if let address = record.addressedBot {
             GoatBotPendingSendTargetBridge.shared.register(GoatBotComposerTarget(botID: address.botID, name: address.name), clientKey: key)
         }

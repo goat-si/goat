@@ -357,8 +357,8 @@ struct GoatBotRoutinesContent: View {
             case .legacySlack(let status):
                 let statusText = GoatBotHomeL10n.legacySlackStatus(status, locale: effectiveLocale)
                 let chipLabel = status.isConfigured
-                    ? (GoatBotHomeL10n.isKorean(effectiveLocale) ? "Slack 관리" : "Manage Slack")
-                    : (GoatBotHomeL10n.isKorean(effectiveLocale) ? "Slack 연결" : "Connect Slack")
+                    ? BotL10n.chatManageSlack(effectiveLocale)
+                    : BotL10n.chatConnectSlack(effectiveLocale)
                 channelSummary(
                     marks: GoatBotChannelIconBadge(kind: .slack),
                     title: GoatBotChannelKind.slack.label,

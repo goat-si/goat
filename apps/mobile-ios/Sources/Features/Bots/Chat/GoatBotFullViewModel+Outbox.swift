@@ -13,6 +13,7 @@ extension GoatBotFullViewModel {
         guard let bot, let chatID else { return }
         let serviceBotID = canonicalServiceBotID(for: bot)
         let startedModelSwitchSeq = currentModelSwitchSeq
+        recovery.cancelWait()
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
@@ -23,6 +24,7 @@ extension GoatBotFullViewModel {
                 snapshotLastVisitedAt: snapshot.lastVisitedAt,
                 snapshotHasUnread: snapshot.hasUnreadAtOpen
             )
+            noteChatRecovered()
             subscribe(generation: captured)
         } catch {
             guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
@@ -32,8 +34,9 @@ extension GoatBotFullViewModel {
                 restoreOutboxRows()
                 if !rows.isEmpty { loadPhase = .loaded }
             } else {
-                banner = Self.message(for: error)
+                showRecoveryBanner(error)
             }
+            recoverChat(after: error, generation: captured)
         }
     }
 
@@ -159,7 +162,7 @@ extension GoatBotFullViewModel {
     public func edit(rowID: String) {
         guard let row = rows.first(where: { $0.id == rowID }), !row.text.isEmpty,
               (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
-        composerText = row.text
+        composerText = row.draftText
         discard(rowID: rowID)
     }
 

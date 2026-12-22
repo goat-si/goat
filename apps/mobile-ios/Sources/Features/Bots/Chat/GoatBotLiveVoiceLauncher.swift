@@ -70,6 +70,9 @@ struct GoatBotLiveVoiceOverlayHost: View {
         Color.clear
             .accessibilityHidden(true)
             .onAppear {
+                if store === ThreadLiveVoiceSessionStore.shared, let core = client as? any GoatCoreClientProtocol {
+                    GoatBotLiveVoiceMachineWatch.shared.follow(client: core)
+                }
                 store.openOrResume(
                     target: presentation.target, computerName: presentation.computerName, client: client, presenterID: presenterID
                 )

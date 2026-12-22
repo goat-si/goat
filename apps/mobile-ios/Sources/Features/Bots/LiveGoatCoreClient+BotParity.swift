@@ -362,6 +362,12 @@ extension MobileBotForwarding {
     public func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws {
         try await mobileLiveClient(self).goatBotSteerQueued(botID: botID, chatID: chatID, inputID: inputID)
     }
+    public func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await mobileLiveClient(self).goatBotCancelQueued(botID: botID, chatID: chatID, inputID: inputID)
+    }
+    public func goatBotIsSyncing(machineID: String?) -> Bool {
+        unwrapReadySyncLiveBotClient(self)?.goatBotIsSyncing(machineID: machineID) ?? false
+    }
     public func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat {
         try await mobileLiveClient(self).goatBotReopenChat(botID: botID, chatID: chatID)
     }

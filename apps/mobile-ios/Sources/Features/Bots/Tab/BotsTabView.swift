@@ -30,6 +30,7 @@ public struct BotsTabView: View {
         let online = onlineMachineIDs
         guard workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
         GoatBotOutbox.shared.attach(workspace.client)
+        GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
         GoatBotOutbox.shared.pumpAll(environmentIDs: online, service: ClientGoatBotFullService(client: workspace.client))
     }
 
@@ -43,6 +44,7 @@ public struct BotsTabView: View {
             .scrollIndicators(.hidden)
         }
         .background(palette.screen.color)
+        .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
         .onAppear {
             tabMounted = true
             syncComputer()
@@ -94,7 +96,7 @@ public struct BotsTabView: View {
                 set: { if !$0 { newBotAlert = nil } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(BotL10n.ok(effectiveLocale), role: .cancel) {}
         } message: {
             Text(newBotAlert?.message ?? "")
         }
@@ -178,7 +180,7 @@ public struct BotsTabView: View {
                 }
             } else if strip == nil {
                 VStack(spacing: 12) {
-                    Text("No bots available yet.")
+                    Text(BotL10n.noBotsYet(effectiveLocale))
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
                     Button(GoatL10n.string(.actionRefresh, locale: effectiveLocale)) {

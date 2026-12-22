@@ -5,6 +5,7 @@ import Observation
 /// so cold launch (`0/21` connecting) and offline states immediately display the last known bot roster
 /// instead of a blank screen above the offline strip.
 public final class BotRosterDiskCache: @unchecked Sendable {
+    public static let shared = BotRosterDiskCache()
     public static let storageKey = "goat.bots-roster-cache.v1"
     public static let ttlSeconds: TimeInterval = 7 * 24 * 60 * 60
     public static let maxScopes = 32
@@ -88,7 +89,32 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         }
     }
 
+    /// The faces of every saved roster, off the main thread. Faces do not expire with the roster they came with.
+    func loadKnownFaces() async -> [String: BotFaceDescriptor] {
+        await withCheckedContinuation { continuation in
+            ioQueue.async { [self] in
+                continuation.resume(returning: lock.withLock {
+                    ensureLoadedLocked()
+                    return knownFacesLocked()
+                })
+            }
+        }
+    }
+
+    private func knownFacesLocked() -> [String: BotFaceDescriptor] {
+        var faces: [String: BotFaceDescriptor] = [:]
+        for scope in (scopesByKey ?? [:]).values.sorted(by: { $0.savedAt < $1.savedAt }) {
+            for bot in scope.bots { if let face = bot.face { faces[BotKnownFaces.key(bot.machineID, bot.id)] = face } }
+        }
+        return faces
+    }
+
     private func persistToDefaults(bots: [BotRosterItem], normalizedKey: String, now: Date) {
+        // A roster restored at launch has no faces. It must not wipe the ones saved with the last live roster.
+        let known: [String: BotFaceDescriptor] = bots.allSatisfy { $0.face != nil } ? [:] : lock.withLock {
+            ensureLoadedLocked()
+            return knownFacesLocked()
+        }
         let dtos = bots.map { bot in
             CachedBotDTO(
                 id: bot.id,
@@ -97,7 +123,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 machineID: bot.machineID,
                 activeThreadID: bot.activeThreadID,
                 isOwnedAgent: bot.isOwnedAgent,
-                face: bot.face
+                face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)]
             )
         }
         let encoded: Data? = lock.withLock {
@@ -244,7 +270,7 @@ public final class BotsViewModel {
     public init(
         pinStore: any BotPinStore = UserDefaultsBotPinStore(),
         hiddenStore: any BotHiddenStore = UserDefaultsBotHiddenStore(),
-        rosterCache: BotRosterDiskCache = BotRosterDiskCache(),
+        rosterCache: BotRosterDiskCache = .shared,
         computerID: String = ""
     ) {
         self.pinStore = pinStore
@@ -256,6 +282,7 @@ public final class BotsViewModel {
     /// Persists the last non-empty live bot roster for offline/cold-start hydration.
     public func recordLiveRoster(_ bots: [BotRosterItem], now: Date = Date()) {
         guard !bots.isEmpty else { return }
+        BotKnownFaces.shared.record(bots)
         let scope = computerID
         if let lastPersistedSignature,
            lastPersistedSignature.scopeKey == scope,
@@ -271,6 +298,7 @@ public final class BotsViewModel {
     /// Persists the live bot roster (JSON + UserDefaults + Rust FFI) strictly off MainActor (`P1-6`).
     public func recordLiveRosterAsync(_ bots: [BotRosterItem], now: Date = Date()) {
         guard !bots.isEmpty else { return }
+        BotKnownFaces.shared.record(bots)
         let scope = computerID
         if let lastPersistedSignature,
            lastPersistedSignature.scopeKey == scope,

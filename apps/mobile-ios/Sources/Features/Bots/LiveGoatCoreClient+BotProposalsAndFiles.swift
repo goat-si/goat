@@ -285,7 +285,7 @@ extension LiveGoatCoreClient {
             guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
                   let textObj = root["artifactText"] as? [String: Any],
                   let text = textObj["text"] as? String else {
-                return .unavailable("Preview unavailable.")
+                return .unavailable(BotL10n.chatPreviewUnavailable(GoatL10n.activeLocale))
             }
             let maxChars = 64_000
             if text.count > maxChars {
@@ -310,7 +310,7 @@ extension LiveGoatCoreClient {
             timeoutMs: 15_000
         )
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
-            return .unavailable("Preview unavailable.")
+            return .unavailable(BotL10n.chatPreviewUnavailable(GoatL10n.activeLocale))
         }
         return Self.parseBotArtifactReadPreview(root, file: file)
     }
@@ -495,10 +495,10 @@ extension LiveGoatCoreClient {
         let status = (root["status"] as? String)?.lowercased() ?? "chunk"
         if status == "too_large" {
             let sizeDetail = file.sizeLabel.map { " (\($0))" } ?? ""
-            return .unavailable("File is too large to preview inline\(sizeDetail).")
+            return .unavailable(BotL10n.chatPreviewTooLarge(sizeDetail, GoatL10n.activeLocale))
         }
         if status == "not_found" {
-            return .unavailable("File is no longer available on the computer.")
+            return .unavailable(BotL10n.chatPreviewFileGone(GoatL10n.activeLocale))
         }
         let eof = (root["eof"] as? Bool) ?? true
         if let text = root["text"] as? String {
@@ -514,7 +514,7 @@ extension LiveGoatCoreClient {
                 return .text(decodedText, truncated: !eof)
             }
         }
-        return .unavailable("Preview unavailable for this file type.")
+        return .unavailable(BotL10n.chatPreviewUnsupportedType(GoatL10n.activeLocale))
     }
 
     /// Client-side path-traversal guard before sending `read_bot_artifact` (`P1-2`).
@@ -549,7 +549,7 @@ extension LiveGoatCoreClient {
 
 /// P0-2: Unwraps synchronously ONLY through `GoatCoreClientForwarding.readyForwardingTarget` so
 /// `BootstrapCutoverGate` is never bypassed and `DeferredLiveGoatCoreClient` is never lazily booted on MainActor.
-private func unwrapReadySyncLiveBotClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+func unwrapReadySyncLiveBotClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
     if let live = client as? LiveGoatCoreClient { return live }
     if let forwarding = client as? any GoatCoreClientForwarding,
        let ready = forwarding.readyForwardingTarget {

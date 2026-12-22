@@ -265,7 +265,7 @@ struct GoatBotHomeWorkSectionView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityValue(expanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
                 }
             }
             if expanded {
@@ -300,7 +300,7 @@ struct GoatBotHomeWorkSectionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(viewModel.showSnoozedWork ? "Expanded" : "Collapsed")
+        .accessibilityValue(viewModel.showSnoozedWork ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
 
         if viewModel.showSnoozedWork {
             ForEach(snoozed) { item in

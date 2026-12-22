@@ -78,7 +78,7 @@ public final class NewBotSheetModel: Identifiable {
 
     public func localizedHubBlockNotice(locale: Locale) -> String? {
         guard machineID.isEmpty, let hubTarget else { return nil }
-        return hubTarget.blockNotice(locale: locale)
+        return BotL10n.hubBlockNotice(hubTarget, locale)
     }
 
     public var trimmedName: String {
@@ -98,17 +98,25 @@ public final class NewBotSheetModel: Identifiable {
     }
 
     public var unavailableReason: String? {
+        localizedUnavailableReason(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedUnavailableReason(locale: Locale) -> String? {
         guard !machineID.isEmpty else { return nil }
         if onlineMachines.contains(where: { $0.id == machineID }) { return nil }
-        let label = machineName.isEmpty ? "its computer" : machineName
-        return "Unavailable while " + label + " is offline"
+        let label = machineName.isEmpty ? BotL10n.itsComputer(locale) : machineName
+        return BotL10n.unavailableWhileOffline(label, locale)
     }
 
     public var noTargetNotice: String? {
-        if let hubBlockNotice { return hubBlockNotice }
+        localizedNoTargetNotice(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedNoTargetNotice(locale: Locale) -> String? {
+        if let notice = localizedHubBlockNotice(locale: locale) { return notice }
         guard machineID.isEmpty else { return nil }
-        let label = machineName.isEmpty ? "this computer" : machineName
-        return "Bots on " + label + " are created from a computer, or pair this phone with it."
+        let label = machineName.isEmpty ? BotL10n.thisComputer(locale) : machineName
+        return BotL10n.botsCreatedFromComputer(label, locale)
     }
 
     public var canSubmit: Bool {
@@ -116,7 +124,11 @@ public final class NewBotSheetModel: Identifiable {
     }
 
     public var createLabel: String {
-        busy ? "Creating…" : "Create"
+        localizedCreateLabel(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedCreateLabel(locale: Locale) -> String {
+        busy ? BotL10n.creating(locale) : BotL10n.create(locale)
     }
 
     public var preset: BotFacePreset {
