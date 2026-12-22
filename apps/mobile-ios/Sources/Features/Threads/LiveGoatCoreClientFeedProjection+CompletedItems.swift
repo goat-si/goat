@@ -286,7 +286,7 @@ extension LiveGoatCoreClientFeedProjection {
                 kind: .dynamicTool, lifecycle: lifecycle, action: action,
                 label: hostTitle.isEmpty ? (screenCell?.inlinePrimary ?? name) : hostTitle,
                 callText: call,
-                detail: out,
+                detail: ThreadToolImageParser.projectedDetail(item: item, detail: out),
                 exitCode: exitCode,
                 indicatesFailure: failed,
                 isProminentItem: screenCell?.status == .running,

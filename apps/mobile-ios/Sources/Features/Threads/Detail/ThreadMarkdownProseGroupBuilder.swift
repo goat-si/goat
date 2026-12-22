@@ -303,6 +303,22 @@ enum ThreadMarkdownProseGroupBuilder {
             proseBuffer.removeAll(keepingCapacity: true)
         }
 
+        /// Adds a paragraph with its images drawn between its words; false when it has no image to draw.
+        func appendMixed(_ text: String, id: String) -> Bool {
+            guard let pieces = ThreadMarkdownMixedImages.pieces(of: text) else { return false }
+            for (offset, piece) in pieces.enumerated() {
+                switch piece {
+                case .text(let between):
+                    // The first fragment keeps the paragraph's id, so a streaming paragraph keeps its view.
+                    proseBuffer.append(.syntheticParagraph(id: offset == 0 ? id : "\(id)-\(offset)", text: between))
+                case .images(let images):
+                    flushProse()
+                    segments.append(.images(id: "images-\(id)-\(offset)", images: images))
+                }
+            }
+            return true
+        }
+
         for block in blocks {
             switch block {
             case .heading, .bulletList, .nestedBulletList, .orderedList, .nestedOrderedList, .blockquote:
@@ -316,13 +332,15 @@ enum ThreadMarkdownProseGroupBuilder {
                     for (offset, segment) in templateSegments.enumerated() {
                         switch segment {
                         case .markdown(let markdownText):
-                            proseBuffer.append(.syntheticParagraph(id: "tpl-md-\(id)-\(offset)", text: markdownText))
+                            if !appendMixed(markdownText, id: "tpl-md-\(id)-\(offset)") {
+                                proseBuffer.append(.syntheticParagraph(id: "tpl-md-\(id)-\(offset)", text: markdownText))
+                            }
                         case .template(let template):
                             flushProse()
                             segments.append(.artifactTemplate(id: "tpl-\(id)-\(offset)", template: template))
                         }
                     }
-                } else {
+                } else if !appendMixed(text, id: "b-\(id)") {
                     proseBuffer.append(.block(block))
                 }
 

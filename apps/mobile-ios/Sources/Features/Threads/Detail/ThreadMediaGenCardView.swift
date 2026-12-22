@@ -398,7 +398,7 @@ private struct ThreadMediaGenPreview: View {
     @Environment(\.threadMcpAppContext) private var feedContext
     let media: ThreadMediaGenCardModel
     @State private var isPresented = false
-    @State private var outputImages: [ThreadWorkItemOutputImage]?
+    @State private var outputImages: [ThreadToolImage]?
 
     private static let imageHeight: CGFloat = 240
 
@@ -463,8 +463,9 @@ private struct ThreadMediaGenPreview: View {
     private var toolOutputPreview: some View {
         Group {
             if let outputImages {
-                if let first = outputImages.first {
-                    WorkItemImageThumbnail(image: first, loader: attachmentLoader, threadRef: threadRef, height: Self.imageHeight)
+                if !outputImages.isEmpty {
+                    ThreadToolImageStrip(images: outputImages, loader: attachmentLoader, threadRef: threadRef, height: Self.imageHeight)
+                        .accessibilityElement(children: .contain)
                         .accessibilityLabel(media.prompt ?? media.heading)
                 } else if let path = media.savedPath {
                     workspacePreview(path)
@@ -472,7 +473,8 @@ private struct ThreadMediaGenPreview: View {
                     unavailable
                 }
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 84)
+                // As tall as the picture that replaces it, so the card does not jump.
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: Self.imageHeight)
             }
         }
         .task(id: media.itemID) { await loadOutputImages() }
@@ -487,7 +489,10 @@ private struct ThreadMediaGenPreview: View {
         let json = try? await client.loadTurnItemRawJSON(threadID: model.inlineDiffScopedThreadID, itemID: media.itemID, runID: nil)
         guard !Task.isCancelled else { return }
         let activity = ThreadFeedActivity(id: media.itemID, createdAt: Date(timeIntervalSince1970: 0), runID: nil, kind: .dynamicTool, lifecycle: .completed)
-        outputImages = json.flatMap { ThreadWorkItemDetailParser.parse(rawJSON: $0, activity: activity) }?.images ?? []
+        let parsed = json.map { ThreadToolImageParser.fetchedDetail(rawJSON: $0, activity: activity) }
+        outputImages = ThreadToolImage.merged(
+            [parsed?.images ?? [], (parsed?.detail?.images ?? []).map { ThreadToolImage($0) }], drawsPaths: true
+        )
     }
 
     private var unavailable: some View {

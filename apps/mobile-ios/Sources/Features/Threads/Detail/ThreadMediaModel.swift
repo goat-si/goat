@@ -143,6 +143,8 @@ struct ThreadMediaItem: Identifiable, Equatable {
         case workspace(path: String)
         /// A file the app made (an exported Mermaid diagram); it has no source to copy (RN `MermaidCodeBlock.tsx:194-205`).
         case localExport(URL)
+        /// A `data:` image or a kept screenshot; the loader writes its bytes to a file when it is shown.
+        case deferred(ThreadDeferredMediaSource)
     }
 
     /// What the item points at (RN `MediaReference`, `runtime/mediaReference.ts:5-58`).
@@ -160,6 +162,7 @@ struct ThreadMediaItem: Identifiable, Equatable {
     /// How the viewer draws the item: images and video itself, the rest with the Files lane's views (#6651).
     enum Page: Equatable {
         case image, video, pdf, audio
+        case svg
         /// `DelimitedTableView` over the downloaded text.
         case table(delimiter: Character)
         /// `FileWebPreview`: Office documents and SVG or icon images behind a direct URL.
@@ -169,7 +172,10 @@ struct ThreadMediaItem: Identifiable, Equatable {
     var page: Page {
         let ext = ThreadMediaKind.fileExtension(pathForExtension)
         switch kind {
-        case .image: return ThreadMediaKind.webViewImageExtensions.contains(ext) ? .webView : .image
+        case .image:
+            // A direct web SVG keeps the Files lane's web view; a workspace or `data:` SVG draws through `ThreadSafeSVG`.
+            if case .web = source { return ThreadMediaKind.webViewImageExtensions.contains(ext) ? .webView : .image }
+            return ext == "svg" ? .svg : .image
         case .video: return .video
         case .pdf: return .pdf
         case .audio: return .audio
@@ -183,17 +189,18 @@ struct ThreadMediaItem: Identifiable, Equatable {
         switch source {
         case .web(let url), .localExport(let url): url.path
         case .workspace(let path): path
+        case .deferred(let source): source.fileName
         }
     }
 
     /// An embedded PDF, audio file, video or document shows as a file row that opens its viewer; only an image the thumbnail
     /// can decode draws one.
-    var drawsAsFileRow: Bool { page != .image }
+    var drawsAsFileRow: Bool { page != .image && page != .svg }
 
     /// A page that scrolls its own content (PDF, table, web page), where a vertical swipe must not close the viewer.
     var scrollsItself: Bool {
         switch page {
-        case .pdf, .table, .webView: true
+        case .pdf, .table, .webView, .svg: true
         case .image, .video, .audio: false
         }
     }
@@ -204,6 +211,7 @@ struct ThreadMediaItem: Identifiable, Equatable {
         case .web(let url): "web:" + url.absoluteString
         case .workspace(let path): "workspace:" + path
         case .localExport(let url): "local:" + url.path
+        case .deferred(let source): "deferred:" + source.key
         }
     }
 
@@ -213,7 +221,7 @@ struct ThreadMediaItem: Identifiable, Equatable {
         switch source {
         case .web(let url):
             return .url(url.absoluteString)
-        case .localExport:
+        case .localExport, .deferred:
             return nil
         case .workspace(let path):
             let resolved = ThreadWorkspacePath.resolve(path, root: workspaceRoot)
@@ -255,6 +263,7 @@ struct ThreadMediaItem: Identifiable, Equatable {
         case .web(let url): url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
         case .workspace(let path): (path as NSString).lastPathComponent
         case .localExport(let url): url.lastPathComponent
+        case .deferred(let source): source.fileName
         }
         let clean = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
         return clean.isEmpty || clean == "/" ? (title.isEmpty ? "Image" : title) : clean
@@ -299,6 +308,11 @@ struct ThreadMediaItem: Identifiable, Equatable {
     }
 
     private static func item(_ image: ThreadMarkdownImage, id: Int, canLoadWorkspace: Bool) -> ThreadMediaItem? {
+        if ThreadDataImage.isDataURL(image.source) {
+            return ThreadDataImage.mediaSource(image.source).map {
+                ThreadMediaItem(id: id, title: image.alt, source: .deferred($0), kind: .image)
+            }
+        }
         if let url = image.webURL {
             // A host loopback address is not reachable from the phone; the embed shows its alt text.
             if ThreadFeedLinkTarget.isLoopback(url) { return nil }
@@ -314,7 +328,9 @@ struct ThreadMediaItem: Identifiable, Equatable {
         switch kind {
         case .file: return ThreadMediaItem(id: id, title: image.alt, source: .workspace(path: path), kind: .image)
         case .image, .video, .pdf, .audio, .document:
-            return ThreadMediaKind.hasNativePreview(path: path) ? ThreadMediaItem(id: id, title: image.alt, source: .workspace(path: path), kind: kind) : nil
+            // An embedded workspace SVG draws through `ThreadSafeSVG`; a link to one stays text.
+            let drawable = ThreadMediaKind.hasNativePreview(path: path) || ThreadMediaKind.fileExtension(path) == "svg"
+            return drawable ? ThreadMediaItem(id: id, title: image.alt, source: .workspace(path: path), kind: kind) : nil
         }
     }
 }
