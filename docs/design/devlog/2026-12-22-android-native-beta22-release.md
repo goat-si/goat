@@ -50,6 +50,9 @@ the pull request, #7048.
   `subscribeForScreen` now records the threads a screen shows before it looks at the connection. Found by review.
 - `LiveTF3AndroidGoatBotParityTest` failed in CI because it gave a background image decode only 0.3 seconds. It now waits up to 10
   seconds and stops as soon as the image shows. With an image that takes 1 second the old test fails and the new one passes.
+- `Beta18LiveVoiceV2Test` failed in CI because its fake server took the first frame for the pong. The pong comes from another thread
+  than the audio, so either can be first. The server now takes them in any order. With a late ping the old test fails on the same line
+  as in CI and the new one passes.
 - A cold compile of the three debug variants ran out of memory at the 4 GB that `native-android.yml` gave the Kotlin compiler. It
   passes at 6 GB, the value in `gradle.properties`. The job limit is now 75 minutes. The terminal library
   is built there too, and all three test variants need more than 50 minutes on that runner.
@@ -71,8 +74,8 @@ the pull request, #7048.
 ## Release
 
 The release was published on 2026-12-22 16:14 UTC, before #7048 was merged and before its CI finished. The coordinator asked for this
-order because GitHub's shared runners were congested. The APKs are built from 2cb6ae97ca. Later commits in #7048 change only a test,
-the CI time limit and this file.
+order because GitHub's shared runners were congested. The APKs are built from 2cb6ae97ca. Later commits in #7048 change only two
+tests, the CI time limit and this file.
 
 - Version `0.1.0-beta.20261222.22`, version code 29965905, the same signing key as Beta .21.
 - The APKs pass `zipalign -c -P 16`, and every native library in them is aligned for 16 KB pages.
@@ -92,11 +95,17 @@ Emulator (Android 15), signed x86_64 APK: it updated Beta .21 and started withou
 Emulator, debug builds of this branch paired to a scratch host: mentions, the native terminal, new messages after visiting the terminal
 and files, reconnecting after a host restart, clearing caches, and the call pill above the Bot Home sheet.
 
-NOT RUN: pairing and the terminal in the signed APKs. Phone Use paused the emulator (`sidecar_transition`), and only a person can resume it.
-NOT RUN: the Steer badge and an uncropped tool screenshot on a device, a real voice call, real channel accounts, a physical phone.
+Emulator, release build of the Dev variant from this code, paired to a scratch host after publishing (owner approved the emulator run):
+pairing, typing in the terminal, the Steer badge in a running Codex turn, and a full tool screenshot. No crash. It has the same code and
+shrinking rules as the published APKs. The published APKs cannot pair with a scratch host, because a Dev node and a release app use
+different protocol names on purpose (`pen/internal/state/names.go`, `Proto`).
+
+NOT RUN: pairing the published APKs with a computer, a real voice call, real channel accounts, a physical phone.
 
 ## Open
 
+- While a message waits in the queue of a running turn, the thread shows it twice: the host's copy and the outbox row. It is sent once.
+  `suppressEchoedOutboxItems` leaves queued messages out on purpose. Not checked in Beta .21.
 - A thread behind a Hub can be subscribed twice after a reconnect, or when a bot chat is also opened as a thread. Streamed text then
   shows twice until the reply is finished. The reconnect case existed before this branch.
 - After a restart of the app a thread row shows its project and its folder, also when both have the same name.
