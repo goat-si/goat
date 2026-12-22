@@ -64,15 +64,28 @@ enum ThreadRowCopy {
         GoatL10n.sourceText("Dismiss Woke notification", ko: "깨어남 알림 닫기", locale: locale)
     }
 
+    /// The swipe action's name inside a sentence.
+    private static func swipeWord(_ swipe: ThreadRowSwipeAction, _ locale: Locale) -> String {
+        switch swipe.action {
+        case .settle: GoatL10n.sourceText("settle", ko: "정리", locale: locale)
+        case .unsettle: GoatL10n.sourceText("un-settle", ko: "정리 해제", locale: locale)
+        case .archive: GoatL10n.sourceText("archive", ko: "보관", locale: locale)
+        case .unsnooze: GoatL10n.sourceText("wake", ko: "깨우기", locale: locale)
+        case .stop: GoatL10n.sourceText("stop", ko: "중지", locale: locale)
+        case .markRead: GoatL10n.sourceText("read", ko: "읽음 표시", locale: locale)
+        default: swipe.label.lowercased()
+        }
+    }
+
     /// RN `swipeAccessibilityHint` (`thread-list-v2-items.tsx:970-977`).
-    static func hint(swipeAction: String?, canSnooze: Bool, _ locale: Locale) -> String {
+    static func hint(swipeAction: ThreadRowSwipeAction?, canSnooze: Bool, _ locale: Locale) -> String {
         guard let swipeAction else {
             return canSnooze
                 ? GoatL10n.sourceText("Opens the thread. Swipe left for snooze actions.",
                                       ko: "스레드를 엽니다. 왼쪽으로 밀면 다시 알림 동작이 나옵니다.", locale: locale)
                 : GoatL10n.sourceText("Opens the thread", ko: "스레드를 엽니다", locale: locale)
         }
-        let action = swipeAction.lowercased()
+        let action = swipeWord(swipeAction, locale)
         return canSnooze
             ? GoatL10n.sourceText("Opens the thread. Swipe left for \(action) and snooze actions.",
                                   ko: "스레드를 엽니다. 왼쪽으로 밀면 \(action) 및 다시 알림 동작이 나옵니다.", locale: locale)
@@ -466,7 +479,7 @@ struct ThreadRowView: View, Equatable {
     }
 
     private var accessibilityHint: String {
-        ThreadRowCopy.hint(swipeAction: swipe.primary?.label, canSnooze: swipe.snooze != nil, effectiveLocale)
+        ThreadRowCopy.hint(swipeAction: swipe.primary, canSnooze: swipe.snooze != nil, effectiveLocale)
     }
 }
 

@@ -68,6 +68,12 @@ final class ThreadChromeWorkspaceSync {
         } while needsRead
     }
 
+    /// A thread event names its thread. Only the open thread's events count, under the same retry limit.
+    func threadChanged(_ userInfo: [AnyHashable: Any]?, chrome: ThreadChromeViewModel, viewModel: ThreadDetailViewModel) async {
+        guard userInfo?["deltaText"] == nil, viewModel.matchesLiveThreadNotification(userInfo) else { return }
+        await workspaceChanged(chrome: chrome, client: viewModel.client)
+    }
+
     func stop() {
         pendingRetry?.cancel()
         pendingRetry = nil
@@ -118,8 +124,7 @@ struct ThreadChromeLoader: ViewModifier {
                 Task { await workspaceSync.workspaceChanged(chrome: chrome, client: viewModel.client) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveThreadDidChange).receive(on: DispatchQueue.main)) { note in
-                guard note.userInfo?["deltaText"] == nil else { return }
-                chrome.syncReadiness()
+                Task { await workspaceSync.threadChanged(note.userInfo, chrome: chrome, viewModel: viewModel) }
             }
             // The loaded thread keeps the folder it was read with; read it again once the folder is known.
             .onChange(of: chrome.readiness.workspaceRoot) { _, root in

@@ -124,6 +124,11 @@ final class Build17InboxParityTests: XCTestCase {
             vm.section(for: "env-b17-1").errorMessage
         )
         XCTAssertEqual(vm.section(for: "env-b17-1").page?.items.map(\.id), ["decision:thr-fb:req-1"])
+        let item = try XCTUnwrap(vm.section(for: "env-b17-1").page?.items.first)
+        XCTAssertEqual(
+            DecisionHistoryThreadLookup.resolveThreadRef(for: item, fallbackEnvironmentID: "env-b17-1"),
+            DecisionHistoryThreadLookup.ThreadRef(threadID: "env-b17-1::thr-fb", machineID: "env-b17-1")
+        )
     }
 
     func testS301DecisionHistoryRoutesHubRelayedPeerAndPartitionsFallbackItems() async throws {

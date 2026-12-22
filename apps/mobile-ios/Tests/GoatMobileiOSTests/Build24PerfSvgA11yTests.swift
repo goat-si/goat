@@ -174,6 +174,24 @@ final class Build24PerfSvgA11yTests: XCTestCase {
         XCTAssertEqual(chrome.readiness.retry, 2, "the changes inside the interval still count")
     }
 
+    func testAnotherThreadsEventNeverRetriesAFailedHeader() async throws {
+        let live = try await connectedClient()
+        let threadID = "\(Self.env)::thr-parent"
+        let chrome = ThreadChromeViewModel(threadID: threadID, client: FailingChromeClient(live.client))
+        let detail = ThreadDetailViewModel(threadID: threadID, client: live.client)
+        chrome.syncReadiness()
+        await chrome.load()
+        let sync = ThreadChromeWorkspaceSync(retryInterval: .seconds(60))
+        defer { sync.stop() }
+        func event(_ raw: String) -> [AnyHashable: Any] {
+            ["threadId": "\(Self.env)::\(raw)", "rawThreadId": raw, "environmentId": Self.env]
+        }
+        await sync.threadChanged(event("thr-elsewhere"), chrome: chrome, viewModel: detail)
+        XCTAssertEqual(chrome.readiness.retry, 0)
+        for _ in 0..<3 { await sync.threadChanged(event("thr-parent"), chrome: chrome, viewModel: detail) }
+        XCTAssertEqual(chrome.readiness.retry, 1, "this thread's events share the retry limit")
+    }
+
     // MARK: - PERF-09 A connection without a list
 
     func testAConnectionWithoutAListAsksForItInParts() async throws {
@@ -300,7 +318,11 @@ final class Build24PerfSvgA11yTests: XCTestCase {
         XCTAssertEqual(ThreadWorkLogCopy.working(for: "12s", ko), "작업 중 12s")
         XCTAssertEqual(ThreadSubagentGroupView.statusSummary([.running, .completed, .completed], locale: en), "1 working · 2 done")
         XCTAssertEqual(ThreadSubagentGroupView.statusSummary([.running, .completed], locale: ko), "1개 작업 중 · 1개 완료")
-        XCTAssertEqual(ThreadRowCopy.hint(swipeAction: "Settle", canSnooze: false, en), "Opens the thread. Swipe left to settle.")
+        let settle = ThreadRowSwipeAction(
+            action: .settle, label: "Settle", systemImage: "checkmark", destructive: false, accessibilityLabel: "Settle"
+        )
+        XCTAssertEqual(ThreadRowCopy.hint(swipeAction: settle, canSnooze: false, en), "Opens the thread. Swipe left to settle.")
+        XCTAssertEqual(ThreadRowCopy.hint(swipeAction: settle, canSnooze: false, ko), "스레드를 엽니다. 왼쪽으로 밀면 정리 동작이 나옵니다.")
         XCTAssertEqual(ThreadRowCopy.hint(swipeAction: nil, canSnooze: false, ko), "스레드를 엽니다")
         XCTAssertEqual(ThreadMediaAction.copyImage.title, "Copy image")
         GoatL10n.setActiveLocale(ko)
