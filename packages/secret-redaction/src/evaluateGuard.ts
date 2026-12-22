@@ -26,6 +26,7 @@ import {
   sliceMentionsSensitiveTarget,
   splitTopLevelArgs,
   walkHostChain,
+  type AliasRules,
   type HostKind,
   type SensitiveAliases,
 } from "./evaluateGuardAliases.ts";
@@ -560,9 +561,18 @@ function isBlockedAtDepth(expression: string, depth: number, regexDepth: number)
 
 function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): EvaluateGuardVerdict {
   if (blocksWithoutAliases(tokens, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
-  const aliases = collectSensitiveAliases(tokens, true);
-  const verdict = checkAliases(tokens, depth, aliases);
-  return verdict.blocked || !aliases.widened ? verdict : checkAliases(tokens, depth, collectSensitiveAliases(tokens, false));
+  const look = (rules: AliasRules) => {
+    const aliases = collectSensitiveAliases(tokens, rules);
+    return { aliases, verdict: checkAliases(tokens, depth, aliases) };
+  };
+  const { aliases, verdict } = look({ wide: true, names: true });
+  if (verdict.blocked || !(aliases.widened || aliases.named)) return verdict;
+  // The names alone, where both rules were used: the wide ones may have hidden what a name gave.
+  if (aliases.widened && aliases.named) {
+    const named = look({ wide: false, names: true }).verdict;
+    if (named.blocked) return named;
+  }
+  return look({ wide: false, names: false }).verdict;
 }
 
 function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: SensitiveAliases): EvaluateGuardVerdict {

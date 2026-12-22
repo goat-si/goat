@@ -235,6 +235,16 @@ pub(super) enum HostKind {
     Perf,
 }
 
+/// Which rules find aliases.
+#[derive(Clone, Copy)]
+pub(super) struct AliasRules {
+    /// `Object.create`, `Proxy`, a callback after a spread, a statement ended by a line break, and a frame's window
+    /// or document read off a known host.
+    pub(super) wide: bool,
+    /// `?.['name']` on a host is read by its name, else it stays a host's.
+    pub(super) names: bool,
+}
+
 pub(super) struct SensitiveAliases {
     pub(super) doc: HashSet<String>,
     pub(super) global: HashSet<String>,
@@ -253,15 +263,15 @@ pub(super) struct SensitiveAliases {
     classify_memo: RefCell<ClassifyMemo>,
     depth: Cell<usize>,
     too_deep: Cell<bool>,
-    /// Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a callback after a spread, a statement ended by a line break, and a frame's window
-    /// or document read off a known host. An alias they add can hide one of another kind, so where one applied
-    /// (`widened`), the guard judges the expression without them too.
-    wide: bool,
+    /// An alias one rule adds can hide one of another kind, so the guard judges the expression again without
+    /// the rules it used (`widened`, `named`).
+    rules: AliasRules,
     widened: Cell<bool>,
+    named: Cell<bool>,
 }
 
 impl SensitiveAliases {
-    fn new(wide: bool) -> Self {
+    fn new(rules: AliasRules) -> Self {
         Self {
             doc: HashSet::from(["document".to_string()]),
             global: GLOBAL_HOSTS.iter().map(|s| (*s).to_string()).collect(),
@@ -283,20 +293,26 @@ impl SensitiveAliases {
             classify_memo: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
             too_deep: Cell::new(false),
-            wide,
+            rules,
             widened: Cell::new(false),
+            named: Cell::new(false),
         }
     }
 
     /// Whether a wider rule that matched may be used here; notes that it was.
     fn widens(&self) -> bool {
-        self.widened.set(self.widened.get() || self.wide);
-        self.wide
+        self.widened.set(self.widened.get() || self.rules.wide);
+        self.rules.wide
     }
 
     /// Whether a wider rule was used.
     pub(super) fn widened(&self) -> bool {
         self.widened.get()
+    }
+
+    /// Whether the chain of a host held a `?.['name']`.
+    pub(super) fn named(&self) -> bool {
+        self.named.get()
     }
 
     /// True once a classification nested deeper than `MAX_HOST_NESTING`; the guard then refuses.
@@ -495,8 +511,7 @@ pub(super) fn match_method_after(tokens: &Toks, pos: usize, names: &[&str]) -> O
     names.contains(&name).then_some(next)
 }
 
-/// The member read at `pos`, for a host's chain; `?.['name']` is read by its name only as a wider rule, else it stays
-/// a host's.
+/// The member read at `pos`, for a host's chain; `?.['name']` counts only under the `names` rule.
 fn read_member<'a>(
     tokens: &'a Toks,
     pos: usize,
@@ -504,7 +519,11 @@ fn read_member<'a>(
 ) -> Option<(&'a str, usize)> {
     let optional_key = tokens.get(pos) == Some(&EvalTok::OptDot)
         && tokens.get(pos + 1) == Some(&EvalTok::LBracket);
-    match_simple_member_name(tokens, pos).filter(|_| !optional_key || aliases.widens())
+    let member = match_simple_member_name(tokens, pos)?;
+    if optional_key {
+        aliases.named.set(true);
+    }
+    (!optional_key || aliases.rules.names).then_some(member)
 }
 
 fn read_method(
@@ -630,7 +649,7 @@ pub(super) fn classify_expr_at(
 ) -> Option<HostKind> {
     let end = find_expr_end(tokens, start);
     classify_host_expr(tokens, start, end, aliases).or_else(|| {
-        if !aliases.wide {
+        if !aliases.rules.wide {
             return None;
         }
         let mut i = start;
@@ -1188,8 +1207,8 @@ fn alias_callback_params(
     }
 }
 
-pub(super) fn collect_sensitive_aliases(tokens: &Toks, wide: bool) -> SensitiveAliases {
-    let mut aliases = SensitiveAliases::new(wide);
+pub(super) fn collect_sensitive_aliases(tokens: &Toks, rules: AliasRules) -> SensitiveAliases {
+    let mut aliases = SensitiveAliases::new(rules);
     let fn_params = collect_param_idents(tokens);
     let mut tainted: HashSet<HostKind> = HashSet::new();
     let mut bodies = BodyReturns::new(tokens.len());

@@ -202,7 +202,12 @@
     "const s = ['local', 'Storage'].join(''); [...window[s].getItem('t')]",
     "[...localStorage.t]",
     "const k = ['coo', 'kie'].join(''); const d = document; [...d[k]]",
-    "const k = ['coo', 'kie'].join(''); [...[document].map((d) => d[k])]"
+    "const k = ['coo', 'kie'].join(''); [...[document].map((d) => d[k])]",
+    "const k = ['coo', 'kie'].join('');\nlet w = document\nw.title\nw = document?.['defaultView']; const q = w.document; q[k]",
+    "let p = window\np.name\np = window?.['performance']; p.getEntries()",
+    "let n = window\nn.name\nn = window?.['navigator']; n.credentials.get()",
+    "let p = window; p = window.performance; p.getEntries()",
+    "let n = window; n = window.navigator; n.credentials.get()"
   ],
   "allowed": [
     "new Proxy({}, { get: () => 1 }).x",

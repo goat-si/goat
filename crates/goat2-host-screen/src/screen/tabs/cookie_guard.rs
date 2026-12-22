@@ -14,7 +14,7 @@ mod timers;
 mod tokenizer;
 
 use self::aliases::{
-    HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix, classify_expr_at,
+    AliasRules, HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix, classify_expr_at,
     classify_host_expr, collect_sensitive_aliases, ends_value, find_matching_brace_end,
     find_matching_bracket_end, find_matching_paren_end, is_dot, is_spread, is_type_tested,
     match_method_after, match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target,
@@ -542,10 +542,16 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
     if blocks_without_aliases(tokens, depth, regex_depth) {
         return true;
     }
-    let aliases = collect_sensitive_aliases(tokens, true);
-    is_blocked_with(tokens, depth, &aliases)
-        || (aliases.widened()
-            && is_blocked_with(tokens, depth, &collect_sensitive_aliases(tokens, false)))
+    let look = |wide: bool, names: bool| {
+        let aliases = collect_sensitive_aliases(tokens, AliasRules { wide, names });
+        (is_blocked_with(tokens, depth, &aliases), aliases)
+    };
+    let (blocked, aliases) = look(true, true);
+    let (widened, named) = (aliases.widened(), aliases.named());
+    blocked
+        // The names alone, where both rules were used: the wide ones may have hidden what a name gave.
+        || (widened && named && look(false, true).0)
+        || ((widened || named) && look(false, false).0)
 }
 
 fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool {
@@ -573,6 +579,27 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
             && walk_host_chain(tokens, i, tokens.len(), aliases, Some(&is_blocked_at), None).blocked
         {
             return true;
+        }
+        // Each kind on its own: one name can stand for a window here and a document there.
+        if let Some(id) = ident_at(tokens, i) {
+            let holds = |names: &HashSet<String>, props: &HashSet<String>| {
+                (stands_alone && names.contains(id)) || (preceded_by_dot && props.contains(id))
+            };
+            let member = ident_at(tokens, i + 2).filter(|_| is_dot(tokens.get(i + 1)));
+            let global = holds(&aliases.global, &aliases.global_props)
+                && (matches_global_sensitive_chain(tokens, i + 1)
+                    || (member == Some("eval") && tokens.get(i + 3) == Some(&EvalTok::LParen)));
+            let nav = holds(&aliases.nav, &aliases.nav_props)
+                && matches_member_in_set(tokens, i + 1, &["credentials"], true, false);
+            let perf = holds(&aliases.perf, &aliases.perf_props)
+                && matches_member_in_set(tokens, i + 1, BLOCKED_PERF_METHODS, true, false);
+            let doc = holds(&aliases.doc, &aliases.doc_props)
+                && (matches_cookie_member_access(tokens, i + 1)
+                    || (member == Some("__proto__")
+                        && matches_cookie_member_access(tokens, i + 3)));
+            if global || nav || perf || doc {
+                return true;
+            }
         }
         // Apart from the names below: a parameter list marks every name in it, `Reflect` in a default too.
         match &tokens[i] {
@@ -762,30 +789,9 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if (stands_alone && aliases.global.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.global_props.contains(id.as_str())) =>
-            {
-                if matches_global_sensitive_chain(tokens, i + 1) {
-                    return true;
-                }
-                if is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(m)) if m == "eval")
-                    && tokens.get(i + 3) == Some(&EvalTok::LParen)
-                {
-                    return true;
-                }
-            }
-            EvalTok::Ident(id)
                 if id == "Storage"
                     && stands_alone
                     && matches_member_in_set(tokens, i + 1, &["prototype"], true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if ((stands_alone && aliases.nav.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.nav_props.contains(id.as_str())))
-                    && matches_member_in_set(tokens, i + 1, &["credentials"], true, false) =>
             {
                 return true;
             }
@@ -798,33 +804,12 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if ((stands_alone && aliases.perf.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.perf_props.contains(id.as_str())))
-                    && matches_member_in_set(tokens, i + 1, BLOCKED_PERF_METHODS, true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
                 if id == "Performance"
                     && is_dot(tokens.get(i + 1))
                     && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
                     && matches_member_in_set(tokens, i + 3, BLOCKED_PERF_METHODS, true, false) =>
             {
                 return true;
-            }
-            EvalTok::Ident(id)
-                if (stands_alone && aliases.doc.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.doc_props.contains(id.as_str())) =>
-            {
-                if matches_cookie_member_access(tokens, i + 1) {
-                    return true;
-                }
-                if is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "__proto__")
-                    && matches_cookie_member_access(tokens, i + 3)
-                {
-                    return true;
-                }
             }
             EvalTok::Ident(id)
                 if (id == "Document" || id == "HTMLDocument")

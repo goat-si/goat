@@ -53,6 +53,11 @@ export const MAX_HOST_NESTING = 64;
 
 export type HostKind = "doc" | "global" | "nav" | "perf";
 
+export interface AliasRules {
+  readonly wide: boolean;
+  readonly names: boolean;
+}
+
 export interface SensitiveAliases {
   readonly doc: Set<string>;
   readonly global: Set<string>;
@@ -74,13 +79,14 @@ export interface SensitiveAliases {
   /** Set once a classification nested deeper than MAX_HOST_NESTING; the guard then refuses. */
   tooDeep: boolean;
   /**
-   * Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a callback after a spread, a statement ended by a
-   * line break, and a frame's window or
-   * document read off a known host. An alias they add can hide one of another kind, so where one applied (`widened`), the
-   * guard judges the expression without them too.
+   * Which rules find aliases. `wide`: `Object.create`, `Proxy`, a callback after a spread, a statement ended by a line
+   * break, and a frame's window or document read off a known host. `names`: `?.['name']` on a host is read by its name, else
+   * it stays a host's. An alias one rule adds can hide one of another kind, so the guard judges the expression again
+   * without the rules it used (`widened`, `named`).
    */
-  readonly wide: boolean;
+  readonly rules: AliasRules;
   widened: boolean;
+  named: boolean;
 }
 
 interface DelimIndex {
@@ -361,7 +367,7 @@ export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): numb
 export function classifyExprAt(tokens: ReadonlyArray<EvalTok>, start: number, aliases: SensitiveAliases): HostKind | null {
   const end = findExprEnd(tokens, start);
   const whole = classifyHostExpr(tokens, start, end, aliases);
-  if (whole !== null || !aliases.wide) return whole;
+  if (whole !== null || !aliases.rules.wide) return whole;
   const ends = delimIndex(tokens).end;
   let definition = false;
   let sawText = false;
@@ -381,15 +387,17 @@ export function classifyExprAt(tokens: ReadonlyArray<EvalTok>, start: number, al
 
 /** Whether a wider rule that matched may be used here; notes that it was. */
 function widens(aliases: SensitiveAliases): boolean {
-  if (aliases.wide) aliases.widened = true;
-  return aliases.wide;
+  if (aliases.rules.wide) aliases.widened = true;
+  return aliases.rules.wide;
 }
 
-/** The member read at pos, for a host's chain; `?.['name']` is read by its name only as a wider rule, else it stays a host's. */
+/** The member read at pos, for a host's chain; `?.['name']` counts only under the `names` rule. */
 function readMember(tokens: ReadonlyArray<EvalTok>, pos: number, aliases: SensitiveAliases): { readonly name: string; readonly next: number } | null {
   const member = matchSimpleMemberName(tokens, pos);
   const optionalKey = tokens[pos]?.kind === "optDot" && tokens[pos + 1]?.kind === "lBracket";
-  return member !== null && optionalKey && !widens(aliases) ? null : member;
+  if (member === null || !optionalKey) return member;
+  aliases.named = true;
+  return aliases.rules.names ? member : null;
 }
 
 function readMethod(tokens: ReadonlyArray<EvalTok>, pos: number, names: ReadonlySet<string>, aliases: SensitiveAliases): number {
@@ -800,7 +808,7 @@ function aliasCallbackParams(
   return changed;
 }
 
-export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>, wide: boolean): SensitiveAliases {
+export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>, rules: AliasRules): SensitiveAliases {
   const aliases: SensitiveAliases = {
     doc: new Set(["document"]),
     global: new Set(GLOBAL_HOSTS),
@@ -818,8 +826,9 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>, wide: bo
     classifyMemo: new Map(),
     depth: 0,
     tooDeep: false,
-    wide,
+    rules,
     widened: false,
+    named: false,
   };
   const index = delimIndex(tokens);
   const fnParams = collectParamIdents(tokens);
