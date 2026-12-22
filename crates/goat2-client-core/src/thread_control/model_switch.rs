@@ -10,6 +10,12 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::model_descriptors::{
+    DescriptorsInput, EffortTier, FAST_MODE_OPTION_ID, PERSISTENT_VALUE, ParsedDescriptor,
+    ParsedDescriptorKind, REASONING_EFFORT_OPTION_ID, ULTRACODE_OPTION_ID, canonical_effort,
+    classify_effort_tier, is_fast_option_id, is_reasoning_option_id, is_speed_option_id,
+    map_fast_mode_to_service_tier, map_service_tier_to_fast_mode, parse_option_descriptors,
+};
 use super::{
     MAX_MODEL_SWITCH_ITEMS, MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size,
     trim_non_empty,
@@ -17,25 +23,7 @@ use super::{
 
 const COMMAND_SET_MODEL_SELECTION: &str = "thread.model-selection.set";
 const COMMAND_PROVIDER_SWITCH: &str = "provider.switch";
-const ULTRACODE_OPTION_ID: &str = "ultracode";
-const FAST_MODE_OPTION_ID: &str = "fastMode";
-const SERVICE_TIER_OPTION_ID: &str = "serviceTier";
-const THINKING_OPTION_ID: &str = "thinking";
-const REASONING_EFFORT_OPTION_ID: &str = "reasoningEffort";
 const EFFORT_OPTION_ID: &str = "effort";
-
-/// Canonical reasoning/effort/thinking option IDs across Codex, Claude, Gemini, Cursor, Pi, ACP.
-const REASONING_OPTION_IDS: &[&str] = &[
-    "reasoningEffort",
-    "effort",
-    "reasoning",
-    "variant",
-    "reasoning_effort",
-    "thinking",
-    "thinking_level",
-    "thinkingLevel",
-    "thought_level",
-];
 
 /// Classification of a model switch relative to the thread's prior provider instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -134,100 +122,6 @@ pub struct ModelSwitchPlan {
     pub stripped_option_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-enum ParsedDescriptorKind {
-    Select {
-        options: Vec<ParsedChoice>,
-        prompt_injected_values: Vec<String>,
-        role_is_reasoning: bool,
-    },
-    Boolean {
-        current_value: Option<bool>,
-    },
-}
-
-#[derive(Debug, Clone)]
-struct ParsedChoice {
-    id: String,
-    label: String,
-    is_default: bool,
-}
-
-#[derive(Debug, Clone)]
-struct ParsedDescriptor {
-    id: String,
-    kind: ParsedDescriptorKind,
-}
-
-impl ParsedDescriptor {
-    fn is_reasoning_select(&self) -> bool {
-        match &self.kind {
-            ParsedDescriptorKind::Select {
-                role_is_reasoning, ..
-            } => *role_is_reasoning || is_reasoning_option_id(&self.id),
-            ParsedDescriptorKind::Boolean { .. } => false,
-        }
-    }
-
-    fn is_thinking_boolean(&self) -> bool {
-        matches!(self.kind, ParsedDescriptorKind::Boolean { .. })
-            && self.id.eq_ignore_ascii_case(THINKING_OPTION_ID)
-    }
-
-    fn selectable_choices(&self) -> Vec<&ParsedChoice> {
-        match &self.kind {
-            ParsedDescriptorKind::Select {
-                options,
-                prompt_injected_values,
-                ..
-            } => options
-                .iter()
-                .filter(|choice| {
-                    let is_prompt_injected = prompt_injected_values.iter().any(|p| p == &choice.id);
-                    let is_legacy_persistent = self.id == REASONING_EFFORT_OPTION_ID
-                        && choice.id.eq_ignore_ascii_case("persistent");
-                    !is_prompt_injected && !is_legacy_persistent
-                })
-                .collect(),
-            ParsedDescriptorKind::Boolean { .. } => Vec::new(),
-        }
-    }
-}
-
-enum DescriptorsInput {
-    Omitted,
-    Declared(Vec<ParsedDescriptor>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EffortTier {
-    Off,
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Max,
-}
-
-fn classify_effort_tier(raw: &str) -> Option<EffortTier> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "none" | "off" | "disabled" | "0" => Some(EffortTier::Off),
-        "minimal" | "min" => Some(EffortTier::Minimal),
-        "low" => Some(EffortTier::Low),
-        "medium" | "med" | "standard" | "normal" | "default" | "auto" => Some(EffortTier::Medium),
-        "high" => Some(EffortTier::High),
-        "xhigh" | "max" | "extra_high" | "extrahigh" | "extra high" | "extra-high"
-        | "very_high" | "highest" => Some(EffortTier::Max),
-        _ => None,
-    }
-}
-
-fn is_reasoning_option_id(id: &str) -> bool {
-    REASONING_OPTION_IDS
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(id))
-}
-
 fn normalize_real_provider_instance_id(raw: Option<&str>) -> Option<String> {
     let trimmed = raw.and_then(trim_non_empty)?;
     if trimmed.eq_ignore_ascii_case("default") {
@@ -304,121 +198,6 @@ fn parse_requested_options(
     Ok(raw_valid)
 }
 
-fn parse_option_descriptors(
-    option_descriptors_json: Option<&str>,
-) -> Result<DescriptorsInput, ThreadControlError> {
-    let Some(raw_full) = option_descriptors_json else {
-        return Ok(DescriptorsInput::Omitted);
-    };
-    check_json_size(raw_full, MAX_MODEL_SWITCH_JSON_BYTES)?;
-    let Some(raw) = trim_non_empty(raw_full) else {
-        return Ok(DescriptorsInput::Omitted);
-    };
-    if raw == "null" {
-        return Ok(DescriptorsInput::Omitted);
-    }
-    let parsed: Value =
-        serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
-            field: "option_descriptors_json".to_owned(),
-            reason: err.to_string(),
-        })?;
-    let Some(entries) = parsed.as_array() else {
-        return Err(ThreadControlError::InvalidInput {
-            field: "option_descriptors_json".to_owned(),
-            reason: "expected a JSON array of ProviderOptionDescriptor objects".to_owned(),
-        });
-    };
-    if entries.len() > MAX_MODEL_SWITCH_ITEMS {
-        return Err(ThreadControlError::LimitExceeded {
-            field: "option_descriptors_json".to_owned(),
-            max_items: MAX_MODEL_SWITCH_ITEMS,
-        });
-    }
-
-    let mut out = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(id) = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(trim_non_empty)
-        else {
-            continue;
-        };
-        let Some(kind_str) = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .and_then(trim_non_empty)
-        else {
-            continue;
-        };
-        match kind_str.to_ascii_lowercase().as_str() {
-            "boolean" => out.push(ParsedDescriptor {
-                id: id.to_owned(),
-                kind: ParsedDescriptorKind::Boolean {
-                    current_value: obj.get("currentValue").and_then(Value::as_bool),
-                },
-            }),
-            "select" => {
-                let Some(raw_choices) = obj.get("options").and_then(Value::as_array) else {
-                    continue;
-                };
-                let choices = raw_choices
-                    .iter()
-                    .filter_map(Value::as_object)
-                    .filter_map(|c_obj| {
-                        let cid = c_obj
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .and_then(trim_non_empty)?;
-                        let clabel = c_obj
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .and_then(trim_non_empty)
-                            .unwrap_or(cid);
-                        let is_default = c_obj
-                            .get("isDefault")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        Some(ParsedChoice {
-                            id: cid.to_owned(),
-                            label: clabel.to_owned(),
-                            is_default,
-                        })
-                    })
-                    .collect();
-                let prompt_injected_values = obj
-                    .get("promptInjectedValues")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .filter_map(trim_non_empty)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let role_is_reasoning = obj
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .is_some_and(|r| r.trim().eq_ignore_ascii_case("reasoning"));
-                out.push(ParsedDescriptor {
-                    id: id.to_owned(),
-                    kind: ParsedDescriptorKind::Select {
-                        options: choices,
-                        prompt_injected_values,
-                        role_is_reasoning,
-                    },
-                });
-            }
-            _ => {}
-        }
-    }
-    Ok(DescriptorsInput::Declared(out))
-}
-
 fn push_unique(list: &mut Vec<String>, item: &str) {
     if !list.iter().any(|existing| existing == item) {
         list.push(item.to_owned());
@@ -432,78 +211,6 @@ fn value_to_json_string(value: &ProviderOptionSelectionValue) -> String {
             serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
         }
     }
-}
-
-fn match_select_choice(
-    descriptor: &ParsedDescriptor,
-    raw_value: &str,
-    allow_tier_alias: bool,
-) -> Option<String> {
-    let choices = descriptor.selectable_choices();
-    if let Some(exact) = choices.iter().find(|c| c.id == raw_value) {
-        return Some(exact.id.clone());
-    }
-    if let Some(ci) = choices
-        .iter()
-        .find(|c| c.id.eq_ignore_ascii_case(raw_value))
-    {
-        return Some(ci.id.clone());
-    }
-    if allow_tier_alias && let Some(tier) = classify_effort_tier(raw_value) {
-        if let Some(mapped) = choices
-            .iter()
-            .find(|c| classify_effort_tier(&c.id) == Some(tier))
-        {
-            return Some(mapped.id.clone());
-        }
-        if let Some(mapped) = choices
-            .iter()
-            .find(|c| classify_effort_tier(&c.label) == Some(tier))
-        {
-            return Some(mapped.id.clone());
-        }
-    }
-    None
-}
-
-fn map_fast_mode_to_service_tier(descriptor: &ParsedDescriptor, fast_on: bool) -> Option<String> {
-    let choices = descriptor.selectable_choices();
-    if fast_on {
-        choices
-            .iter()
-            .find(|c| c.id.eq_ignore_ascii_case("fast") || c.label.eq_ignore_ascii_case("fast"))
-            .or_else(|| {
-                choices.iter().find(|c| {
-                    c.id.eq_ignore_ascii_case("priority")
-                        || c.id.to_ascii_lowercase().contains("fast")
-                        || c.label.to_ascii_lowercase().contains("fast")
-                })
-            })
-            .map(|c| c.id.clone())
-    } else {
-        choices
-            .iter()
-            .find(|c| c.is_default)
-            .or_else(|| {
-                choices.iter().find(|c| {
-                    c.id.eq_ignore_ascii_case("default")
-                        || c.id.eq_ignore_ascii_case("standard")
-                        || c.label.eq_ignore_ascii_case("standard")
-                })
-            })
-            .map(|c| c.id.clone())
-    }
-}
-
-fn map_service_tier_to_fast_mode(raw_tier: &str) -> Option<bool> {
-    let lower = raw_tier.trim().to_ascii_lowercase();
-    if lower == "fast" || lower == "ultrafast" || lower == "priority" || lower.contains("fast") {
-        return Some(true);
-    }
-    if lower == "default" || lower == "standard" || lower == "normal" {
-        return Some(false);
-    }
-    None
 }
 
 fn expand_legacy_options(
@@ -530,7 +237,8 @@ fn expand_legacy_options(
             && matches!(&opt.value, ProviderOptionSelectionValue::Text(v) if v.eq_ignore_ascii_case(ULTRACODE_OPTION_ID))
         {
             if let Some(desc) = effort_select_desc
-                && let Some(resolved_choice) = match_select_choice(desc, "xhigh", true)
+                && let Some(resolved_choice) = desc
+                    .match_choice("xhigh", true)
                     .or_else(|| desc.selectable_choices().last().map(|c| c.id.clone()))
             {
                 let to_val = ProviderOptionSelectionValue::Text(resolved_choice);
@@ -562,8 +270,8 @@ fn expand_legacy_options(
             continue;
         }
         if has_persistence_bool
-            && opt.id == REASONING_EFFORT_OPTION_ID
-            && matches!(&opt.value, ProviderOptionSelectionValue::Text(v) if v.eq_ignore_ascii_case("persistent"))
+            && is_reasoning_option_id(&opt.id)
+            && is_persistent_effort(&opt.value)
         {
             if !explicit_ids.contains(PERSISTENCE_MODE_OPTION) {
                 expanded.push(ProviderOptionSelection {
@@ -571,9 +279,9 @@ fn expand_legacy_options(
                     value: ProviderOptionSelectionValue::Flag(true),
                 });
                 mapped.push(MappedModelOption {
-                    from_id: REASONING_EFFORT_OPTION_ID.to_owned(),
+                    from_id: opt.id.clone(),
                     to_id: PERSISTENCE_MODE_OPTION.to_owned(),
-                    from_value_json: "\"persistent\"".to_owned(),
+                    from_value_json: value_to_json_string(&opt.value),
                     to_value_json: "true".to_owned(),
                 });
             }
@@ -582,6 +290,57 @@ fn expand_legacy_options(
         expanded.push(opt);
     }
     expanded
+}
+
+fn is_persistent_effort(value: &ProviderOptionSelectionValue) -> bool {
+    matches!(value, ProviderOptionSelectionValue::Text(v) if v.eq_ignore_ascii_case(PERSISTENT_VALUE))
+}
+
+/// Options for a catalog model that lists no descriptors. A reasoning option is sent as
+/// reasoningEffort when the model supports reasoning (ModelSwitchOptionsSanitizer.kt). Other
+/// options stay only on the same provider, where they were valid before.
+fn sanitize_by_reasoning_flag(
+    requested: Vec<ProviderOptionSelection>,
+    supports_reasoning: bool,
+    cross_provider: bool,
+    mapped: &mut Vec<MappedModelOption>,
+    stripped: &mut Vec<String>,
+) -> Vec<ProviderOptionSelection> {
+    let mut kept: Vec<ProviderOptionSelection> = Vec::with_capacity(requested.len());
+    for opt in requested {
+        let next = if !is_reasoning_option_id(&opt.id) {
+            (!cross_provider).then(|| opt.clone())
+        } else if !supports_reasoning {
+            None
+        } else if is_persistent_effort(&opt.value) {
+            (!cross_provider).then(|| ProviderOptionSelection {
+                id: PERSISTENCE_MODE_OPTION.to_owned(),
+                value: ProviderOptionSelectionValue::Flag(true),
+            })
+        } else if let ProviderOptionSelectionValue::Text(raw) = &opt.value {
+            canonical_effort(raw).map(|effort| ProviderOptionSelection {
+                id: REASONING_EFFORT_OPTION_ID.to_owned(),
+                value: ProviderOptionSelectionValue::Text(effort.to_owned()),
+            })
+        } else {
+            None
+        };
+        let Some(next) = next else {
+            push_unique(stripped, &opt.id);
+            continue;
+        };
+        if next != opt {
+            mapped.push(MappedModelOption {
+                from_id: opt.id.clone(),
+                to_id: next.id.clone(),
+                from_value_json: value_to_json_string(&opt.value),
+                to_value_json: value_to_json_string(&next.value),
+            });
+        }
+        kept.retain(|existing| existing.id != next.id);
+        kept.push(next);
+    }
+    kept
 }
 
 fn sanitize_against_descriptors(
@@ -605,12 +364,8 @@ fn sanitize_against_descriptors(
         })
         .or_else(|| descriptors.iter().find(|d| d.is_reasoning_select()));
     let target_thinking_bool = descriptors.iter().find(|d| d.is_thinking_boolean());
-    let target_fast_mode = descriptors.iter().find(|d| {
-        d.id == FAST_MODE_OPTION_ID && matches!(d.kind, ParsedDescriptorKind::Boolean { .. })
-    });
-    let target_service_tier = descriptors.iter().find(|d| {
-        d.id == SERVICE_TIER_OPTION_ID && matches!(d.kind, ParsedDescriptorKind::Select { .. })
-    });
+    let target_fast_mode = descriptors.iter().find(|d| d.is_fast_boolean());
+    let target_service_tier = descriptors.iter().find(|d| d.is_speed_select());
 
     let mut resolved_by_id: BTreeMap<String, ProviderOptionSelectionValue> = BTreeMap::new();
     let mut unmatched: Vec<ProviderOptionSelection> = Vec::new();
@@ -629,8 +384,7 @@ fn sanitize_against_descriptors(
                     ParsedDescriptorKind::Select { .. },
                     ProviderOptionSelectionValue::Text(raw_text),
                 ) => {
-                    if let Some(choice_id) =
-                        match_select_choice(desc, raw_text, desc.is_reasoning_select())
+                    if let Some(choice_id) = desc.match_choice(raw_text, desc.is_reasoning_select())
                     {
                         if choice_id != *raw_text {
                             mapped.push(MappedModelOption {
@@ -650,7 +404,23 @@ fn sanitize_against_descriptors(
                         push_unique(stripped, &opt.id);
                     }
                 }
-                _ => push_unique(stripped, &opt.id),
+                (ParsedDescriptorKind::Boolean { .. }, ProviderOptionSelectionValue::Text(raw)) => {
+                    if let Some(flag) = desc.match_flag(raw) {
+                        mapped.push(MappedModelOption {
+                            from_id: opt.id.clone(),
+                            to_id: desc.id.clone(),
+                            from_value_json: value_to_json_string(&opt.value),
+                            to_value_json: flag.to_string(),
+                        });
+                        resolved_by_id
+                            .insert(desc.id.clone(), ProviderOptionSelectionValue::Flag(flag));
+                    } else {
+                        push_unique(stripped, &opt.id);
+                    }
+                }
+                (ParsedDescriptorKind::Select { .. }, ProviderOptionSelectionValue::Flag(_)) => {
+                    push_unique(stripped, &opt.id);
+                }
             }
         } else {
             unmatched.push(opt);
@@ -663,8 +433,7 @@ fn sanitize_against_descriptors(
                 ProviderOptionSelectionValue::Text(raw_text) => {
                     if let Some(target_desc) = target_reasoning_select {
                         if !resolved_by_id.contains_key(&target_desc.id)
-                            && let Some(choice_id) =
-                                match_select_choice(target_desc, raw_text, true)
+                            && let Some(choice_id) = target_desc.match_choice(raw_text, true)
                         {
                             let new_val = ProviderOptionSelectionValue::Text(choice_id);
                             mapped.push(MappedModelOption {
@@ -697,7 +466,7 @@ fn sanitize_against_descriptors(
                 ProviderOptionSelectionValue::Flag(false) => {
                     if let Some(target_desc) = target_reasoning_select
                         && !resolved_by_id.contains_key(&target_desc.id)
-                        && let Some(choice_id) = match_select_choice(target_desc, "off", true)
+                        && let Some(choice_id) = target_desc.match_choice("off", true)
                     {
                         let new_val = ProviderOptionSelectionValue::Text(choice_id);
                         mapped.push(MappedModelOption {
@@ -719,46 +488,36 @@ fn sanitize_against_descriptors(
             }
         }
 
-        if opt.id == FAST_MODE_OPTION_ID
-            && let ProviderOptionSelectionValue::Flag(fast_on) = opt.value
-        {
-            if let Some(tier_desc) = target_service_tier
-                && !resolved_by_id.contains_key(&tier_desc.id)
-                && let Some(choice_id) = map_fast_mode_to_service_tier(tier_desc, fast_on)
+        if is_fast_option_id(&opt.id) || is_speed_option_id(&opt.id) {
+            let resolved = match (&opt.value, target_service_tier, target_fast_mode) {
+                (ProviderOptionSelectionValue::Flag(fast_on), Some(tier), _) => {
+                    map_fast_mode_to_service_tier(tier, *fast_on)
+                        .map(|id| (tier, ProviderOptionSelectionValue::Text(id)))
+                }
+                (ProviderOptionSelectionValue::Flag(fast_on), None, Some(fast)) => {
+                    Some((fast, ProviderOptionSelectionValue::Flag(*fast_on)))
+                }
+                (ProviderOptionSelectionValue::Text(raw), Some(tier), _) => tier
+                    .match_choice(raw, false)
+                    .map(|id| (tier, ProviderOptionSelectionValue::Text(id))),
+                (ProviderOptionSelectionValue::Text(raw), None, Some(fast)) => {
+                    map_service_tier_to_fast_mode(raw)
+                        .map(|flag| (fast, ProviderOptionSelectionValue::Flag(flag)))
+                }
+                (_, None, None) => None,
+            };
+            if let Some((desc, new_val)) = resolved
+                && !resolved_by_id.contains_key(&desc.id)
             {
-                let new_val = ProviderOptionSelectionValue::Text(choice_id);
                 mapped.push(MappedModelOption {
                     from_id: opt.id.clone(),
-                    to_id: tier_desc.id.clone(),
-                    from_value_json: fast_on.to_string(),
+                    to_id: desc.id.clone(),
+                    from_value_json: value_to_json_string(&opt.value),
                     to_value_json: value_to_json_string(&new_val),
                 });
-                resolved_by_id.insert(tier_desc.id.clone(), new_val);
+                resolved_by_id.insert(desc.id.clone(), new_val);
                 continue;
             }
-            push_unique(stripped, &opt.id);
-            continue;
-        }
-
-        if opt.id == SERVICE_TIER_OPTION_ID
-            && let ProviderOptionSelectionValue::Text(raw_tier) = &opt.value
-        {
-            if let Some(fast_desc) = target_fast_mode
-                && !resolved_by_id.contains_key(&fast_desc.id)
-                && let Some(fast_on) = map_service_tier_to_fast_mode(raw_tier)
-            {
-                let new_val = ProviderOptionSelectionValue::Flag(fast_on);
-                mapped.push(MappedModelOption {
-                    from_id: opt.id.clone(),
-                    to_id: fast_desc.id.clone(),
-                    from_value_json: value_to_json_string(&opt.value),
-                    to_value_json: fast_on.to_string(),
-                });
-                resolved_by_id.insert(fast_desc.id.clone(), new_val);
-                continue;
-            }
-            push_unique(stripped, &opt.id);
-            continue;
         }
 
         push_unique(stripped, &opt.id);
@@ -795,6 +554,9 @@ fn sanitize_against_descriptors(
 /// downgrading to `"default"`), classifies same-provider vs cross-provider switch, sanitizes and
 /// maps incompatible provider options against `optionDescriptors`, and emits canonical wire
 /// `ModelSelection` JSON.
+///
+/// `option_descriptors_json` is the descriptor array, or the whole catalog model object when the
+/// model may list no descriptors and only say whether it supports reasoning.
 pub fn model_switch_plan(
     target_model_id: &str,
     target_provider_instance_id: Option<&str>,
@@ -834,6 +596,13 @@ pub fn model_switch_plan(
         DescriptorsInput::Declared(desc_list) => sanitize_against_descriptors(
             requested,
             &desc_list,
+            &mut mapped_options,
+            &mut stripped_option_ids,
+        ),
+        DescriptorsInput::ReasoningFlag(supports_reasoning) => sanitize_by_reasoning_flag(
+            requested,
+            supports_reasoning,
+            switch_kind.is_cross_provider(),
             &mut mapped_options,
             &mut stripped_option_ids,
         ),

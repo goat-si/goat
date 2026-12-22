@@ -97,6 +97,7 @@ impl fmt::Debug for DecodedIngressFrame {
 pub fn expected_host_ws_reply_type(method: &str) -> Option<&'static str> {
     match method {
         "read_page" => Some("page"),
+        "history_backfill" => Some("history_backfill"),
         "find_in_thread" => Some("thread_find_matches"),
         "vcs_commits" => Some("vcs_commits"),
         "vcs_diff" => Some("vcs_diff"),

@@ -11,6 +11,8 @@
 //!
 //! Pure, deterministic, sync-only, zero `.unwrap()`/`.expect()` in production paths.
 
+mod composer_config;
+mod model_descriptors;
 pub mod model_switch;
 pub mod model_switch_guard;
 pub mod resend_fold;
@@ -18,6 +20,14 @@ pub mod resend_fold_types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_guard;
+#[cfg(test)]
+mod tests_guard_model;
+#[cfg(test)]
+mod tests_hold;
+#[cfg(test)]
+mod tests_options;
 
 use thiserror::Error;
 
@@ -54,10 +64,10 @@ pub use model_switch::{
     model_selections_match, model_switch_plan, sanitize_model_options,
 };
 pub use model_switch_guard::{
-    DEFAULT_ECHO_TIMEOUT_MS, DEFAULT_IN_FLIGHT_TIMEOUT_MS, ModelSwitchGuard,
-    ModelSwitchGuardConfig, ModelSwitchReconcileAction, ModelSwitchReconcileResult,
-    PendingModelSwitch, PendingSwitchPhase, SwitchConfirmOutcome, SwitchConfirmResult,
-    SwitchFailOutcome, SwitchFailResult,
+    DEFAULT_ECHO_TIMEOUT_MS, DEFAULT_IN_FLIGHT_TIMEOUT_MS, EffectiveComposerConfig,
+    MAX_REMEMBERED_SWITCH_TARGETS, ModelSwitchGuard, ModelSwitchGuardConfig,
+    ModelSwitchReconcileAction, ModelSwitchReconcileResult, PendingModelSwitch, PendingSwitchPhase,
+    SwitchConfirmOutcome, SwitchConfirmResult, SwitchFailOutcome, SwitchFailResult,
 };
 pub use resend_fold::{ThreadControlFoldProjector, project_thread_control_fold};
 pub use resend_fold_types::{
