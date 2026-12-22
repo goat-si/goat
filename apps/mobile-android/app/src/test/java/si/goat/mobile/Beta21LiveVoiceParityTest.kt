@@ -137,9 +137,7 @@ class Beta21LiveVoiceParityTest {
         val call = startedCall()
         call.emit(1, work(state = "needs_confirmation", summary = null))
         val root = render { call.Overlay() }
-        val names = labels(root)
-        assertTrue("Decline" in names)
-        assertFalse("Approve" in names)
+        assertFalse("Approve" in labels(root))
         call.holder.decide("req-1", true)
         assertEquals(emptyList<Boolean>(), call.decisions("req-1"))
         click(root, "Decline")
@@ -437,8 +435,7 @@ class Beta21LiveVoiceParityTest {
         val list = nodes(root).first { it.config.getOrNull(SemanticsActions.ScrollBy) != null }.boundsInRoot
         fun touch(action: Int, dy: Float) {
             val now = SystemClock.uptimeMillis()
-            val event = MotionEvent.obtain(now, now, action, list.center.x, list.center.y + dy, 0)
-            (root as ViewRootForTest).view.dispatchTouchEvent(event)
+            (root as ViewRootForTest).view.dispatchTouchEvent(MotionEvent.obtain(now, now, action, list.center.x, list.center.y + dy, 0))
             idle(16)
         }
         touch(MotionEvent.ACTION_DOWN, 0f)
