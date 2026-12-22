@@ -480,6 +480,7 @@ class Beta21DreamingProjectsMachinesAboutTest {
         refuseEdit(live, "permission_denied", "this command is not allowed on a phone connection")
         ui.await("the read-only notice") { ui.has("This connection cannot change environment settings.") }
         assertFalse(ui.canClick("Add script") || ui.canClick("Remove script Dev server"))
+        assertFalse("An open editor cannot send what the host refused", ui.isEnabled("Save script"))
         assertTrue("The switch needs no settings permission", ui.isEnabled("Inherited actions"))
     }
 
@@ -524,6 +525,12 @@ class Beta21DreamingProjectsMachinesAboutTest {
         assertEquals("Half a file is not trusted", RepositoryActions.Invalid("goat.json"), parse(JSONObject().put("contents", "{}").put("truncated", true)))
         assertEquals(RepositoryActions.Declared("goat.json", emptyList()), parse(JSONObject().put("contents", "{}")))
         assertEquals(RepositoryActions.Unreadable, RepositoryActions.parseFile("goat.json", "{}"))
+        // The host runs a file with comments and trailing commas, so the page must not call it ignored.
+        val lenient = """{ // setup
+            "scripts": [{"name":"Dev, }","command":"open http://x /* kept */",},], /* end */ }"""
+        val declared = parse(JSONObject().put("contents", lenient)) as RepositoryActions.Declared
+        assertEquals(listOf("Dev, }" to "open http://x /* kept */"), declared.scripts.map { it.name to it.command })
+        assertEquals("The host refuses unquoted names", RepositoryActions.Invalid("goat.json"), parse(JSONObject().put("contents", "{scripts:[]}")))
     }
 
     @Test

@@ -82,7 +82,7 @@ internal fun ProjectActionsSection(
         project.scripts.forEach { script ->
             SectionDivider()
             if (editor?.scriptId == script.id) {
-                ProjectScriptEditorForm(ref, editor, project.scripts, state, viewModel, saving)
+                ProjectScriptEditorForm(ref, editor, project.scripts, state, access, viewModel)
             } else {
                 ScriptRow(script, stringResource(R.string.settings_project_actions_saved)) {
                     if (access.canEditScripts) {
@@ -100,7 +100,7 @@ internal fun ProjectActionsSection(
         if (editor == null || project.scripts.none { it.id == editor.scriptId }) SectionDivider()
         when {
             editor != null -> if (project.scripts.none { it.id == editor.scriptId }) {
-                ProjectScriptEditorForm(ref, editor, project.scripts, state, viewModel, saving)
+                ProjectScriptEditorForm(ref, editor, project.scripts, state, access, viewModel)
             }
             access.canEditScripts -> SectionPadding {
                 ProjectEditErrorText(state.errors[ref to ProjectEditArea.ACTIONS])
@@ -200,10 +200,11 @@ private fun ProjectScriptEditorForm(
     editor: ProjectScriptEditor,
     scripts: List<ProjectScriptItem>,
     state: ProjectDetailsUiState,
+    access: ProjectEditAccess,
     viewModel: ProjectDetailsViewModel,
-    saving: Boolean,
 ) {
     val colors = GoatTheme.colors
+    val saving = ref in state.saving
     val draft = editor.draft
     val edit = { next: ProjectScriptDraft -> viewModel.updateDraft(ref, next) }
     SectionPadding {
@@ -281,7 +282,10 @@ private fun ProjectScriptEditorForm(
     }
     SectionPadding {
         ProjectEditErrorText(state.errors[ref to ProjectEditArea.ACTIONS])
-        EditorButtons(R.string.settings_project_script_save, saving, { viewModel.closeEditor(ref) }) { viewModel.saveScript(ref) }
+        if (!access.canEditScripts) ProjectReadOnlyText(access)
+        EditorButtons(R.string.settings_project_script_save, saving, { viewModel.closeEditor(ref) }, canSave = access.canEditScripts) {
+            viewModel.saveScript(ref)
+        }
     }
 }
 
@@ -297,9 +301,15 @@ private fun RoleMoves(@StringRes text: Int, owner: ProjectScriptItem?) {
 }
 
 @Composable
-internal fun EditorButtons(@StringRes save: Int, saving: Boolean, onCancel: () -> Unit, onSave: () -> Unit) {
+internal fun EditorButtons(
+    @StringRes save: Int,
+    saving: Boolean,
+    onCancel: () -> Unit,
+    canSave: Boolean = true,
+    onSave: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        GoatPrimaryButton(text = stringResource(save), onClick = onSave, enabled = !saving)
+        GoatPrimaryButton(text = stringResource(save), onClick = onSave, enabled = !saving && canSave)
         GoatSecondaryButton(text = stringResource(R.string.settings_suite_cancel), onClick = onCancel, enabled = !saving)
     }
 }

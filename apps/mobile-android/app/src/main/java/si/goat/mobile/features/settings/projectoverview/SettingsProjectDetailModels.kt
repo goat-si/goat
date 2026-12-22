@@ -1,9 +1,12 @@
 package si.goat.mobile.features.settings.projectoverview
 
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.annotation.StringRes
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.R
+import java.io.StringReader
 import java.text.BreakIterator
 
 /** One project on one machine: the pair every edit is sent to. */
@@ -201,7 +204,7 @@ internal sealed interface RepositoryActions {
             if (!file.optBoolean("exists", true)) return null
             if (!file.has("contents")) return Unreadable
             if (file.optBoolean("truncated")) return Invalid(path)
-            val json = runCatching { JSONObject(file.getString("contents")) }.getOrNull() ?: return Invalid(path)
+            val json = parseContents(file.getString("contents")) ?: return Invalid(path)
             if (json.isNull("scripts")) return Declared(path, emptyList())
             val declared = json.optJSONArray("scripts") ?: return Invalid(path)
             val scripts = (0 until declared.length()).map { index ->
@@ -209,6 +212,27 @@ internal sealed interface RepositoryActions {
             }
             return Declared(path, scripts)
         }
+
+        // Strings are matched first, so a comment marker or comma inside one stays.
+        private const val QUOTED = """("[^"\\]*+(?:\\.[^"\\]*+)*+")"""
+        private val COMMENTS = Regex(QUOTED + """|//[^\r\n]*|/\*[\s\S]*?\*/""")
+        private val TRAILING_COMMAS = Regex(QUOTED + """|,(\s*[\}\]])""")
+
+        /**
+         * The host's rule (`strip_lenient_json`, `goat_file.rs`): JSON plus comments and trailing commas, nothing
+         * looser. `JSONObject` alone refuses trailing commas and lets unquoted names through, so the page would
+         * disagree with what the host runs.
+         */
+        private fun parseContents(contents: String): JSONObject? = runCatching {
+            val json = contents
+                .replace(COMMENTS) { it.groups[1]?.value ?: " " }
+                .replace(TRAILING_COMMAS) { it.groups[1]?.value ?: it.groups[2]?.value.orEmpty() }
+            JsonReader(StringReader(json)).use { reader ->
+                reader.skipValue()
+                check(reader.peek() == JsonToken.END_DOCUMENT)
+            }
+            JSONObject(json)
+        }.getOrNull()
     }
 }
 

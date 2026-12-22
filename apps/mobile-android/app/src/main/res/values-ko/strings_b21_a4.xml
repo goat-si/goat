@@ -2,14 +2,14 @@
 <resources>
     <!-- Memory > Configure > Provider access -->
     <string name="settings_memory_dream_access_title">프로바이더 액세스</string>
-    <string name="settings_memory_dream_access_footer">연결된 프로바이더는 기본적으로 드리밍에 활성화됩니다. 정제된 메모리를 보내지 않으려는 프로바이더만 끌 수 있습니다.</string>
+    <string name="settings_memory_dream_access_footer">연결된 프로바이더는 기본적으로 드리밍에 쓰여요. 정제된 메모리를 보내고 싶지 않은 프로바이더만 끄면 돼요.</string>
     <string name="settings_memory_dream_access_allow">%1$s에 민감한 정보를 제거한 메모리 전송 허용</string>
-    <string name="settings_memory_dream_access_empty">승인하려면 준비된 프로바이더에 로그인하세요.</string>
-    <string name="settings_memory_dream_access_unknown">프로바이더 액세스 설정을 사용할 수 없습니다.</string>
+    <string name="settings_memory_dream_access_empty">승인하려면 준비된 프로바이더에 로그인해주세요.</string>
+    <string name="settings_memory_dream_access_unknown">프로바이더 액세스 설정을 사용할 수 없어요.</string>
     <!-- Machine detail > Computer use -->
     <string name="settings_cua_title">컴퓨터 조작</string>
-    <string name="settings_cua_ready">이 호스트에서 컴퓨터 조작이 준비되었습니다.</string>
-    <string name="settings_cua_attention">컴퓨터 조작 설정을 확인해야 합니다.</string>
+    <string name="settings_cua_ready">이 호스트에서 컴퓨터 조작이 준비됐어요.</string>
+    <string name="settings_cua_attention">컴퓨터 조작 설정을 확인해야 해요.</string>
     <string name="settings_cua_off">이 호스트에서 컴퓨터 조작이 꺼져 있어요.</string>
     <string name="settings_cua_permissions">이 호스트에서 컴퓨터 조작 권한이 필요해요.</string>
     <string name="settings_cua_helper">이 호스트의 컴퓨터 조작 도우미가 응답하지 않았어요.</string>
@@ -17,9 +17,9 @@
     <string name="settings_cua_driver">이 호스트에서 컴퓨터 조작 드라이버를 사용할 수 없어요.</string>
     <string name="settings_cua_not_reported">이 호스트는 컴퓨터 조작 준비 상태를 알려주지 않아요.</string>
     <string name="settings_cua_checking">컴퓨터 조작 확인 중…</string>
-    <string name="settings_cua_failed">컴퓨터 조작 준비 상태를 확인하지 못했습니다.</string>
+    <string name="settings_cua_failed">컴퓨터 조작 준비 상태를 확인하지 못했어요.</string>
     <string name="settings_cua_refresh">컴퓨터 조작 준비 상태 새로 고침</string>
-    <string name="settings_cua_footer">권한은 이 호스트의 데스크톱에서 부여해야 합니다.</string>
+    <string name="settings_cua_footer">권한은 이 호스트의 데스크톱에서 허용해야 해요.</string>
     <string name="settings_cua_screen_recording">화면 기록</string>
     <string name="settings_cua_screen_capture">화면 캡처</string>
     <string name="settings_cua_accessibility">손쉬운 사용</string>
@@ -40,7 +40,7 @@
     <string name="settings_project_loading">프로젝트 정보를 불러오는 중…</string>
     <string name="settings_project_unavailable">%1$s에서 프로젝트 정보를 불러오지 못했어요.</string>
     <string name="settings_project_read_only">이 휴대폰에서는 이 프로젝트를 변경할 수 없어요.</string>
-    <string name="settings_project_scripts_read_only">이 연결에서는 환경 설정을 변경할 수 없습니다.</string>
+    <string name="settings_project_scripts_read_only">이 연결에서는 환경 설정을 변경할 수 없어요.</string>
     <string name="settings_project_identity_title">폴더와 아이콘</string>
     <string name="settings_project_folder">작업 폴더</string>
     <string name="settings_project_folder_a11y">작업 폴더 경로</string>
@@ -99,10 +99,10 @@
     <string name="settings_project_actions_inherit_detail">이 체크아웃의 goat.json에 선언된 작업을 실행해요. 여기에 저장한 작업이 있으면 그 작업을 대신 써요.</string>
     <string name="settings_project_actions_off">이 프로젝트에서는 상속된 작업이 꺼져 있어요.</string>
     <string name="settings_project_actions_loading">저장소 작업 불러오는 중…</string>
-    <string name="settings_project_actions_missing">작업 없음. 이 체크아웃에 goat.json 또는 t3.json 파일이 없습니다.</string>
-    <string name="settings_project_actions_invalid">%1$s 파일이 올바르지 않아 작업이 무시됩니다. JSON 문법과 아이콘 값을 확인하세요.</string>
-    <string name="settings_project_actions_unreadable">이 연결에서는 이 체크아웃의 저장소 작업을 읽을 수 없습니다.</string>
-    <string name="settings_project_actions_none_declared">작업이 없어요. %1$s에 선언된 작업이 없습니다.</string>
+    <string name="settings_project_actions_missing">작업이 없어요. 이 체크아웃에 goat.json이나 t3.json 파일이 없어요.</string>
+    <string name="settings_project_actions_invalid">%1$s 파일이 올바르지 않아 작업을 쓰지 않아요. JSON 문법과 아이콘 값을 확인해주세요.</string>
+    <string name="settings_project_actions_unreadable">이 연결에서는 이 체크아웃의 저장소 작업을 읽을 수 없어요.</string>
+    <string name="settings_project_actions_none_declared">작업이 없어요. %1$s에 선언된 작업이 없어요.</string>
     <string name="settings_project_script_add">스크립트 추가</string>
     <string name="settings_project_script_edit_a11y">%1$s 스크립트 편집</string>
     <string name="settings_project_script_remove_a11y">%1$s 스크립트 제거</string>
@@ -148,7 +148,7 @@
     <!-- Project overview > task folder and secrets -->
     <string name="settings_project_task_title">작업 폴더 및 시크릿</string>
     <string name="settings_project_task_members">멤버 폴더</string>
-    <string name="settings_project_task_empty">추가된 멤버 폴더가 없습니다.</string>
+    <string name="settings_project_task_empty">추가된 멤버 폴더가 없어요.</string>
     <string name="settings_project_task_add">폴더 추가</string>
     <string name="settings_project_task_primary">기본 폴더</string>
     <string name="settings_project_task_remove_a11y">%1$s 폴더 제거</string>
@@ -157,6 +157,6 @@
     <string name="settings_project_task_duplicate">이미 이 프로젝트에 있는 폴더예요.</string>
     <string name="settings_project_task_full">프로젝트에는 폴더를 16개까지 넣을 수 있어요.</string>
     <string name="settings_project_secrets">시크릿 변수</string>
-    <string name="settings_project_secrets_empty">이 프로젝트에 구성된 시크릿 바인딩이 없습니다.</string>
+    <string name="settings_project_secrets_empty">이 프로젝트에 설정된 시크릿 변수가 없어요.</string>
     <string name="settings_project_secrets_detail">여기에는 이름만 표시돼요. 값은 비밀번호 관리자에 그대로 있어요.</string>
 </resources>

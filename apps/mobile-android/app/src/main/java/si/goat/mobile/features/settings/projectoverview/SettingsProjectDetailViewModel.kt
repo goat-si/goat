@@ -57,7 +57,7 @@ internal data class ProjectDetailsUiState(
     val errors: Map<Pair<ProjectRef, ProjectEditArea>, ProjectEditError> = emptyMap(),
     /** At most one per project, so a draft on one machine never closes or replaces a draft on another. */
     val editors: Map<ProjectRef, ProjectScriptEditor> = emptyMap(),
-    /** Machines that refused an edit for want of permission; their controls stay read-only until reconnected. */
+    /** Machines that refused an edit for want of permission; their controls stay read-only until the list is asked for again. */
     val refusedScripts: Set<String> = emptySet(),
     val refusedAll: Set<String> = emptySet(),
 ) {

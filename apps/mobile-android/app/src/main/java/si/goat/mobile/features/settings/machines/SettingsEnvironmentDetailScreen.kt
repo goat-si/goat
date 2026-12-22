@@ -175,6 +175,9 @@ internal fun SettingsEnvironmentDetailContent(
     val colors = GoatTheme.colors
     LaunchedEffect(viewModel) { if (!state.loaded && !state.loading) viewModel.load() }
     LaunchedEffect(state.removed) { if (state.removed) actions.back() }
+    // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
+    val canAskReadiness = state.isConnected && state.detail?.canRead == true
+    LaunchedEffect(computerUse, canAskReadiness) { if (canAskReadiness) computerUse?.load() }
 
     Column(
         modifier
@@ -235,7 +238,7 @@ internal fun SettingsEnvironmentDetailContent(
                     item { EnvironmentDirectConnectionSection(detail, state, viewModel) }
                     item { EnvironmentDirectModeSection(detail) }
                     item { EnvironmentDirectAddressesSection(detail, viewModel) }
-                    if (computerUse != null && state.isConnected && detail.canRead) {
+                    if (computerUse != null && canAskReadiness) {
                         item(key = "computer-use") { EnvironmentComputerUseSection(computerUse) }
                     }
                     if (actions.canOpen(SettingsTarget.PairMachine(routeFor = detail.environmentId))) {

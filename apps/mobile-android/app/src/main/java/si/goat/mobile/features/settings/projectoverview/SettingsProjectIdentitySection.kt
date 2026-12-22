@@ -146,7 +146,8 @@ private fun ProjectIdentitySection(
                     contentDescription = stringResource(R.string.settings_project_folder_a11y),
                 )
                 ProjectEditErrorText(error)
-                EditorButtons(R.string.settings_project_folder_save, saving, stopEditing) {
+                if (!canMoveFolder) ProjectReadOnlyText(access)
+                EditorButtons(R.string.settings_project_folder_save, saving, stopEditing, canSave = canMoveFolder) {
                     viewModel.saveFolder(ref, path) { stopEditing() }
                 }
             } else {
@@ -170,7 +171,7 @@ private fun ProjectIdentitySection(
                 }
             }
             if (editing == IdentityEdit.ICON) {
-                ProjectIconEditor(project, saving, error, stopEditing) { icon -> viewModel.saveIcon(ref, icon) { stopEditing() } }
+                ProjectIconEditor(project, saving, error, access, stopEditing) { icon -> viewModel.saveIcon(ref, icon) { stopEditing() } }
             } else {
                 ProjectEditErrorText(error.takeIf { editing == null })
                 if (access.canOperate) {
@@ -208,7 +209,8 @@ private fun iconDescription(icon: ProjectIconValue?): String {
             listOfNotNull(stringResource(R.string.settings_project_icon_monogram), colorOf(icon.color)?.let { stringResource(it) })
                 .joinToString(" \u00b7 ")
         is ProjectIconValue.Symbol ->
-            listOfNotNull(ProjectIcons.SYMBOLS[icon.name]?.let { stringResource(it) } ?: icon.name, colorOf(icon.color)?.let { stringResource(it) })
+            // Web offers a few symbols this app has no drawing or translated name for.
+            listOfNotNull(stringResource(ProjectIcons.SYMBOLS[icon.name] ?: R.string.settings_project_icon_symbol), colorOf(icon.color)?.let { stringResource(it) })
                 .joinToString(" \u00b7 ")
     }
 }
@@ -254,6 +256,7 @@ private fun ProjectIconEditor(
     project: ProjectDetails,
     saving: Boolean,
     error: ProjectEditError?,
+    access: ProjectEditAccess,
     onCancel: () -> Unit,
     onSave: (ProjectIconValue) -> Unit,
 ) {
@@ -296,6 +299,7 @@ private fun ProjectIconEditor(
             onValueChange = { emoji = it },
             placeholder = stringResource(R.string.settings_project_icon_emoji),
             enabled = !saving,
+            contentDescription = stringResource(R.string.settings_project_icon_emoji),
         )
         else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProjectIcons.SYMBOLS.forEach { (name, label) ->
@@ -305,7 +309,8 @@ private fun ProjectIconEditor(
     }
     if (style != 1) ProjectColorPicker(color, !saving) { color = it }
     ProjectEditErrorText(error)
-    EditorButtons(R.string.settings_project_icon_save, saving, onCancel) { onSave(choice) }
+    if (!access.canOperate) ProjectReadOnlyText(access)
+    EditorButtons(R.string.settings_project_icon_save, saving, onCancel, canSave = access.canOperate) { onSave(choice) }
 }
 
 @Composable

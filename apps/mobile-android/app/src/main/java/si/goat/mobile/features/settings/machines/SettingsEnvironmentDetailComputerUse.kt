@@ -174,7 +174,6 @@ internal class ComputerUseReadinessViewModel(
 internal fun EnvironmentComputerUseSection(viewModel: ComputerUseReadinessViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    LaunchedEffect(viewModel) { if (!state.loaded) viewModel.load() }
     val readiness = state.readiness
     DetailSectionCard(stringResource(R.string.settings_cua_title)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
