@@ -12,11 +12,9 @@ struct GitOverviewLinkedPullRequestsSection: View {
     @Environment(\.locale) private var locale
     let terminology: ChangeRequestTerminology
     let links: [ThreadGitLinkedPullRequest]
-    let canEdit: Bool
     let canWatch: Bool
     let onOpen: (ThreadGitLinkedPullRequest) -> Void
     let onToggleWatch: (ThreadGitLinkedPullRequest) -> Void
-    let onUnlink: (ThreadGitLinkedPullRequest) -> Void
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -83,19 +81,6 @@ struct GitOverviewLinkedPullRequestsSection: View {
                     )
                 }
             }
-
-            if canEdit {
-                Button(role: .destructive) {
-                    onUnlink(link)
-                } label: {
-                    Label(
-                        link.source == "stack"
-                            ? GitL10n.dismissFromThread(locale: effectiveLocale)
-                            : GitL10n.unlinkFromThread(locale: effectiveLocale),
-                        systemImage: "xmark"
-                    )
-                }
-            }
         }
     }
 
@@ -109,6 +94,10 @@ struct GitOverviewLinkedPullRequestsSection: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
+                    if let author = link.author {
+                        PullRequestAvatarView(login: author.login, avatarUrl: author.avatarUrl, size: 16)
+                            .accessibilityLabel(author.login)
+                    }
                     Text(link.repository)
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -133,6 +122,14 @@ struct GitOverviewLinkedPullRequestsSection: View {
                             .font(.system(size: 12))
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
+                    if link.isOpen, let checks = PullRequestIndicatorResolver.checksIndicator(for: link.checks) {
+                        indicator(checks)
+                    }
+                    if link.isOpen, let review = PullRequestIndicatorResolver.reviewIndicator(
+                        decision: link.reviewDecision, viewerReviewRequested: false
+                    ) {
+                        indicator(review)
+                    }
                     if link.additions + link.deletions > 0 {
                         HStack(spacing: 4) {
                             Text("+\(link.additions)")
@@ -142,6 +139,12 @@ struct GitOverviewLinkedPullRequestsSection: View {
                         }
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .goatTabularDigits()
+                    }
+                    if let updatedAtMs = link.updatedAtMs {
+                        Text(PullRequestTimeFormatting.relativeLabel(fromMs: updatedAtMs))
+                            .font(.caption2)
+                            .foregroundStyle(palette.iconMuted.color)
+                            .goatTabularDigits()
                     }
                 }
 
@@ -165,6 +168,13 @@ struct GitOverviewLinkedPullRequestsSection: View {
                     .padding(.leading, 50)
             }
         }
+    }
+
+    private func indicator(_ icon: PullRequestIndicatorIcon) -> some View {
+        Image(systemName: icon.symbolName)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(icon.color(in: palette))
+            .accessibilityLabel(icon.accessibilityLabel)
     }
 
     private func statusSymbol(for link: ThreadGitLinkedPullRequest) -> String {

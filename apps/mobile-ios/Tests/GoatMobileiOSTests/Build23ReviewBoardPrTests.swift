@@ -119,8 +119,190 @@ final class Build23ReviewBoardPrTests: XCTestCase {
         let (client, bridge, _) = try await Support.makeClient()
         bridge.rpcStructuredResponder = Self.host(files: (1...120).map { "f\($0).txt" }, branch: false)
         let model = Support.makeReviewModel(client: await Support.gated(client))
+        model.reviewSelection.select(sectionID: "working-tree", for: Support.thread)
         await model.load()
         XCTAssertEqual(model.visibleFiles.map(\.path), (1...120).map { "f\($0).txt" })
+        XCTAssertNil(model.visibleParsedDiff.notice, "every file is listed, so nothing is missing")
+
+        let waiting = try XCTUnwrap(model.visibleFiles.first { $0.path == "f73.txt" })
+        let kept = try XCTUnwrap(model.visibleFiles.first { $0.path == "f3.txt" })
+        XCTAssertTrue(waiting.isWaitingForPatch)
+        model.longPressLine(file: kept, lineIndex: 1)
+        async let first: Void = model.loadPatch(of: waiting)
+        async let second: Void = model.loadPatch(of: waiting)
+        _ = await (first, second)
+
+        let pages = bridge.recordedRPCs.filter { $0.method == "vcs_patch" && $0.paramsJSON.contains("WORKTREE") }
+            .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON)?["paths"] as? [String] }
+        XCTAssertEqual(pages.count, 2, "a double tap asks once")
+        XCTAssertEqual(pages.last, (51...100).map { "f\($0).txt" })
+        XCTAssertEqual(model.visibleFiles.map(\.path), (1...120).map { "f\($0).txt" }, "the order stays the host's")
+        let opened = try XCTUnwrap(model.visibleFiles.first { $0.path == "f73.txt" })
+        XCTAssertEqual(opened.lineRows.last?.content, "new f73.txt")
+        XCTAssertFalse(model.hunkRequests(for: opened).isEmpty || model.gitStatus?.capabilities.canWriteSourceControl != true)
+        XCTAssertNotNil(model.pendingCommentRange, "loading files keeps a started range")
+        XCTAssertEqual(model.visibleFiles.first { $0.path == "f3.txt" }?.id, kept.id)
+    }
+
+    @MainActor
+    func testAnAnswerForAReplacedDiffIsDropped() async throws {
+        let (client, bridge, _) = try await Support.makeClient()
+        let old = Self.host(files: (1...60).map { "f\($0).txt" }, branch: false)
+        bridge.rpcStructuredResponder = old
+        let model = Support.makeReviewModel(client: await Support.gated(client))
+        model.reviewSelection.select(sectionID: "working-tree", for: Support.thread)
+        await model.load()
+        bridge.rpcStructuredResponder = nil
+        let before = bridge.recordedRPCs.count
+        let late = Task { await model.loadPatch(of: try XCTUnwrap(model.visibleFiles.last)) }
+        await waitUntilPolled("the page request") { bridge.recordedRPCs.count == before + 1 }
+        let held = "req-\(bridge.recordedRPCs.count)"
+
+        bridge.rpcStructuredResponder = Self.host(files: ["only.txt"], branch: false)
+        await model.refresh()
+        let reply = NativeClientChange.rpcResponseReceived(
+            environmentID: "env-1", requestID: held, ok: true,
+            resultJSON: Self.json(["patch": ["patch": Self.patch("f60.txt", "late"), "truncated": false]]), errorCode: nil, errorMessage: nil
+        )
+        bridge.triggerWake(with: NativeChangeBatch(changes: [reply], hasMore: false))
+        try await late.value
+        XCTAssertEqual(model.visibleFiles.map(\.path), ["only.txt"])
+        XCTAssertEqual(model.selectedSection?.diff?.contains("late"), false)
+    }
+
+    func testACutPatchLosesItsMarkerAndItsIncompleteFile() {
+        let asked = ["a.txt", "b.txt"].map { ThreadReviewFileStat(path: $0, additions: 1, deletions: 1) }
+        let cut = ThreadReviewPatchPage(
+            patch: Self.patch("a.txt", "one") + "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n ke\n\n[truncated]",
+            truncated: true, asked: asked
+        )
+        XCTAssertEqual(cut.text, Self.patch("a.txt", "one"))
+        XCTAssertEqual(cut.completePaths, ["a.txt"])
+        let whole = ThreadReviewPatchPage(patch: Self.patch("a.txt", "one"), truncated: false, asked: asked)
+        XCTAssertEqual(whole.completePaths, ["a.txt", "b.txt"])
+    }
+
+    /// The first file alone fills the answer, so no file of the page completes. The tapped one is then asked for alone.
+    @MainActor
+    func testAHugeFileDoesNotBlockTheFilesAfterIt() async throws {
+        let (client, bridge, _) = try await Support.makeClient()
+        let base = Self.host(files: ["huge.txt", "small.txt"], branch: false)
+        bridge.rpcStructuredResponder = { method, raw in
+            guard method == "vcs_patch", raw.contains("huge.txt") else { return base(method, raw) }
+            return (true, Self.json(["patch": ["patch": "diff --git a/huge.txt b/huge.txt\n+x\n\n[truncated]", "truncated": true]]), nil, nil)
+        }
+        let model = Support.makeReviewModel(client: await Support.gated(client))
+        model.reviewSelection.select(sectionID: "working-tree", for: Support.thread)
+        await model.load()
+        XCTAssertEqual(model.visibleFiles.map(\.isWaitingForPatch), [true, true])
+        await model.loadPatch(of: model.visibleFiles[1])
+        XCTAssertEqual(model.visibleFiles[1].lineRows.last?.content, "new small.txt")
+        await model.loadPatch(of: model.visibleFiles[0])
+        guard case .suppressed(let reason, _, _, let action) = model.visibleFiles[0].previewState else { return XCTFail("huge file") }
+        XCTAssertEqual(reason, .tooLarge)
+        XCTAssertNil(action, "asking again would get the same answer")
+        XCTAssertNotNil(model.visibleParsedDiff.notice)
+    }
+
+    func testARenameAsksForBothNames() async throws {
+        let (client, bridge, _) = try await Support.makeClient()
+        bridge.rpcStructuredResponder = { method, _ in
+            method == "vcs_diff"
+                ? (true, #"{"diff":{"scope":"uncommitted","from":"a","to":"b","files":[{"path":"new.txt","previousPath":"old.txt","additions":0,"deletions":0}],"turns":[]}}"#, nil, nil)
+                : (true, #"{"patch":{"patch":"","truncated":false}}"#, nil, nil)
+        }
+        _ = try await client.loadThreadReview(thread: Support.thread)
+        XCTAssertEqual(try Support.params(bridge, method: "vcs_patch")["paths"] as? [String], ["old.txt", "new.txt"])
+    }
+
+    // MARK: - I01 Turns without a diff
+
+    @MainActor
+    private func openedReview(_ selection: String?, _ responder: @escaping Responder) async throws -> ThreadReviewViewModel {
+        let (client, bridge, _) = try await Support.makeClient()
+        bridge.rpcStructuredResponder = responder
+        let model = Support.makeReviewModel(client: await Support.gated(client))
+        model.reviewSelection.select(sectionID: selection, for: Support.thread)
+        await model.load()
+        return model
+    }
+
+    @MainActor
+    func testATurnWithoutADiffStaysOpenAndSaysWhy() async throws {
+        let running = try await openedReview("run:run-3", Self.host())
+        XCTAssertEqual(running.selectedSection?.id, "turn:3")
+        XCTAssertEqual(running.selectedSectionProblem, ThreadReviewSectionL10n.turnStillRunning())
+        XCTAssertEqual(running.sectionMenu.latestTurn?.id, "turn:2", "the menu lists turns with a diff")
+
+        let unknown = try await openedReview("run:gone", Self.host())
+        XCTAssertEqual(unknown.selectedSection?.runID, "gone")
+        XCTAssertEqual(unknown.selectedSectionProblem, ThreadReviewSectionL10n.noCheckpoint())
+        XCTAssertTrue(unknown.visibleFiles.isEmpty)
+
+        let empty = try await openedReview("run:", Self.host())
+        XCTAssertEqual(empty.selectedSection?.kind, .branchRange, "a card without a run names no turn")
+    }
+
+    /// The host answers an unknown run with its newest turn. That diff must not show as the asked turn.
+    @MainActor
+    func testAnotherTurnsAnswerIsRefused() async throws {
+        let base = Self.host()
+        let model = try await openedReview("turn:1") { method, raw in
+            base(method, raw.replacingOccurrences(of: "run-1", with: "run-9"))
+        }
+        XCTAssertEqual(model.selectedSection?.id, "turn:1")
+        XCTAssertTrue(model.visibleFiles.isEmpty)
+        XCTAssertEqual(model.selectedSectionProblem, ThreadReviewSectionL10n.noCheckpoint())
+    }
+
+    @MainActor
+    func testACleanBranchOpensTheLatestTurn() async throws {
+        let model = try await openedReview(nil, Self.host(files: [], branch: false))
+        XCTAssertEqual(model.selectedSection?.id, "turn:2")
+        XCTAssertEqual(model.visibleFiles.map(\.path), ["turn2.txt"])
+    }
+
+    // MARK: - I11 Saved comments
+
+    @MainActor
+    func testSavedCommentsShowOnTheirLinesUntilTheDiffMovesOn() async throws {
+        let key = try XCTUnwrap(ThreadReviewSavedComments.draftKey(for: Support.thread))
+        defer { ComposerDraftStore.live.setDraft("", attachments: [], for: key) }
+        ComposerDraftStore.live.setDraft("", attachments: [], for: key)
+        let model = try await openedReview("working-tree", Self.host())
+        let file = try XCTUnwrap(model.visibleFiles.first)
+        let target = ReviewCommentTarget(
+            sectionId: "working-tree", sectionTitle: "Working tree", filePath: file.path, lines: file.lineRows, startIndex: 1, endIndex: 2
+        )
+        let block = ReviewCommentFormatter.formatCommentContext(target: target, comment: "Why this?")
+        ComposerDraftStore.live.setDraft("Notes\n\n" + block, attachments: [], for: key)
+        model.draftChanged(key: "another draft")
+        XCTAssertTrue(model.savedComments(in: file).isEmpty)
+        model.draftChanged(key: key)
+        XCTAssertEqual(model.savedComments(in: file).byLineIndex[2]?.map(\.text), ["Why this?"])
+        XCTAssertEqual(model.pendingReviewCommentCount, 1)
+
+        let moved = ReviewRenderableFile(id: file.id, path: file.path, additions: 1, deletions: 0, rows: [
+            .line(.init(id: "r0", change: .add, oldLineNumber: nil, newLineNumber: 1, content: "x")),
+            .line(.init(id: "r1", change: .add, oldLineNumber: nil, newLineNumber: 2, content: "y")),
+            .line(.init(id: "r2", change: .add, oldLineNumber: nil, newLineNumber: 3, content: "z")),
+        ])
+        let placement = model.savedComments(in: moved)
+        XCTAssertTrue(placement.byLineIndex.isEmpty, "never on a line it was not written for")
+        XCTAssertEqual(placement.fileLevel.count, 1)
+    }
+
+    /// P0-03 with a live connection: only the draft changes.
+    func testReviewCommentIsNeverSentWhileConnected() async throws {
+        let (client, bridge, _) = try await Support.makeClient()
+        let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-b23-online")
+        let key = try XCTUnwrap(ThreadReviewSavedComments.draftKey(for: thread))
+        defer { ComposerDraftStore.live.setDraft("", attachments: [], for: key) }
+        let (calls, frames) = (bridge.recordedRPCs.count, bridge.rawFramesSent.count)
+        try await Support.gated(client).appendReviewCommentDraft(thread: thread, formattedComment: "Only a draft")
+        XCTAssertEqual(ComposerDraftStore.live.draft(for: key)?.text, "Only a draft")
+        XCTAssertEqual(bridge.recordedRPCs.count, calls)
+        XCTAssertEqual(bridge.rawFramesSent.count, frames)
     }
 
     // MARK: - I16 Offline draft (P0-03)

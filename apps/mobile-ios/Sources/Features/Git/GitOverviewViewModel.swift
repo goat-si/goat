@@ -21,6 +21,8 @@ public final class GitOverviewViewModel {
 
     public private(set) var status: ThreadGitStatusSnapshot?
     private var fallbackProjectId: String?
+    /// Checks, review, author, stack and time of the linked pull requests, once the host answered with them.
+    private var linkDetails: [ThreadLinkedPullRequestRecord] = []
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
     public private(set) var isBusy = false
@@ -165,7 +167,8 @@ public final class GitOverviewViewModel {
 
     /// Open linked PRs first, then merged/closed (matches RN `LinkedPullRequestList.tsx:42-44`).
     public var linkedPullRequests: [ThreadGitLinkedPullRequest] {
-        guard let links = status?.linkedPullRequests, !links.isEmpty else { return [] }
+        guard let known = status?.linkedPullRequests, !known.isEmpty else { return [] }
+        let links = ThreadGitLinkedPullRequest.adding(linkDetails, to: known)
         let open = links.filter(\.isOpen)
         let done = links.filter { !$0.isOpen }
         return open + done
@@ -225,6 +228,7 @@ public final class GitOverviewViewModel {
             connectionErrorMessage = nil
             allowsLoadRetry = true
             await resolveFallbackProjectIdIfNeeded()
+            await loadLinkDetails()
         } catch {
             loadErrorMessage = error.localizedDescription
             allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
@@ -245,6 +249,7 @@ public final class GitOverviewViewModel {
             connectionErrorMessage = nil
             allowsLoadRetry = true
             await resolveFallbackProjectIdIfNeeded()
+            await loadLinkDetails()
             feedbackStore.recordStatusChange(for: thread)
             if let refreshToken {
                 feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
@@ -265,6 +270,13 @@ public final class GitOverviewViewModel {
                 connectionErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// The rows work without the details, so a failed read keeps what is there.
+    private func loadLinkDetails() async {
+        guard status?.linkedPullRequests.isEmpty == false,
+              let details = try? await client.loadThreadLinkedPullRequests(thread: thread) else { return }
+        linkDetails = details
     }
 
     public func dismissConnectionError() {
