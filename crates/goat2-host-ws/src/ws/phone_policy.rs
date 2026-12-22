@@ -54,6 +54,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Protocol housekeeping allowed for any authenticated Pen session.
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
         ClientFrame::Pong { .. }
+        | ClientFrame::ClientPing { .. }
         | ClientFrame::Unsubscribe { .. }
         | ClientFrame::UnsubscribeBoard { .. }
         | ClientFrame::SetPush { .. }

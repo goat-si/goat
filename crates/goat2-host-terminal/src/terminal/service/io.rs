@@ -41,6 +41,17 @@ impl AttachHandle {
         self.0.0.exited()
     }
 
+    /// The number of this attach's end, once it ended: above the `seq` of all its output.
+    pub fn final_seq(&self) -> Option<u64> {
+        let state = self
+            .0
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.exited.as_ref().map(|_| state.last_seq)
+    }
+
     /// The core reported this terminal's new shell (also when that came before this attach ended).
     pub fn restart_seen(&self) -> bool {
         self.0.0.restart_seen.load(Ordering::Acquire)

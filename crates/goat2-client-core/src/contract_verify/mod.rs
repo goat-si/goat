@@ -402,9 +402,12 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
     }
 
     match method {
-        "pong" | "unsubscribe" | "unsubscribe_board" | "set_push" | "set_client_presence" => {
-            ok(&[])
-        }
+        "pong"
+        | "client_ping"
+        | "unsubscribe"
+        | "unsubscribe_board"
+        | "set_push"
+        | "set_client_presence" => ok(&[]),
         "list_bots" => {
             if non_null(obj, "machine") {
                 ok(&["orchestration:read"])

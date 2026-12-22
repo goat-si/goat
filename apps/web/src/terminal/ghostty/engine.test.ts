@@ -129,7 +129,7 @@ it("preserves the watchdog for a genuinely unfinished group", async () => {
   const s = await h.create();
   h.snapshot.mockClear();
   s.write("\x1b[?2026hwaiting");
-  vi.advanceTimersByTime(499);
+  vi.advanceTimersByTime(999);
   expect(h.snapshot).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(h.renderedSnapshot.rowData[0]?.text).toContain("waiting");
@@ -259,7 +259,7 @@ it("expires a stalled synchronized group after the pre-deadline backlog even und
   const s = await h.create();
   h.snapshot.mockClear();
   s.write("\x1b[?2026h" + "a".repeat(50000));
-  vi.advanceTimersByTime(500);
+  vi.advanceTimersByTime(1_000);
   expect(h.snapshot).not.toHaveBeenCalled();
   for (let i = 0; i < 6; i++) {
     s.write("b".repeat(16384));

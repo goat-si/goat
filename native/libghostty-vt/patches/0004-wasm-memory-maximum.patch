@@ -1,0 +1,15 @@
+diff --git a/src/build/GhosttyLibVt.zig b/src/build/GhosttyLibVt.zig
+index 65f945b..c12f10f 100644
+--- a/src/build/GhosttyLibVt.zig
++++ b/src/build/GhosttyLibVt.zig
+@@ -54,6 +54,10 @@ pub fn initWasm(
+     // a browser) can insert callback entries for terminal effects.
+     exe.export_table = true;
+ 
++    // One instance holds one terminal. Memory growth fails above this, which
++    // the terminal handles as out of memory, instead of taking the whole tab.
++    exe.max_memory = 64 * 1024 * 1024;
++
+     // There is no entrypoint for this wasm module.
+     exe.entry = .disabled;
+ 

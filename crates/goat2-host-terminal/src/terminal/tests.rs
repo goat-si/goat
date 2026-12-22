@@ -37,7 +37,7 @@ async fn next_output(events: &mut broadcast::Receiver<TerminalEvent>) -> String 
 
 async fn until_exited(events: &mut broadcast::Receiver<TerminalEvent>) -> serde_json::Value {
     loop {
-        if let TerminalEvent::Exited { reason } = next_event(events).await {
+        if let TerminalEvent::Exited { reason, .. } = next_event(events).await {
             return reason;
         }
     }

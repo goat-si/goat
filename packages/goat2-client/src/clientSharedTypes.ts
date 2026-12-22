@@ -200,6 +200,8 @@ export type TerminalWatch = {
   terminalId: string;
   grid: TerminalGrid;
   after?: TerminalCursor;
+  /** The attach that ended on this subscription: its epoch and the number of its end. */
+  ended?: { readonly epoch: number; readonly finalSeq: number } | null;
   subId: string | null;
   scope?: WorkspaceFileScope;
   receive: (frame: TerminalFrame) => void;
