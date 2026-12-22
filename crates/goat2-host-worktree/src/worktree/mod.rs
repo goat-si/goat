@@ -61,6 +61,7 @@ pub mod space;
 pub mod storage;
 pub mod symlinks;
 pub mod thread_cwd;
+pub mod work_tree_check;
 pub use goat2_engine_api::verbatim;
 
 // The tests drive real git, sh and Unix permissions.
