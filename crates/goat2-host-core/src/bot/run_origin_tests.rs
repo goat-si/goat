@@ -583,34 +583,80 @@ fn two_callers_at_once_share_one_whole_read() {
     assert_eq!(store.take_read(), lines + 79);
 }
 
-/// A view past its bound (thousands of inputs no run started) stays until another such view needs
-/// the place: the check that follows a read-ahead does not read the log again.
+/// Two threads whose views are past their bound (thousands of inputs no run started), each with a live
+/// person's run.
+fn two_large_logs(store: &Counting) -> [ThreadId; 2] {
+    ["thr_first", "thr_second"].map(|id| {
+        let id = ThreadId::new(id);
+        store.create(&id, created()).unwrap();
+        let waiting = (0..LARGE).map(|n| person(&format!("w{n}")));
+        store.append(&id, waiting.collect()).unwrap();
+        store
+            .append(&id, vec![person("a"), started("r", &["a"])])
+            .unwrap();
+        id
+    })
+}
+
+const LARGE: usize = 2 * crate::gate_log::MAX_HELD;
+
+/// Lines one check of `id` reads.
+fn read_by_a_check(origins: &RunOrigins, store: &Counting, id: &ThreadId) -> usize {
+    store.take_read();
+    let run = RunId::new("r");
+    assert!(origins.driven_by_person(store, id, &run).unwrap());
+    store.take_read()
+}
+
+/// A view past its bound stays until another such view needs the place: the check that follows a
+/// read-ahead does not read the log again.
 #[test]
 fn the_newest_view_past_its_bound_is_kept_and_only_that_one() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path(), u64::MAX);
     let origins = RunOrigins::default();
-    let (first, second) = (ThreadId::new("thr_first"), ThreadId::new("thr_second"));
-    for id in [&first, &second] {
-        store.create(id, created()).unwrap();
-        let waiting = (0..2 * crate::gate_log::MAX_HELD).map(|n| person(&format!("w{n}")));
-        store.append(id, waiting.collect()).unwrap();
-        store
-            .append(id, vec![person("a"), started("r", &["a"])])
-            .unwrap();
-    }
-    let read = |id: &ThreadId| {
-        store.take_read();
-        let run = RunId::new("r");
-        assert!(origins.driven_by_person(&store, id, &run).unwrap());
-        store.take_read()
-    };
-    let whole = 2 * crate::gate_log::MAX_HELD;
-    assert!(read(&first) > whole);
+    let [first, second] = two_large_logs(&store);
+    let read = |id: &ThreadId| read_by_a_check(&origins, &store, id);
+    assert!(read(&first) > LARGE);
     assert_eq!(read(&first), 1, "the view was kept");
-    assert!(read(&second) > whole);
+    assert!(read(&second) > LARGE);
     assert_eq!(read(&second), 1);
-    assert!(read(&first) > whole, "only the newest is kept");
+    assert!(read(&first) > LARGE, "only the newest is kept");
+}
+
+/// A check may run under the capability fence, so it never waits for a read of another thread's log,
+/// not even to empty that thread's view. The other reader's view is the newest once it ends.
+#[test]
+fn a_check_ends_while_another_large_view_is_being_read() {
+    use std::sync::mpsc::channel;
+    let wait = Duration::from_secs(10);
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), u64::MAX);
+    let origins = RunOrigins::default();
+    let [first, second] = two_large_logs(&store);
+    let read = |id: &ThreadId| read_by_a_check(&origins, &store, id);
+    assert!(read(&first) > LARGE);
+
+    let (reading_tx, reading) = channel();
+    let (end_read, end_read_rx) = channel::<()>();
+    *store.after_read.lock().unwrap() = Some(Box::new(move |_| {
+        reading_tx.send(()).unwrap();
+        let _ = end_read_rx.recv_timeout(6 * wait);
+    }));
+    let run = RunId::new("r");
+    let check = |id: &ThreadId| origins.driven_by_person(&store, id, &run).unwrap();
+    let (done_tx, done) = channel();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| assert!(check(&first)));
+        reading.recv_timeout(wait).unwrap();
+        scope.spawn(|| done_tx.send(check(&second)).unwrap());
+        let ended = done.recv_timeout(wait);
+        end_read.send(()).unwrap();
+        ended
+    });
+    assert_eq!(ended, Ok(true), "the check waited for the other read");
+    assert_eq!(read(&first), 1, "the last to end is the newest");
+    assert!(read(&second) > LARGE, "the view it passed was emptied");
 }
 
 #[test]

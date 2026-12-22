@@ -43,7 +43,8 @@
 //! compaction (thousands of Always allows, apps or unstarted inputs) is dropped after its
 //! decision, so that thread is decided from one whole read per call, as before this view
 //! existed: memory per thread stays bounded and the answer stays the whole log's. A selector can ask
-//! to keep the newest such view ([Selector::KEEP_NEWEST_LARGE]): one per [LogViews], never more.
+//! to keep the newest such view ([Selector::KEEP_NEWEST_LARGE]): one per [LogViews], besides those
+//! being read at that moment.
 //! Compaction assumes a request is opened only while its run is live (every grant and desk
 //! request id names its run, and the host opens them only for the caller's live run), so a
 //! finished run's request is never opened again after its events were dropped.
@@ -53,7 +54,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use goat2_contracts::{InputId, InputSource, LogEvent, LogLine, RequestId, RunId, ThreadId};
 
@@ -478,8 +479,9 @@ impl<S: Selector> View<S> {
 pub struct LogViews<S> {
     threads: Mutex<HashMap<ThreadId, Arc<Mutex<View<S>>>>>,
     clock: std::sync::atomic::AtomicU64,
-    /// The one view past its bound that is kept ([Selector::KEEP_NEWEST_LARGE]).
-    large: Mutex<Option<Arc<Mutex<View<S>>>>>,
+    /// The view past its bound that is kept ([Selector::KEEP_NEWEST_LARGE]), last, after those that
+    /// were in use when a newer one took their place.
+    large: Mutex<Vec<Arc<Mutex<View<S>>>>>,
 }
 
 impl<S: Selector> Default for LogViews<S> {
@@ -487,7 +489,7 @@ impl<S: Selector> Default for LogViews<S> {
         LogViews {
             threads: Mutex::new(HashMap::new()),
             clock: std::sync::atomic::AtomicU64::new(0),
-            large: Mutex::new(None),
+            large: Mutex::new(Vec::new()),
         }
     }
 }
@@ -573,18 +575,24 @@ impl<S: Selector> LogViews<S> {
         )))
     }
 
-    /// Makes `view` the one kept past its bound and empties the one before it. The caller holds no
-    /// view: two callers doing this at once would wait for each other's.
+    /// Makes `view` the one kept past its bound and empties the others. It never waits for one that is
+    /// in use, because the caller may hold the capability fence: that one stays listed. Its reader
+    /// makes it the newest if it is still past its bound at the end, and the next call here tries
+    /// again otherwise.
     fn keep_newest_large(&self, view: &Arc<Mutex<View<S>>>) {
-        let newest = || self.large.lock().unwrap_or_else(|p| p.into_inner());
-        let previous = newest().replace(view.clone());
-        if let Some(previous) = previous.filter(|p| !Arc::ptr_eq(p, view)) {
-            let mut emptied = previous.lock().unwrap_or_else(|p| p.into_inner());
-            // Used again meanwhile: then it is the newest.
-            if !newest().as_ref().is_some_and(|n| Arc::ptr_eq(n, &previous)) {
-                emptied.restart(None);
+        let mut large = self.large.lock().unwrap_or_else(|p| p.into_inner());
+        large.retain(|other| {
+            if Arc::ptr_eq(other, view) {
+                return false;
             }
-        }
+            match other.try_lock() {
+                Ok(mut other) => other.restart(None),
+                Err(TryLockError::Poisoned(other)) => other.into_inner().restart(None),
+                Err(TryLockError::WouldBlock) => return true,
+            }
+            false
+        });
+        large.push(view.clone());
     }
 
     fn view(&self, thread: &ThreadId) -> Arc<Mutex<View<S>>> {
