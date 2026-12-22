@@ -60,6 +60,12 @@ internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: 
     return GoatThreadRef(env, rawId)
 }
 
+/** The ref with a bare thread id. A thread list row hands over its own id, which also names the machine. */
+internal fun GoatThreadRef.withBareThreadId(): GoatThreadRef {
+    val scoped = HostScopedThreadId.parse(threadId)
+    return if (scoped.environmentId.isBlank()) this else GoatThreadRef(environmentId.ifBlank { scoped.environmentId }, scoped.threadId)
+}
+
 internal fun threadLinkOpener(
     navigator: GoatNavigator,
     environment: String,

@@ -42,9 +42,20 @@ Branch `pr/android-native-beta21`, based on `goat2`. Phase 1 joins the 16 leaf b
 - Rust no longer hides a reply that starts with `[SILENT]` and an echo but then answers. Thread replies, Copy and Read now show
   only the answer (`sanitize_assistant_reply`). The other 54 exports have no caller in the app yet.
 
+## Found on the emulator (goat-dev, Android 15)
+
+- Every permission request crashed the app, Beta .20 included ("Can only use lower 16 bits for requestCode").
+  biometric 1.1.0 brings Fragment 1.2.5, and \`MainActivity\` is a \`FragmentActivity\`. The app now asks for Fragment 1.8.9.
+  \`PermissionRequestCodeTest\` fails without it.
+- A thread opened from the thread list had no Terminal or Files button. The list passes a row id that names the machine, and
+  the header compared it with bare ids. \`ThreadDetailScreen\` now takes the bare id
+  (\`Beta21ThreadDetailWiringTest.aThreadOpenedFromTheListOffersItsTerminalAndFiles\` fails without it).
+- A terminal that was left and opened again showed its history once and stayed live.
+
 ## Proofs (observed 2026-12-22, code of the commit that adds this line)
 
-- `:app:testPreviewDebugUnitTest` with its isolated Compose task, two full runs: 3850 tests, 0 failed, 12 skipped each.
+- `:app:testPreviewDebugUnitTest` with its isolated Compose task, two full runs before the Wave 21-R merge: 3850 tests, 0 failed,
+  12 skipped each. One full run after the emulator fixes: 0 failed.
 - `Beta21IntegratorWiringTest.theFullDeviceViewOpensOnTheThreadsOwnMachineAndStaysOpen` fails with the old bare thread id.
 - `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
 

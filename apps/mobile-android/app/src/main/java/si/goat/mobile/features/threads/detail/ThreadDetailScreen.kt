@@ -122,7 +122,7 @@ fun ThreadDetailScreen(
                 .distinctUntilChanged()
         }
     }
-    val ref = threadRef ?: refFlow!!.collectAsStateWithLifecycle(
+    val ref = threadRef?.withBareThreadId() ?: refFlow!!.collectAsStateWithLifecycle(
         initialValue = resolveThreadRef(threadId, routeEnvironmentId, coreClient.workspace.value),
     ).value
     val environmentId = ref.environmentId

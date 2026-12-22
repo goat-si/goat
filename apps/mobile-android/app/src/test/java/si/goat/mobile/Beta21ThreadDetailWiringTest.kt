@@ -58,6 +58,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
@@ -91,6 +92,7 @@ import si.goat.mobile.features.threads.resolveThreadQueueOperationsClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -129,6 +131,33 @@ class Beta21ThreadDetailWiringTest {
         )
         assertTrue(items.any { it.id == "resume-queue" })
         assertFalse("The host refuses revert_checkpoint from a phone", items.any { it.id == "revert-checkpoint" })
+    }
+
+    @Test
+    fun aThreadOpenedFromTheListOffersItsTerminalAndFiles() {
+        val base = PreviewGoatCoreClient()
+        val client = object : GoatCoreClient by base {
+            override val workspace: StateFlow<WorkspaceSnapshot> = base.workspace.value.let { current ->
+                MutableStateFlow(
+                    current.copy(
+                        threads = current.threads.map {
+                            it.copy(threadCwd = "/repo", workspaceRoot = "/repo", canOpenTerminal = true)
+                        },
+                    ),
+                )
+            }
+        }
+        val registry = GoatDestinationRegistry().apply {
+            register(GoatRouteName.ThreadTerminal) {}
+            register(GoatRouteName.ThreadFiles) {}
+        }
+        // The list hands over its row id, which names the machine; a link hands over the bare id.
+        for (id in listOf(HostScopedThreadId.format(env, rawThread), rawThread)) {
+            mountedThread(client = client, ref = GoatThreadRef(env, id), registry = registry) {
+                assertNotNull("Files for $id", findByDescription("Open files"))
+                assertNotNull("Terminal for $id", findByDescription("Open terminal") ?: findByDescription("Open terminal (1 running)"))
+            }
+        }
     }
 
     // ---- A-11: /status, /usage, /board ----
@@ -459,18 +488,20 @@ class Beta21ThreadDetailWiringTest {
         draft: String = "",
         client: GoatCoreClient = PreviewGoatCoreClient(),
         drafts: ThreadDraftStore = ThreadDraftStore(persistence = null),
+        ref: GoatThreadRef = GoatThreadRef(env, rawThread),
+        registry: GoatDestinationRegistry = GoatDestinationRegistry(),
         verify: Harness.() -> Unit,
     ) {
         if (draft.isNotEmpty()) drafts.put(threadKey, ThreadDraftEntry(draftText = draft))
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
         mounted({
             CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                 ThreadDetailScreen(
-                    threadId = rawThread,
+                    threadId = ref.threadId,
                     coreClient = client,
                     onNavigateBack = null,
                     draftStore = drafts,
-                    threadRef = GoatThreadRef(env, rawThread),
+                    threadRef = ref,
                 )
             }
         }, verify)
