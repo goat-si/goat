@@ -58,20 +58,22 @@ Linux x64, 2026-12-22, with `origin/goat2` at `a37029c2f6` (#7069, #7073, #7062,
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo test -p goat2-host-screen --lib`: 918 passed,
   0 failed, 1 ignored. `cargo test -p goat2-secret-redaction`: 23 passed. Both guards run the same case file.
 - `cd apps/desktop && npx tsc -p tsconfig.json`: clean.
-  `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 964 passed, 0 failed, 1 skipped,
+  `node --test src/bootBundle.test.ts src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 973 passed, 0 failed, 1 skipped,
   2 cancelled. The cancelled two (`reclaims after an abandoned admission expires` and
   `forgets in-memory certificate approvals and clears session hooks on release`) are cancelled on the baseline too.
   In one earlier run the suite in `ScreenTabChromium.test.ts` could not remove its temporary Chrome profile after its four tests
   had passed. Run alone it passed 4 of 4 times.
 - Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 15 ms at 4K characters, 66 ms at 15K, 104 ms at 60K, 166 ms at 180K. The
   slowest shape found, a chain of aliases in reverse order without semicolons, takes 139 ms at 10K and 477 ms at 47K.
-- 2,878 evaluate expressions and code spans found in this repository, old guard against new: 15 newly refused, 1 newly allowed (an
+- 2,882 evaluate expressions and code spans found in this repository, old guard against new: 16 newly refused, 1 newly allowed (an
   object that defines methods named `eval`, on purpose).
-- Scratch fuzz (900,000 mutations of the shared cases): the two guards never differed on them. The 113,349 valid expressions they
-  allowed ran in an empty context with fake secrets. None that a baseline guard refuses read one or ran hidden text. 26 that the
+- Scratch fuzz (1,200,000 mutations of the shared cases): the two guards never differed on them. The 151,464 valid expressions they
+  allowed ran in an empty context with fake secrets. None that a baseline guard refuses read one or ran hidden text. 29 that the
   baseline allows too did: many call `JSON.stringify` on a window without a replacer, which throws in a browser, and the rest are
   forms listed under Open Gaps. The same run finds the reviewers' P1 forms in the commits they reviewed. Reviewers' own runs did find a few
   differences between the guards, each fixed after that.
+- 64,800 combinations of a name reused for a window and a document, with each way to read a member: none that a baseline guard
+  refuses is allowed, and the two guards agree on all.
 - One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
 - First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
 - Second independent review (`68712bd555`): 0 P0, 3 P1 (`o.class` before a block, `Object[k](window)` after `;` or `?`, raw text of tagged
