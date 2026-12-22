@@ -137,7 +137,7 @@ class GitOverviewController(
                     val previous = lastAppliedWorkspaceEvents
                     lastAppliedWorkspaceEvents = bySub
                     // A pushed status already follows file changes; reloading too would refetch upstream on every save.
-                    if (activeStatusSubId != null) return@collect
+                    if (activeStatusSubId != null && lastAppliedStatus?.subId == activeStatusSubId) return@collect
                     val subId = activeWorkspaceSubId ?: return@collect
                     val event = bySub[subId] ?: return@collect
                     if (event == previous[subId]) return@collect

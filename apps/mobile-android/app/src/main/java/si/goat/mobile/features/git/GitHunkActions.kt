@@ -82,8 +82,8 @@ internal object GitHunkStrings {
     fun revertConfirm(locale: Locale) = pick(locale, "되돌리기", "Revert")
     fun stale(locale: Locale) = pick(
         locale,
-        "파일이 바뀌어 아무것도 적용하지 않았어요. 새로 읽은 변경 내용을 확인해 주세요.",
-        "The file changed, so nothing was applied. Check the refreshed diff.",
+        "이미 적용됐거나 파일이 바뀌어서 이번에는 아무것도 적용하지 않았어요. 새로 읽은 변경 내용을 확인해 주세요.",
+        "This hunk is already applied or the file changed, so nothing was applied. Check the refreshed diff.",
     )
     fun unsupported(locale: Locale) = pick(locale, "이 변경 부분은 따로 적용할 수 없어요.", "This hunk cannot be applied on its own.")
 }
@@ -203,6 +203,10 @@ internal class GitHunkActionController(
         }
         val from = diff.fromCommit
         val to = diff.toCommit
+        if (from == null || to == null) {
+            // No range to read, so the host has something to say about the folder itself.
+            diff.message?.let { return CoreValueResult.Failure(it) }
+        }
         if (from == null || to == null || diff.files.none { it.path == path }) return CoreValueResult.Success("" to "")
         val request = params().put("from", from).put("to", to).put("oldPath", path).put("newPath", path).put("changeType", "change")
         return when (

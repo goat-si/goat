@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import java.net.URLDecoder
@@ -250,19 +251,26 @@ object GitLiveSubscriptionStore {
  * Lifecycle-bound host subscription controller for `subscribe_vcs_branch`, `subscribe_workspace` and, for screens that
  * show the full status, `subscribe_vcs_status`. Calling [stop] immediately unsubscribes every topic so hidden or backgrounded Git sheets never spin CPU.
  */
-internal class GitLiveSubscriptionController {
+internal class GitLiveSubscriptionController(
+    /** The id a scope has now: a reconnect replays every topic under a new one. Null when the client cannot tell. */
+    private val currentSubId: (environmentId: String, scopeId: String) -> String? = { _, _ -> null },
+) {
+    private data class ActiveSub(val environmentId: String, val scopeId: String, val firstSubId: String)
+
     private data class BindingKey(val environmentId: String, val cwd: String, val threadId: String?, val status: Boolean)
 
     private var activeKey: BindingKey? = null
     private var activeRpc: LiveViewHostRpc? = null
-    private val activeSubs = mutableListOf<Pair<String, String>>()
-    private var workspaceSubId: String? = null
-    private var statusSubId: String? = null
+    private val activeSubs = mutableListOf<ActiveSub>()
+    private var workspaceSub: ActiveSub? = null
+    private var statusSub: ActiveSub? = null
+
+    private val ActiveSub.id: String get() = currentSubId(environmentId, scopeId) ?: firstSubId
 
     val isRunning: Boolean get() = activeKey != null && activeSubs.isNotEmpty()
-    val activeSubIds: Set<String> get() = activeSubs.mapTo(LinkedHashSet()) { it.second }
-    val activeWorkspaceSubId: String? get() = workspaceSubId
-    val activeStatusSubId: String? get() = statusSubId
+    val activeSubIds: Set<String> get() = activeSubs.mapTo(LinkedHashSet()) { it.id }
+    val activeWorkspaceSubId: String? get() = workspaceSub?.id
+    val activeStatusSubId: String? get() = statusSub?.id
 
     fun start(
         liveRpc: LiveViewHostRpc?,
@@ -290,24 +298,20 @@ internal class GitLiveSubscriptionController {
             cleanThread?.let { put("threadId", it) }
             machineRef?.let { put("machine", JSONObject(it.toString())) }
         }
-        liveRpc.subscribeLiveViewTopicWithId(
-            "vcs-branch:$scopeHost:$hash", cleanEnv, TOPIC_SUBSCRIBE_VCS_BRANCH, baseParams(),
-        )?.let { activeSubs += cleanEnv to it }
-        liveRpc.subscribeLiveViewTopicWithId(
-            "workspace:$scopeHost:$hash", cleanEnv, TOPIC_SUBSCRIBE_WORKSPACE,
-            baseParams().put("directories", JSONArray().put("")),
-        )?.let { subId ->
-            activeSubs += cleanEnv to subId
-            workspaceSubId = subId
-        }
+        fun subscribe(scopeId: String, topic: String, params: JSONObject): ActiveSub? =
+            liveRpc.subscribeLiveViewTopicWithId(scopeId, cleanEnv, topic, params)
+                ?.let { ActiveSub(cleanEnv, scopeId, it) }
+                ?.also(activeSubs::add)
+
+        subscribe("vcs-branch:$scopeHost:$hash", TOPIC_SUBSCRIBE_VCS_BRANCH, baseParams())
+        workspaceSub = subscribe(
+            "workspace:$scopeHost:$hash", TOPIC_SUBSCRIBE_WORKSPACE, baseParams().put("directories", JSONArray().put("")),
+        )
         if (includeStatus) {
-            liveRpc.subscribeLiveViewTopicWithId(
-                "vcs-status:$scopeHost:$hash", cleanEnv, TOPIC_SUBSCRIBE_VCS_STATUS,
+            statusSub = subscribe(
+                "vcs-status:$scopeHost:$hash", TOPIC_SUBSCRIBE_VCS_STATUS,
                 baseParams().put("includePr", true).put("includeBranchChanges", true),
-            )?.let { subId ->
-                activeSubs += cleanEnv to subId
-                statusSubId = subId
-            }
+            )
         }
         if (activeSubs.isNotEmpty()) {
             activeRpc = liveRpc
@@ -316,10 +320,10 @@ internal class GitLiveSubscriptionController {
     }
 
     fun stop() {
-        activeRpc?.let { rpc -> activeSubs.forEach { (envId, subId) -> runCatching { rpc.unsubscribeLiveViewTopic(envId, subId) } } }
+        activeRpc?.let { rpc -> activeSubs.forEach { sub -> runCatching { rpc.unsubscribeLiveViewTopic(sub.environmentId, sub.id) } } }
         activeSubs.clear()
-        workspaceSubId = null
-        statusSubId = null
+        workspaceSub = null
+        statusSub = null
         activeRpc = null
         activeKey = null
     }
@@ -356,7 +360,11 @@ internal fun BindGitLiveSubscriptions(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val effectiveActive = active && paneVisible && lifecycleStarted
-    val controller = remember { GitLiveSubscriptionController() }
+    val controller = remember(coreClient) {
+        GitLiveSubscriptionController { envId, scopeId ->
+            LiveHostRuntimeRegistry.resolve(coreClient)?.rpcCoordinator?.subscriptionIdForScope(envId, scopeId)
+        }
+    }
     val latestOnActiveChanged by rememberUpdatedState(onActiveChanged)
     val latestOnWorkspaceSubIdChanged by rememberUpdatedState(onWorkspaceSubIdChanged)
     val latestOnStatusSubIdChanged by rememberUpdatedState(onStatusSubIdChanged)
@@ -375,6 +383,12 @@ internal fun BindGitLiveSubscriptions(
             latestOnStatusSubIdChanged?.invoke(null)
         }
         latestOnActiveChanged(effectiveActive)
+        if (!controller.isRunning) return@LaunchedEffect
+        // Frames after a reconnect carry the replayed ids; tell the screen before it looks for its own.
+        merge(GitLiveSubscriptionStore.vcsStatusByScopedCwd, GitLiveSubscriptionStore.workspaceChangesBySubId).collect {
+            latestOnWorkspaceSubIdChanged(controller.activeWorkspaceSubId)
+            latestOnStatusSubIdChanged?.invoke(controller.activeStatusSubId)
+        }
     }
     DisposableEffect(controller) {
         onDispose {

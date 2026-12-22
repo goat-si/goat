@@ -12,9 +12,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import java.io.File
 import java.nio.file.Files
 import java.time.Duration
+import java.util.Locale
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
@@ -58,10 +61,14 @@ import si.goat.mobile.features.git.GitHunkPatchBuilder
 import si.goat.mobile.features.git.GitLiveSubscriptionStore
 import si.goat.mobile.features.git.GitOverviewDestination
 import si.goat.mobile.features.git.GitStatusParser
+import si.goat.mobile.features.git.LiveHostRuntimeRegistry
 import si.goat.mobile.features.git.decodeGitSubscriptionThread
+import si.goat.mobile.features.git.gitInitPatchCallsFor
 import si.goat.mobile.features.issues.IssueSearchInput
 import si.goat.mobile.features.issues.IssueState
+import si.goat.mobile.features.issues.IssuesStrings
 import si.goat.mobile.features.issues.IssuesViewModel
+import si.goat.mobile.features.issues.issueThreadFor
 import si.goat.mobile.features.issues.issuesHostCallsFor
 import si.goat.mobile.features.mcpapp.McpAppTestComposeHost
 import si.goat.mobile.features.prs.registerPullRequestDestinations
@@ -137,6 +144,85 @@ class Beta21IssuesGitPrWiringTest {
             click("Issues")
             assertEquals("Issues", nav.topRoute?.name?.rnName)
         }
+    }
+
+    // A-8 ------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun a3_aNewRepositoryWithoutIssuesOrPullRequestsCanGetItsFirstIssue() {
+        frame(
+            """{"type":"projects","projects":[{"id":"proj-goat","title":"goat","workspaceRoot":"$CWD",
+                "repositoryIdentity":{"canonicalKey":"github.com/goat-si/fresh"}}]}""",
+        )
+        answer("issue_search") { """{"issueSearch":{"items":[]}}""" }
+        answer("issue_write") { params ->
+            if (params.getJSONObject("input").getString("kind") == "capabilities") {
+                """{"issueWrite":{"kind":"capabilities","accountId":"acc","create":true}}"""
+            } else {
+                """{"issueWrite":{"kind":"created","number":1,"url":"https://github.com/goat-si/fresh/issues/1"}}"""
+            }
+        }
+        val nav = navigator()
+        val route = GoatRoute.IssueCreate(ENV, "proj-goat")
+        nav.push(route)
+        mount(nav, { nav.registry.Content(route) }) {
+            type("Title", "First")
+            click("Create issue")
+            assertEquals("${texts()}", GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "goat-si/fresh", 1), nav.topRoute)
+            assertEquals("goat-si/fresh", sent("issue_write").last().getJSONObject("issue").getString("repository"))
+        }
+    }
+
+    @Test
+    fun a3_aRemoteMachineIsAskedThroughAThreadThatOwnsTheProjectFolder() {
+        val project = NewTaskProject(environmentId = "node-2", id = "p", title = "p", workspaceRoot = CWD)
+        val worktree = thread().copy(id = "node-2::wt", environmentId = "node-2", threadCwd = "/work/wt/goat")
+        val unknown = worktree.copy(id = "node-2::unknown", threadCwd = null)
+        val inFolder = worktree.copy(id = "node-2::main", threadCwd = CWD)
+        assertEquals(inFolder, issueThreadFor(listOf(worktree, unknown, inFolder), project))
+        assertEquals(unknown, issueThreadFor(listOf(worktree, unknown), project))
+        assertNull("the host refuses the project folder for a worktree thread", issueThreadFor(listOf(worktree), project))
+    }
+
+    @Test
+    fun a3_issueDetailCommentsAndCloses() {
+        answer("issue_get") {
+            """{"issue":{"host":"github.com","repository":"goat-si/goat","number":12,"title":"Crash","state":"open","body":"Steps"}}"""
+        }
+        answer("issue_write") { params ->
+            when (params.getJSONObject("input").getString("kind")) {
+                "capabilities" -> """{"issueWrite":{"kind":"capabilities","accountId":"acc","comment":true,"close":true,"reopen":true}}"""
+                else -> """{"issueWrite":{"kind":"done"}}"""
+            }
+        }
+        val nav = navigator()
+        val route = GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "goat-si/goat", 12)
+        nav.push(route)
+        mount(nav, { nav.registry.Content(route) }) {
+            type(IssuesStrings.commentPlaceholder(Locale.ENGLISH), "On it")
+            click(IssuesStrings.postComment(Locale.ENGLISH))
+            click(IssuesStrings.closeIssue(Locale.ENGLISH))
+            val writes = sent("issue_write").map { it.getJSONObject("input") }.filter { it.getString("kind") != "capabilities" }
+            assertEquals(listOf("comment", "state"), writes.map { it.getString("kind") })
+            assertEquals("On it", writes[0].getString("body"))
+            assertEquals("closed", writes[1].getString("state"))
+            assertEquals("acc", sent("issue_write").last().getString("expectedAccountId"))
+        }
+    }
+
+    @Test
+    fun callsBeforeTheLiveClientExistsAreRefusedAndLaterOnesGoOut() {
+        val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
+        LiveHostRuntimeRegistry.clearForTesting()
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV, cutoverState = cutover, underlyingProvider = { live },
+            scope = clientScope, ioDispatcher = Dispatchers.Unconfined,
+        )
+        val calls = gitInitPatchCallsFor(gated)!!
+        assertTrue(runBlocking { calls.gitInit(ENV, THREAD) } is CoreValueResult.Failure)
+        assertEquals(0, sent("git_init").size)
+        LiveHostRuntimeRegistry.register(live.runtime)
+        assertTrue(runBlocking { calls.gitInit(ENV, THREAD) } is CoreValueResult.Success)
     }
 
     // A-8 ------------------------------------------------------------------------------------------------------------
@@ -344,7 +430,25 @@ class Beta21IssuesGitPrWiringTest {
             settle()
             assertNull("another subscription's status is ignored", find("feat/other"))
         }
-        assertTrue("closing the sheet unsubscribes", bridge.unsubscribedIds.isNotEmpty())
+        assertTrue("closing the sheet unsubscribes", liveSubId("subscribe_vcs_status") in bridge.unsubscribedIds)
+    }
+
+    @Test
+    fun a14_liveStatusFollowsItsSubscriptionAcrossAReconnect() {
+        answer("git_status") { gitStatus(refName = "main") }
+        mount(navigator(), { GitOverviewDestination(GoatRoute.GitOverview(ref), client) }) {
+            vcsStatus(liveSubId("subscribe_vcs_status"), revision = 7, refName = "feat/one")
+            settle()
+            assertNotNull(find("feat/one"))
+            // A reconnect replays the topic under a new id, and the host counts revisions from the start again.
+            val scope = "vcs-status:$ENV:" + CWD.hashCode().toUInt().toString(16)
+            assertNotNull(live.runtime.rpcCoordinator.subscriptionIdForScope(ENV, scope))
+            live.runtime.rpcCoordinator.bindSubscriptionId(ENV, scope, "sub-after-reconnect")
+            vcsStatus("sub-after-reconnect", revision = 1, refName = "feat/two")
+            settle()
+            assertNotNull("${texts()}", find("feat/two"))
+        }
+        assertTrue("closing unsubscribes the replayed one: ${bridge.unsubscribedIds}", "sub-after-reconnect" in bridge.unsubscribedIds)
     }
 
     @Test
@@ -602,6 +706,16 @@ class Beta21IssuesGitPrWiringTest {
         }
 
         fun texts(): List<String> = visible()
+
+        /** Types into the field labelled [label]. */
+        fun type(label: String, text: String) {
+            var node = find(label) ?: throw AssertionError("No field '$label'. Visible: ${visible()}")
+            while (node.config.getOrNull(SemanticsActions.SetText) == null) {
+                node = node.parent ?: throw AssertionError("'$label' is not a field")
+            }
+            node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
+            settle()
+        }
 
         private fun visible(): List<String> =
             nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }.distinct()

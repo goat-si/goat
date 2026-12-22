@@ -23,6 +23,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.hostCallNotAttached
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -103,6 +104,16 @@ internal fun repositoryFromKey(key: String?): Pair<String, String>? {
     return if ('.' in host && '/' in repository) host to repository else null
 }
 
+/**
+ * A thread through which the machine of [project] accepts calls about the project's folder. It refuses a folder outside
+ * the thread's own, so a worktree thread of the same project does not do.
+ */
+internal fun issueThreadFor(threads: List<ThreadSummary>, project: NewTaskProject): ThreadSummary? {
+    val onMachine = threads.filter { it.environmentId == project.environmentId }
+    return onMachine.firstOrNull { it.threadCwd == project.workspaceRoot }
+        ?: onMachine.firstOrNull { it.threadCwd.isNullOrBlank() && it.workspaceRoot == project.workspaceRoot }
+}
+
 @Composable
 private fun rememberIssuesViewModel(
     coreClient: GoatCoreClient,
@@ -114,20 +125,17 @@ private fun rememberIssuesViewModel(
     val threadId = if (resolveGitSubscriptionRoute(coreClient, project.environmentId).second == null) {
         null
     } else {
-        workspace.threads.firstOrNull {
-            it.environmentId == project.environmentId && (it.workspaceRoot == project.workspaceRoot || it.threadCwd == project.workspaceRoot)
-        }?.id
+        issueThreadFor(workspace.threads, project)?.id
     }
-    val known = repository ?: repositoryFromKey(project.repositoryKey)
-    val key = retainedKey("IssuesViewModel", coreClient, project.environmentId, project.id, project.workspaceRoot, threadId, known)
+    val key = retainedKey("IssuesViewModel", coreClient, project.environmentId, project.id, project.workspaceRoot, threadId, repository)
     return rememberRetained(key) { scope ->
         val calls = issuesHostCallsFor(coreClient)
         IssuesViewModel(
             hostCalls = calls,
             environmentId = project.environmentId,
             cwd = project.workspaceRoot,
-            defaultHost = known?.first ?: "github.com",
-            defaultRepository = known?.second.orEmpty(),
+            defaultHost = repository?.first ?: "github.com",
+            defaultRepository = repository?.second.orEmpty(),
             threadId = threadId,
             scope = scope,
             repositoryLookup = { findRepository(coreClient, calls, project, threadId) },
@@ -135,7 +143,10 @@ private fun rememberIssuesViewModel(
     }
 }
 
-/** The repository of a project with no known key and no open issue: a closed issue or any pull request names it. */
+/**
+ * The repository of a project with no open issue. A closed issue or a pull request spells its name as the forge does;
+ * the project's grouping key is lower case, so it comes last.
+ */
 private suspend fun findRepository(
     coreClient: GoatCoreClient,
     calls: IssuesHostCalls,
@@ -148,7 +159,11 @@ private suspend fun findRepository(
         project.environmentId,
         PullRequestListInput(state = PullRequestListState.ALL, projectId = project.id, limit = 1),
     )
-    return (pulls as? CoreValueResult.Success)?.value?.entries?.firstOrNull()?.let { it.host to it.repository }
+    (pulls as? CoreValueResult.Success)?.value?.entries?.firstOrNull()?.let { return it.host to it.repository }
+    // The live new-task catalog leaves the key out; the project records behind it have it.
+    val record = LiveHostRuntimeRegistry.resolve(coreClient)?.frames?.projectsForEnvironment(project.environmentId)
+        ?.firstOrNull { it.id == project.id }
+    return repositoryFromKey(project.repositoryKey ?: record?.repositoryKey)
 }
 
 @Composable

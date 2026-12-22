@@ -21,6 +21,10 @@ internal object LiveHostRuntimeRegistry {
         runtimeRef = WeakReference(runtime)
     }
 
+    fun clearForTesting() {
+        runtimeRef = null
+    }
+
     /** Whether [client] talks to real hosts (now or once its live client is up); previews and unbound clients do not. */
     fun reachesLiveHosts(client: GoatCoreClient): Boolean =
         client is LiveGoatCoreClient || client is CutoverGatedGoatCoreClient || client is HotShellOverlayGoatCoreClient
