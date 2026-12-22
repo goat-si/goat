@@ -591,8 +591,34 @@ final class Build24HubPushRemovalTests: XCTestCase {
         XCTAssertFalse(RefusedOfflineApprovalStore.shared.pending.contains { $0.environmentID == Self.env })
     }
 
+    /// The saved error follows the app's language, so it cannot tell a timeout from a refusal by its words.
+    func testAnApprovalThatTimedOutIsHeldInEveryLanguage() {
+        let original = GoatL10n.activeLocale
+        defer { GoatL10n.setActiveLocale(original) }
+        let temporary: [any Error] = [
+            GoatCoreError.rpcFailure(message: "RPC 'resolve_request' timed out after 15000ms."), URLError(.timedOut),
+            GoatCoreError.transportBackpressure, GoatCoreError.authExpired(environmentID: Self.env),
+            LiveStructuredRPCError(reason: "peer_unreachable", message: "Could not reach peer 'lidge' over Pen 2"),
+        ]
+        for language in ["en", "ko"] {
+            GoatL10n.setActiveLocale(Locale(identifier: language))
+            for error in temporary {
+                let failure = LiveGoatCoreClient.approvalFailure(error)
+                XCTAssertFalse(failure.permanent, "\(language) \(error)")
+                let last = row("approval", kind: .offlineApproval, status: "failed", error: failure.recorded)
+                XCTAssertTrue(LiveGoatCoreClient.isHeldApproval(last), "\(language) \(failure.recorded)")
+            }
+            let refused = LiveGoatCoreClient.approvalFailure(LiveStructuredRPCError(reason: "not_found", message: "This request was already answered."))
+            XCTAssertTrue(refused.permanent)
+            XCTAssertEqual(refused.recorded, "This request was already answered.")
+        }
+    }
+
     #if canImport(GoatClientCore)
-    func testTheRustCoreQueuesAHeldApprovalAgainWithItsRequestKey() throws {
+    func testTheRustCoreQueuesAnApprovalAgainAfterItsLastAttempt() throws {
+        let original = GoatL10n.activeLocale
+        defer { GoatL10n.setActiveLocale(original) }
+        GoatL10n.setActiveLocale(Locale(identifier: "ko"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("b24-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -604,21 +630,26 @@ final class Build24HubPushRemovalTests: XCTestCase {
             bridge: native, identity: .preview, machineStore: NativePairedMachineStore(backend: InMemoryKeychainForRealHub()),
             enableNetworkMonitor: false
         )
-        for (id, error) in [("away", "peer_unreachable: Could not reach peer 'lidge' over Pen 2"), ("refused", "This request was already answered.")] {
-            _ = try native.enqueueOutbox(
-                entryID: id, clientRequestID: "cid-\(id)", environmentID: Self.env, scopeID: "thr-\(id)", kind: .offlineApproval,
-                payloadJSON: #"{"threadId":"thr-1","requestId":"r1","outcome":"accept"}"#, attachmentPaths: []
-            )
-            let batch = try XCTUnwrap(native.takeReadyOutboxEntries(environmentID: Self.env, maxEntries: 8))
-            // Recorded as permanent, the row is in the state in which the core leaves it after its last attempt.
-            try native.recordOutboxFailure(
-                entryID: id, clientRequestID: "cid-\(id)", environmentID: Self.env, socketGeneration: batch.generation, error: error, permanent: true
-            )
+        _ = try native.enqueueOutbox(
+            entryID: "approval", clientRequestID: "cid", environmentID: Self.env, scopeID: "thr-1", kind: .offlineApproval,
+            payloadJSON: #"{"threadId":"thr-1","requestId":"r1","outcome":"accept"}"#, attachmentPaths: []
+        )
+        let failure = LiveGoatCoreClient.approvalFailure(GoatCoreError.rpcFailure(message: "RPC 'resolve_request' timed out after 15000ms."))
+        var now = LiveGoatCoreClient.outboxNowMs(), attempts = 0
+        while attempts < 20, try !native.composerOutbox.takeReadyForDispatch(
+            environmentId: Self.env, socketGeneration: 1, nowMs: now, maxEntries: 1
+        ).isEmpty {
+            attempts += 1
+            _ = try native.composerOutbox.recordTransientFailure(clientRequestId: "cid", socketGeneration: 1, error: failure.recorded, nowMs: now)
+            now += 60_000
         }
-        let rows = try client.requeueHeldApprovals(environmentID: Self.env)
-        XCTAssertEqual(rows.first { $0.entryID == "away" }?.status, "queued")
-        XCTAssertEqual(rows.first { $0.entryID == "away" }?.clientRequestID, "cid-away")
-        XCTAssertEqual(rows.first { $0.entryID == "refused" }?.status, "failed")
+        XCTAssertEqual(attempts, 5)
+        let last = try XCTUnwrap(native.listOutbox(environmentID: Self.env, scopeID: "").first)
+        XCTAssertEqual(last.status, "failed")
+        XCTAssertTrue(LiveGoatCoreClient.isHeldApproval(last), last.lastError ?? "")
+        let again = try XCTUnwrap(client.requeueHeldApprovals(environmentID: Self.env).first)
+        XCTAssertEqual(again.status, "queued")
+        XCTAssertEqual(again.clientRequestID, "cid")
     }
     #endif
 

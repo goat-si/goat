@@ -348,7 +348,7 @@ extension LiveGoatCoreClient {
                 clientRequestID: rec.clientRequestID,
                 environmentID: envID,
                 socketGeneration: max(1, dispatchGeneration),
-                reason: reason
+                reason: rec.kind == .offlineApproval ? "\(Self.approvalRetryMark): \(reason)" : reason
             )
         }
 
@@ -396,15 +396,9 @@ extension LiveGoatCoreClient {
                 requeueAborted(rec, dispatchGeneration: dispatchGeneration, reason: "Outbox dispatch cancelled before delivery ack")
                 return false
             } catch {
-                var permanent = Self.isPermanentOutboxDrainError(error)
                 let errorMessage = GoatCoreError.userFacingMessage(for: error)
-                var recordedError = errorMessage
-                if rec.kind == .offlineApproval {
-                    // The reason code stays with a row that is sent again: isHeldApproval reads it after the last attempt.
-                    let text = (error as? LiveStructuredRPCError).map { "\($0.reason): \($0.message)" }
-                    permanent = text.map(Self.isApprovalRefusal) ?? (permanent && Self.isApprovalRefusal(errorMessage))
-                    if !permanent, let text { recordedError = text }
-                }
+                let (permanent, recordedError) = rec.kind == .offlineApproval
+                    ? Self.approvalFailure(error) : (Self.isPermanentOutboxDrainError(error), errorMessage)
                 GoatCoreLog.warning("drainPendingOutbox entry=\(rec.entryID) failed permanent=\(permanent) env=\(envID): \(error)")
                 if let failureBridge {
                     do {
@@ -515,11 +509,22 @@ extension LiveGoatCoreClient {
         return true
     }
 
+    /// Starts the saved error of an approval that is to be sent again. The rest of that text follows the app's language.
+    private static let approvalRetryMark = "approval_retry"
+
+    /// Whether the machine refused the approval, and the error to save with its row.
+    static func approvalFailure(_ error: any Error) -> (permanent: Bool, recorded: String) {
+        let text = (error as? LiveStructuredRPCError).map { "\($0.reason): \($0.message)" }
+        let message = GoatCoreError.userFacingMessage(for: error)
+        let permanent = text.map(isApprovalRefusal) ?? (isPermanentOutboxDrainError(error) && isApprovalRefusal(message))
+        return (permanent, permanent ? message : "\(approvalRetryMark): \(text ?? message)")
+    }
+
     /// Failures after which an approval has to be sent again: the hub did not reach the machine behind it, or cannot tell
     /// whether the answer got there (goat2-host-peer rpc.rs, goat2-host-core remote_dispatch). The request key stays the
     /// same, so the machine takes the answer only once. The sentences are for rows that were saved without a reason code.
     private static let approvalRetryMarkers = [
-        "peer_unreachable", "remote_unreachable", "unknown_outcome", "outcome_unknown",
+        approvalRetryMark, "peer_unreachable", "remote_unreachable", "unknown_outcome", "outcome_unknown",
         "unknown or offline", "offline or unreachable", "could not reach peer", "did not answer in time",
         "may have applied this command", "returned no result",
     ]
