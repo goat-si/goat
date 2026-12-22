@@ -223,6 +223,18 @@ impl DiskStagingSession {
             let staged_rel = format!("files/{idx:04}-{}.md", sanitize_slug(&plan.path));
             let staged_abs = resolve_no_symlinks(&session.staging_dir, Path::new(&staged_rel))?;
             atomic_write_bytes_no_symlinks(&staged_abs, plan.new_content.as_bytes())?;
+            let before_rel = if !plan.base_content.is_empty() {
+                let rel = format!("files/{idx:04}-base-{}.md", sanitize_slug(&plan.path));
+                let abs = resolve_no_symlinks(&session.staging_dir, Path::new(&rel))?;
+                atomic_write_bytes_no_symlinks(&abs, plan.base_content.as_bytes())?;
+                Some(rel)
+            } else {
+                None
+            };
+            let base_revision = plan.base_revision.clone().or_else(|| {
+                (!plan.base_content.is_empty())
+                    .then(|| goat2_memory::io::revision_for(plan.base_content.as_bytes()))
+            });
             let new_sha256 = if plan.retire {
                 sha256_str_hex("")
             } else {
@@ -231,6 +243,8 @@ impl DiskStagingSession {
             session.manifest.entries.push(StagedFileEntry {
                 path: plan.path.clone(),
                 staged_rel,
+                before_rel,
+                base_revision,
                 base_sha256: plan.base_sha256.clone(),
                 new_sha256,
                 is_l1: plan.is_l1,

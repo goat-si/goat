@@ -310,7 +310,7 @@ impl MemoryDreamEngine {
         // Single pages must pass every content check with their original metadata.
         // Apply catalog names before preview and journal hashes, never during replay.
         for plan in &mut gated_plans {
-            if !plan.retire && plan.family.is_none() && plan.path.starts_with("projects/") {
+            if !plan.retire && plan.gate.is_none() && plan.path.starts_with("projects/") {
                 let name = service.project_page_name(&plan.path);
                 goat2_memory::labels::name_project_page(
                     &plan.path,
@@ -320,17 +320,17 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Strict commit ordering: receiving topic pages FIRST, retiring parts AFTER receivers,
-        // L1 LAST; inside a page family, the order in which every file receiving lines precedes
-        // the file losing/retiring them.
+        // Strict commit ordering: keep members of the same page family contiguous (so commit.rs
+        // executes every family in one store-locked `write_family_v2` call), with receiving files
+        // (`family_order` lower, `retire == false`) strictly before retiring parts, and L1 last.
         if run.mixed_agentic {
             gated_plans.sort_by_key(|p| (p.is_l1, p.retire));
         } else {
             gated_plans.sort_by_key(|p| {
                 (
                     p.is_l1,
-                    p.retire,
                     p.family.clone().unwrap_or_else(|| p.path.clone()),
+                    p.retire,
                     p.family_order,
                     p.path.clone(),
                 )

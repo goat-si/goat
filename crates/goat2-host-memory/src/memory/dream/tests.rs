@@ -2282,6 +2282,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
         entries: vec![StagedFileEntry {
             path: "concepts/staged.md".to_owned(),
             staged_rel: "files/0000-concepts-staged.md".to_owned(),
+            before_rel: None,
+            base_revision: None,
             base_sha256: sha256_str_hex(""),
             new_sha256: sha256_str_hex("## Current\n- Should rollback.\n"),
             is_l1: false,
@@ -2312,6 +2314,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
         entries: vec![StagedFileEntry {
             path: "concepts/rf.md".to_owned(),
             staged_rel: "files/0000-concepts-rf.md".to_owned(),
+            before_rel: None,
+            base_revision: None,
             base_sha256: sha256_str_hex(""),
             new_sha256: sha256_str_hex(rf_body),
             is_l1: false,
@@ -3906,6 +3910,8 @@ async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
             StagedFileEntry {
                 path: "concepts/inbox.md".to_owned(),
                 staged_rel: "files/0000-l2.md".to_owned(),
+                before_rel: None,
+                base_revision: None,
                 base_sha256: sha256_str_hex(l2_orig),
                 new_sha256: sha256_str_hex(&l2_staged),
                 is_l1: false,
@@ -3919,6 +3925,8 @@ async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
             StagedFileEntry {
                 path: "MEMORY.md".to_owned(),
                 staged_rel: "files/0001-l1.md".to_owned(),
+                before_rel: None,
+                base_revision: None,
                 base_sha256: sha256_str_hex(l1_orig),
                 new_sha256: sha256_str_hex(l1_shrunk),
                 is_l1: true,

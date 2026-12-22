@@ -66,9 +66,14 @@ impl MemoryDreamEngine {
                     summary.rolled_back_runs.push(manifest.run_id);
                 }
                 StagingState::Committing => {
-                    // Enforce dependency order: receiving topic pages first, retiring parts after,
-                    // L1 last.
-                    manifest.entries.sort_by_key(|e| (e.is_l1, e.retire));
+                    // Enforce dependency order while keeping every page family contiguous:
+                    // receiving topic pages first, retiring parts after, L1 last.
+                    manifest.entries.sort_by(|a, b| {
+                        let a_fam = a.family.as_deref().unwrap_or(&a.path);
+                        let b_fam = b.family.as_deref().unwrap_or(&b.path);
+                        (a.is_l1, a_fam, a.retire, &a.path)
+                            .cmp(&(b.is_l1, b_fam, b.retire, &b.path))
+                    });
                     // Track failed paths, rolled-forward diffs for crash-durable run publication,
                     // and whether any transient I/O error requires retaining the manifest.
                     let mut failed_paths: BTreeSet<String> = BTreeSet::new();
@@ -119,7 +124,7 @@ impl MemoryDreamEngine {
                         // or invalid staged member aborts the entire group so no partial prefix
                         // lands on disk.
                         let mut writes = Vec::with_capacity(group.len());
-                        let mut staged_meta: Vec<(String, String, Option<String>)> =
+                        let mut staged_meta: Vec<(String, String, Option<String>, Option<String>)> =
                             Vec::with_capacity(group.len());
                         let mut group_invalid = false;
                         let tombstones = read_tombstones(&self.memory_root).unwrap_or_default();
@@ -227,7 +232,30 @@ impl MemoryDreamEngine {
                                     break;
                                 }
                             }
-                            staged_meta.push((live_content, staged_content.clone(), live_rev));
+                            let staged_before_content = match &entry.before_rel {
+                                Some(rel) => {
+                                    let Ok(before_abs) =
+                                        resolve_no_symlinks(&dir_path, Path::new(rel))
+                                    else {
+                                        group_invalid = true;
+                                        break;
+                                    };
+                                    match fs::read_to_string(&before_abs) {
+                                        Ok(s) => Some(s),
+                                        Err(_) => {
+                                            group_invalid = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                None => None,
+                            };
+                            staged_meta.push((
+                                live_content,
+                                staged_content.clone(),
+                                live_rev,
+                                staged_before_content,
+                            ));
                             writes.push(FamilyWrite {
                                 req: EditRequest {
                                     path: entry.path.clone(),
@@ -256,8 +284,10 @@ impl MemoryDreamEngine {
                                 .await
                             {
                                 Ok(outcomes) => {
-                                    for ((entry, outcome), (before, after, before_rev)) in
-                                        group.iter().zip(outcomes).zip(staged_meta)
+                                    for (
+                                        (entry, outcome),
+                                        (before, after, before_rev, staged_before),
+                                    ) in group.iter().zip(outcomes).zip(staged_meta)
                                     {
                                         match outcome {
                                             Ok(FamilyWriteOutcome::Written(res)) => {
@@ -304,7 +334,61 @@ impl MemoryDreamEngine {
                                                     },
                                                 );
                                             }
-                                            Ok(FamilyWriteOutcome::AlreadyWritten) => {}
+                                            Ok(FamilyWriteOutcome::AlreadyWritten) => {
+                                                // Reconstruct the revertible diff even when the
+                                                // crash happened after this write/retirement had
+                                                // already landed on disk (`AlreadyWritten`).
+                                                let was_new_file =
+                                                    entry.base_sha256 == sha256_str_hex("");
+                                                if staged_before.is_some() || was_new_file {
+                                                    let before_str =
+                                                        staged_before.as_deref().unwrap_or("");
+                                                    let after_str = if entry.retire {
+                                                        ""
+                                                    } else {
+                                                        after.as_str()
+                                                    };
+                                                    let computed =
+                                                        goat2_memory::history::compute_unified_diff(
+                                                            &entry.path,
+                                                            before_str,
+                                                            after_str,
+                                                        );
+                                                    let page_id = if entry.retire {
+                                                        goat2_memory::io::resolve_page_id(
+                                                            &entry.path,
+                                                            before_str,
+                                                            None,
+                                                        )
+                                                    } else {
+                                                        goat2_memory::io::resolve_page_id(
+                                                            &entry.path,
+                                                            after_str,
+                                                            (!before_str.is_empty())
+                                                                .then_some(before_str),
+                                                        )
+                                                    };
+                                                    recovered_diffs.push(
+                                                        goat2_contracts::MemoryHistoryRunFileDiff {
+                                                            page_id,
+                                                            path: entry.path.clone(),
+                                                            before_revision: entry
+                                                                .base_revision
+                                                                .clone(),
+                                                            after_revision: if entry.retire {
+                                                                None
+                                                            } else {
+                                                                before_rev
+                                                            },
+                                                            unified_diff: computed.unified_diff,
+                                                            facts_added: computed.facts_added,
+                                                            facts_moved_to_history: computed
+                                                                .facts_moved_to_history,
+                                                            facts_removed: computed.facts_removed,
+                                                        },
+                                                    );
+                                                }
+                                            }
                                             Err(err) => {
                                                 if is_fatal_store_error(&err) {
                                                     transient_io_failure = true;
@@ -360,7 +444,14 @@ impl MemoryDreamEngine {
                                 reverted_by: None,
                                 files: recovered_diffs,
                             };
-                            let _ = service.append_history_run(run_record).await;
+                            if let Err(err) = service.append_history_run(run_record).await {
+                                tracing::warn!(
+                                    run_id = %manifest.run_id,
+                                    %err,
+                                    "failed to publish recovered dreaming history run; retaining manifest for retry"
+                                );
+                                transient_io_failure = true;
+                            }
                         }
                     }
 

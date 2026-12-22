@@ -50,12 +50,43 @@ impl AgenticBatch {
             self.targets.insert(entry.entry_id.clone(), touched.clone());
         }
         let memory_root = req.sandbox.service.memory_root();
+        // Identify every page family that has an emptied part retiring in this batch so all
+        // receiving members (main + surviving parts) and retiring parts commit together as one
+        // atomic dependency group under a single store lock (receivers first, retirements after).
+        let retiring_families: BTreeSet<String> = out
+            .staged_edits
+            .iter()
+            .filter(|e| is_emptied_part_page(&e.path, &e.new_content))
+            .map(|e| goat2_memory::parts::page_family_root(&e.path))
+            .collect();
+
         for edit in out.staged_edits.drain(..) {
             self.bindings.insert(
                 edit.path.clone(),
                 req.sandbox.project_key().map(str::to_owned),
             );
+            // Defer L1 history capping & archival to `approve_pending_l1_inner` when L1 approval
+            // is required so overflow entries are never dropped before the user approves!
+            if edit.is_l1 && approval {
+                self.pending_l1.push(PendingL1Approval {
+                    run_id: req.run_id.clone(),
+                    at: at.to_owned(),
+                    unified_diff: build_simple_unified_diff(
+                        &edit.path,
+                        &edit.base_content,
+                        &edit.new_content,
+                    ),
+                    path: Some(edit.path),
+                    base_sha256: edit.base_sha256,
+                    proposed_content: edit.new_content,
+                });
+                continue;
+            }
             let retire = is_emptied_part_page(&edit.path, &edit.new_content);
+            let family_root = goat2_memory::parts::page_family_root(&edit.path);
+            let bound_family = retiring_families
+                .contains(&family_root)
+                .then_some(family_root);
             let (capped_content, archive_entries) = if retire {
                 (
                     String::new(),
@@ -75,42 +106,27 @@ impl AgenticBatch {
                     tombstones,
                 )
             };
-            if edit.is_l1 && approval {
-                self.pending_l1.push(PendingL1Approval {
-                    run_id: req.run_id.clone(),
-                    at: at.to_owned(),
-                    unified_diff: build_simple_unified_diff(
-                        &edit.path,
-                        &edit.base_content,
-                        &capped_content,
-                    ),
-                    path: Some(edit.path),
-                    base_sha256: edit.base_sha256,
-                    proposed_content: capped_content,
-                });
-            } else {
-                let (added, moved, removed) =
-                    count_agentic_fact_deltas(&edit.base_content, &capped_content);
-                self.plans.push(CandidateFilePlan {
-                    path: edit.path,
-                    is_l1: edit.is_l1,
-                    base_content: edit.base_content,
-                    base_revision: edit.base_revision,
-                    base_sha256: edit.base_sha256,
-                    new_content: capped_content,
-                    facts_added: added,
-                    facts_moved_to_history: moved,
-                    facts_removed: removed,
-                    family: None,
-                    family_order: if retire { 100 } else { 0 },
-                    gate: None,
-                    allow_shrink: true,
-                    archived_demoted_keys: BTreeSet::new(),
-                    archive_deps: BTreeSet::new(),
-                    archive_entries,
-                    retire,
-                });
-            }
+            let (added, moved, removed) =
+                count_agentic_fact_deltas(&edit.base_content, &capped_content);
+            self.plans.push(CandidateFilePlan {
+                path: edit.path,
+                is_l1: edit.is_l1,
+                base_content: edit.base_content,
+                base_revision: edit.base_revision,
+                base_sha256: edit.base_sha256,
+                new_content: capped_content,
+                facts_added: added,
+                facts_moved_to_history: moved,
+                facts_removed: removed,
+                family: bound_family,
+                family_order: if retire { 100 } else { 1 },
+                gate: None,
+                allow_shrink: true,
+                archived_demoted_keys: BTreeSet::new(),
+                archive_deps: BTreeSet::new(),
+                archive_entries,
+                retire,
+            });
         }
         self.tier = req.tier.clone();
         self.usage.turns += out.turns.max(1);

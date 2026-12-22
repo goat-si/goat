@@ -341,6 +341,7 @@ pub(crate) async fn run_compaction_and_archive_sweep(
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
     let entries = service.list_files(None, false).await?;
+    let mut staged_plans: Vec<CandidateFilePlan> = Vec::new();
     let mut touched_pages = 0usize;
     let mut family_parts: BTreeMap<String, Vec<(u32, String)>> = BTreeMap::new();
 
@@ -384,40 +385,25 @@ pub(crate) async fn run_compaction_and_archive_sweep(
             continue;
         }
         let base_sha = sha256_str_hex(&doc.content);
-        let new_sha = sha256_str_hex(&capped);
-        let write = FamilyWrite {
-            req: EditRequest {
-                path: p.clone(),
-                content: capped.clone(),
-                base_revision: None,
-                require_base_if_exists: false,
-                allow_shrink: true,
-                actor: DREAM_ACTOR.to_owned(),
-                source: Some("dream:history-archive".to_owned()),
-            },
+        staged_plans.push(CandidateFilePlan {
+            path: p.clone(),
+            is_l1: matches!(p.as_str(), "MEMORY.md" | "USER.md"),
+            base_content: doc.content,
+            base_revision: Some(doc.revision),
             base_sha256: base_sha,
-            new_sha256: new_sha,
+            new_content: capped,
+            facts_added: 0,
+            facts_moved_to_history: 0,
+            facts_removed: 0,
+            family: None,
+            family_order: 0,
+            gate: None,
+            allow_shrink: true,
+            archived_demoted_keys: BTreeSet::new(),
+            archive_deps: BTreeSet::new(),
             archive_entries: overflow,
             retire: false,
-        };
-        if let Ok(mut outcomes) = service
-            .write_family_v2(vec![write], dream_commit_write_options())
-            .await
-            && let Some(Ok(FamilyWriteOutcome::Written(res))) = outcomes.pop()
-        {
-            outcome.file_changes.push(DreamRunFileChange {
-                path: p.clone(),
-                before_content: doc.content.clone(),
-                after_content: capped.clone(),
-                before_revision: Some(doc.revision),
-                after_revision: Some(res.revision),
-                unified_diff: build_simple_unified_diff(p, &doc.content, &capped),
-                facts_added: 0,
-                facts_moved_to_history: 0,
-                facts_removed: 0,
-                retired: false,
-            });
-        }
+        });
     }
 
     // Retire emptied `part-<n>.md` pages and refresh parent `Continued in:` links atomically.
@@ -455,8 +441,10 @@ pub(crate) async fn run_compaction_and_archive_sweep(
             continue;
         }
 
-        let mut writes: Vec<FamilyWrite> = Vec::new();
-        let mut parent_meta: Option<(String, String, String, String)> = None;
+        // Remove any standalone archival plan already queued for this parent so the family commits
+        // once with both its archival and `Continued in:` link update.
+        staged_plans.retain(|p| p.path != main_path);
+
         if let Ok(main_doc) = service.read_file(main_path.clone(), false).await {
             let stem = main_path
                 .rsplit('/')
@@ -473,94 +461,223 @@ pub(crate) async fn run_compaction_and_archive_sweep(
                     &updated_parent,
                     &tombstones,
                 );
-                writes.push(FamilyWrite {
-                    req: EditRequest {
-                        path: main_path.clone(),
-                        content: capped_parent.clone(),
-                        base_revision: None,
-                        require_base_if_exists: false,
-                        allow_shrink: true,
-                        actor: DREAM_ACTOR.to_owned(),
-                        source: Some("dream:part-retire".to_owned()),
-                    },
+                staged_plans.push(CandidateFilePlan {
+                    path: main_path.clone(),
+                    is_l1: false,
+                    base_content: main_doc.content.clone(),
+                    base_revision: Some(main_doc.revision),
                     base_sha256: sha256_str_hex(&main_doc.content),
-                    new_sha256: sha256_str_hex(&capped_parent),
+                    new_content: capped_parent,
+                    facts_added: 0,
+                    facts_moved_to_history: 0,
+                    facts_removed: 0,
+                    family: Some(main_path.clone()),
+                    family_order: 1,
+                    gate: None,
+                    allow_shrink: true,
+                    archived_demoted_keys: BTreeSet::new(),
+                    archive_deps: BTreeSet::new(),
                     archive_entries: arch,
                     retire: false,
                 });
-                parent_meta = Some((
-                    main_path.clone(),
-                    main_doc.content,
-                    capped_parent,
-                    main_doc.revision,
-                ));
             }
         }
 
-        for (_, part_path, part_content, _) in &emptied {
-            let arch = extract_removed_history_entries(part_content, "", &tombstones, part_path);
-            writes.push(FamilyWrite {
-                req: EditRequest {
-                    path: part_path.clone(),
-                    content: String::new(),
-                    base_revision: None,
-                    require_base_if_exists: false,
-                    allow_shrink: true,
-                    actor: DREAM_ACTOR.to_owned(),
-                    source: Some("dream:part-retire".to_owned()),
-                },
-                base_sha256: sha256_str_hex(part_content),
-                new_sha256: sha256_str_hex(""),
+        for (idx, (_, part_path, part_content, part_rev)) in emptied.into_iter().enumerate() {
+            let arch = extract_removed_history_entries(&part_content, "", &tombstones, &part_path);
+            let (_, _, removed) = count_agentic_fact_deltas(&part_content, "");
+            staged_plans.push(CandidateFilePlan {
+                path: part_path,
+                is_l1: false,
+                base_content: part_content.clone(),
+                base_revision: Some(part_rev),
+                base_sha256: sha256_str_hex(&part_content),
+                new_content: String::new(),
+                facts_added: 0,
+                facts_moved_to_history: 0,
+                facts_removed: removed,
+                family: Some(main_path.clone()),
+                family_order: 100u32.saturating_add(u32::try_from(idx).unwrap_or(u32::MAX)),
+                gate: None,
+                allow_shrink: true,
+                archived_demoted_keys: BTreeSet::new(),
+                archive_deps: BTreeSet::new(),
                 archive_entries: arch,
                 retire: true,
             });
         }
+    }
+
+    if dry_run || staged_plans.is_empty() {
+        return Ok(outcome);
+    }
+
+    // Stage all sweep mutations through DiskStagingSession so crashes mid-sweep roll forward
+    // cleanly AND publish a complete revertible `Dreaming` run before manifest cleanup.
+    let sweep_run_id = format!(
+        "dream-sweep-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    let now_str = format_rfc3339(Utc::now());
+    let mut disk_staging = DiskStagingSession::materialize_to_disk(
+        service.memory_root(),
+        &sweep_run_id,
+        0,
+        &now_str,
+        &staged_plans,
+    )?;
+    disk_staging.mark_committing()?;
+
+    let mut idx = 0;
+    while idx < staged_plans.len() {
+        let end = match &staged_plans[idx].family {
+            Some(root) => {
+                idx + staged_plans[idx..]
+                    .iter()
+                    .take_while(|p| p.family.as_ref() == Some(root))
+                    .count()
+            }
+            None => idx + 1,
+        };
+        let group = &staged_plans[idx..end];
+        idx = end;
+
+        let writes: Vec<FamilyWrite> = group
+            .iter()
+            .map(|plan| FamilyWrite {
+                req: EditRequest {
+                    path: plan.path.clone(),
+                    content: plan.new_content.clone(),
+                    base_revision: None,
+                    require_base_if_exists: false,
+                    allow_shrink: true,
+                    actor: DREAM_ACTOR.to_owned(),
+                    source: Some(if plan.retire {
+                        "dream:part-retire".to_owned()
+                    } else {
+                        "dream:history-archive".to_owned()
+                    }),
+                },
+                base_sha256: plan.base_sha256.clone(),
+                new_sha256: if plan.retire {
+                    sha256_str_hex("")
+                } else {
+                    sha256_str_hex(&plan.new_content)
+                },
+                archive_entries: plan.archive_entries.clone(),
+                retire: plan.retire,
+            })
+            .collect();
 
         if let Ok(results) = service
             .write_family_v2(writes, dream_commit_write_options())
             .await
         {
-            let mut iter = results.into_iter();
-            if let Some((path, before, after, before_rev)) = parent_meta
-                && let Some(Ok(FamilyWriteOutcome::Written(res))) = iter.next()
-            {
-                outcome.file_changes.push(DreamRunFileChange {
-                    path: path.clone(),
-                    before_content: before.clone(),
-                    after_content: after.clone(),
-                    before_revision: Some(before_rev),
-                    after_revision: Some(res.revision),
-                    unified_diff: build_simple_unified_diff(&path, &before, &after),
-                    facts_added: 0,
-                    facts_moved_to_history: 0,
-                    facts_removed: 0,
-                    retired: false,
-                });
-            }
-            for (_, part_path, part_content, _) in emptied {
-                if let Some(Ok(FamilyWriteOutcome::Retired {
-                    before_revision,
-                    unified_diff,
-                    facts_removed,
-                    ..
-                })) = iter.next()
-                {
-                    outcome.retired_parts.push(part_path.clone());
-                    outcome.file_changes.push(DreamRunFileChange {
-                        path: part_path,
-                        before_content: part_content,
-                        after_content: String::new(),
-                        before_revision: Some(before_revision),
-                        after_revision: None,
+            for (plan, res) in group.iter().zip(results) {
+                match res {
+                    Ok(FamilyWriteOutcome::Written(edit_res)) => {
+                        outcome.file_changes.push(DreamRunFileChange {
+                            path: plan.path.clone(),
+                            before_content: plan.base_content.clone(),
+                            after_content: plan.new_content.clone(),
+                            before_revision: plan.base_revision.clone(),
+                            after_revision: Some(edit_res.revision),
+                            unified_diff: build_simple_unified_diff(
+                                &plan.path,
+                                &plan.base_content,
+                                &plan.new_content,
+                            ),
+                            facts_added: 0,
+                            facts_moved_to_history: 0,
+                            facts_removed: 0,
+                            retired: false,
+                        });
+                    }
+                    Ok(FamilyWriteOutcome::Retired {
+                        before_revision,
                         unified_diff,
-                        facts_added: 0,
-                        facts_moved_to_history: 0,
                         facts_removed,
-                        retired: true,
-                    });
+                        ..
+                    }) => {
+                        outcome.retired_parts.push(plan.path.clone());
+                        outcome.file_changes.push(DreamRunFileChange {
+                            path: plan.path.clone(),
+                            before_content: plan.base_content.clone(),
+                            after_content: String::new(),
+                            before_revision: Some(before_revision),
+                            after_revision: None,
+                            unified_diff,
+                            facts_added: 0,
+                            facts_moved_to_history: 0,
+                            facts_removed,
+                            retired: true,
+                        });
+                    }
+                    Ok(FamilyWriteOutcome::AlreadyWritten) | Err(_) => {}
                 }
             }
         }
+    }
+
+    let mut ledger_ok = true;
+    if !outcome.file_changes.is_empty() {
+        let files: Vec<goat2_contracts::MemoryHistoryRunFileDiff> = outcome
+            .file_changes
+            .iter()
+            .filter(|f| f.after_revision.is_some() || (f.retired && f.before_revision.is_some()))
+            .map(|f| goat2_contracts::MemoryHistoryRunFileDiff {
+                page_id: if f.retired {
+                    goat2_memory::io::resolve_page_id(&f.path, &f.before_content, None)
+                } else {
+                    goat2_memory::io::resolve_page_id(
+                        &f.path,
+                        &f.after_content,
+                        Some(&f.before_content),
+                    )
+                },
+                path: f.path.clone(),
+                before_revision: f.before_revision.clone(),
+                after_revision: f.after_revision.clone(),
+                unified_diff: f.unified_diff.clone(),
+                facts_added: f.facts_added,
+                facts_moved_to_history: f.facts_moved_to_history,
+                facts_removed: f.facts_removed,
+            })
+            .collect();
+        if !files.is_empty() {
+            let removed: u32 = files.iter().map(|f| f.facts_removed).sum();
+            let run_record = goat2_contracts::MemoryHistoryRun {
+                run_id: sweep_run_id.clone(),
+                kind: MemoryHistoryRunKind::Dreaming,
+                at: format_rfc3339(Utc::now()),
+                actor: DREAM_ACTOR.to_owned(),
+                device_id: service
+                    .device_id()
+                    .await
+                    .unwrap_or_else(|_| "local".to_owned()),
+                summary: format!(
+                    "Compaction sweep · {} archived to .archive, {} parts retired, {removed} removed · {} files",
+                    outcome.archived_history_entries,
+                    outcome.retired_parts.len(),
+                    files.len()
+                ),
+                revertible: true,
+                reverted_by: None,
+                files,
+            };
+            if let Err(err) = service.append_history_run(run_record).await {
+                tracing::warn!(
+                    run_id = %sweep_run_id,
+                    %err,
+                    "failed to persist compaction sweep history run; retaining staging manifest for recovery"
+                );
+                ledger_ok = false;
+            }
+        }
+    }
+    if ledger_ok {
+        let _ = disk_staging.mark_committed();
+        disk_staging.cleanup_committed();
     }
 
     Ok(outcome)

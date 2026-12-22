@@ -731,8 +731,6 @@ impl MemoryDreamEngine {
             }
         }
 
-        let _ = disk_staging.mark_committed();
-
         // Advance `.dream/cursor.json` sidecar (never mutating episodic shards).
         // Do NOT mark entries consumed if any target file they feed (topic page or L1 file) was
         // skipped in Stage 3 or Stage 4 (concurrent edit, conflict, write error, or gate refusal)
@@ -812,9 +810,6 @@ impl MemoryDreamEngine {
             (consumed_count, has_more_unconsumed || cleanup_stalled)
         };
 
-        // Remove committed staging dir.
-        disk_staging.cleanup_committed();
-
         // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
         // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
         // watcher self-echo on the pruned shards.
@@ -871,7 +866,7 @@ impl MemoryDreamEngine {
         );
         self.store_last_report(report.clone());
 
-        Ok(TransactionalDreamResult {
+        let result = TransactionalDreamResult {
             report,
             dream_epoch: run_epoch,
             entries_consumed: consumed_count,
@@ -900,6 +895,69 @@ impl MemoryDreamEngine {
             duration_ms,
             usage_summary,
             agentic_telemetry,
-        })
+        };
+
+        // Crash-durable ledger publication: publish the revertible Dreaming run in
+        // `.history/runs.jsonl` BEFORE marking `.dream/<runId>` Committed and removing the
+        // manifest. If ledger publication fails, retain the `Committing` manifest so crash
+        // recovery retries publication idempotently without losing any file's revert record.
+        let mut ledger_ok = true;
+        if !opts.dry_run && !result.file_changes.is_empty() {
+            let files: Vec<goat2_contracts::MemoryHistoryRunFileDiff> = result
+                .file_changes
+                .iter()
+                .filter(|f| {
+                    f.after_revision.is_some() || (f.retired && f.before_revision.is_some())
+                })
+                .map(|f| goat2_contracts::MemoryHistoryRunFileDiff {
+                    page_id: if f.retired {
+                        goat2_memory::io::resolve_page_id(&f.path, &f.before_content, None)
+                    } else {
+                        goat2_memory::io::resolve_page_id(
+                            &f.path,
+                            &f.after_content,
+                            Some(&f.before_content),
+                        )
+                    },
+                    path: f.path.clone(),
+                    before_revision: f.before_revision.clone(),
+                    after_revision: f.after_revision.clone(),
+                    unified_diff: f.unified_diff.clone(),
+                    facts_added: f.facts_added,
+                    facts_moved_to_history: f.facts_moved_to_history,
+                    facts_removed: f.facts_removed,
+                })
+                .collect();
+            if !files.is_empty() {
+                let run_record = goat2_contracts::MemoryHistoryRun {
+                    run_id: result.report.run_id.clone(),
+                    kind: MemoryHistoryRunKind::Dreaming,
+                    at: result.report.finished_at.clone(),
+                    actor: DREAM_ACTOR.to_owned(),
+                    device_id: service
+                        .device_id()
+                        .await
+                        .unwrap_or_else(|_| "local".to_owned()),
+                    summary: format_dream_history_summary(&result),
+                    revertible: true,
+                    reverted_by: None,
+                    files,
+                };
+                if let Err(err) = service.append_history_run(run_record).await {
+                    tracing::warn!(
+                        run_id = %result.report.run_id,
+                        %err,
+                        "failed to persist dreaming history run; retaining staging manifest for recovery"
+                    );
+                    ledger_ok = false;
+                }
+            }
+        }
+        if ledger_ok {
+            let _ = disk_staging.mark_committed();
+            disk_staging.cleanup_committed();
+        }
+
+        Ok(result)
     }
 }

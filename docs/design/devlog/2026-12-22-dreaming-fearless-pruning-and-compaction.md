@@ -124,13 +124,25 @@ Phase A Round 1 (`codex / gpt-6.1-terra`, `high`) returned `FAIL` with 5 concret
 3. **Lossless `.archive/` offload (`archive.rs`)**: Never silently drop newly-archived entries; enforce a fail-closed per-file ceiling (`ARCHIVE_FILE_MAX_BYTES = 2 MiB`) that refuses/defers the live write with `MemoryError::FileTooLarge` instead of losing history.
 4. **Commit-time pin proof under store lock (`apply_family_writes`)**: Pin preservation is strictly per-file by default; when a `retire: true` part transfers pinned items to a receiver in the same family group, `apply_family_writes` verifies under `self.store` mutex that every earlier settled receiver still matches its `new_sha256` on disk before retiring the part.
 
+### C-Gate Round 1 P1 Resolutions (2026-12-22)
+1. **Pending L1 approval preserves History overflow until approval (`transaction/agentic.rs`, `recovery.rs`):** When `edit.is_l1 && require_l1_approval`, `AgenticBatch::accept` defers `prepare_history_archival` and stores the uncapped proposal in `PendingL1Approval.proposed_content`. `approve_pending_l1_inner` then computes the newest-10 cap + `archive_entries` once against the original proposal and writes both atomically under the store lock.
+2. **Crash-durable revertible run publication + `AlreadyWritten` reconstruction + staged compaction sweep (`dream.rs`, `staging_overlay.rs`, `recovery.rs`, `transaction/commit.rs`, `compaction_sweep.rs`, `service/dreams.rs`):**
+   - `StagedFileEntry` now persists `before_rel` (staged pre-image snapshot) and `base_revision`.
+   - `commit_dream` publishes the revertible `Dreaming` `MemoryHistoryRun` into `.history/runs.jsonl` BEFORE `mark_committed()` / `cleanup_committed()`, retaining the `Committing` manifest on ledger error.
+   - `recover_incomplete_dreams_inner` keeps family members contiguous in sort order, reconstructs exact `MemoryHistoryRunFileDiff` entries even for `FamilyWriteOutcome::AlreadyWritten` writes and retirements, and sets `transient_io_failure = true` (retaining the manifest for retry) if `append_history_run` fails.
+   - `run_compaction_and_archive_sweep` now stages all history-archival writes and part-retirement families via `DiskStagingSession` (`dream-sweep-*`), commits through `write_family_v2`, and publishes its own crash-durable revertible `Dreaming` run before manifest cleanup.
+3. **Agentic part retirement bound to receiving page family (`transaction/agentic.rs`, `transaction/gate.rs`, `recovery.rs`):** Every staged edit in a family with a retiring part is tagged with `family: Some(page_family_root)` and ordered receivers-first (`family_order: 1`), retirements-last (`family_order: 100`). Any receiver failure or concurrent-edit conflict drops the entire family in `gate_dream`, `commit_dream`, `apply_family_writes`, and `recover_incomplete_dreams_inner`.
+4. **Synced with `origin/goat2` (`ff804e60e6c` / PR #7009):** Merged `origin/goat2` into the feature branch so `crates/goat2-host-service/src/service/systemd/manager.rs` carries zero diff against `origin/goat2`.
+
 ---
 
-## 5. Verification Plan (Phase C)
+## 5. Verification (Phase C)
 
 - `cargo fmt --check`
 - `CARGO_BUILD_JOBS=6 cargo clippy -p goat2-memory -p goat2-host-memory --all-targets -- -D warnings`
-- `CARGO_BUILD_JOBS=6 cargo test -p goat2-memory -p goat2-host-memory`
+- `TMPDIR=/tmp CARGO_BUILD_JOBS=6 RUST_TEST_THREADS=4 cargo test -p goat2-memory`
+- `TMPDIR=/tmp CARGO_BUILD_JOBS=6 RUST_TEST_THREADS=4 cargo test -p goat2-host-memory`
 - `node scripts/check-discipline.ts origin/goat2 HEAD`
 - `pnpm check:ratchets`
 - Independent C-Gate diff review with `codex / gpt-6.1-terra` (`reasoningEffort: high`) via `continueFrom`.
+- `NOT RUN:` Full workspace `cargo test --workspace` outside `goat2-memory` / `goat2-host-memory`, live LLM E2E against a live provider, and GitHub Actions CI (until branch push & PR creation).

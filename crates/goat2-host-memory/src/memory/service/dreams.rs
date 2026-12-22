@@ -213,7 +213,8 @@ impl MemoryService {
             && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
         {
             // Bounded post-run automatic `## History` archival (>10 entries -> `.archive/<path>`)
-            // and retirement of emptied redundant `part-<n>.md` pages.
+            // and retirement of emptied redundant `part-<n>.md` pages. The sweep stages its own
+            // crash-durable manifest and records its own revertible `Dreaming` run before cleanup.
             match crate::memory::dream::run_compaction_and_archive_sweep(
                 self,
                 false,
@@ -234,41 +235,50 @@ impl MemoryService {
             && !outcome.cancelled
             && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
         {
-            let summary = crate::memory::dream::format_dream_history_summary(&outcome);
-            let files: Vec<MemoryHistoryRunFileDiff> = outcome
-                .file_changes
+            // `commit_dream` already persisted the revertible run before removing its staging
+            // manifest whenever the dream mutated files. Record the summary run here only if not
+            // already present (e.g., 0-edit or pending-L1-only runs).
+            let already_recorded = goat2_memory::history::read_history_runs(&self.memory_root)
+                .unwrap_or_default()
                 .iter()
-                .filter(|f| {
-                    f.after_revision.is_some() || (f.retired && f.before_revision.is_some())
-                })
-                .map(|f| MemoryHistoryRunFileDiff {
-                    page_id: if f.retired {
-                        resolve_page_id(&f.path, &f.before_content, None)
-                    } else {
-                        resolve_page_id(&f.path, &f.after_content, Some(&f.before_content))
-                    },
-                    path: f.path.clone(),
-                    before_revision: f.before_revision.clone(),
-                    after_revision: f.after_revision.clone(),
-                    unified_diff: f.unified_diff.clone(),
-                    facts_added: f.facts_added,
-                    facts_moved_to_history: f.facts_moved_to_history,
-                    facts_removed: f.facts_removed,
-                })
-                .collect();
-            let run = MemoryHistoryRun {
-                run_id: outcome.report.run_id.clone(),
-                kind: MemoryHistoryRunKind::Dreaming,
-                at: outcome.report.finished_at.clone(),
-                actor: "memory-dream".to_owned(),
-                device_id: self.device_id.clone(),
-                summary,
-                revertible: !files.is_empty(),
-                reverted_by: None,
-                files,
-            };
-            if let Err(err) = self.run_blocking(move |s| s.append_history_run(run)).await {
-                tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record dreaming run in .history/runs.jsonl");
+                .any(|r| r.run_id == outcome.report.run_id);
+            if !already_recorded {
+                let summary = crate::memory::dream::format_dream_history_summary(&outcome);
+                let files: Vec<MemoryHistoryRunFileDiff> = outcome
+                    .file_changes
+                    .iter()
+                    .filter(|f| {
+                        f.after_revision.is_some() || (f.retired && f.before_revision.is_some())
+                    })
+                    .map(|f| MemoryHistoryRunFileDiff {
+                        page_id: if f.retired {
+                            resolve_page_id(&f.path, &f.before_content, None)
+                        } else {
+                            resolve_page_id(&f.path, &f.after_content, Some(&f.before_content))
+                        },
+                        path: f.path.clone(),
+                        before_revision: f.before_revision.clone(),
+                        after_revision: f.after_revision.clone(),
+                        unified_diff: f.unified_diff.clone(),
+                        facts_added: f.facts_added,
+                        facts_moved_to_history: f.facts_moved_to_history,
+                        facts_removed: f.facts_removed,
+                    })
+                    .collect();
+                let run = MemoryHistoryRun {
+                    run_id: outcome.report.run_id.clone(),
+                    kind: MemoryHistoryRunKind::Dreaming,
+                    at: outcome.report.finished_at.clone(),
+                    actor: "memory-dream".to_owned(),
+                    device_id: self.device_id.clone(),
+                    summary,
+                    revertible: !files.is_empty(),
+                    reverted_by: None,
+                    files,
+                };
+                if let Err(err) = self.run_blocking(move |s| s.append_history_run(run)).await {
+                    tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record dreaming run in .history/runs.jsonl");
+                }
             }
         }
         if outcome.note.as_deref() != Some("already_running") {

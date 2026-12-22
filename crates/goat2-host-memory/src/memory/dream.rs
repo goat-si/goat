@@ -46,6 +46,8 @@ mod async_now_tests;
 #[cfg(test)]
 mod family_tests;
 #[cfg(test)]
+mod fearless_pruning_recovery_tests;
+#[cfg(test)]
 mod fearless_pruning_tests;
 mod page_family;
 #[cfg(test)]
@@ -718,6 +720,13 @@ enum StagingState {
 struct StagedFileEntry {
     path: String,
     staged_rel: String,
+    /// Optional staged snapshot of `base_content` so crash recovery can reconstruct exact diffs
+    /// even for entries that already landed on disk (`AlreadyWritten`) before the crash.
+    #[serde(default)]
+    before_rel: Option<String>,
+    /// Original revision before the dream run (for crash-durable revertible run records).
+    #[serde(default)]
+    base_revision: Option<String>,
     base_sha256: String,
     new_sha256: String,
     is_l1: bool,

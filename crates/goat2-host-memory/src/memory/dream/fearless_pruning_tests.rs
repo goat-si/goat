@@ -616,6 +616,16 @@ async fn history_caps_at_newest_10_archives_to_dot_archive_and_forgets_cleanly()
         .await
         .expect("compaction sweep must succeed");
     assert_eq!(sweep.archived_history_entries, 5); // 16 total: 1 pinned (#2) + 15 non-pinned -> 5 overflow (#1, #3, #4, #5, #6)
+    let sweep_runs = svc
+        .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
+        .await
+        .unwrap();
+    assert!(
+        sweep_runs
+            .iter()
+            .any(|r| r.run_id.starts_with("dream-sweep-") && r.revertible),
+        "compaction sweep must publish a crash-durable revertible Dreaming run"
+    );
 
     let active = svc
         .read_file("playbooks/x.com.md".to_owned(), false)
