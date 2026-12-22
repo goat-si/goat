@@ -11,6 +11,27 @@ use super::tokenizer::EvalTok;
 use super::{const_bracket_key, ident_at};
 use std::collections::HashSet;
 
+#[cfg(test)]
+thread_local! {
+    static RANGE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one step of a scan over a range of tokens (tests only).
+fn step() {
+    #[cfg(test)]
+    RANGE_STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+#[cfg(test)]
+pub(super) fn reset_range_steps() {
+    RANGE_STEPS.with(|steps| steps.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn range_steps() -> usize {
+    RANGE_STEPS.with(std::cell::Cell::get)
+}
+
 /// APIs that open a connection, and `Proxy`, whose traps hand out whatever they wrap under another name.
 pub(super) const NETWORK_APIS: &[&str] = &[
     "fetch",
@@ -154,8 +175,167 @@ fn reads_member(tokens: &Toks, access: usize) -> bool {
         || (access > 0 && tokens.get(access - 1) == Some(&EvalTok::RBrace))
 }
 
+/// Window names that are everyday local names too (`const { top, left } = el.getBoundingClientRect()`).
+const EVERYDAY_NAMES: &[&str] = &["top", "parent", "self", "frames", "opener"];
+
+/// One of [EVERYDAY_NAMES] the code declares, and where in the code that declaration holds.
+struct Local<'a> {
+    name: &'a str,
+    from: usize,
+    to: usize,
+    /// The expression it takes its value from. A parameter has none: its value is the caller's.
+    source: Option<(usize, usize)>,
+    param: bool,
+}
+
+/// A declared name, pattern or parameter list in `[from, end)`, holding up to `to`.
+struct Declaration {
+    from: usize,
+    end: usize,
+    to: usize,
+    source: Option<(usize, usize)>,
+    param: bool,
+}
+
+/// The everyday names declared by `const`, `let`, `var` and parameter lists. Past a fixed amount of work it
+/// answers none, which only refuses more.
+fn collect_locals(tokens: &Toks) -> Vec<Local<'_>> {
+    const MAX_LOCALS: usize = 256;
+    let mut locals: Vec<Local<'_>> = Vec::new();
+    let mut budget = tokens.len().saturating_mul(4);
+    // The end of each open brace, and per open group whether a declaration list runs in it.
+    let mut scopes: Vec<usize> = Vec::new();
+    let mut declaring: Vec<bool> = vec![false];
+    for i in 0..tokens.len() {
+        let mut declare_at = None;
+        match &tokens[i] {
+            EvalTok::LBrace => {
+                scopes.push(find_matching_brace_end(tokens, i).unwrap_or(tokens.len()));
+                declaring.push(false);
+            }
+            EvalTok::LParen | EvalTok::LBracket => declaring.push(false),
+            EvalTok::RBrace => {
+                scopes.pop();
+                declaring.pop();
+            }
+            EvalTok::RParen | EvalTok::RBracket => {
+                declaring.pop();
+            }
+            EvalTok::Semi => {
+                if let Some(list) = declaring.last_mut() {
+                    *list = false;
+                }
+            }
+            EvalTok::Comma if declaring.last() == Some(&true) => declare_at = Some(i + 1),
+            EvalTok::Ident(word)
+                if matches!(word.as_str(), "const" | "let" | "var")
+                    && !(i > 0 && is_dot(tokens.get(i - 1))) =>
+            {
+                if let Some(list) = declaring.last_mut() {
+                    *list = true;
+                }
+                declare_at = Some(i + 1);
+            }
+            _ => {}
+        }
+        let mut lists: Vec<Declaration> = Vec::new();
+        if let Some(at) = declare_at {
+            let end = match tokens.get(at) {
+                Some(EvalTok::LBrace) => find_matching_brace_end(tokens, at),
+                Some(EvalTok::LBracket) => find_matching_bracket_end(tokens, at),
+                Some(EvalTok::Ident(_)) => Some(at + 1),
+                _ => None,
+            };
+            if let Some(end) = end {
+                let takes = tokens.get(end) == Some(&EvalTok::Eq)
+                    || matches!(ident_at(tokens, end), Some("of" | "in"));
+                let source = takes.then(|| (end + 1, operand_end(tokens, end + 1)));
+                let scope = scopes.last().copied().unwrap_or(tokens.len());
+                lists.push(Declaration {
+                    from: at,
+                    end,
+                    to: scope,
+                    source,
+                    param: false,
+                });
+            }
+        }
+        if tokens.get(i) == Some(&EvalTok::Arrow) && i > 0 {
+            let open = match tokens.get(i - 1) {
+                Some(EvalTok::RParen) => tokens.open_of(i - 1),
+                _ => Some(i - 1),
+            };
+            if let Some(open) = open {
+                let body = match tokens.get(i + 1) {
+                    Some(EvalTok::LBrace) => find_matching_brace_end(tokens, i + 1),
+                    _ => Some(operand_end(tokens, i + 1)),
+                };
+                lists.push(Declaration {
+                    from: open,
+                    end: i,
+                    to: body.unwrap_or(tokens.len()),
+                    source: None,
+                    param: true,
+                });
+            }
+        }
+        if ident_at(tokens, i) == Some("function")
+            && let Some(open) = (i + 1..=i + 2).find(|&p| tokens.get(p) == Some(&EvalTok::LParen))
+            && let Some(close) = find_matching_paren_end(tokens, open)
+            && let Some(body) = find_matching_brace_end(tokens, close)
+        {
+            lists.push(Declaration {
+                from: open,
+                end: close,
+                to: body,
+                source: None,
+                param: true,
+            });
+        }
+        for Declaration {
+            from,
+            end,
+            to,
+            source,
+            param,
+        } in lists
+        {
+            let work = (end - from) + source.map_or(0, |(s, e)| e - s);
+            if work > budget {
+                return Vec::new();
+            }
+            budget -= work;
+            for p in from..end {
+                step();
+                let Some(name) = ident_at(tokens, p).filter(|n| EVERYDAY_NAMES.contains(n)) else {
+                    continue;
+                };
+                // A key that renames (`{ top: t }`) or a default value (`a = top`) declares nothing.
+                let binds = tokens.get(p + 1) != Some(&EvalTok::Colon)
+                    && !(p > from
+                        && (is_dot(tokens.get(p - 1)) && !is_spread_end(tokens, p - 1)
+                            || tokens.get(p - 1) == Some(&EvalTok::Eq)));
+                if binds {
+                    if locals.len() == MAX_LOCALS {
+                        return Vec::new();
+                    }
+                    locals.push(Local {
+                        name,
+                        from,
+                        to,
+                        source,
+                        param,
+                    });
+                }
+            }
+        }
+    }
+    locals
+}
+
 /// Where the code uses a host object as a value of its own, as prefix counts over the tokens. A member read
-/// from one (`window.__STATE__`, `document.querySelectorAll('a')`) is not such a use, and neither is `typeof`.
+/// from one (`window.__STATE__`, `document.querySelectorAll('a')`) is not such a use, and neither is `typeof`, a
+/// comparison, or an everyday name the code declares itself from something else.
 struct HostValues {
     prefix: Vec<u32>,
 }
@@ -166,39 +346,118 @@ impl HostValues {
     const NAME_ROUNDS: usize = 8;
 
     fn find(tokens: &Toks, aliases: &SensitiveAliases) -> Self {
-        let mut held = vec![false; tokens.len()];
-        for (i, slot) in held.iter_mut().enumerate() {
-            *slot = is_host_value(tokens, i, aliases);
-        }
-        let mut found = Self::count(&held);
+        let base: Vec<bool> = (0..tokens.len())
+            .map(|i| is_host_value(tokens, i, aliases))
+            .collect();
+        let mut locals = collect_locals(tokens);
         let mut names: HashSet<&str> = HashSet::new();
-        for _ in 0..Self::NAME_ROUNDS {
-            let before = names.len();
+        let mut verdicts: HashSet<&str> = HashSet::new();
+        for round in 0.. {
+            let found = Self::count(tokens, &base, &locals, &names, &verdicts);
+            if round > Self::NAME_ROUNDS {
+                return found;
+            }
+            // A declared name whose value holds a host object is one. A parameter may be handed any host
+            // object the code uses.
+            let known = (locals.len(), names.len(), verdicts.len());
+            verdicts = found.comparison_results(tokens);
+            let any = found.within(0, tokens.len());
+            locals.retain(|local| {
+                let holds_host = local.param && any
+                    || local
+                        .source
+                        .is_some_and(|(s, e)| found.carried(tokens, s, e));
+                !holds_host
+            });
             for i in 1..tokens.len() {
-                if tokens.get(i) == Some(&EvalTok::Eq)
-                    && let Some(name) = ident_at(tokens, i - 1)
-                    && !(i > 1 && is_dot(tokens.get(i - 2)))
+                let source = match &tokens[i] {
+                    EvalTok::Eq => true,
+                    EvalTok::Ident(word) => word == "of",
+                    _ => false,
+                };
+                if !source {
+                    continue;
+                }
+                // `w = x`, `w ??= x`, `for (const w of x)`
+                let mut at = i - 1;
+                while at > 0
+                    && i - at < 3
+                    && matches!(tokens.get(at), Some(EvalTok::Other | EvalTok::Plus))
+                {
+                    at -= 1;
+                }
+                if let Some(name) = ident_at(tokens, at)
+                    && !(at > 0 && is_dot(tokens.get(at - 1)))
                     && !names.contains(name)
-                    && found.within(i + 1, operand_end(tokens, i + 1))
+                    && found.carried(tokens, i + 1, operand_end(tokens, i + 1))
                 {
                     names.insert(name);
                 }
             }
-            if names.len() == before {
-                break;
+            if known == (locals.len(), names.len(), verdicts.len()) {
+                return found;
             }
-            for (i, slot) in held.iter_mut().enumerate() {
-                *slot |= ident_at(tokens, i).is_some_and(|name| names.contains(name))
-                    && stands_alone(tokens, i, i + 1);
+            if round == Self::NAME_ROUNDS {
+                locals.clear();
+                verdicts.clear();
             }
-            found = Self::count(&held);
         }
-        found
+        Self { prefix: vec![0] }
     }
 
-    fn count(held: &[bool]) -> Self {
-        let mut prefix = vec![0u32; held.len() + 1];
-        for (i, &hit) in held.iter().enumerate() {
+    /// The names only ever assigned the answer of a comparison (`const inFrame = window !== top`). The alias
+    /// analysis reads such an assignment up to the operator and takes the name for the window.
+    fn comparison_results<'a>(&self, tokens: &'a Toks) -> HashSet<&'a str> {
+        let mut results: HashSet<&str> = HashSet::new();
+        let mut others: HashSet<&str> = HashSet::new();
+        let compared: Vec<bool> = tokens.iter().map(|t| t == &EvalTok::Compare).collect();
+        let compared = Self::over(&compared);
+        for i in 1..tokens.len() {
+            if tokens.get(i) != Some(&EvalTok::Eq) {
+                continue;
+            }
+            let Some(name) = ident_at(tokens, i - 1) else {
+                continue;
+            };
+            let end = operand_end(tokens, i + 1);
+            let compares = compared.within(i + 1, end);
+            if compares && !self.carried(tokens, i + 1, end) {
+                results.insert(name);
+            } else {
+                others.insert(name);
+            }
+        }
+        results.retain(|name| !others.contains(name));
+        results
+    }
+
+    fn count(
+        tokens: &Toks,
+        base: &[bool],
+        locals: &[Local<'_>],
+        names: &HashSet<&str>,
+        verdicts: &HashSet<&str>,
+    ) -> Self {
+        let mut hits = vec![false; base.len()];
+        for (i, &host) in base.iter().enumerate() {
+            let name = ident_at(tokens, i);
+            let local = host
+                && name.is_some_and(|name| {
+                    verdicts.contains(name)
+                        || locals
+                            .iter()
+                            .any(|l| l.name == name && (l.from..l.to).contains(&i))
+                });
+            hits[i] = (host && !local)
+                || (name.is_some_and(|name| names.contains(name))
+                    && stands_alone(tokens, i, i + 1));
+        }
+        Self::over(&hits)
+    }
+
+    fn over(hits: &[bool]) -> Self {
+        let mut prefix = vec![0u32; hits.len() + 1];
+        for (i, &hit) in hits.iter().enumerate() {
             prefix[i + 1] = prefix[i] + u32::from(hit);
         }
         Self { prefix }
@@ -208,15 +467,44 @@ impl HostValues {
         let end = end.min(self.prefix.len() - 1);
         start < end && self.prefix[end] > self.prefix[start]
     }
+
+    /// [Self::within] without the arguments of calls: what a call answers is not what it was given.
+    fn carried(&self, tokens: &Toks, start: usize, end: usize) -> bool {
+        let mut i = start;
+        while i < end {
+            step();
+            if tokens.get(i) == Some(&EvalTok::LParen)
+                && super::ends_value(tokens, i)
+                && let Some(after) = find_matching_paren_end(tokens, i)
+            {
+                i = after;
+                continue;
+            }
+            // A group left open runs to the end of the range.
+            let after = match tokens.get(i) {
+                Some(EvalTok::LParen) => find_matching_paren_end(tokens, i).unwrap_or(end),
+                Some(EvalTok::LBracket) => find_matching_bracket_end(tokens, i).unwrap_or(end),
+                Some(EvalTok::LBrace) => find_matching_brace_end(tokens, i).unwrap_or(end),
+                _ => i + 1,
+            };
+            if self.within(i, after) {
+                return true;
+            }
+            i = after;
+        }
+        false
+    }
 }
 
 /// Whether the value in `[start, end)` is used itself: not a member name, key or arrow parameter, not under
-/// `typeof`, and not read from or called.
+/// `typeof`, not compared, and not read from or called.
 fn stands_alone(tokens: &Toks, start: usize, end: usize) -> bool {
     let before = start.checked_sub(1);
     let next = tokens.get(end);
     !(before.is_some_and(|p| is_dot(tokens.get(p)) && !is_spread_end(tokens, p))
         || before.and_then(|p| ident_at(tokens, p)) == Some("typeof")
+        || before.and_then(|p| tokens.get(p)) == Some(&EvalTok::Compare)
+        || next == Some(&EvalTok::Compare)
         || is_dot(next)
         || matches!(
             next,
@@ -243,12 +531,8 @@ fn is_host_value(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
                 Some(EvalTok::LParen | EvalTok::LBracket | EvalTok::Eq)
             );
     }
-    let starts = match tokens.get(i) {
-        Some(EvalTok::Ident(_)) => true,
-        Some(EvalTok::LBracket | EvalTok::LParen) => !super::ends_value(tokens, i),
-        _ => false,
-    };
-    if !starts {
+    // A group or array that holds a host object holds the name of one too.
+    if ident_at(tokens, i).is_none() {
         return false;
     }
     let walk = walk_host_chain(tokens, i, tokens.len(), aliases, None, None);
@@ -261,6 +545,7 @@ fn operand_end(tokens: &Toks, start: usize) -> usize {
     let mut i = start;
     let mut after_value = false;
     while let Some(tok) = tokens.get(i) {
+        step();
         let end = match tok {
             EvalTok::LParen => find_matching_paren_end(tokens, i),
             EvalTok::LBracket => find_matching_bracket_end(tokens, i),
@@ -317,6 +602,8 @@ pub(super) fn reads_host_wholesale(
     names_host: bool,
 ) -> bool {
     let hosts = HostValues::find(tokens, aliases);
+    // The `__proto__` values already checked end here.
+    let mut proto_end = 0;
     // Whether each group open at this point is a brace.
     let mut groups: Vec<bool> = Vec::new();
     for i in 0..tokens.len() {
@@ -334,12 +621,17 @@ pub(super) fn reads_host_wholesale(
             {
                 return true;
             }
-            EvalTok::Ident(name) | EvalTok::Str(name)
-                if name == "__proto__"
-                    && matches!(tokens.get(i + 1), Some(EvalTok::Colon | EvalTok::Eq))
-                    && hosts.within(i + 2, operand_end(tokens, i + 2)) =>
-            {
-                return true;
+            // `{ __proto__: x }`, `o.__proto__ = x`, `o['__proto__'] = x`
+            EvalTok::Ident(name) | EvalTok::Str(name) if name == "__proto__" => {
+                let after = i + 1 + usize::from(tokens.get(i + 1) == Some(&EvalTok::RBracket));
+                if after >= proto_end
+                    && matches!(tokens.get(after), Some(EvalTok::Colon | EvalTok::Eq))
+                {
+                    proto_end = operand_end(tokens, after + 1);
+                    if hosts.within(after + 1, proto_end) {
+                        return true;
+                    }
+                }
             }
             _ => {}
         }

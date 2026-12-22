@@ -201,7 +201,7 @@ impl Toks {
         self.end.get(opener).copied().filter(|&e| e != NONE)
     }
 
-    fn open_of(&self, closer: usize) -> Option<usize> {
+    pub(super) fn open_of(&self, closer: usize) -> Option<usize> {
         self.open.get(closer).copied().filter(|&o| o != NONE)
     }
 }
@@ -507,6 +507,7 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
                 EvalTok::Comma
                     | EvalTok::Other
                     | EvalTok::Semi
+                    | EvalTok::Compare
                     | EvalTok::Colon
                     | EvalTok::Eq
                     | EvalTok::Arrow

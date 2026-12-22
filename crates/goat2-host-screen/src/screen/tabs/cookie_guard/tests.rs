@@ -545,6 +545,19 @@ const HOST_ACCESS_BLOCKED: &[&str] = &[
     "const w = window ?? self; Object.values(w)",
     "const c = ok ? 0 : window; const d = c || {}; Object.assign({}, d)",
     "const o = { __proto__: window }; o['fe'.concat('tch')]('/api')",
+    "o['__proto__'] = window; o.x",
+    "let w; w ??= window; Object.entries(w)",
+    "for (const w of [window ?? {}]) Object.entries(w)",
+    // An everyday name is still a window when nothing declares it, or when it is declared from one.
+    "Object.entries(top)",
+    "Object.entries(parent ?? {})",
+    "const { top } = window; Object.entries(top)",
+    "const self = window; const top = self; Object.entries(top)",
+    "const parent = frame.contentWindow; Object.assign({}, parent)",
+    "{ const top = 1 } Object.entries(top)",
+    "((top) => Object.entries(top))(window)",
+    "const f = (top) => Object.entries(top); f(self)",
+    "[window].map((parent) => Object.values(parent))",
     // Every spelling of a name.
     r"window['f\etch']('/api')",
     r"window['\146etch']('/api')",
@@ -594,6 +607,18 @@ const HOST_ACCESS_ALLOWED: &[&str] = &[
     "const top = window === parent; Object.entries({ a: 1 })",
     "const a = { b: 1 }; Object.entries(a); document.title",
     "const n = Object.keys(data).length; const d = document; d.title",
+    "document.title && /fetch/.test(document.title)",
+    "const t = document.title; /fetch/.test(t)",
+    "(() => { return /WebSocket/.test(document.title) })()",
+    "Object.entries([...document.querySelectorAll('td')].reduce((acc, el) => { const top = Math.round(el.getBoundingClientRect().top); (acc[top] ??= []).push(el.textContent); return acc; }, {}))",
+    "const {top, left} = el.getBoundingClientRect(); Object.assign({href: el.href}, {top, left})",
+    "const {top, left} = el.getBoundingClientRect(); Object.entries({top, left})",
+    "const {top, left} = el.getBoundingClientRect(); ({...{top, left}})",
+    "const r = el.getBoundingClientRect(), top = r.top; Object.entries({top})",
+    "Object.entries(rects.map(({ top, left }) => ({ top, left })))",
+    "for (const { parent } of rows) Object.values({ parent })",
+    "const inFrame = window !== window.top; Object.entries({inFrame})",
+    "const stats = countIn(document); Object.entries(stats)",
     r"document.querySelector('a\\.b')?.textContent",
     r"'line\n' + document.title",
     "performance.now()",
@@ -617,4 +642,31 @@ fn network_enumeration_and_script_elements_are_refused() {
         missed.is_empty() && refused.is_empty(),
         "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
     );
+}
+
+/// Following names, scopes and operands stays linear on hostile input, whether or not its groups close:
+/// four times the length costs about four times the work, never sixteen.
+#[test]
+fn host_object_analysis_does_not_rescan_nested_groups() {
+    for (open, close) in [
+        ("(a=(b=", ""),
+        ("f(a=", ""),
+        ("[a=", "]"),
+        ("const top=(", ")"),
+        ("(top=>{", "})"),
+        ("__proto__:a?", ""),
+        ("Object.entries(", ")"),
+    ] {
+        let work = |n: usize| {
+            let expr = format!("{}1{}", open.repeat(n), close.repeat(n));
+            super::host_access::reset_range_steps();
+            let _ = blocked(&expr);
+            super::host_access::range_steps()
+        };
+        let (small, large) = (work(500), work(2_000));
+        assert!(
+            large <= small * 5 + 4_096,
+            "{open:?}: {small} steps grew to {large}"
+        );
+    }
 }

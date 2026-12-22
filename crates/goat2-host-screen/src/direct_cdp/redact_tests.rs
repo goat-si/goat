@@ -268,3 +268,28 @@ fn observations_hide_short_codes_attached_to_other_text() {
         assert!(matches(text, &secrets), "{text}");
     }
 }
+
+/// The second number starts inside the first one's token and runs past it; and a token of many numbers is
+/// read once, not once per number.
+#[test]
+fn card_numbers_glued_together_are_masked_in_one_pass() {
+    let text = "a x4111111111111111b4242 4242 4242 4242 z";
+    assert_eq!(card_number_spans(text), [(2, text.len() - 2)]);
+    let masked = redact_observed_text(text);
+    assert!(!masked.contains(|c: char| c.is_ascii_digit()), "{masked}");
+    let token = "x9000000000001".repeat(1_000);
+    let spans = card_number_spans(&token);
+    assert_eq!(spans, [(0, token.len())]);
+}
+
+/// A long number that is no card (a timestamp) does not change how the text around it is read.
+#[test]
+fn timestamps_do_not_switch_the_order_of_the_rules() {
+    let secrets = DynamicSecrets::of_values(&["hunter22", "2026"]);
+    let text = "at 1766430000000 sk-proj-hunter22-AbCdEfGhIjKlMnOpQrStUvWx0123";
+    assert_eq!(cleaned(text, &secrets), "at 1766430000000 [REDACTED]");
+    assert_eq!(
+        cleaned("1766430000000 report2026final", &secrets),
+        "1766430000000 report[REDACTED]final"
+    );
+}

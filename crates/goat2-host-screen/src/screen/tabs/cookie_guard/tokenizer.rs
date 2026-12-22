@@ -19,6 +19,8 @@ pub(super) enum EvalTok {
     Arrow,
     /// `;`
     Semi,
+    /// `==`, `===`, `!=`, `!==`, `<=` or `>=`
+    Compare,
     Num,
     TmplStart,
     TmplExprStart,
@@ -227,8 +229,8 @@ pub(super) struct Tokenized {
     /// The bodies of the regular expressions read in operand position. Should V8 read a division
     /// there (a token this tokenizer misreads), the body is code, so the guard judges it as code too.
     ///
-    /// The flag says the literal opens where V8 can only read an operand (after `(`, `,`, `=`, `[`, `:`,
-    /// `=>` or at the start), so its body is a pattern and never runs.
+    /// The flag says the literal opens where V8 can only read an operand (after an
+    /// operator, an opening bracket, `return` or at the start), so its body is a pattern and never runs.
     pub(super) regex_bodies: Vec<(String, bool)>,
 }
 
@@ -520,17 +522,12 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                 match scan_regex(&chars, i, &mut regex_budget) {
                     RegexScan::Exhausted => ambiguous_regex = true,
                     RegexScan::Literal(end, body) if operand => {
-                        let only_operand = matches!(
-                            raw_tokens.last(),
-                            None | Some(
-                                EvalTok::LParen
-                                    | EvalTok::Comma
-                                    | EvalTok::Eq
-                                    | EvalTok::LBracket
-                                    | EvalTok::Colon
-                                    | EvalTok::Arrow
-                            )
-                        );
+                        let only_operand = match raw_tokens.last() {
+                            // `1./x/1` divides, and a keyword the list above misjudges might.
+                            Some(EvalTok::Dot | EvalTok::OptDot) => false,
+                            Some(EvalTok::Ident(word)) => word == "return",
+                            _ => true,
+                        };
                         raw_tokens.push(EvalTok::Other);
                         last_regex = Some(raw_tokens.len() - 1);
                         regex_bodies.push((body, only_operand));
@@ -712,7 +709,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             } else {
                 2
             };
-            raw_tokens.push(EvalTok::Other);
+            raw_tokens.push(EvalTok::Compare);
             continue;
         }
         let tok = match ch {

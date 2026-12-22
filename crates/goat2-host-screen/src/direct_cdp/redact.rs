@@ -129,58 +129,65 @@ pub(crate) struct FieldDescriptor {
 }
 
 pub(crate) fn contains_luhn_card_number(s: &str) -> bool {
-    !card_number_spans(s).is_empty()
+    (0..s.len()).any(|start| card_number_end(s.as_bytes(), start).is_some())
 }
-/// Byte ranges of the payment card numbers in s, in order and without overlaps. From each start the
-/// longest run of 13 to 19 digits that passes the Luhn check counts, with the ASCII letters and digits
-/// glued to it, so neither the last digits of a number nor the rest of a token that holds one stays in view.
+/// The end of the longest run of 13 to 19 digits from start that passes the Luhn check, spaces and dashes
+/// inside it aside.
+fn card_number_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if !bytes[start].is_ascii_digit()
+        || (start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'-'))
+    {
+        return None;
+    }
+    let mut digits = Vec::new();
+    let mut end = None;
+    for (at, &b) in bytes.iter().enumerate().skip(start) {
+        if b == b' ' || b == b'-' {
+            continue;
+        }
+        if !b.is_ascii_digit() || digits.len() == 19 {
+            break;
+        }
+        digits.push(b - b'0');
+        if digits.len() < 13 {
+            continue;
+        }
+        let sum: u32 = digits
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, d)| {
+                let n = u32::from(*d) * if i % 2 == 1 { 2 } else { 1 };
+                if n > 9 { n - 9 } else { n }
+            })
+            .sum();
+        if sum.is_multiple_of(10) && matches!(digits[0], 2..=6 | 9) {
+            end = Some(at + 1);
+        }
+    }
+    end
+}
+/// Byte ranges of the payment card numbers in s, in order and without overlaps. Each takes in the ASCII
+/// letters and digits glued to it, so neither the last digits of a number nor the rest of a token that holds
+/// one stays in view. Every byte is widened over once, however many numbers one token holds.
 fn card_number_spans(s: &str) -> Vec<(usize, usize)> {
     let bytes = s.as_bytes();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for start in 0..bytes.len() {
-        if !bytes[start].is_ascii_digit()
-            || (start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'-'))
-        {
-            continue;
-        }
-        let mut digits = Vec::new();
-        let mut end = None;
-        for (at, &b) in bytes.iter().enumerate().skip(start) {
-            if b.is_ascii_digit() {
-                digits.push(b - b'0');
-            } else if b != b' ' && b != b'-' {
-                break;
-            }
-            if digits.len() > 19 {
-                break;
-            }
-            if (13..=19).contains(&digits.len()) {
-                let sum: u32 = digits
-                    .iter()
-                    .rev()
-                    .enumerate()
-                    .map(|(i, d)| {
-                        let n = u32::from(*d) * if i % 2 == 1 { 2 } else { 1 };
-                        if n > 9 { n - 9 } else { n }
-                    })
-                    .sum();
-                if b.is_ascii_digit() && sum.is_multiple_of(10) && matches!(digits[0], 2..=6 | 9) {
-                    end = Some(at + 1);
-                }
-            }
-        }
-        let Some(mut end) = end else {
+        let Some(end) = card_number_end(bytes, start) else {
             continue;
         };
+        let covered = spans.last().map_or(0, |last| last.1);
+        let mut end = end.max(covered);
         while bytes.get(end).is_some_and(glued) {
             end += 1;
         }
         let mut start = start;
-        while start > 0 && glued(&bytes[start - 1]) {
+        while start > covered && glued(&bytes[start - 1]) {
             start -= 1;
         }
         match spans.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            Some(last) if start <= last.1 => last.1 = end,
             _ => spans.push((start, end)),
         }
     }
@@ -464,24 +471,17 @@ pub(crate) fn redact_layers(
         Some(redactor) => redactor.redact_text(&text),
         None => text,
     };
-    if !has_card_length_digits(raw) {
+    if !holds_card_digits(raw) {
         return mask_card_numbers(&known(rules(raw)));
     }
     let cut = absorb_glued(&known(raw.to_owned()));
     known(mask_card_numbers(&absorb_glued(&rules(&cut))))
 }
-/// Whether raw holds 13 or more digits in a row, spaces and dashes between them aside: anything a card rule,
-/// here or in the static rules, could cut.
-fn has_card_length_digits(raw: &str) -> bool {
-    let mut digits = 0;
-    raw.bytes().any(|b| {
-        if b.is_ascii_digit() {
-            digits += 1;
-        } else if b != b' ' && b != b'-' {
-            digits = 0;
-        }
-        digits >= 13
-    })
+/// Whether a card rule, here or in the static rules, would cut digits out of raw.
+fn holds_card_digits(raw: &str) -> bool {
+    raw.split(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '-'))
+        .filter(|run| run.bytes().filter(u8::is_ascii_digit).count() >= 13)
+        .any(|run| contains_luhn_card_number(run) || redact::redact_text(run) != run)
 }
 fn glued(b: &u8) -> bool {
     b.is_ascii_alphanumeric() || *b == b'_'
