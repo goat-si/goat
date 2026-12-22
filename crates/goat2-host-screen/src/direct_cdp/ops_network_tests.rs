@@ -83,6 +83,7 @@ fn replies_drop_the_oldest_entries_until_they_fit() {
 const PAGE: &str = r#"<html><head><title>Shop</title></head><body>
 <input type="password" id="pw" value="hunter2-field"><script>
 localStorage.setItem('cart', 'secret-cart-value');
+sessionStorage.setItem('cache:4532015112830366-Kq2LmZpWv7', '1');
 window.done = (async () => {
   await fetch('/api/user/42?token=query-secret');
   await fetch('/api/user/43');
@@ -109,9 +110,14 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
         while ws.next().await.is_some() {}
     });
     let server = Server::start(Arc::new(move |path| {
-        let set_cookie = ("Set-Cookie".to_owned(), "sid=cookie-secret-1".to_owned());
+        let set_cookie = |pair: &str| ("Set-Cookie".to_owned(), pair.to_owned());
+        // The second value holds a number that passes the card check.
+        let cookies = vec![
+            set_cookie("sid=cookie-secret-1"),
+            set_cookie("session_id=4532015112830366-Kq2LmZpWv7"),
+        ];
         match path {
-            "/" => ("text/html".to_owned(), vec![set_cookie], page.clone()),
+            "/" => ("text/html".to_owned(), cookies, page.clone()),
             "/missing" => {
                 let status = (":status".to_owned(), "404 Not Found".to_owned());
                 ("text/plain".to_owned(), vec![status], "no".to_owned())
@@ -200,6 +206,8 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
         (&json!(2), &json!(["GET"]))
     );
     assert_eq!(analysis["storageKeys"]["local"]["keys"], json!(["cart"]));
+    let session = &analysis["storageKeys"]["session"]["keys"];
+    assert_eq!(session, &json!(["cache:[REDACTED]"]));
     assert_eq!(analysis["failures"]["count"], 1);
     assert_eq!(analysis["endpoints"]["websocket"][0]["sent"], 1);
 
@@ -219,6 +227,7 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
             "hunter2-field",
             "body-secret",
             "secret-cart-value",
+            "Kq2LmZpWv7",
         ] {
             assert!(!reply.contains(secret), "{secret}: {reply}");
         }

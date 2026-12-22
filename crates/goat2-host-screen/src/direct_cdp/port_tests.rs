@@ -132,26 +132,23 @@ async fn egress_guard_blocks_metadata_private_and_public_to_loopback() {
         "params_not_allowed"
     );
     // A page without a loopback origin (here a data: frame) must not reach a loopback service by
-    // subresource or fetch, although the agent opened a loopback page in the same context.
+    // subresource, fetch or WebSocket, although the agent opened a loopback page in the same context.
     let probe = target.url("/probe");
+    let socket = target.url("/socket").replace("http:", "ws:");
     let frame = format!(
-        "<script>let n=0;const done=()=>{{if(++n===2)parent.postMessage('blocked','*')}};const i=new Image();i.onerror=done;i.onload=done;i.src='{probe}';fetch('{probe}?fetch').then(done,done)</script>"
+        "<script>let n=0;const done=()=>{{if(++n===3)parent.postMessage('blocked','*')}};const i=new Image();i.onerror=done;i.onload=done;i.src='{probe}';fetch('{probe}?fetch').then(done,done);new WebSocket('{socket}').onclose=done</script>"
     );
     let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, frame);
     let host_page = format!(
-        "<html><body><script>addEventListener('message',e=>{{document.title=e.data}})</script><iframe src=\"data:text/html;base64,{encoded}\"></iframe></body></html>"
+        "<html><body><script>addEventListener('message',e=>{{document.body.append(e.data)}})</script><iframe src=\"data:text/html;base64,{encoded}\"></iframe></body></html>"
     );
     let host = Server::start(Arc::new(move |_| {
         ("text/html".to_owned(), Vec::new(), host_page.clone())
     }))
     .await;
     let tab = open(&port, &host.url("/")).await;
-    // Both requests settled (failed) in the page before the server is checked.
-    let settled = eventually(|| async {
-        matches!(send(&port, json!({"op": "status", "tabRef": tab})).await,
-            ScreenTabOutcome::Ok { value: Some(v), .. } if v.as_value()["title"] == "blocked")
-    })
-    .await;
+    // All three settled (failed) in the page before the server is checked.
+    let settled = read_until(&port, &tab, "blocked").await;
     assert!(settled, "the data frame never finished its requests");
     assert!(
         target.hits().is_empty(),

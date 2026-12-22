@@ -309,11 +309,25 @@ pub(super) fn handle_with_target(
 }
 
 /// Lets the proxy pass a WebSocket a loopback page of a tab opens to another port of this computer.
-/// Only the tab's own session counts: a frame of another process is never taken for the page.
+/// Only the tab's own session counts: a frame of another process is never taken for the page. A data:
+/// frame shares the page's process and Chromium leaves the URL of its scripts out, so a socket no named
+/// script opened stays refused.
 fn on_socket_created(browser: &Browser, session: Option<&str>, params: &Value) {
     let Some(url) = str_at(params, "/url") else {
         return;
     };
+    let named_script = params
+        .pointer("/initiator/stack/callFrames")
+        .and_then(Value::as_array)
+        .is_some_and(|frames| {
+            frames
+                .iter()
+                .filter_map(|f| str_at(f, "/url"))
+                .any(|source| !source.is_empty() && !source.starts_with("data:"))
+        });
+    if !named_script {
+        return;
+    }
     let policy = (browser.policy)();
     let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(SessionRole::Tab(tab)) = session.and_then(|s| state.sessions.get(s))
