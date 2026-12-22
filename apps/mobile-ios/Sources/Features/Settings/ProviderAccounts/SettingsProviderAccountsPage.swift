@@ -88,18 +88,18 @@ struct SettingsProviderAccountsPage: View {
                 ForEach(model.orderedIDs.compactMap { id in model.environments.first { $0.id == id } }) { environment in
                     Section(environment.label) {
                         if !environment.canManageProviders {
-                            VStack(alignment: .leading) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(SettingsL10n.pair(en: "Limited permissions", ko: "제한된 권한", locale: effectiveLocale))
+                                    .font(.subheadline.weight(.semibold))
                                 Text(SettingsL10n.pair(
-                                    en: "This session can view \(environment.label)'s providers but can't change their settings.",
-                                    ko: "이 세션에서는 \(environment.label)의 공급자를 볼 수 있지만 설정을 변경할 수 없습니다.",
+                                    en: "This session can view and refresh \(environment.label)'s providers. Sign-in changes stay on desktop.",
+                                    ko: "이 세션에서는 \(environment.label)의 공급자를 보고 상태를 새로고침할 수 있습니다. 로그인 변경은 데스크톱에서 진행하세요.",
                                     locale: effectiveLocale
                                 ))
                                     .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
                             }
-                        } else {
-                            environmentContent(environment)
                         }
+                        environmentContent(environment)
                     }
                     .listRowBackground(palette.groupedCard.color)
                     .task(id: ProviderWatchToken(environmentID: environment.id, retry: retryGeneration)) { await model.watch(environmentID: environment.id) }
@@ -169,13 +169,18 @@ struct SettingsProviderAccountsPage: View {
         }
         ForEach(selected) { provider in
             VStack(alignment: .leading, spacing: 12) {
-                if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
+                if !environment.canManageProviders {
+                    if provider.modelRoute != "opencodex" {
+                        SettingsProviderReadOnlyStatusRow(environment: environment, provider: provider, client: client, onChange: { await model.load() })
+                    }
+                } else if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
                     SettingsProviderAccountAuthView(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                 }
-                if provider.driver == "claudeAgent" {
+                if environment.canManageProviders && provider.driver == "claudeAgent" {
                     SettingsClaudeAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                 }
-                if SettingsProviderAccountInclusion.supportsHome(driver: provider.driver) {
+                if (environment.canManageProviders || provider.modelRoute == "opencodex")
+                    && SettingsProviderAccountInclusion.supportsHome(driver: provider.driver) {
                     SettingsProviderHomeControls(environment: environment, provider: provider, client: client,
                                                  canOpen: canOpen, onOpen: onOpen, onChange: { await model.load() })
                 }
@@ -185,7 +190,9 @@ struct SettingsProviderAccountsPage: View {
             .accessibilityValue(selection.highlighted?.instanceID == provider.instanceID ? "Requested provider setup" : "")
             .accessibilityAddTraits(selection.highlighted?.instanceID == provider.instanceID ? .isSelected : [])
         }
-        SettingsAddClaudeAccount(environment: environment, client: client, onChange: { await model.load() })
+        if environment.canManageProviders {
+            SettingsAddClaudeAccount(environment: environment, client: client, onChange: { await model.load() })
+        }
         if selected.isEmpty && !applies {
             Text(SettingsL10n.pair(
                 en: "Other providers can be configured in web or desktop Settings.",

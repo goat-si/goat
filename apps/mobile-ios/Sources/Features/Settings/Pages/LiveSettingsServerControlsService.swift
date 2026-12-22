@@ -86,6 +86,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             var readiness = machine.computerUse
             var emergencyStopped = cache.emergencyStopped(machine.id) ?? false
 
+            let resolvedCapabilities: ServerControlsCapabilities = isPreviewClient ? .allEnabled : .goat2Host
             if let live {
                 if !live.frames.botSettings.snapshot(for: machine.id).settingsReceived {
                     _ = await live.frames.botSettings.waitForSettings(
@@ -135,10 +136,10 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     readiness = Self.parseReadiness(perms)
                 }
 
-                // Only fall back to `rescan_global_skills` for `disabledBuiltInSkills` when
-                // `HostSettings` did not hydrate from `subscribe_settings` so authoritative
-                // open/future disabled skill names are never clobbered.
+                // Only fall back to `rescan_global_skills` when `HostSettings` did not hydrate and the
+                // session holds `settings:write` (`phone_policy.rs:479`).
                 if !hydratedFromHost,
+                   canWrite,
                    let sec = client as? any GoatSecondarySettingsClientProtocol,
                    let skillsInv = try? await sec.rescanGlobalSkills(
                        environmentID: machine.id,
@@ -160,7 +161,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 label: machine.label,
                 canWrite: canWrite,
                 settings: settings,
-                capabilities: isPreviewClient ? .allEnabled : .goat2Host,
+                capabilities: resolvedCapabilities,
                 computerUseReadiness: readiness,
                 computerUseEmergencyStopped: emergencyStopped
             ))
@@ -245,8 +246,9 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             cache.set(next, for: environmentID)
             return next.cuaAllowedApps
         }
-        // GOAT 2 host enforces app revocation as LocalUiOnly and requires a thread-scoped
-        // `revoke_computer_use_app`; never send a non-existent RPC or fake local removal.
+        _ = try await mobileLiveClient(client)
+        // `crates/goat2-host-ws/src/ws/phone_policy.rs` enforces `RevokeComputerUseApp` as `LocalUiOnly`
+        // on paired phone sockets; refuse honestly instead of spamming RPCs or faking local removal.
         throw GoatCoreError.rpcFailure(
             message: "Removing always-allowed Computer Use apps is only available from GOAT on desktop."
         )

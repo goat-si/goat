@@ -30,6 +30,9 @@ public final class MediaStudioViewModel {
     public var viewerItemId: String?
     public var isPickingReference: Bool = false
     public var isProvidersSheetPresented: Bool = false
+    public var isMaskCanvasPresented: Bool = false
+    public private(set) var maskPreviewData: Data?
+    public private(set) var isUploadingMask: Bool = false
     public var activeOptionSheet: MediaStudioOptionKind?
     public var capsuleHint: String?
     public private(set) var nowMs: Int64
@@ -123,6 +126,51 @@ public final class MediaStudioViewModel {
 
     public var isFiltered: Bool {
         filter != .all
+    }
+
+    /// True when the active draft can paint an inpainting mask (Edit mode, source image attached,
+    /// and the active edit model supports masks).
+    public var canEditMask: Bool {
+        draft.mode == .edit && !draft.references.isEmpty && (resolvedModel?.supportsMask == true)
+    }
+
+    public var primaryMaskReference: MediaStudioReference? {
+        draft.references.first
+    }
+
+    public func openMaskCanvas() {
+        guard canEditMask else { return }
+        isMaskCanvasPresented = true
+    }
+
+    @discardableResult
+    public func applyMaskPNG(_ pngData: Data) async -> Bool {
+        guard !Task.isCancelled, !disposed, !pngData.isEmpty else { return false }
+        isUploadingMask = true
+        defer { isUploadingMask = false }
+        do {
+            let uploaded = try await client.uploadMediaInput(
+                environmentId: environmentId,
+                data: pngData,
+                mimeType: "image/png"
+            )
+            guard !Task.isCancelled, !disposed else { return false }
+            draft.maskPath = uploaded.path
+            maskPreviewData = pngData
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            if !Task.isCancelled && !disposed {
+                capsuleHint = MediaL10n.couldNotAddImage()
+            }
+            return false
+        }
+    }
+
+    public func clearMask() {
+        draft.maskPath = nil
+        maskPreviewData = nil
     }
 
     public func tickClock() {
@@ -560,6 +608,9 @@ public final class MediaStudioViewModel {
     public func removeReference(at index: Int) {
         guard draft.references.indices.contains(index) else { return }
         draft.references.remove(at: index)
+        if index == 0 || draft.references.isEmpty {
+            clearMask()
+        }
     }
 
     public func beginPickingFromLibrary() {
@@ -582,11 +633,13 @@ public final class MediaStudioViewModel {
 
     public func applyEditFromViewer(_ item: MediaLibraryItem) {
         draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .edit)
+        maskPreviewData = nil
         viewerItemId = nil
     }
 
     public func applyReuseFromViewer(_ item: MediaLibraryItem) {
         draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .reuse)
+        maskPreviewData = nil
         viewerItemId = nil
     }
 

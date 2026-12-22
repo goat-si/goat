@@ -69,7 +69,7 @@ public struct MediaStudioScreen: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(action: onBack) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(palette.icon.color)
                     }
                     .accessibilityLabel(MediaL10n.back(locale: effectiveLocale))
@@ -82,7 +82,7 @@ public struct MediaStudioScreen: View {
                             viewModel.cancelPickingFromLibrary()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(palette.icon.color)
                         }
                         .accessibilityLabel(MediaL10n.cancel(locale: effectiveLocale))
@@ -93,7 +93,7 @@ public struct MediaStudioScreen: View {
                             viewModel.isProvidersSheetPresented = true
                         } label: {
                             Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 17, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(palette.icon.color)
                         }
                         .accessibilityLabel(MediaL10n.providers(locale: effectiveLocale))
@@ -135,6 +135,14 @@ public struct MediaStudioScreen: View {
             }
             .environment(\.goatPalette, palette)
         }
+        .sheet(isPresented: $viewModel.isMaskCanvasPresented) {
+            if let reference = viewModel.primaryMaskReference {
+                MediaStudioMaskCanvasSheet(viewModel: viewModel, reference: reference) {
+                    viewModel.isMaskCanvasPresented = false
+                }
+                .environment(\.goatPalette, palette)
+            }
+        }
         .modifier(MediaStudioViewerPresentation(viewModel: viewModel))
     }
 
@@ -151,16 +159,16 @@ public struct MediaStudioScreen: View {
                 )
                 .overlay {
                     Image(systemName: "photo")
-                        .font(.system(size: 22, weight: .regular))
+                        .font(.title3)
                         .foregroundStyle(palette.iconMuted.color)
                 }
 
             Text(MediaL10n.connectHostTitle(locale: effectiveLocale))
-                .font(.system(size: 16, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(palette.foreground.color)
 
             Text(MediaL10n.connectHostMessage(locale: effectiveLocale))
-                .font(.system(size: 14, weight: .regular))
+                .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
         }
@@ -199,7 +207,7 @@ public struct MediaStudioScreen: View {
                     viewModel.setFilter(filter)
                 } label: {
                     Text(MediaL10n.filterLabel(filter, locale: effectiveLocale))
-                        .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                        .font(.subheadline.weight(selected ? .semibold : .regular))
                         .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -274,15 +282,15 @@ public struct MediaStudioScreen: View {
     private var errorCard: some View {
         VStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 22, weight: .regular))
+                .font(.title3)
                 .foregroundStyle(palette.iconMuted.color)
 
             Text(MediaL10n.loadFailedTitle(locale: effectiveLocale))
-                .font(.system(size: 14, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
 
             Text(MediaL10n.loadFailedMessage(locale: effectiveLocale))
-                .font(.system(size: 12, weight: .regular))
+                .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
 
@@ -290,7 +298,7 @@ public struct MediaStudioScreen: View {
                 Task { await viewModel.refresh() }
             } label: {
                 Text(MediaL10n.retry(locale: effectiveLocale))
-                    .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                    .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
@@ -327,7 +335,7 @@ public struct MediaStudioScreen: View {
                 )
                 .overlay {
                     Image(systemName: "photo")
-                        .font(.system(size: 22, weight: .regular))
+                        .font(.title3)
                         .foregroundStyle(palette.iconMuted.color)
                 }
                 .padding(.bottom, 2)
@@ -337,7 +345,7 @@ public struct MediaStudioScreen: View {
                     ? MediaL10n.emptyFilteredTitle(locale: effectiveLocale)
                     : MediaL10n.emptyTitle(locale: effectiveLocale)
             )
-                .font(.system(size: 16, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(palette.foreground.color)
 
             Text(
@@ -345,7 +353,7 @@ public struct MediaStudioScreen: View {
                     ? MediaL10n.emptyFilteredMessage(locale: effectiveLocale)
                     : MediaL10n.emptyMessage(locale: effectiveLocale)
             )
-            .font(.system(size: 13, weight: .regular))
+            .font(.footnote)
             .foregroundStyle(palette.foregroundMuted.color)
             .multilineTextAlignment(.center)
 
@@ -354,7 +362,7 @@ public struct MediaStudioScreen: View {
                     viewModel.setFilter(.all)
                 } label: {
                     Text(MediaL10n.showAll(locale: effectiveLocale))
-                        .font(.system(size: 13, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                        .font(.footnote.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -374,7 +382,7 @@ public struct MediaStudioScreen: View {
                             viewModel.applyStarterPrompt(prompt)
                         } label: {
                             Text(prompt)
-                                .font(.system(size: 13, weight: .regular))
+                                .font(.footnote)
                                 .foregroundStyle(palette.foreground.color)
                                 .lineLimit(1)
                                 .padding(.horizontal, 14)

@@ -96,6 +96,9 @@ public final class SettingsAccountViewModel {
     public private(set) var copiedAccountID = false
     public private(set) var actionError: String?
     public private(set) var deletedNotice: SettingsAccountDeletedNotice?
+    public private(set) var recordedDeletionSteps: [SettingsAccountStep] = []
+    public private(set) var recordedDeletionInFlight = false
+    public private(set) var recordedDeletionError: String?
 
     @ObservationIgnored private let machine: SettingsMachineRecord?
     @ObservationIgnored private let service: (any SettingsAccountServing)?
@@ -229,19 +232,63 @@ public final class SettingsAccountViewModel {
     public var accountIDToggleLabel: String { revealedAccountID ? SettingsAccountCopy.hideID : SettingsAccountCopy.showID }
     public var providerLabel: String { SettingsAccountLabels.provider(status?.account?.provider ?? "") }
     public var tierLabel: String? { status?.earlyAccessTier.map(SettingsAccountLabels.tier) }
-    public var meshBindingLabel: String { status?.meshBound == true ? SettingsAccountCopy.bound : SettingsAccountCopy.notBound }
+    public var isMeshBound: Bool { status?.meshBound == true }
+    public var meshBindingLabel: String { isMeshBound ? SettingsAccountCopy.bound : SettingsAccountCopy.notBound }
     public var machineLabel: String { machine?.label ?? "" }
 
     public var showsPendingDeletion: Bool {
-        phase == .ready && status?.deletionPending == true
+        phase == .ready && (status?.deletionPending == true || status?.pendingDeletionInFlight == true || recordedDeletionInFlight)
+    }
+    public var pendingDeletionEmail: String? {
+        guard let email = status?.pendingDeletionEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty else {
+            return nil
+        }
+        return email
+    }
+    public var pendingDeletionMaskedAccountID: String? {
+        guard let id = status?.pendingDeletionAccountID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            return nil
+        }
+        return SettingsAccountIDMask.mask(id)
     }
     public var pendingDeletionIdentity: String? {
-        if let email = status?.pendingDeletionEmail, !email.isEmpty { return email }
-        if let id = status?.pendingDeletionAccountID, !id.isEmpty { return SettingsAccountIDMask.mask(id) }
+        if let email = pendingDeletionEmail { return email }
+        if let masked = pendingDeletionMaskedAccountID { return masked }
         return nil
     }
+    public var pendingDeletionInFlight: Bool {
+        recordedDeletionInFlight || status?.pendingDeletionInFlight == true
+    }
+    public var pendingDeletionSteps: [SettingsAccountStep] {
+        if !recordedDeletionSteps.isEmpty { return recordedDeletionSteps }
+        return status?.pendingDeletionSteps ?? []
+    }
+    public var pendingDeletionError: String? {
+        recordedDeletionError ?? status?.pendingDeletionError
+    }
+    public var showsSubscriptionCard: Bool {
+        showsProfile && (tierLabel != nil || status?.billingPlanName != nil || status?.billingStatus != nil)
+    }
+    public var subscriptionPlanLabel: String {
+        if let billing = status?.billingPlanName?.trimmingCharacters(in: .whitespacesAndNewlines), !billing.isEmpty {
+            switch billing.lowercased() {
+            case "ultra", "pro", "free", "waitlist":
+                return SettingsAccountLabels.tier(billing)
+            default:
+                return billing
+            }
+        }
+        if let tier = tierLabel { return tier }
+        return "Free"
+    }
+    public var subscriptionBillingStatus: String? {
+        status?.billingStatus
+    }
+    public var activeRunsCount: Int {
+        max(0, status?.activeRunsCount ?? 0)
+    }
     public var showsNotSignedIn: Bool {
-        phase == .ready && status != nil && status?.authenticated != true && status?.deletionPending != true
+        phase == .ready && status != nil && status?.authenticated != true && !showsPendingDeletion
     }
     public var showsDeletionHold: Bool { showsNotSignedIn && status?.deletionHold == true }
     public var showsDanger: Bool {
@@ -349,7 +396,24 @@ public final class SettingsAccountViewModel {
         }
     }
 
-    public func noteDeleted(_ notice: SettingsAccountDeletedNotice) { deletedNotice = notice }
+    public func noteDeleted(_ notice: SettingsAccountDeletedNotice) {
+        deletedNotice = notice
+        recordedDeletionInFlight = false
+        recordedDeletionError = nil
+        if !notice.partialWarnings.isEmpty {
+            recordedDeletionSteps = notice.partialWarnings
+        }
+    }
+
+    public func recordDeletionProgress(
+        steps: [SettingsAccountStep],
+        inFlight: Bool,
+        error: String?
+    ) {
+        if !steps.isEmpty { recordedDeletionSteps = steps }
+        recordedDeletionInFlight = inFlight
+        recordedDeletionError = error
+    }
 
     private var afterDeletionUnbindOnly: Bool {
         guard let status, !status.authenticated, !status.deletionPending, status.meshBound else { return false }
@@ -370,7 +434,15 @@ public final class SettingsAccountViewModel {
         if initial && status == nil { phase = .checking }
         defer { isLoading = false }
         do {
-            status = try await service.loadStatus(machineID: machine.id)
+            let loaded = try await service.loadStatus(machineID: machine.id)
+            status = loaded
+            if !loaded.deletionPending && !loaded.pendingDeletionInFlight {
+                recordedDeletionInFlight = false
+                recordedDeletionError = nil
+                if deletedNotice == nil {
+                    recordedDeletionSteps = []
+                }
+            }
             phase = .ready
             await loadSideData(service: service, machineID: machine.id)
         } catch {

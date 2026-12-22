@@ -7,11 +7,49 @@ import SwiftUI
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @SceneStorage(AdaptiveSceneSnapshot.padShellStorageKey) private var persistedSceneJSON: String = ""
+    @SceneStorage(AdaptiveSceneSnapshot.padShellSceneIDStorageKey) private var storedSceneID: String = ""
+    @ScaledMetric(relativeTo: .title3) private var composeButtonDiameter: CGFloat = 56
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
+    let explicitSceneID: String?
+    let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
     @State private var visibilityReasserts = 0
+    @State private var hasRestoredPadScene = false
+
+    init(
+        viewModel: WorkspaceViewModel,
+        collapsed: Bool,
+        sceneID: String? = nil,
+        onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.collapsed = collapsed
+        self.explicitSceneID = sceneID
+        self.onOpenNewWindow = onOpenNewWindow
+    }
+
+    private var effectiveSceneID: String {
+        if let explicitSceneID, !explicitSceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return explicitSceneID
+        }
+        return storedSceneID.isEmpty ? "pad-scene-pending" : storedSceneID
+    }
+
+    private var canOpenNewWindow: Bool {
+        onOpenNewWindow != nil || GoatMultiWindowLauncher.supportsMultipleScenes
+    }
+
+    private var sceneSyncSnapshot: AdaptiveSceneSnapshot {
+        PadSceneRestorationCoordinator.capture(
+            sceneID: effectiveSceneID,
+            viewModel: viewModel,
+            columnVisibility: columnVisibility,
+            savedAtMs: 0
+        )
+    }
 
     var body: some View {
         @Bindable var navigator = viewModel.navigator
@@ -50,6 +88,21 @@ struct WorkspacePadShell: View {
                                     }
                                     .accessibilityLabel("Toggle sidebar")
                                 }
+                                if canOpenNewWindow,
+                                   (sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil) {
+                                    ToolbarItem(placement: .primaryAction) {
+                                        Button {
+                                            openCurrentInNewWindow()
+                                        } label: {
+                                            Image(systemName: "rectangle.badge.plus")
+                                        }
+                                        .accessibilityLabel(
+                                            GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                                                ? "새 창에서 열기"
+                                                : "Open in new window"
+                                        )
+                                    }
+                                }
                             }
                             .goatRouteDestinations()
                     }
@@ -59,6 +112,15 @@ struct WorkspacePadShell: View {
                 // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
                 .workspaceFilesInspector(viewModel)
             }
+        }
+        .onAppear {
+            restorePadSceneIfNeeded()
+        }
+        .onChange(of: sceneSyncSnapshot) { _, _ in
+            persistPadSceneState()
+        }
+        .onContinueUserActivity(AdaptiveSceneSnapshot.userActivityType) { activity in
+            handlePadSceneHandoff(activity)
         }
         .background {
             GoatHardwareKeyboardCommandsHost(
@@ -187,9 +249,9 @@ struct WorkspacePadShell: View {
                                 viewModel.startNewTask()
                             } label: {
                                 Image(systemName: "square.and.pencil")
-                                    .font(.system(size: 19, weight: .medium))
+                                    .font(.title3.weight(.medium))
                                     .foregroundStyle(palette.icon.color)
-                                    .frame(width: 56, height: 56)
+                                    .frame(width: max(56, composeButtonDiameter), height: max(56, composeButtonDiameter))
                                     .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                             }
                             .buttonStyle(.plain)
@@ -212,6 +274,63 @@ struct WorkspacePadShell: View {
     private var showsCompose: Bool {
         collapsed && !viewModel.navigator.isSettingsOpen && viewModel.selectedTab == .threads && viewModel.canStartNewTask
     }
+
+    private func ensurePerSceneID() {
+        if explicitSceneID == nil && storedSceneID.isEmpty {
+            storedSceneID = UUID().uuidString
+        }
+    }
+
+    private func restorePadSceneIfNeeded() {
+        guard !hasRestoredPadScene else { return }
+        hasRestoredPadScene = true
+        ensurePerSceneID()
+        guard let snapshot = AdaptiveSceneSnapshot.decoded(from: persistedSceneJSON) else {
+            persistPadSceneState()
+            return
+        }
+        if explicitSceneID == nil && !snapshot.sceneID.isEmpty {
+            storedSceneID = snapshot.sceneID
+        }
+        columnVisibility = PadSceneRestorationCoordinator.restore(snapshot: snapshot, into: viewModel)
+    }
+
+    private func handlePadSceneHandoff(_ activity: NSUserActivity) {
+        guard let snapshot = AdaptiveSceneSnapshot.from(userActivity: activity) else { return }
+        hasRestoredPadScene = true
+        if explicitSceneID == nil && !snapshot.sceneID.isEmpty {
+            storedSceneID = snapshot.sceneID
+        }
+        columnVisibility = PadSceneRestorationCoordinator.applyHandoff(snapshot: snapshot, into: viewModel)
+        if let json = snapshot.encodedJSON() {
+            persistedSceneJSON = json
+        }
+    }
+
+    private func persistPadSceneState() {
+        ensurePerSceneID()
+        let snapshot = PadSceneRestorationCoordinator.capture(
+            sceneID: effectiveSceneID,
+            viewModel: viewModel,
+            columnVisibility: columnVisibility
+        )
+        if let json = snapshot.encodedJSON() {
+            persistedSceneJSON = json
+        }
+    }
+
+    private func openCurrentInNewWindow() {
+        ensurePerSceneID()
+        let snapshot = PadSceneRestorationCoordinator.makeNewWindowSnapshot(
+            from: viewModel,
+            columnVisibility: columnVisibility
+        )
+        if let onOpenNewWindow {
+            onOpenNewWindow(snapshot)
+        } else {
+            _ = GoatMultiWindowLauncher.openNewWindow(snapshot: snapshot)
+        }
+    }
 }
 
 /// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`): Inbox and Library show a
@@ -219,6 +338,7 @@ struct WorkspacePadShell: View {
 struct WorkspaceEmptyDetail: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolFrameSize: CGFloat = 34
     let slot: WorkspaceSlot
     /// `nil` while New thread has no screen to open; the button then stays hidden.
     let onStartNewTask: (() -> Void)?
@@ -249,8 +369,9 @@ struct WorkspaceEmptyDetail: View {
     private func prompt(title: String, detail: String, showsNewThread: Bool) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "sidebar.left")
-                .font(.system(size: 34))
+                .font(.largeTitle)
                 .symbolRenderingMode(.hierarchical)
+                .frame(minWidth: symbolFrameSize, minHeight: symbolFrameSize)
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(title)

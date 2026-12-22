@@ -194,7 +194,7 @@ public struct MediaStudioOptionsSheet: View {
                 }
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(palette.icon.color)
                         .accessibilityHidden(true)
                 }
@@ -433,7 +433,7 @@ private struct MediaStudioSheetContainer<Content: View>: View {
     private var closeButton: some View {
         Button(action: onClose) {
             Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.icon.color)
                 .goatMinTouchTarget()
         }

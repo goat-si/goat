@@ -72,39 +72,22 @@ public struct SettingsAccountPage: View {
             }
             if model.showsPendingDeletion {
                 Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .foregroundStyle(palette.danger.color)
-                            Text("Account deletion pending")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(palette.danger.color)
-                        }
-                        Text("Your previous cloud account deletion did not finish. Complete it below to finish removing cloud access.")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let identity = model.pendingDeletionIdentity {
-                            Text(identity)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(palette.foreground.color)
-                        }
-                        if model.canOpenDelete {
-                            Button {
-                                model.openDelete()
-                            } label: {
-                                Text("Retry completing deletion")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.primaryForeground.color)
-                                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                                    .background(palette.danger.color)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .buttonStyle(.settingsRowAction)
-                        }
-                    }
-                    .padding(.vertical, 4)
+                    SettingsAccountPendingDeletionCard(
+                        email: model.pendingDeletionEmail,
+                        maskedAccountID: model.pendingDeletionMaskedAccountID,
+                        inFlight: model.pendingDeletionInFlight,
+                        busy: model.refreshDisabled,
+                        steps: model.pendingDeletionSteps,
+                        error: model.pendingDeletionError,
+                        canRetryDeletion: model.canOpenDelete,
+                        onRetryDeletion: { model.openDelete() },
+                        onRefreshStatus: { Task { await model.refresh() } }
+                    )
                     .listRowBackground(palette.card.color)
+                } header: {
+                    sectionHeader(
+                        GoatL10n.isKoreanLocale(effectiveLocale) ? "계정 삭제 복구" : "Deletion recovery"
+                    )
                 }
             }
             if let deleted = model.deletedNotice {
@@ -192,6 +175,21 @@ public struct SettingsAccountPage: View {
                     }
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card.color)
+                }
+                if model.showsSubscriptionCard {
+                    Section {
+                        SettingsAccountSubscriptionCard(
+                            planLabel: model.subscriptionPlanLabel,
+                            billingStatus: model.subscriptionBillingStatus,
+                            meshBound: model.isMeshBound,
+                            activeRunsCount: model.activeRunsCount
+                        )
+                        .listRowBackground(palette.card.color)
+                    } header: {
+                        sectionHeader(
+                            GoatL10n.isKoreanLocale(effectiveLocale) ? "구독 및 결제" : "Subscription & billing"
+                        )
+                    }
                 }
                 Section {
                     Button { model.requestSignOut() } label: {

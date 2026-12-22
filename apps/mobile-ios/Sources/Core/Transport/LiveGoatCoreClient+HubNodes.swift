@@ -2,13 +2,17 @@ import Foundation
 
 /// Live Hub Nodes service backed by `LiveGoatCoreClient`'s `subscribe_fleet` projection,
 /// R-17D `SupervisorHandle` Hub failover state, and canonical `dismiss_dev_import_offer` RPC.
+/// Hub-admin mutations that remain `LocalUiOnly` in `crates/goat2-host-ws/src/ws/phone_policy.rs`
+/// fail closed with an explicit desktop/web refusal instead of faking local persistence or no-oping.
 @MainActor
 public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
     private let client: any GoatCoreClientProtocol
     private let machines: @MainActor () -> [SettingsMachineRecord]
-    private var autoJoinByHub: [String: Bool] = [:]
 
-    public init(client: any GoatCoreClientProtocol, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
+    public init(
+        client: any GoatCoreClientProtocol,
+        machines: @escaping @MainActor () -> [SettingsMachineRecord]
+    ) {
         self.client = client
         self.machines = machines
     }
@@ -22,7 +26,7 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
             return SettingsHubNodesSnapshot(
                 hubID: hubID, hubLabel: hubLabel, hubConnected: hubConnected,
                 accessNotice: hubConnected ? nil : .hubOff,
-                autoJoinCloudMachines: autoJoinByHub[hubID] ?? false,
+                autoJoinCloudMachines: false,
                 disposable: .unsupported, connectProxyEnabled: nil, supportsDeviceList: false, nodes: []
             )
         }
@@ -49,18 +53,25 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
         return SettingsHubNodesSnapshot(
             hubID: hubID, hubLabel: hubLabel, hubConnected: hubConnected,
             accessNotice: !hubConnected ? nil : (hasHubScope ? nil : .noAccess),
-            autoJoinCloudMachines: autoJoinByHub[hubID] ?? false,
+            autoJoinCloudMachines: false,
             disposable: .unsupported, connectProxyEnabled: nil, supportsDeviceList: true,
             errorText: nil, relayWarning: nil, openCodexLinkError: nil, importNotices: [], nodes: rows
         )
     }
 
-    public func setAutoJoinCloudMachines(hubID: String, enabled: Bool) async throws { autoJoinByHub[hubID] = enabled }
-    public func setAttachDisposableMachines(hubID: String, enabled: Bool) async throws { _ = (hubID, enabled) }
-
     /// Phone-socket `LocalUiOnly` operations (`crates/goat2-host-ws/src/ws/phone_policy.rs`) refuse honestly.
     private func localOnlyRefusal(_ action: String) -> GoatCoreError {
         .rpcFailure(message: "\(action) is only available from GOAT on desktop or web.")
+    }
+
+    public func setAutoJoinCloudMachines(hubID: String, enabled: Bool) async throws {
+        _ = (hubID, enabled)
+        throw localOnlyRefusal("Changing automatic cloud machine join")
+    }
+
+    public func setAttachDisposableMachines(hubID: String, enabled: Bool) async throws {
+        _ = (hubID, enabled)
+        throw localOnlyRefusal("Attaching disposable machines")
     }
 
     public func refreshDisposableMachines(hubID: String) async throws { throw localOnlyRefusal("Refreshing disposable machines") }

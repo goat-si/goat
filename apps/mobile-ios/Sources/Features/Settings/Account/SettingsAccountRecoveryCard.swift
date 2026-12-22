@@ -1,0 +1,357 @@
+import SwiftUI
+
+/// Step-by-step pending account deletion recovery card matching Web `AccountDeletionPendingCard.tsx`
+/// (`AccountSettingsPage.tsx:743-754`) with full EN/KO localization and Dynamic Type (`U-P2-4`).
+public struct SettingsAccountPendingDeletionCard: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    public let email: String?
+    public let maskedAccountID: String?
+    public let inFlight: Bool
+    public let busy: Bool
+    public let steps: [SettingsAccountStep]
+    public let error: String?
+    public let canRetryDeletion: Bool
+    public let onRetryDeletion: () -> Void
+    public let onRefreshStatus: (() -> Void)?
+
+    public init(
+        email: String?,
+        maskedAccountID: String?,
+        inFlight: Bool,
+        busy: Bool,
+        steps: [SettingsAccountStep],
+        error: String?,
+        canRetryDeletion: Bool,
+        onRetryDeletion: @escaping () -> Void,
+        onRefreshStatus: (() -> Void)? = nil
+    ) {
+        self.email = email
+        self.maskedAccountID = maskedAccountID
+        self.inFlight = inFlight
+        self.busy = busy
+        self.steps = steps
+        self.error = error
+        self.canRetryDeletion = canRetryDeletion
+        self.onRetryDeletion = onRetryDeletion
+        self.onRefreshStatus = onRefreshStatus
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private var isKorean: Bool {
+        GoatL10n.isKoreanLocale(effectiveLocale)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.danger.color)
+                    .accessibilityHidden(true)
+                Text(isKorean ? "계정 삭제 대기 중" : "Account deletion pending")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.danger.color)
+                Spacer(minLength: 4)
+                statusBadge
+            }
+
+            Text(
+                inFlight
+                    ? (isKorean
+                        ? "이전 클라우드 계정 삭제가 아직 진행 중입니다. 완료 여부를 확인하거나 상태를 새로고침하세요."
+                        : "Your cloud account deletion is still finishing. Wait for completion or refresh live status.")
+                    : (isKorean
+                        ? "이전 클라우드 계정 삭제가 완료되지 않았습니다. 아래에서 삭제를 다시 시도해 클라우드 접근 권한을 완전히 제거하세요."
+                        : "Your previous cloud account deletion did not finish. Complete it below to finish removing cloud access.")
+            )
+            .font(.subheadline)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if email != nil || maskedAccountID != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let email {
+                        Text(email)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                    }
+                    if let maskedAccountID {
+                        Text(maskedAccountID)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.screen.color)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                )
+            }
+
+            if !steps.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(isKorean ? "삭제 단계" : "Deletion steps")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                        stepRow(step)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.screen.color)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                )
+            }
+
+            if let error, !error.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(palette.danger.color)
+                        .accessibilityHidden(true)
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(palette.danger.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.screen.color)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.danger.color.opacity(0.45), lineWidth: GoatTokens.Layout.borderWidth)
+                )
+            }
+
+            VStack(spacing: 8) {
+                if canRetryDeletion {
+                    Button(action: onRetryDeletion) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.footnote.weight(.semibold))
+                            Text(
+                                inFlight
+                                    ? (isKorean ? "삭제 상태 확인 중…" : "Checking deletion status…")
+                                    : (isKorean ? "삭제 완료 다시 시도" : "Retry completing deletion")
+                            )
+                            .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(palette.primaryForeground.color)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.danger.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.settingsRowAction)
+                    .disabled(busy || inFlight)
+                    .opacity((busy || inFlight) ? 0.55 : 1.0)
+                }
+
+                if let onRefreshStatus {
+                    Button(action: onRefreshStatus) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.footnote.weight(.medium))
+                            Text(isKorean ? "상태 새로고침" : "Refresh status")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .foregroundStyle(palette.foreground.color)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.screen.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                        )
+                    }
+                    .buttonStyle(.settingsRowAction)
+                    .disabled(busy)
+                    .opacity(busy ? 0.55 : 1.0)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var statusBadge: some View {
+        Text(
+            inFlight
+                ? (isKorean ? "삭제 중…" : "Deleting…")
+                : (isKorean ? "대기 중" : "Pending")
+        )
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(palette.danger.color)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(palette.screen.color, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(palette.danger.color.opacity(0.45), lineWidth: GoatTokens.Layout.hairlineWidth)
+        )
+    }
+
+    private func localizedStepStatus(_ raw: String) -> String {
+        guard isKorean else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done", "completed", "ok": return "완료"
+        case "failed", "error": return "실패"
+        case "running", "in_progress", "in-progress": return "진행 중"
+        case "pending", "waiting": return "대기 중"
+        case "skipped": return "건너뜀"
+        default: return raw
+        }
+    }
+
+    private func stepRow(_ step: SettingsAccountStep) -> some View {
+        let lower = step.status.lowercased()
+        let isFailed = lower == "failed" || lower == "error"
+        let isDone = lower == "done" || lower == "completed" || lower == "ok" || lower == "skipped"
+        let symbolName = isFailed ? "xmark.circle" : (isDone ? "checkmark.circle" : "clock")
+        let statusColor: Color = isFailed
+            ? palette.danger.color
+            : (isDone ? palette.statusOnline.color : palette.foregroundMuted.color)
+        let localizedStatus = localizedStepStatus(step.status)
+        let summary = step.detail.map { "\(localizedStatus) · \($0)" } ?? localizedStatus
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbolName)
+                .font(.caption)
+                .foregroundStyle(statusColor)
+                .accessibilityHidden(true)
+            Text(step.step)
+                .font(.caption.monospaced())
+                .foregroundStyle(palette.foreground.color)
+            Spacer(minLength: 6)
+            Text(summary)
+                .font(.caption.weight(isFailed ? .semibold : .regular))
+                .foregroundStyle(statusColor)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+/// Account plan, relay entitlement, and billing summary card (`U-P2-4`, EN/KO, Dynamic Type).
+public struct SettingsAccountSubscriptionCard: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    public let planLabel: String
+    public let billingStatus: String?
+    public let meshBound: Bool
+    public let activeRunsCount: Int
+
+    public init(
+        planLabel: String,
+        billingStatus: String? = nil,
+        meshBound: Bool,
+        activeRunsCount: Int = 0
+    ) {
+        self.planLabel = planLabel
+        self.billingStatus = billingStatus
+        self.meshBound = meshBound
+        self.activeRunsCount = activeRunsCount
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private var isKorean: Bool {
+        GoatL10n.isKoreanLocale(effectiveLocale)
+    }
+
+    private var localizedPlanLabel: String {
+        guard isKorean else { return planLabel }
+        switch planLabel.lowercased() {
+        case "free": return "무료"
+        case "waitlist": return "대기자 명단"
+        default: return planLabel
+        }
+    }
+
+    private func localizedBillingStatus(_ raw: String) -> String {
+        guard isKorean else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "active": return "활성"
+        case "trialing": return "체험 중"
+        case "past_due", "past due": return "결제 지연"
+        case "canceled", "cancelled": return "취소됨"
+        default: return raw
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(isKorean ? "구독 및 릴레이" : "Plan & relay")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                Spacer(minLength: 4)
+                Text(localizedPlanLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(palette.screen.color, in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                    )
+            }
+
+            if let billingStatus, !billingStatus.isEmpty {
+                summaryRow(
+                    title: isKorean ? "구독 상태" : "Subscription status",
+                    value: localizedBillingStatus(billingStatus)
+                )
+            }
+
+            summaryRow(
+                title: isKorean ? "E2EE 릴레이" : "Managed E2EE relay",
+                value: meshBound
+                    ? (isKorean ? "연결됨" : "Active")
+                    : (isKorean ? "바인딩 필요" : "Not bound")
+            )
+
+            if activeRunsCount > 0 {
+                summaryRow(
+                    title: isKorean ? "실행 중인 에이전트" : "Active agent runs",
+                    value: isKorean ? "\(activeRunsCount)개 실행 중" : "\(activeRunsCount) running"
+                )
+            }
+
+            Text(
+                isKorean
+                    ? "결제 수단과 구독 플랜 변경은 GOAT 데스크톱 앱 또는 웹 계정 설정에서 관리할 수 있습니다."
+                    : "Manage billing details and plan upgrades from GOAT on desktop or web Account settings."
+            )
+            .font(.caption)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func summaryRow(title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+                .goatTabularDigits()
+                .lineLimit(1)
+        }
+    }
+}

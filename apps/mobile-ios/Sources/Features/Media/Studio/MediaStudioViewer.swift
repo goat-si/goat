@@ -155,7 +155,7 @@ public struct MediaStudioViewer: View {
     private func beforeAfterButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 14, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale))).foregroundStyle(Color.white)
+                .font(.subheadline.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale))).foregroundStyle(Color.white)
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(selected ? Color.white.opacity(0.2) : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -166,7 +166,7 @@ public struct MediaStudioViewer: View {
     @ViewBuilder
     private func stage(viewportSize: CGSize) -> some View {
         if items.isEmpty {
-            Text(MediaL10n.mediaUnavailable(locale: effectiveLocale)).font(.system(size: 14)).foregroundStyle(Color.white)
+            Text(MediaL10n.mediaUnavailable(locale: effectiveLocale)).font(.subheadline).foregroundStyle(Color.white)
         } else {
             #if canImport(UIKit) && !os(macOS)
             TabView(selection: $selectedId) {
@@ -248,13 +248,13 @@ public struct MediaStudioViewer: View {
                     isCurrent: isCurrent
                 )
                 Image(systemName: "play.circle.fill")
-                    .font(.system(size: 48)).foregroundStyle(Color.white.opacity(0.85)).accessibilityHidden(true)
+                    .font(.largeTitle).imageScale(.large).foregroundStyle(Color.white.opacity(0.85)).accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 8) {
-                Image(systemName: "film").font(.system(size: 26)).foregroundStyle(Color.white.opacity(0.6)).accessibilityHidden(true)
-                Text(MediaL10n.mediaUnavailable(locale: effectiveLocale)).font(.system(size: 14)).foregroundStyle(Color.white)
+                Image(systemName: "film").font(.title2).foregroundStyle(Color.white.opacity(0.6)).accessibilityHidden(true)
+                Text(MediaL10n.mediaUnavailable(locale: effectiveLocale)).font(.subheadline).foregroundStyle(Color.white)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -288,9 +288,9 @@ public struct MediaStudioViewer: View {
 
     private func infoDrawer(for item: MediaLibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.prompt).font(.system(size: 14)).foregroundStyle(Color.white).lineLimit(6).textSelection(.enabled)
+            Text(item.prompt).font(.subheadline).foregroundStyle(Color.white).lineLimit(6).textSelection(.enabled)
             let metadata = metadataLine(for: item)
-            if !metadata.isEmpty { Text(metadata).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.7)) }
+            if !metadata.isEmpty { Text(metadata).font(.caption).foregroundStyle(Color.white.opacity(0.7)) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
     }
@@ -372,7 +372,7 @@ public struct MediaStudioViewer: View {
     }
 
     private func viewerIcon(_ systemName: String) -> some View {
-        Image(systemName: systemName).font(.system(size: 20, weight: .medium)).foregroundStyle(Color.white).goatMinTouchTarget()
+        Image(systemName: systemName).font(.title3.weight(.medium)).foregroundStyle(Color.white).goatMinTouchTarget()
     }
 
     private func metadataLine(for item: MediaLibraryItem) -> String {
@@ -517,11 +517,11 @@ private struct MediaStudioViewerCachedImageView: View {
                     .resizable()
                     .scaledToFit()
             } else if let key, failedKey == key {
-                Text(MediaL10n.mediaUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.system(size: 14)).foregroundStyle(Color.white)
+                Text(MediaL10n.mediaUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.subheadline).foregroundStyle(Color.white)
             } else if key != nil || isResolvingURLs {
                 ProgressView().tint(Color.white)
             } else {
-                Text(MediaL10n.mediaUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.system(size: 14)).foregroundStyle(Color.white)
+                Text(MediaL10n.mediaUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.subheadline).foregroundStyle(Color.white)
             }
         }
         .task(id: taskID) {

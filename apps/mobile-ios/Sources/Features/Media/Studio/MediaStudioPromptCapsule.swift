@@ -49,7 +49,7 @@ public struct MediaStudioPromptCapsule: View {
             promptWrapRow
             if let hint = viewModel.capsuleHint, !hint.isEmpty {
                 Text(hint)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)
@@ -102,7 +102,7 @@ public struct MediaStudioPromptCapsule: View {
             addImageMenu
             TextField(MediaL10n.describePlaceholder(locale: effectiveLocale), text: promptBinding, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 16, weight: .regular))
+                .font(.body)
                 .foregroundStyle(palette.foreground.color)
                 .tint(palette.focus.color)
                 .lineLimit(1...5)
@@ -129,7 +129,7 @@ public struct MediaStudioPromptCapsule: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
                 Image(systemName: "photo")
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.body)
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 32, height: 32)
                     .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -139,7 +139,7 @@ public struct MediaStudioPromptCapsule: View {
                 viewModel.removeReference(at: index)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.icon.color)
                     .padding(4)
                     .contentShape(Rectangle())
@@ -170,7 +170,7 @@ public struct MediaStudioPromptCapsule: View {
             }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 20, weight: .regular))
+                .font(.title3)
                 .foregroundStyle(palette.icon.color)
                 .frame(width: 40, height: 40)
                 .contentShape(Circle())
@@ -211,6 +211,10 @@ public struct MediaStudioPromptCapsule: View {
                         } else {
                             optionPill(label: "×\(viewModel.draft.count)", target: .count)
                         }
+
+                        if viewModel.canEditMask {
+                            maskPillButton
+                        }
                     } else {
                         optionPill(label: MediaL10n.chooseModel(locale: effectiveLocale), target: .model)
                     }
@@ -229,7 +233,7 @@ public struct MediaStudioPromptCapsule: View {
             }
         } label: {
             Image(systemName: "arrow.up")
-                .font(.system(size: 20, weight: .medium))
+                .font(.title3.weight(.medium))
                 .foregroundStyle(palette.primaryForeground.color)
                 .frame(width: 40, height: 40)
                 .background(palette.primary.color, in: Circle())
@@ -274,7 +278,7 @@ public struct MediaStudioPromptCapsule: View {
                     MediaRatioGlyphView(ratio: ratioGlyph, size: 16)
                 }
                 Text(label)
-                    .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                    .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
             }
@@ -289,6 +293,53 @@ public struct MediaStudioPromptCapsule: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    private var maskPillButton: some View {
+        let hasMask = viewModel.draft.maskPath != nil
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        let title = hasMask
+            ? (isKo ? "마스크 적용됨" : "Mask active")
+            : (isKo ? "마스크" : "Mask")
+        return HStack(spacing: 4) {
+            Button {
+                viewModel.openMaskCanvas()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "paintbrush.pointed")
+                        .font(.caption)
+                        .foregroundStyle(hasMask ? palette.primaryForeground.color : palette.icon.color)
+                    Text(title)
+                        .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                        .foregroundStyle(hasMask ? palette.primaryForeground.color : palette.foreground.color)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(hasMask ? palette.primary.color : innerPillColor, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isKo ? "인페인팅 마스크 편집" : "Edit inpaint mask")
+
+            if hasMask {
+                Button {
+                    viewModel.clearMask()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.icon.color)
+                        .padding(6)
+                        .background(innerPillColor, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isKo ? "마스크 지우기" : "Clear mask")
+            }
+        }
     }
 
     private func handlePhotosMenuSelection() {

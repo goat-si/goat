@@ -19,16 +19,31 @@ public struct SettingsAccountStatus: Equatable, Sendable {
     public var account: SettingsAccountIdentity?
     public var earlyAccessTier, pendingDeletionEmail, pendingDeletionAccountID: String?
     public var activeRunsCount: Int?
+    public var pendingDeletionSteps: [SettingsAccountStep]
+    public var pendingDeletionInFlight: Bool
+    public var pendingDeletionError: String?
+    public var billingPlanName: String?
+    public var billingStatus: String?
 
     public init(
         authenticated: Bool, account: SettingsAccountIdentity?, earlyAccessTier: String?, meshBound: Bool,
         deletionPending: Bool, pendingDeletionEmail: String?, pendingDeletionAccountID: String?,
-        deletionHold: Bool, activeRunsCount: Int?
+        deletionHold: Bool, activeRunsCount: Int?,
+        pendingDeletionSteps: [SettingsAccountStep] = [],
+        pendingDeletionInFlight: Bool = false,
+        pendingDeletionError: String? = nil,
+        billingPlanName: String? = nil,
+        billingStatus: String? = nil
     ) {
         self.authenticated = authenticated; self.account = account; self.earlyAccessTier = earlyAccessTier
         self.meshBound = meshBound; self.deletionPending = deletionPending
         self.pendingDeletionEmail = pendingDeletionEmail; self.pendingDeletionAccountID = pendingDeletionAccountID
         self.deletionHold = deletionHold; self.activeRunsCount = activeRunsCount
+        self.pendingDeletionSteps = pendingDeletionSteps
+        self.pendingDeletionInFlight = pendingDeletionInFlight
+        self.pendingDeletionError = pendingDeletionError
+        self.billingPlanName = billingPlanName
+        self.billingStatus = billingStatus
     }
 }
 
