@@ -500,11 +500,11 @@ private final class VoiceRig {
         )
     }
 
-    /// Lets the main run loop deliver SwiftUI updates.
+    /// Turns the main run loop until SwiftUI delivered its updates.
     func settle(until condition: () -> Bool) async {
-        for _ in 0..<40 {
+        for _ in 0..<400 {
             if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
         }
     }
 
