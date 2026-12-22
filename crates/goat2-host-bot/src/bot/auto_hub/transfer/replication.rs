@@ -3,8 +3,6 @@ use std::time::Duration;
 
 pub(super) const OUT: &str = "sender";
 pub(super) const COPY: &str = "replica";
-/// The latest proactive settings and history received beside a copy.
-pub(super) const PROACTIVE: &str = "proactive";
 pub(super) const SUPERSEDED: &str = "mismatched Hub manifest";
 /// Longest wait for one answer while copying. A block is at most 64 KiB.
 const STALL: Duration = Duration::from_secs(15);
@@ -96,10 +94,7 @@ pub(super) async fn probe(
 ) -> Outcome<super::super::FleetHubFeatures> {
     require(v.online.contains(peer), "Hub target not caught up")?;
     if peer == v.me {
-        return Ok(super::super::FleetHubFeatures {
-            boards: true,
-            proactive: true,
-        });
+        return Ok(goat2_host_peer::peer::hub_features(|_| true));
     }
     let (reply, features) = call_with_features(host, v, peer, Request::Probe {}).await?;
     expect_ok(reply)?;
@@ -409,15 +404,7 @@ pub(super) async fn incoming(
             })
             .await
         }
-        Request::Proactive { operation, state } => {
-            require(key == operation, "wrong Hub stream")?;
-            crate::bot::proactive::hub_copy::check(state.as_bytes())?;
-            spool(host, move |db| {
-                db.replace(PROACTIVE, PROACTIVE, b"1", state.as_bytes())
-            })
-            .await?;
-            Ok(Reply::Ok {})
-        }
+        request @ Request::Proactive { .. } => proactive::receive(host, &key, request).await,
         _ => Err("unsupported Hub transfer request".into()),
     }
 }
@@ -487,15 +474,6 @@ async fn current(host: &Host, v: &View, m: &Manifest, to: Option<&str>) -> Outco
     )
 }
 
-async fn proactive_state(host: &Host) -> Outcome<String> {
-    let host = host.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::bot::proactive::hub_copy::capture(&host, |copy| archive::clean(&host, copy))
-    })
-    .await
-    .map_err(|_| "proactive Hub copy interrupted")?
-}
-
 fn stall_limit(_host: &Host) -> Duration {
     #[cfg(test)]
     if let Some(limit) = gates(_host).ok().and_then(|g| *g.stall.lock().unwrap()) {
@@ -505,7 +483,7 @@ fn stall_limit(_host: &Host) -> Duration {
 }
 
 /// One RPC of a copy. A receiver that stops answering ends its own copy only.
-async fn copy_call(
+pub(super) async fn copy_call(
     host: &Host,
     v: &View,
     to: &str,
@@ -546,15 +524,7 @@ async fn send_copy(
         start <= body.len().div_ceil(CHUNK),
         "invalid Hub resume offset",
     )?;
-    // Before the blocks, so no replica holds a whole copy without the person's last word on it.
-    if features.proactive {
-        let state = proactive_state(host).await?;
-        let request = Request::Proactive {
-            operation: operation.clone(),
-            state,
-        };
-        expect_ok(copy_call(host, v, to, request).await?.0)?;
-    }
+    proactive::send(host, v, to, &operation, features).await?;
     for (index, bytes) in body.chunks(CHUNK).enumerate().skip(start) {
         current(host, v, manifest, Some(to)).await?;
         let digest = hash(bytes);

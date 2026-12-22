@@ -230,21 +230,7 @@ pub(super) async fn activate(host: &Host, v: &View, operation: &str, digest: &st
         now.hub == v.hub && now.leader == v.leader && now.node.lineage() == v.node.lineage(),
         "Hub publication changed",
     )?;
-    // Before the bot can act here. A machine that was never sent one keeps its own settings.
-    let sent = spool(host, move |db| {
-        db.meta(PROACTIVE, PROACTIVE)?
-            .map(|_| db.load(PROACTIVE, PROACTIVE).map(|(_, state)| state))
-            .transpose()
-    })
-    .await?;
-    if let Some(state) = sent {
-        let host = host.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::bot::proactive::hub_copy::install(&host, &state)
-        })
-        .await
-        .map_err(|_| "proactive settings interrupted")??;
-    }
+    proactive::install(host).await?;
     archive::activate(host, &key).await
 }
 
