@@ -618,7 +618,14 @@ impl Providers {
         let probing = host.clone_host();
         let id = instance_id.to_owned();
         let task = tokio::spawn(async move {
-            let _ = probing.providers().refresh(&*probing, Some(&id)).await;
+            let _ = probing
+                .providers()
+                .refresh_with_options(
+                    &*probing,
+                    Some(&id),
+                    ProbeOptions::default().with_refresh_models(true),
+                )
+                .await;
         });
         host.track(&task);
     }
@@ -696,7 +703,14 @@ impl Providers {
         let probing = host.clone_host();
         let id = instance_id.to_owned();
         let task = tokio::spawn(async move {
-            let _ = probing.providers().refresh(&*probing, Some(&id)).await;
+            let _ = probing
+                .providers()
+                .refresh_with_options(
+                    &*probing,
+                    Some(&id),
+                    ProbeOptions::default().with_refresh_models(true),
+                )
+                .await;
         });
         host.track(&task);
         let state = clean_auth(instance_id, result?);
@@ -969,7 +983,13 @@ pub(super) async fn watch_auth(
         // terminal update is not stored again: otherwise a probe the flow stopped stays on
         // "Checking" whenever the caller's record wins the race with the driver's update.
         if terminal && (stored || current_flow) {
-            let _ = providers.refresh(&*host, Some(&instance_id)).await;
+            let _ = providers
+                .refresh_with_options(
+                    &*host,
+                    Some(&instance_id),
+                    ProbeOptions::default().with_refresh_models(true),
+                )
+                .await;
         }
     }
     if recycles {
@@ -1009,7 +1029,13 @@ pub(super) async fn watch_install(
             if let Some(finished) = &finished {
                 providers.note_install(&driver, finished);
             }
-            let _ = providers.refresh(&*host, None).await;
+            let _ = providers
+                .refresh_with_options(
+                    &*host,
+                    None,
+                    ProbeOptions::default().with_refresh_models(true),
+                )
+                .await;
         }
     }
 }

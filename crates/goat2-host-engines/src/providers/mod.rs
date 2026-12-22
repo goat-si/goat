@@ -50,10 +50,7 @@ pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 const SECRETS_FILE: &str = "provider-secrets.json";
 
 /// Shortest provider secret (API key, password, sign-in value) a save accepts, in characters.
-/// provider.list redacts stored values as substrings only from this length on: shorter
-/// needles would corrupt ordinary text (a 3-letter PIN inside model names). Saves refuse
-/// shorter secrets, and provider.list masks a value already stored shorter than this by exact
-/// whole-field equality (core/mcp_ops.rs provider_list).
+/// Longer values are redacted as substrings; shorter ones are masked by exact whole-field equality.
 pub const MIN_SECRET_CHARS: usize = 6;
 
 fn trim_non_empty_opt(value: Option<String>) -> Option<String> {
@@ -546,6 +543,8 @@ pub struct Providers {
     settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
     /// Host-side Codex hooks cache, single-flight table, and per-home write locks.
     codex_hooks: Arc<codex_hooks::CodexHooksState>,
+    /// Background catalog auto-refresh loop state and shutdown signal.
+    auto_refresh: refresh::AutoRefreshControl,
 }
 
 impl Providers {
@@ -652,6 +651,7 @@ impl Providers {
             removing: Mutex::default(),
             settings: OnceLock::new(),
             codex_hooks: Arc::new(codex_hooks::CodexHooksState::default()),
+            auto_refresh: refresh::AutoRefreshControl::default(),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),

@@ -178,20 +178,19 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Non-secret SHA-256 fingerprint of the probed binary identity (version + canonical path metadata).
-pub fn binary_fingerprint(probe: &ProviderProbeResult) -> Option<String> {
+/// Non-secret SHA-256 fingerprint of a probed binary identity (version + canonical path metadata).
+pub fn binary_fingerprint_for_path(
+    version: Option<&str>,
+    binary_path: Option<&str>,
+) -> Option<String> {
     let mut hasher = Sha256::new();
     let mut any = false;
-    if let Some(version) = probe.version.as_deref().filter(|v| !v.trim().is_empty()) {
+    if let Some(version) = version.filter(|v| !v.trim().is_empty()) {
         hasher.update(b"ver:");
         hasher.update(version.trim().as_bytes());
         any = true;
     }
-    if let Some(bin) = probe
-        .binary_path
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-    {
+    if let Some(bin) = binary_path.filter(|p| !p.trim().is_empty()) {
         let canonical = std::fs::canonicalize(bin).unwrap_or_else(|_| PathBuf::from(bin));
         hasher.update(b"|bin:");
         hasher.update(canonical.to_string_lossy().as_bytes());
@@ -208,6 +207,11 @@ pub fn binary_fingerprint(probe: &ProviderProbeResult) -> Option<String> {
         any = true;
     }
     any.then(|| hex(&hasher.finalize()))
+}
+
+/// Non-secret SHA-256 fingerprint of the probed binary identity (version + canonical path metadata).
+pub fn binary_fingerprint(probe: &ProviderProbeResult) -> Option<String> {
+    binary_fingerprint_for_path(probe.version.as_deref(), probe.binary_path.as_deref())
 }
 
 /// Non-secret SHA-256 digest of account scope (never persists raw email/profile/workspace strings).

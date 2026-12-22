@@ -263,7 +263,14 @@ impl Providers {
         // Every instance of the driver is checked again (GOAT 1 refreshes them all), in a task.
         let probing = host.clone_host();
         let task = tokio::spawn(async move {
-            let _ = probing.providers().refresh(&*probing, None).await;
+            let _ = probing
+                .providers()
+                .refresh_with_options(
+                    &*probing,
+                    None,
+                    ProbeOptions::default().with_refresh_models(true),
+                )
+                .await;
         });
         host.track(&task);
         Ok(state)

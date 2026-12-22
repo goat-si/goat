@@ -3,6 +3,10 @@
 
 use super::*;
 
+#[path = "auto_refresh.rs"]
+pub mod auto_refresh;
+pub(super) use auto_refresh::AutoRefreshControl;
+
 impl Providers {
     /// Probe one instance (or every listed one) again, publishing each result as it comes.
     /// Slow: callers that answer a command run it unlocked (it must never hold the command lock).
@@ -12,9 +16,20 @@ impl Providers {
         host: &dyn ProvidersHost,
         only: Option<&str>,
     ) -> Result<(), ProviderRefusal> {
+        self.refresh_with_options(host, only, ProbeOptions::default())
+            .await
+    }
+
+    /// Probe one instance (or every listed one) with explicit [ProbeOptions] (e.g.
+    /// `refresh_models: true` after sign-in, CLI install/update, or background auto-refresh).
+    pub async fn refresh_with_options(
+        &self,
+        host: &dyn ProvidersHost,
+        only: Option<&str>,
+        options: ProbeOptions,
+    ) -> Result<(), ProviderRefusal> {
         let targets = self.begin_refresh(only)?;
-        self.probe_targets(host, targets, None, ProbeOptions::default())
-            .await;
+        self.probe_targets(host, targets, None, options).await;
         Ok(())
     }
 
@@ -473,6 +488,8 @@ impl Providers {
                             // subsequent probes even when the account state no longer changes.
                             account_scope_changed = true;
                         }
+                        self.auto_refresh
+                            .record_probe(&id, &probe, catalog_cache::now_unix_ms());
                         state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);

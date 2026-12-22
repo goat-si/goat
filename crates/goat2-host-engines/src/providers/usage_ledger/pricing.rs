@@ -139,6 +139,7 @@ static MODEL_PRICING: &[ModelPricing] = &[
     standard_pricing("gpt-6.1-terra", UsageProvider::Codex, 2.50, 0.25, 15.00),
     standard_pricing("gpt-6.2-sol", UsageProvider::Codex, 5.00, 0.50, 25.00),
     standard_pricing("gpt-6.2-astra", UsageProvider::Codex, 1.25, 0.125, 10.00),
+    standard_pricing("gpt-6.3-astra", UsageProvider::Codex, 1.25, 0.125, 10.00),
     standard_pricing("gpt-4.1", UsageProvider::Codex, 2.00, 0.50, 8.00),
     standard_pricing("gpt-4.1-mini", UsageProvider::Codex, 0.40, 0.10, 1.60),
     standard_pricing("gpt-4.1-nano", UsageProvider::Codex, 0.10, 0.025, 0.40),
@@ -153,6 +154,8 @@ static MODEL_PRICING: &[ModelPricing] = &[
     standard_pricing("o4-mini", UsageProvider::Codex, 1.10, 0.275, 4.40),
     standard_pricing("codex-mini-latest", UsageProvider::Codex, 1.50, 0.375, 6.00),
     // Anthropic / Claude
+    claude_pricing("claude-opus-5-6", 5.00, 25.00),
+    claude_pricing("claude-sonnet-5-6", 3.00, 15.00),
     claude_pricing("claude-opus-5-5", 5.00, 25.00),
     claude_pricing("claude-sonnet-5-5", 3.00, 15.00),
     claude_pricing("claude-haiku-5-5", 1.00, 5.00),
@@ -874,6 +877,24 @@ mod tests {
         let zero = sanitize_reported_cost(Some(-0.0)).expect("zero is valid");
         assert!(zero.is_sign_positive());
         assert_approx(zero, 0.0);
+    }
+
+    #[test]
+    fn verified_5_6_and_6_3_models_have_pricing_while_unverified_future_versions_stay_none() {
+        assert_eq!(
+            lookup_pricing("claude-opus-5-6").map(|p| p.canonical_model),
+            Some("claude-opus-5-6")
+        );
+        assert_eq!(
+            lookup_pricing("claude-sonnet-5-6").map(|p| p.canonical_model),
+            Some("claude-sonnet-5-6")
+        );
+        assert_eq!(
+            lookup_pricing("gpt-6.3-astra").map(|p| p.canonical_model),
+            Some("gpt-6.3-astra")
+        );
+        assert_eq!(lookup_pricing("claude-opus-6-0"), None);
+        assert_eq!(lookup_pricing("gpt-6.4-astra"), None);
     }
 
     #[test]

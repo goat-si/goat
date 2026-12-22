@@ -130,6 +130,7 @@ impl Host {
         self.spawn_stray_scan_loop();
         self.spawn_forge_spend_log_loop();
         self.spawn_folder_status_watch();
+        self.inner.providers.start_auto_refresh(self);
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -318,7 +319,7 @@ impl Host {
         crate::channels::slack_runtime::fence_bridge_starts(self);
         self.inner.mcp.bg_processes().shutdown_all().await;
         self.shutdown_background_waits().await;
-        // A round may be mid-update; each step is bounded by its own deadline.
+        self.inner.providers.stop_auto_refresh();
         if let Some(task) = self
             .inner
             .auto_update_task
@@ -357,7 +358,6 @@ impl Host {
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.inner.secrets.secret_events().send(None);
-            // Retired engines whose shutdown still runs are this host's engines too.
             let retiring = self
                 .inner
                 .engine_lifecycle

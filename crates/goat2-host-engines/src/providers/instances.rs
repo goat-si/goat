@@ -520,6 +520,7 @@ impl Providers {
             state.probes.remove(instance_id);
             state.auth.remove(instance_id);
             state.row_gens.remove(instance_id);
+            self.auto_refresh.remove(instance_id);
             if removed.driver == ACP_REGISTRY {
                 self.forget_registry_sign_in(&mut state, &removed);
                 if let Some(registry) = self.registry.get() {
