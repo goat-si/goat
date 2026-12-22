@@ -1,10 +1,6 @@
 package si.goat.mobile.navigation
 
 import androidx.compose.runtime.Composable
-import android.widget.Toast
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.threads.list.ClearManualUnreadOnOpen
 import si.goat.mobile.features.threads.newtask.NewTaskListFilters
@@ -147,48 +143,12 @@ internal class WorkspaceComposerHooks(
 )
 
 /**
- * The hooks as wired today: New thread is lane A9's `startNewTask` (RN handleStartNewTask), shown while its
- * destinations (Thread drafts, Choose project) are registered. The terminal launcher, the Terminals filter and
- * the fleet selection comes from lane A2's FleetSelectionStore.
+ * New terminal, from anywhere in the workspace: the terminal screen without a thread asks for a machine and a folder
+ * (features/devtools/terminal/NewTerminalScreen.kt). Null while no terminal screen is registered.
  */
-@Composable
-internal fun rememberWorkspaceComposerHooks(
-    navigator: GoatNavigator,
-    coreClient: GoatCoreClient,
-    selectedMachineId: String?,
-    machineName: String?,
-    terminalsFilterOn: Boolean = false,
-): WorkspaceComposerHooks {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
-        (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
-            navigator.canOpen(GoatRouteName.NewTaskProject)))
-    val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
-    return WorkspaceComposerHooks(
-        startNewTask = if (!canStart) null else ({
-            scope.launch {
-                startWorkspaceThread(navigator, coreClient, machineName) { message ->
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                }
-            }
-        }),
-        openTerminalLauncher = if (!canOpenTerminal) null else ({
-            val ws = coreClient.workspace.value
-            val targetRef = navigator.stack.asReversed()
-                .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef?.takeIf { r -> r.threadId.isNotBlank() } }
-                ?: ws.threads.firstOrNull { selectedMachineId == null || it.environmentId == selectedMachineId }
-                    ?.let { threadRefFor(it.id, ws) }
-                ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
-            if (targetRef != null && targetRef.threadId.isNotBlank()) {
-                navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
-            } else {
-                Toast.makeText(context, "Open or start a thread before opening a terminal.", Toast.LENGTH_SHORT).show()
-            }
-        }),
-        terminalsFilterOn = terminalsFilterOn,
-        selectedMachineId = selectedMachineId,
-    )
+internal fun newTerminalLauncher(navigator: GoatNavigator, selectedMachineId: String?): (() -> Unit)? {
+    val route = GoatRoute.ThreadTerminal(GoatThreadRef(selectedMachineId.orEmpty(), threadId = ""), GoatTerminalTarget.New)
+    return if (navigator.canDraw(route)) ({ navigator.navigate(route) }) else null
 }
 
 /** Pick the action from the capability at tap time. A catalog error must never create a host thread. */

@@ -163,13 +163,25 @@ pub fn unix_credential_targets_for_home(
     home: &str,
     include_macos: bool,
 ) -> Vec<CredentialMaskTarget> {
-    let base = home.trim_end_matches('/');
+    unix_credential_targets_for_home_os(Path::new(home), include_macos)
+}
+
+/// [unix_credential_targets_for_home] for a home that need not be UTF-8.
+pub fn unix_credential_targets_for_home_os(
+    home: &Path,
+    include_macos: bool,
+) -> Vec<CredentialMaskTarget> {
+    // Always with `/`, also when a plan is made on Windows.
+    let base = home.components().as_path().as_os_str();
     let join = |rel: &str| {
-        if base.is_empty() {
-            PathBuf::from(format!("/{rel}"))
+        let mut path = if base == "/" {
+            std::ffi::OsString::new()
         } else {
-            PathBuf::from(format!("{base}/{rel}"))
-        }
+            base.to_os_string()
+        };
+        path.push("/");
+        path.push(rel);
+        PathBuf::from(path)
     };
 
     let mut targets = Vec::new();

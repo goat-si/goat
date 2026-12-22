@@ -81,10 +81,73 @@ The transport has four methods: `send_typing`, `set_status`, `post_or_stream` an
 |---|---|
 | `/v1/channels/telegram/send` | `sendMessageDraft`, private chats only |
 | `/v1/channels/discord/send` | `delete_message`, `delete_interaction_original` |
-| both | Optional `lane: "progress"`, held back after an upstream 429 so answers go first |
+| both | Optional `lane: "progress"`, held back after an upstream 429 so answers go first. Not part of PR 4 |
 | Slack events and interactions | Forward `agent_session_stopped`, and the action id, value and message of a click |
 
 A host with an older bridge falls back to edits. No D1 migration is needed.
+
+#### PR 4 build plan (managed bridge)
+
+Class C4, because it adds to a public wire contract and deletes messages. Base `041eafec55`. Only `packages/channels-bridge` and this entry change.
+
+**Telegram drafts.** `{chatId, method: "sendMessageDraft", payload}`. The payload accepts `draft_id` (a non-zero integer), `text` (may be empty, which shows Telegram's "Thinking…" placeholder), `message_thread_id`, `parse_mode` and `entities`. `chat_id` may be present and is always replaced with the verified chat. The answer is `{ok: true}` without a message id, because a draft is not a message.
+
+| Refusal | When |
+|---|---|
+| 400 `invalid_draft_chat` | The chat id is not a positive number, so groups, channels and `managed_bot:` scopes are refused |
+| 400 `invalid_draft_request` | A field has the wrong type, or the payload has any other field |
+| 422 `unsupported_managed_outbound_attachment` | The payload has a file field, as for every other method |
+
+`can_stop` is refused on purpose. It shows a Stop button that answers with a `stopped_message_generation` update, which the bridge does not route yet, so the button would do nothing. The progress message keeps its own Stop button.
+
+**Discord deletes.** Both answer `{ok: true}`. An upstream refusal keeps today's shape, so a message that is already gone arrives as 404 with `upstreamCode` 10008.
+
+| Action | Fields | Rules |
+|---|---|---|
+| `delete_message` | `guildId`, `channelId`, `messageId` | `channelId` and `messageId` must be Discord ids. The bridge reads the message first and deletes it only when GOAT's own bot wrote it, else 403 `message_not_owned`. A refused read is passed on, an unreadable answer is 502, and neither deletes anything |
+| `delete_interaction_original` | `guildId` or `externalScopeId`, `interactionToken` | The checks of `edit_interaction_original`, no bot token, no body |
+
+The author check exists because a server administrator can give the shared bot the right to delete anyone's messages. The strict id exists because a `..` path segment would turn the call into deleting the channel. The read needs `READ_MESSAGE_HISTORY`, which the invite requests. A server that took it away cannot use `delete_message`.
+
+**Slack Stop.** `agent_session_stopped` becomes an `inbound_event` with `kind` and `eventType` `agent_session_stopped`, `channelId`, optional `threadId` and `senderId`, `eventTs` (when the person pressed Stop) and `streamingMessageTs` (a list that may be empty, at most 50 entries, which is the bridge's own limit). A malformed channel, thread or user drops the event, because a Stop without its thread could stop the wrong conversation.
+
+**Slack clicks.** The existing `kind: "interaction"` event of a `block_actions` payload gains `action_id` and `value` (names agreed with PR 2, spelled as Slack sends them), plus `eventType: "block_actions"`, `messageId`, `threadId`, `blockId`, `actionTs` and `senderTeamId`. The limits are those of `slack_native/agent_routing.rs`. The channel, user, message timestamp, action id, value (may be empty) and trigger id are required. If one is missing or malformed, or a thread or user workspace is present but malformed, none of the new fields are sent and the event stays as it is today. The `response_url`, message text and blocks are never forwarded. `senderTeamId` lets the host apply its rule for people from other workspaces.
+
+**Existing hosts.** Hosts since #5874 acknowledge and ignore both Slack kinds before they take a lease (`unified_runtime.rs`, `process_managed_slack_frame`). Six nightlies of 12 and 13 December have no such filter. Slack shows the Stop button only after a host has started an agent session, and those versions never do. They also never post buttons on one-click connections, so no click reaches them. Old requests keep their exact upstream payloads.
+
+**For the host work in PR 5.**
+
+- Delivery is at least once and can be up to 24 h late. The host must claim `dedupKey` before it acts, and compare `eventTs` or `actionTs` with the run or message. `receivedAt` is only when the bridge accepted the event.
+- A missing `senderTeamId` means Slack did not say. The host decides whether to act on such a click.
+- `bridge_client.rs` turns an upstream code into `discord_upstream_<code>`, so the hop must match that prefix to read 10008 as "already gone" and 50027 as "interaction expired".
+- A successful draft has no message id, so it needs its own path beside `post_or_stream`.
+- The Slack app must subscribe to `agent_session_stopped`.
+
+**Plan audit.** One independent read-only audit, "go with fixes", no P0 and one P1. The P1 was that a strict field list without `chat_id` would have refused every draft of the shared Telegram code. The text above is the corrected plan.
+
+**Proof.** On Linux with Node 22.24, without the pinned 26.12.1.
+
+| Check | Result |
+|---|---|
+| Package tests | 139 passed |
+| `liveProgress.test.ts` against the base source | 44 of 61 failed, before the last tests were added |
+| Eleven guards removed one at a time | Tests fail for each |
+| Unchanged suite, repeated | 4 of 16 runs failed in `auth.test.ts` |
+| Suite with the shared wait, repeated | 40 of 40 passed |
+| Typecheck, `pnpm lint:oxlint`, `check-ratchets.ts`, `check-surface-parity.ts`, `check-frontend.ts`, `check-discipline.ts origin/goat2 HEAD` | clean, 0 findings |
+
+- Independent diff review of `8e79143d3a`: PASS, no P0, P1 or P2. Its three P3 notes were fixed after it, in tests, one comment and this entry.
+- NOT RUN: calls to the real Telegram, Discord or Slack, and the bridge under `workerd` or deployed.
+- NOT RUN: Rust tests. No Rust file changed. That hosts ignore the new events was read in the source.
+
+| File | Change |
+|---|---|
+| `src/outbound.ts` | Draft method and the two delete actions |
+| `src/slackAgentEvents.ts` | New. Pure parsing of a Stop and a click |
+| `src/webhooks.ts` | Routes the Stop event and adds click details |
+| `src/types.ts` | One event kind and the new optional fields |
+| `src/liveProgress.test.ts` | New. Contract tests for the additions and their refusals. The existing suites cover old requests |
+| `src/testing/harness.ts`, `src/auth.test.ts` | One `waitForCondition` that waits by time. 200 event-loop turns were too few in 4 of 16 runs of the unchanged suite |
 
 ## Plan
 

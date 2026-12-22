@@ -183,7 +183,7 @@ internal fun goatBot(snapshot: SettingsSuiteSnapshot): SettingsPage {
                             label = "Automatically choose a worker computer",
                             subtitle = "Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.",
                             checked = prefs.autoWorker,
-                            enabled = homeConnected && prefs.canEditModel,
+                            enabled = false,
                         ),
                         title = "Workers",
                     ),

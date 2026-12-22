@@ -885,3 +885,59 @@ fn screen_emit_image_accepts_phone_observe_batch_and_explains_withheld_screensho
         "expected withheld screenshot diagnostic mentioning privacyCurtainActive/contextMismatch, got: {msg}"
     );
 }
+
+#[test]
+fn withheld_screenshot_diagnostic_names_flag_secure_windows() {
+    let mut engine = Engine::new(0).unwrap();
+    let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+    let frame = json!({
+        "runId": "r1",
+        "turnId": "t1",
+        "cellId": "c-withheld",
+        "code": r#"
+            const explain = (fields) => {
+                try {
+                    screen.emitImage({ imageIncluded: false, privacyCurtainActive: false,
+                        secureScreenDetected: false, locked: false, ...fields });
+                } catch (e) {
+                    return { code: e.code, message: e.message, nothingSent: e.nothingSent };
+                }
+                return null;
+            };
+            return {
+                window: explain({ flagSecureWindow: true, flagSecureAllowedByHost: true }),
+                windowOnly: explain({ flagSecureWindow: true }),
+                allowedOnly: explain({ flagSecureAllowedByHost: true }),
+                unreadable: explain({ securityMetadataUnavailable: true }),
+                none: explain({ flagSecureWindow: 'true' }),
+            };
+        "#,
+        "deadlineMs": now_ms() + 5000
+    });
+    let out = evaluate(
+        &mut engine,
+        &mut Input::from_bytes(Vec::new()),
+        &frame,
+        limits,
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    let withheld = |reason: &str| {
+        json!({
+            "code": "invalid_argument",
+            "message": format!(
+                "Observation withheld its screenshot (imageIncluded: false; {reason}); nothing was attached."
+            ),
+            "nothingSent": true
+        })
+    };
+    let value = &out["value"];
+    for key in ["window", "windowOnly", "allowedOnly"] {
+        assert_eq!(value[key], withheld("flagSecureWindow"), "{key}");
+    }
+    assert_eq!(value["unreadable"], withheld("securityMetadataUnavailable"));
+    assert_eq!(
+        value["none"],
+        withheld("check privacyCurtainActive, flagSecureWindow, locked, or contextMismatch")
+    );
+}

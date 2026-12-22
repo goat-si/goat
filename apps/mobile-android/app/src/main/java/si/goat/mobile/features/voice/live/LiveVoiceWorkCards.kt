@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -51,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatDateFormats
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
@@ -81,6 +85,10 @@ data class LiveVoiceWorkCard(
 
     val isRunning: Boolean
         get() = work.state == LiveV2WorkState.RUNNING
+
+    /** The host asks for an answer "in the thread" without a link when that is the call's own thread. */
+    val threadToOpen: String?
+        get() = work.threadId ?: work.targetRef.takeIf { work.state == LiveV2WorkState.NEEDS_INPUT }?.let(::liveVoiceThreadId)
 
     val canDecline: Boolean
         get() = needsApproval && work.requestId != null
@@ -293,7 +301,12 @@ private fun LiveV2Activity.icon(): ImageVector = when (this) {
  * A short window shrinks this part first, which keeps the call controls reachable.
  */
 @Composable
-internal fun LiveVoiceConversation(snapshot: LiveVoiceV2UiSnapshot, modifier: Modifier = Modifier) {
+internal fun LiveVoiceConversation(
+    snapshot: LiveVoiceV2UiSnapshot,
+    modifier: Modifier = Modifier,
+    onOpenThread: ((threadId: String) -> Unit)? = null,
+    onType: ((threadId: String?) -> Unit)? = null,
+) {
     Column(
         modifier = modifier.fillMaxWidth().heightIn(max = ConversationMaxHeight),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -309,8 +322,9 @@ internal fun LiveVoiceConversation(snapshot: LiveVoiceV2UiSnapshot, modifier: Mo
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 }
             },
+            onOpenThread = onOpenThread,
         )
-        LiveVoiceActiveWork(snapshot = snapshot)
+        LiveVoiceActiveWork(snapshot, onOpenThread, onType)
     }
 }
 
@@ -322,7 +336,11 @@ private val TranscriptMinHeight = 56.dp
  * Questions come first and only the newest running tool turns a spinner.
  */
 @Composable
-private fun LiveVoiceActiveWork(snapshot: LiveVoiceV2UiSnapshot) {
+private fun LiveVoiceActiveWork(
+    snapshot: LiveVoiceV2UiSnapshot,
+    onOpenThread: ((threadId: String) -> Unit)?,
+    onType: ((threadId: String?) -> Unit)?,
+) {
     if (!snapshot.isActive) return
     val running = snapshot.runningWork
     val cards = snapshot.workCards.filter { it.isOpenRequest } + running
@@ -335,16 +353,19 @@ private fun LiveVoiceActiveWork(snapshot: LiveVoiceV2UiSnapshot) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         cards.forEach { card ->
-            LiveVoiceWorkCardRow(card, spinning = card === running.lastOrNull(), actions = snapshot.actions)
+            LiveVoiceWorkCardRow(card, spinning = card === running.lastOrNull(), actions = snapshot.actions, onOpenThread, onType)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LiveVoiceWorkCardRow(
     card: LiveVoiceWorkCard,
     spinning: Boolean,
     actions: LiveVoiceCallActions?,
+    onOpenThread: ((threadId: String) -> Unit)? = null,
+    onType: ((threadId: String?) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val strings = liveVoiceStrings()
@@ -356,7 +377,9 @@ internal fun LiveVoiceWorkCardRow(
         else -> work.summary?.trim()?.takeIf { it.isNotEmpty() }
     }
     var expanded by remember(work.jobId) { mutableStateOf(false) }
-    val open = detail != null && (expanded || card.isOpenRequest)
+    val threadId = card.threadToOpen.takeIf { onOpenThread != null }
+    val foldable = !card.isOpenRequest && (detail != null || threadId != null)
+    val open = expanded || card.isOpenRequest
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(GoatRadius.SegmentedTrack),
@@ -369,8 +392,7 @@ internal fun LiveVoiceWorkCardRow(
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .then(
-                        if (detail == null || card.isOpenRequest) Modifier
-                        else Modifier.clickable(role = Role.Button) { expanded = !expanded },
+                        if (foldable) Modifier.clickable(role = Role.Button) { expanded = !expanded } else Modifier,
                     )
                     .semantics(mergeDescendants = true) { stateDescription = word }
                     .padding(horizontal = 12.dp),
@@ -398,7 +420,7 @@ internal fun LiveVoiceWorkCardRow(
                         Icon(Icons.Rounded.ErrorOutline, null, tint = colors.danger, modifier = Modifier.size(16.dp))
                     else -> Text(word, style = LiveVoiceV2OverlayTokens.SubtitleStyle, color = colors.foregroundMuted, maxLines = 1)
                 }
-                if (detail != null && !card.isOpenRequest) {
+                if (foldable) {
                     Icon(
                         if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         null,
@@ -415,32 +437,57 @@ internal fun LiveVoiceWorkCardRow(
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 )
             }
-            val requestId = work.requestId
-            if (card.canDecline && requestId != null && actions != null) {
-                val sends = work.activity == LiveV2Activity.THREAD_SEND
-                Row(
+            val requestId = work.requestId?.takeIf { card.canDecline && actions != null }
+            val answersByTyping = work.state == LiveV2WorkState.NEEDS_INPUT && onType != null
+            if (open && (threadId != null || answersByTyping || requestId != null)) {
+                FlowRow(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
-                    OverlayPillButton(
-                        label = if (sends) strings.dontSend else strings.decline,
-                        icon = null,
-                        prominent = false,
-                        // The card and a quiet button share their fill, so the button takes the overlay's.
-                        quietContainer = colors.card,
-                        onClick = { actions.decide(requestId, false) },
-                    )
-                    if (card.canApprove) {
+                    // The card and a quiet button share their fill, so the button takes the overlay's.
+                    if (threadId != null) {
                         OverlayPillButton(
-                            label = if (sends) strings.send else strings.approve,
+                            label = stringResource(R.string.b22_voice_open_thread),
                             icon = null,
-                            prominent = true,
-                            onClick = { actions.decide(requestId, true) },
+                            prominent = false,
+                            quietContainer = colors.card,
+                            onClick = { onOpenThread?.invoke(threadId) },
                         )
                     }
+                    if (answersByTyping) {
+                        OverlayPillButton(
+                            label = stringResource(R.string.b22_voice_type),
+                            icon = null,
+                            prominent = false,
+                            quietContainer = colors.card,
+                            onClick = { onType?.invoke(card.threadToOpen) },
+                        )
+                    }
+                    if (requestId != null && actions != null) DecisionButtons(card, requestId, actions)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DecisionButtons(card: LiveVoiceWorkCard, requestId: String, actions: LiveVoiceCallActions) {
+    val strings = liveVoiceStrings()
+    val sends = card.work.activity == LiveV2Activity.THREAD_SEND
+    OverlayPillButton(
+        label = if (sends) strings.dontSend else strings.decline,
+        icon = null,
+        prominent = false,
+        quietContainer = GoatTheme.colors.card,
+        onClick = { actions.decide(requestId, false) },
+    )
+    if (card.canApprove) {
+        OverlayPillButton(
+            label = if (sends) strings.send else strings.approve,
+            icon = null,
+            prominent = true,
+            onClick = { actions.decide(requestId, true) },
+        )
     }
 }
 
@@ -464,7 +511,11 @@ private sealed interface LiveVoiceTranscriptItem {
  * end and stays still once they scroll away, with a pill that brings them back (RN `LiveTranscriptList.tsx`).
  */
 @Composable
-internal fun LiveVoiceTranscript(snapshot: LiveVoiceV2UiSnapshot, modifier: Modifier = Modifier) {
+internal fun LiveVoiceTranscript(
+    snapshot: LiveVoiceV2UiSnapshot,
+    modifier: Modifier = Modifier,
+    onOpenThread: ((threadId: String) -> Unit)? = null,
+) {
     val colors = GoatTheme.colors
     val strings = liveVoiceStrings()
     val rows = remember(snapshot.captions, snapshot.workCards, snapshot.isActive) {
@@ -525,7 +576,7 @@ internal fun LiveVoiceTranscript(snapshot: LiveVoiceV2UiSnapshot, modifier: Modi
             items(items = rows, key = { it.key }) { row ->
                 when (row) {
                     is LiveVoiceTranscriptItem.Caption -> LiveVoiceCaptionRow(row.item)
-                    is LiveVoiceTranscriptItem.Work -> LiveVoiceWorkCardRow(row.card, spinning = false, actions = null)
+                    is LiveVoiceTranscriptItem.Work -> LiveVoiceWorkCardRow(row.card, spinning = false, actions = null, onOpenThread)
                 }
             }
         }

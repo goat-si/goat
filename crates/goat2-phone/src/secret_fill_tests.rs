@@ -485,7 +485,30 @@ async fn p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mu
         "denied app switch must block act before sidecar dispatch"
     );
 
-    // 3) Unknown / missing foregroundBundle MUST fail closed with foreground_app_unknown.
+    // 3) A read that names no app right after the denied one keeps refusing for that app.
+    *live_bundle.lock().unwrap() = None;
+    let remembered_res = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(
+        remembered_res.error_code.as_deref(),
+        Some("hard_denied_app")
+    );
+    assert!(remembered_res.nothing_sent);
+    assert!(seen_acts.lock().unwrap().is_empty());
+
+    //    With an allowed app observed since, unknown / missing foregroundBundle MUST fail closed
+    //    with foreground_app_unknown.
+    *live_bundle.lock().unwrap() = Some("com.example.shop".to_owned());
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
     *live_bundle.lock().unwrap() = None;
     let unknown_res = adapter
         .act(

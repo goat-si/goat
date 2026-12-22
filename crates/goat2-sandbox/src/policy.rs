@@ -7,7 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::SandboxError;
 
+mod ask;
 mod paths;
+#[cfg(target_os = "linux")]
+pub(crate) use ask::is_approved_path;
+pub use ask::{FilesystemAskAccess, FilesystemAskRule, MAX_FILESYSTEM_ASK_RULES};
+pub(crate) use ask::{refuse_protected, verify_approved_paths};
 use paths::validate_policy_path;
 pub(crate) use paths::{is_unix_absolute, is_windows_drive_absolute, validate_allowlist_host};
 
@@ -63,7 +68,11 @@ pub enum NetworkPolicy {
     #[default]
     Deny,
     /// Permit loopback communication only.
-    LoopbackOnly,
+    LoopbackOnly {
+        /// Loopback TCP ports that may be used. Empty means every loopback port.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow_local_ports: Vec<u16>,
+    },
     /// Permit outbound connections exclusively through a local enforcing proxy
     /// (loopback TCP `proxy_port` and/or Unix domain `proxy_socket`).
     ProxyOnly {
@@ -73,6 +82,9 @@ pub enum NetworkPolicy {
         /// Absolute path to a Unix domain socket served by an enforcing egress proxy.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proxy_socket: Option<PathBuf>,
+        /// Loopback TCP ports that may be used besides the proxy.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow_local_ports: Vec<u16>,
     },
     /// Permit outbound connections restricted to specific hosts and ports.
     Allowlist {
@@ -96,9 +108,19 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
             ports: Option<Vec<u16>>,
             proxy_port: Option<u16>,
             proxy_socket: Option<PathBuf>,
+            #[serde(alias = "allowLocalPorts")]
+            allow_local_ports: Option<Vec<u16>>,
         }
 
         let raw = RawNetworkPolicy::deserialize(deserializer)?;
+        if raw.allow_local_ports.is_some()
+            && !matches!(raw.mode.as_str(), "loopback_only" | "proxy_only")
+        {
+            return Err(serde::de::Error::custom(
+                "`allow_local_ports` needs network mode `loopback_only` or `proxy_only`",
+            ));
+        }
+        let allow_local_ports = raw.allow_local_ports.unwrap_or_default();
         match raw.mode.as_str() {
             "deny" => {
                 if raw.hosts.is_some()
@@ -122,7 +144,7 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
                         "network mode `loopback_only` does not accept `hosts`, `ports`, `proxy_port`, or `proxy_socket`",
                     ));
                 }
-                Ok(Self::LoopbackOnly)
+                Ok(Self::LoopbackOnly { allow_local_ports })
             }
             "proxy_only" => {
                 if raw.hosts.is_some() || raw.ports.is_some() {
@@ -138,6 +160,7 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
                 Ok(Self::ProxyOnly {
                     proxy_port: raw.proxy_port,
                     proxy_socket: raw.proxy_socket,
+                    allow_local_ports,
                 })
             }
             "allowlist" => {
@@ -265,6 +288,21 @@ pub struct SandboxPolicy {
     /// Enforce POSIX exec hijacking protection (`PATH` & relative exec checks; defaults to `true`).
     #[serde(default = "default_true")]
     pub block_exec_hijacking: bool,
+    /// Keep repository control files and agent settings folders in `write_paths` read-only
+    /// ([crate::workspace_protect]). Defaults to `true`; the safety gate refuses `false`.
+    #[serde(default = "default_true")]
+    pub protect_workspace_control_paths: bool,
+    /// The `write_paths` that are throwaway folders the host deletes after the run. They need no
+    /// workspace protection and must not hold a repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scratch_paths: Vec<PathBuf>,
+    /// Paths a person may approve for one run ([FilesystemAskRule]).
+    #[serde(
+        default,
+        alias = "filesystemAsk",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub filesystem_ask: Vec<FilesystemAskRule>,
 }
 
 impl Default for SandboxPolicy {
@@ -282,6 +320,9 @@ impl Default for SandboxPolicy {
             mask_credentials: true,
             masked_paths: Vec::new(),
             block_exec_hijacking: true,
+            protect_workspace_control_paths: true,
+            scratch_paths: Vec::new(),
+            filesystem_ask: Vec::new(),
         }
     }
 }
@@ -325,6 +366,12 @@ impl SandboxPolicy {
         for path in &self.masked_paths {
             validate_policy_path("masked_paths", path, false)?;
         }
+
+        for path in &self.scratch_paths {
+            validate_policy_path("scratch_paths", path, true)?;
+        }
+        crate::workspace_protect::validate_write_paths(self)?;
+        ask::validate_filesystem_ask(self)?;
 
         validate_network_policy(&self.network)?;
         validate_env_policy(&self.env)?;
@@ -471,13 +518,31 @@ fn validate_resource_limits(limits: &ResourceLimits, allow_fork: bool) -> Result
     Ok(())
 }
 
+/// Most ports `allow_local_ports` may name.
+pub const MAX_ALLOW_LOCAL_PORTS: usize = 64;
+
+fn validate_local_ports(ports: &[u16]) -> Result<(), SandboxError> {
+    let unique: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+    if ports.len() > MAX_ALLOW_LOCAL_PORTS || unique.len() != ports.len() || unique.contains(&0) {
+        return Err(SandboxError::InvalidNetworkPolicy(format!(
+            "`allow_local_ports` takes at most {MAX_ALLOW_LOCAL_PORTS} different ports, none of them 0"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_network_policy(network: &NetworkPolicy) -> Result<(), SandboxError> {
     match network {
-        NetworkPolicy::Deny | NetworkPolicy::LoopbackOnly => Ok(()),
+        NetworkPolicy::Deny => Ok(()),
+        NetworkPolicy::LoopbackOnly { allow_local_ports } => {
+            validate_local_ports(allow_local_ports)
+        }
         NetworkPolicy::ProxyOnly {
             proxy_port,
             proxy_socket,
+            allow_local_ports,
         } => {
+            validate_local_ports(allow_local_ports)?;
             if proxy_port.is_none() && proxy_socket.is_none() {
                 return Err(SandboxError::InvalidNetworkPolicy(
                     "proxy_only must specify `proxy_port` and/or `proxy_socket`".to_string(),

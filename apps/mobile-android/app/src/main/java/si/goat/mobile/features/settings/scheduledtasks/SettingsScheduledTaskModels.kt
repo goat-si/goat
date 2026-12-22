@@ -27,6 +27,11 @@ data class ScheduledTaskRecord(
     val notificationPolicy: String? = "all_runs",
     val goatBotRoutine: Boolean = false,
     val webhookUrl: String? = null,
+    /** Null when the computer did not report it. */
+    val lastRunStatus: ScheduledTaskRunStatus? = null,
+    val lastRunAt: String? = null,
+    val lastRunError: String? = null,
+    val nextRunAt: String? = null,
 )
 
 data class ScheduledTaskProjectOption(
@@ -82,6 +87,8 @@ data class ScheduledTaskWebhookSecretRotation(
 data class ScheduledTaskEditorCatalog(
     val environments: List<ScheduledTaskEnvironmentCatalog> = emptyList(),
     val tasks: List<ScheduledTaskRecord> = emptyList(),
+    /** Why a computer's tasks could not be read, by environment id. Its list is unknown then, which is not the same as empty. */
+    val taskErrors: Map<String, String> = emptyMap(),
 )
 
 data class ScheduledTaskUpsertRequest(

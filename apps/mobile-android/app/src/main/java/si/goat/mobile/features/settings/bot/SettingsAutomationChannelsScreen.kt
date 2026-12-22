@@ -24,7 +24,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -48,7 +47,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.util.Consumer
+import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -71,7 +73,7 @@ import si.goat.mobile.features.settings.provideraccounts.ChannelPlatformBrandIco
 
 /** One line of feedback. [host] is the computer's own words and wins over [text]. */
 internal data class ChannelNote(
-    @StringRes val text: Int,
+    @param:StringRes val text: Int,
     val args: List<Any> = emptyList(),
     val error: Boolean = false,
     val host: String? = null,
@@ -93,6 +95,8 @@ internal class BotChannelsController(
     private var running by mutableIntStateOf(0)
     private val lock = Mutex()
     val busy: Boolean get() = running > 0
+    val support: ChannelSupport get() = client.supportOf(environmentId)
+    private var recheck: Job? = null
     var waitingForBrowser by mutableStateOf(client.pendingOAuth?.platform)
         private set
     val notes = mutableStateMapOf<String, ChannelNote>()
@@ -232,6 +236,7 @@ internal class BotChannelsController(
             is BotChannelOutcome.Failed -> result.note()
             is BotChannelOutcome.Ok -> {
                 connections = connections?.map { if (it.connectionId == result.value.connectionId) result.value else it }
+                recheckWhileSettling()
                 onChanged()
                 done(result.value)
             }
@@ -248,9 +253,32 @@ internal class BotChannelsController(
             is BotChannelOutcome.Ok -> {
                 connections = loaded.value
                 loadError = null
+                recheckWhileSettling()
             }
             is BotChannelOutcome.Failed -> loadError = loaded.note()
         }
+    }
+
+    /** A connection that is still connecting is read again on its own, for at most two minutes. */
+    private fun recheckWhileSettling() {
+        if (recheck?.isActive == true || connections?.none { it.isSettling } != false) return
+        recheck = scope.launch {
+            repeat(MAX_RECHECKS) {
+                delay(RECHECK_INTERVAL_MS)
+                val read = lock.withLock { client.connections(environmentId) }
+                if (read !is BotChannelOutcome.Ok) return@repeat
+                connections = read.value
+                if (read.value.none { it.isSettling }) {
+                    onChanged()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val RECHECK_INTERVAL_MS = 4_000L
+        const val MAX_RECHECKS = 30
     }
 
     private fun action(key: String, block: suspend () -> ChannelNote?) = run {
@@ -283,7 +311,8 @@ internal fun channelLinkCommand(connection: BotChannelConnection, code: String):
 
 /** The computer Channels run on: the one the page names, so a token never goes to another machine. */
 internal fun channelsEnvironmentId(snapshot: SettingsSuiteSnapshot): String? =
-    SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.id
+    snapshot.goatBot.channelsHome?.environmentId
+        ?: SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.id
         ?: snapshot.environments.firstOrNull { it.connected }?.id
         ?: snapshot.environments.firstOrNull()?.id
 
@@ -314,7 +343,11 @@ internal fun SettingsChannelsScreen(
             viewModel.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_REFRESH))
         }
     }
-    LaunchedEffect(controller) { controller?.refresh() }
+    // Telegram and the browser finish elsewhere, so the list is read again whenever the person comes back.
+    LifecycleStartEffect(controller) {
+        controller?.refresh()
+        onStopOrDispose { }
+    }
     ChannelSignInReturn(controller)
 
     LazyColumn(
@@ -324,8 +357,11 @@ internal fun SettingsChannelsScreen(
         if (computer == null || !online) {
             item {
                 Muted(
-                    if (computer == null) stringResource(R.string.b21_channels_no_computer)
-                    else stringResource(R.string.b21_channels_offline, computer),
+                    when {
+                        computer == null -> stringResource(R.string.b21_channels_no_computer)
+                        snapshot.goatBot.channelsHome?.paired == false -> stringResource(R.string.b22_channels_home_not_paired, computer)
+                        else -> stringResource(R.string.b21_channels_offline, computer)
+                    },
                 )
             }
             return@LazyColumn
@@ -373,7 +409,14 @@ internal fun SettingsChannelsScreen(
                 }
             }
         }
-        SettingsChannelsLogic.visiblePlatforms(state.channelPlatformFilter).forEach { platform ->
+        val support = controller?.support ?: ChannelSupport.UNIFIED
+        if (support == ChannelSupport.NONE) {
+            item(key = "unsupported") { Muted(stringResource(R.string.b22_channels_unsupported)) }
+            return@LazyColumn
+        }
+        val offered = SettingsChannelsLogic.visiblePlatforms(state.channelPlatformFilter)
+            .filter { support == ChannelSupport.UNIFIED || it == SettingsChannelPlatform.SLACK }
+        offered.forEach { platform ->
             item(key = "platform-${platform.name}") {
                 PlatformCard(platform, computer, connections.orEmpty().filter { it.platform == platform }, controller)
             }
@@ -424,6 +467,12 @@ private fun PlatformCard(
             }
         }
         if (platform == SettingsChannelPlatform.DISCORD) Muted(stringResource(R.string.b21_channels_discord_intents))
+        // A computer without the unified channel command keeps sign-in, tokens and Disconnect on its desktop app.
+        if (controller?.support == ChannelSupport.SLACK_ONLY) {
+            connections.forEach { ConnectionCard(it, controller, enabled) }
+            Muted(stringResource(R.string.b22_channels_slack_desktop))
+            return@Outlined
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AutomationPillButton(
                 label = stringResource(if (connections.isEmpty()) R.string.b21_channels_connect else R.string.b21_channels_add_another, name),
@@ -462,7 +511,7 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
                 },
             )
         }
-        Muted(stringResource(if (connection.workspaceAccess) R.string.b21_channels_access_workspace else R.string.b21_channels_access_linked))
+        ChannelConnectionFacts(connection)
         connection.lastError?.let { NoteText(ChannelNote(R.string.b21_channels_error_refused, error = true, host = it)) }
         connection.remoteRevokeWarning?.let { Muted(it) }
         if (controller == null) return@Outlined
@@ -507,7 +556,7 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
                 who, stringResource(R.string.b21_channels_unlink), stringResource(R.string.b21_channels_unlink_a11y, who), enabled,
             ) { controller.unlink(connection, user) }
         }
-        BindingsSection(connection, controller, enabled)
+        if (!connection.legacySlack) BindingsSection(connection, controller, enabled)
         if (connection.platform == SettingsChannelPlatform.SLACK && connection.toolOptIns != null) {
             SlackToolsSection(connection, connection.toolOptIns, controller, enabled)
         }

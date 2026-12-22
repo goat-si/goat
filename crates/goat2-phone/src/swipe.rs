@@ -42,6 +42,29 @@ pub(crate) struct CachedObservationGuard {
     pub foreground_verified_at: Option<std::time::Instant>,
 }
 
+impl CachedObservationGuard {
+    /// An entry for a device no observation has described yet: nothing in it counts as clear.
+    pub(crate) fn unobserved() -> Self {
+        Self {
+            generation: 0,
+            snapshot_id: None,
+            platform: None,
+            foreground_bundle: None,
+            locked: None,
+            secure_screen_detected: false,
+            secure_boxes: Vec::new(),
+            secure_boxes_complete: false,
+            orientation: None,
+            os_version: None,
+            cover_elements: None,
+            surface_screened: false,
+            observed_at: None,
+            mutated_since_observe: false,
+            foreground_verified_at: None,
+        }
+    }
+}
+
 /// Returns `true` when the closed line segment `(x0, y0) -> (x1, y1)` intersects `b`
 /// (covering both endpoints and any interior crossing via Liang-Barsky slab clipping).
 pub(crate) fn segment_intersects_box(x0: f64, y0: f64, x1: f64, y1: f64, b: &BoundingBox) -> bool {

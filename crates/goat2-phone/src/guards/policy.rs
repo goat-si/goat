@@ -7,6 +7,7 @@ mod policy_bundles;
 #[path = "policy_url.rs"]
 mod policy_url;
 
+pub(crate) use policy_bundles::{BUNDLE_ID_REQUIRED, is_exact_bundle_id};
 pub use policy_bundles::{
     DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES,
     IMMUTABLE_PROTECTED_PHONE_BUNDLES, LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN,

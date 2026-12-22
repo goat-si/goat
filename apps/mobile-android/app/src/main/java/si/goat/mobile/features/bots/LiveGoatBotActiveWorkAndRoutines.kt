@@ -27,7 +27,7 @@ internal object LiveGoatBotActiveWorkAndRoutines {
         val byKey = LinkedHashMap<String, GoatBotActiveWorkItem>()
         val seenRawIds = HashSet<String>()
         for (task in workTasks) {
-            if (task.section != GoatBotWorkSection.RUNNING) continue
+            if (task.section != GoatBotWorkSection.RUNNING || task.state == "waiting_reset") continue
             val worker = task.ownThread ?: task.threads.firstOrNull()
             val key = worker?.threadId?.takeIf { it.isNotBlank() } ?: task.taskId
             byKey[key] = GoatBotActiveWorkItem(
@@ -95,13 +95,15 @@ internal object LiveGoatBotActiveWorkAndRoutines {
         val lastError: String?,
         val lastRunStatus: String?,
         val runErrorsByFiringId: Map<String, String>,
+        val recentRunsIncomplete: Boolean,
     )
 
     fun overlayRawRoutineErrors(rawJson: String, decoded: List<GoatBotRoutine>): List<GoatBotRoutine> {
         val overlays = extractRawRoutineErrorOverlays(rawJson)
         if (overlays.isEmpty()) return decoded
-        return decoded.map { routine ->
-            val ov = overlays[routine.id] ?: return@map routine
+        return decoded.map { known ->
+            val ov = overlays[known.id] ?: return@map known
+            val routine = if (ov.recentRunsIncomplete) known.copy(recentRunsIncomplete = true) else known
             val mergedError = routine.lastError?.takeIf { it.isNotBlank() } ?: ov.lastError
             val mergedRuns = if (ov.runErrorsByFiringId.isEmpty() || routine.recentRuns.isEmpty()) {
                 routine.recentRuns
@@ -149,8 +151,9 @@ internal object LiveGoatBotActiveWorkAndRoutines {
                     }
                 }
             } else emptyMap()
-            if (lastError != null || lastRunStatus != null || runErrors.isNotEmpty()) {
-                out[id] = RawRoutineErrorOverlay(lastError, lastRunStatus, runErrors)
+            val incomplete = r.optBoolean("recentRunsIncomplete", false)
+            if (lastError != null || lastRunStatus != null || runErrors.isNotEmpty() || incomplete) {
+                out[id] = RawRoutineErrorOverlay(lastError, lastRunStatus, runErrors, incomplete)
             }
         }
         return out

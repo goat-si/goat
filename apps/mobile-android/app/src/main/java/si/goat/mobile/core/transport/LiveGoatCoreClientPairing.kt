@@ -48,6 +48,7 @@ internal class LiveGoatCoreClientPairing(
 ) {
     private val lock = Any()
     private val hostsByEnvId = LinkedHashMap<String, PersistedPairedHost>()
+    private var hostsLoaded = false
     private val prRoutingByEnvId = LinkedHashMap<String, PullRequestRouting>()
     private var prRoutingLoaded = false
     private val pairedInviteByNode = LinkedHashMap<String, String>()
@@ -74,22 +75,34 @@ internal class LiveGoatCoreClientPairing(
     private val migratedIdentities = MigratedPhoneIdentities(bridge, secretStore)
 
     fun loadPersistedHosts(): List<PersistedPairedHost> {
-        val raw = hostStorage { secretStore?.getString(KEY_PAIRED_HOSTS) } ?: return emptyList()
-        val parsed = hostStorage {
-            PairingHostPersistence.parsePersistedHosts(raw) { penChannel.compiledDefaultRelays() }
+        return synchronized(lock) {
+            val raw = hostStorage { secretStore?.getString(KEY_PAIRED_HOSTS) }
+            val parsed = if (raw == null) emptyList() else try {
+                PairingHostPersistence.parsePersistedHosts(raw) { penChannel.compiledDefaultRelays() }
+            } catch (_: org.json.JSONException) {
+                // Damaged for good: keep a copy and start over, or no computer could ever be paired again.
+                secretStore?.saveHostValue("$KEY_PAIRED_HOSTS.unreadable", raw)
+                emptyList()
+            }
+            hostsLoaded = true
+            if (raw != null) {
+                hostsByEnvId.clear()
+                parsed.forEach { hostsByEnvId[it.environmentId] = it }
+                loadPrRoutingLocked()
+            }
+            parsed
         }
-        synchronized(lock) {
-            hostsByEnvId.clear()
-            parsed.forEach { hostsByEnvId[it.environmentId] = it }
-            loadPrRoutingLocked()
-        }
-        return parsed
+    }
+
+    /** Before the list changes: a list that was never read must not be replaced by a shorter one. */
+    private fun requireHostsLoadedLocked() {
+        if (!hostsLoaded) loadPersistedHosts()
     }
 
     private fun loadPrRoutingLocked() {
-        prRoutingLoaded = true
         prRoutingByEnvId.clear()
-        val raw = runCatching { secretStore?.getString(KEY_PR_ROUTING) }.getOrNull()?.trim().orEmpty()
+        val raw = runCatching { secretStore?.getString(KEY_PR_ROUTING) }.getOrElse { return }?.trim().orEmpty()
+        prRoutingLoaded = true
         if (raw.isEmpty()) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val keys = obj.keys()
@@ -109,6 +122,7 @@ internal class LiveGoatCoreClientPairing(
     fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting) {
         synchronized(lock) {
             if (!prRoutingLoaded) loadPrRoutingLocked()
+            if (!prRoutingLoaded) throw HostStorageFailure()
             val next = LinkedHashMap(prRoutingByEnvId)
             if (routing == PullRequestRouting.OFF) next.remove(environmentId) else next[environmentId] = routing
             val obj = JSONObject()
@@ -531,6 +545,7 @@ internal class LiveGoatCoreClientPairing(
                         if (!isAttemptCurrent(generation)) {
                             null
                         } else {
+                            requireHostsLoadedLocked()
                             val prior = hostsByEnvId[environmentId] ?: hostsByEnvId.values.firstOrNull { it.nodeId == qr.nodeId }
                             val mergedDirect = PairingHostPersistence.mergeDirectEndpoints(qr.direct, prior?.direct.orEmpty(), prior?.manualDirect.orEmpty())
                             val host = PersistedPairedHost(
@@ -654,6 +669,7 @@ internal class LiveGoatCoreClientPairing(
         direct: List<String>,
     ): PersistedPairedHost {
         val committed = synchronized(lock) {
+            requireHostsLoadedLocked()
             val cleanNode = nodeId.trim()
             val prior = hostsByEnvId[environmentId] ?: hostsByEnvId.values.firstOrNull { it.nodeId == cleanNode }
             val effectiveEnv = environmentId.trim().ifEmpty { prior?.environmentId ?: cleanNode }

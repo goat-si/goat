@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "업데이트를 확인하지 못했어요: {reason}",
   "desktop.updateChecking": "업데이트 확인 중",
   "desktop.updateConfirmFailed": "다운로드한 업데이트를 확인하지 못했어요. 다시 다운로드해 주세요.",
+  "desktop.updateDeltaRefused": "패치 정보가 보안 검사를 통과하지 못해 업데이트를 중단했어요 ({v1}).",
   "desktop.updateDiagnostic01": "업데이트 URL에 인증 정보를 포함할 수 없어요.",
   "desktop.updateDiagnostic02": "업데이트 URL에는 HTTPS를 사용해야 해요 (받은 값: {v1}).",
   "desktop.updateDiagnostic03": "업데이트 파일 이름이 안전하지 않아요.",

@@ -60,9 +60,15 @@ internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: 
     return GoatThreadRef(env, rawId)
 }
 
-/** The ref with a bare thread id. A thread list row hands over its own id, which also names the machine. */
+/**
+ * The ref with a bare thread id. A thread list row, and a link to a thread on another machine, hand over an id that also
+ * names the machine. Left as it is, it matches no card, and the thread's files and terminal never show.
+ */
 internal fun GoatThreadRef.withBareThreadId(): GoatThreadRef {
     val scoped = HostScopedThreadId.parse(threadId)
+    val remote = si.goat.mobile.core.rpc.MobileWireFfi.parseRemoteThreadId(scoped.threadId)
+        ?: si.goat.mobile.core.rpc.MobileWireFfi.parseRemoteThreadId(threadId.trim())
+    if (remote != null) return GoatThreadRef(remote.machineNodeId, remote.rawThreadId)
     return if (scoped.environmentId.isBlank()) this else GoatThreadRef(environmentId.ifBlank { scoped.environmentId }, scoped.threadId)
 }
 
@@ -289,7 +295,7 @@ internal fun headerProjection(
         board = board,
         sideChat = sideChatRole,
         remoteManagementReason = remoteManagementReason,
-        syncStatus = if (loading) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
+        syncStatus = if (loading || state.isSyncing) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
         contentKind = if (loading) ThreadContentKind.LOADING else ThreadContentKind.READY,
     )
 }

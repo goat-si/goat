@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +59,8 @@ import kotlinx.coroutines.delay
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.readerCodeStyle
+import si.goat.mobile.designsystem.theme.readerTextStyle
 
 /** Work-log geometry (RN `features/threads/work-log-layout.tsx`; iOS `ThreadWorkLogMetrics`). */
 internal object ThreadWorkLogMetrics {
@@ -71,8 +73,17 @@ internal object ThreadWorkLogMetrics {
     val DetailIndent: Dp = 28.dp
     /** RN `MOTION_TOKENS.durations.disclosureMs` (`packages/motion/src/tokens.ts:11`). */
     const val DisclosureMillis: Int = 180
-    val LabelStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
-    val DetailStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+    val OutputMaxHeight: Dp = 240.dp
+    private val LabelBase = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
+    private val DetailBase = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+    private val NoteBase = TextStyle(fontSize = 12.sp)
+    private val ProseNoteBase = TextStyle(fontSize = 12.sp, lineHeight = 17.sp)
+
+    // At the reader's text size (Settings > Appearance); details follow the code size.
+    val LabelStyle: TextStyle get() = readerTextStyle(LabelBase)
+    val DetailStyle: TextStyle get() = readerCodeStyle(DetailBase)
+    val NoteStyle: TextStyle get() = readerTextStyle(NoteBase)
+    val ProseNoteStyle: TextStyle get() = readerTextStyle(ProseNoteBase)
 }
 
 private val SHIMMER_MASK_COLORS = listOf(
@@ -90,7 +101,7 @@ internal fun ThreadDisclosureChevron(expanded: Boolean, pointsRight: Boolean, si
         label = "chevron",
     )
     Icon(
-        imageVector = if (pointsRight) Icons.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
+        imageVector = if (pointsRight) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
         contentDescription = null,
         tint = color,
         modifier = Modifier
@@ -101,12 +112,13 @@ internal fun ThreadDisclosureChevron(expanded: Boolean, pointsRight: Boolean, si
 
 /** RN `WorkLogPressable` (`work-log-layout.tsx:39-69`): tap and long-press with a pressed tint. */
 @OptIn(ExperimentalFoundationApi::class)
-internal fun Modifier.workLogPressable(onTap: (() -> Unit)?, onLongPress: (() -> Unit)?): Modifier =
+internal fun Modifier.workLogPressable(onTap: (() -> Unit)?, onLongPress: (() -> Unit)?, tapLabel: String? = null): Modifier =
     this
         .clip(RoundedCornerShape(6.dp))
         .combinedClickable(
             enabled = onTap != null || onLongPress != null,
             role = Role.Button,
+            onClickLabel = tapLabel,
             onClick = { onTap?.invoke() },
             onLongClick = onLongPress,
         )
@@ -131,21 +143,26 @@ internal fun ThreadRunFoldRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = label,
-            style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        ThreadDisclosureChevron(expanded, pointsRight = true, size = 15.dp, color = colors.foregroundMuted)
-        Box(Modifier.weight(1f))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = label,
+                style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            ThreadDisclosureChevron(expanded, pointsRight = true, size = 15.dp, color = colors.foregroundMuted)
+        }
         if (lineCounts != null) ThreadLineCounts(lineCounts)
         if (onRevert != null) {
             Text(
                 text = "Revert",
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                 color = colors.foregroundMuted,
                 modifier = Modifier
                     .workLogPressable(onTap = onRevert, onLongPress = null)
@@ -207,7 +224,7 @@ internal fun ThreadLineCounts(counts: ThreadFeedLineCounts) {
             contentDescription = "${counts.additions} lines added, ${counts.deletions} removed"
         },
     ) {
-        val style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        val style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium)
         Text("+${counts.additions}", style = style, color = colors.diffAddForeground)
         Text("\u2212${counts.deletions}", style = style, color = colors.diffRemoveForeground)
     }
@@ -225,6 +242,7 @@ internal fun ThreadWorkLabelLine(
     labelColor: Color,
     live: Boolean,
     modifier: Modifier = Modifier,
+    icon: (@Composable () -> Unit)? = null,
 ) {
     onWorkLabelLineComposeForTests?.invoke()
     val reduceMotion = rememberSystemReduceMotionEnabled()
@@ -242,7 +260,7 @@ internal fun ThreadWorkLabelLine(
         horizontalArrangement = Arrangement.spacedBy(ThreadWorkLogMetrics.IconGap),
     ) {
         Box(Modifier.size(ThreadWorkLogMetrics.IconSlot), contentAlignment = Alignment.Center) {
-            ThreadWorkGlyphView(glyph, glyphColor)
+            if (icon != null) icon() else ThreadWorkGlyphView(glyph, glyphColor)
         }
         Text(
             text = label,
@@ -302,15 +320,18 @@ internal fun ThreadThinkingRow(label: String) {
 internal fun ThreadCopiedNote() {
     Text(
         text = "Copied",
-        style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+        style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
         color = GoatTheme.colors.statusOnline,
         modifier = Modifier.padding(end = 4.dp),
     )
 }
 
-/** Monospaced details under an opened row, indented past the glyph slot, capped and scrollable by the parent. */
+/**
+ * Monospaced details under an opened row, indented past the glyph slot. [commandOutput] is terminal text: it is cleaned of
+ * escape sequences and scrolls in its own capped area, following new lines while the command is [running].
+ */
 @Composable
-internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: String?) {
+internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: String?, commandOutput: String? = null, running: Boolean = false) {
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -332,5 +353,6 @@ internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: St
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
+        if (commandOutput != null) ThreadCommandOutputBlock(commandOutput, running)
     }
 }

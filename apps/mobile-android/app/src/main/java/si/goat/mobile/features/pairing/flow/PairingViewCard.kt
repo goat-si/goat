@@ -89,7 +89,7 @@ fun PairingViewCard(
                         color = colors.foreground,
                     )
                     Text(
-                        text = error,
+                        text = localizedPairingFailure(error),
                         style = PairingText.sm,
                         color = colors.danger,
                     )
@@ -318,7 +318,7 @@ fun PairingViewCard(
 
         if (!error.isNullOrEmpty()) {
             Text(
-                text = error,
+                text = localizedPairingFailure(error),
                 style = PairingText.sm,
                 color = colors.danger,
             )

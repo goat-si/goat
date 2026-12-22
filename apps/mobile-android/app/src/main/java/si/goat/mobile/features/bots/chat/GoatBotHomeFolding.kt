@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -56,6 +58,7 @@ internal fun GoatBotTaskSummaryFold(
     val colors = GoatTheme.colors
     var expandedWorkKey by remember { mutableStateOf<String?>(null) }
     val expanded = expandedWorkKey == workKey
+    val foldState = foldState(expanded)
     val isLong = remember(summary) { isLongTaskSummary(summary) }
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -76,12 +79,12 @@ internal fun GoatBotTaskSummaryFold(
                         expandedWorkKey = if (expanded) null else workKey
                     }
                     .semantics(mergeDescendants = true) {
-                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                        stateDescription = foldState
                     },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (expanded) "Show less" else "Show more",
+                    text = stringResource(if (expanded) R.string.b22_bot_summary_less else R.string.b22_bot_summary_more),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
                     color = colors.foregroundMuted,
@@ -114,7 +117,7 @@ internal fun GoatBotTaskChildWorkDetails(
     ) {
         if (!hasThreads && !hasActivity) {
             Text(
-                text = "No other work.",
+                text = stringResource(R.string.b22_bot_no_other_work),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -179,6 +182,8 @@ internal fun GoatBotSnoozedTasksSection(
 ) {
     if (snoozed.isEmpty()) return
     val colors = GoatTheme.colors
+    val foldState = foldState(expanded)
+    val heading = stringResource(R.string.b22_bot_snoozed, snoozed.size)
     Column(modifier = modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         Row(
@@ -187,8 +192,8 @@ internal fun GoatBotSnoozedTasksSection(
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .clickable(role = Role.Button, onClick = onToggle)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "Snoozed (${snoozed.size})"
-                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    contentDescription = heading
+                    stateDescription = foldState
                 }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -201,7 +206,7 @@ internal fun GoatBotSnoozedTasksSection(
                 modifier = Modifier.size(16.dp),
             )
             Text(
-                text = "Snoozed (${snoozed.size})",
+                text = heading,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.foreground,
@@ -245,6 +250,8 @@ internal fun GoatBotTaskActivityDisclosure(
     if (entries.isEmpty() && incompleteBeforeLabel.isNullOrBlank()) return
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
+    val foldState = foldState(expanded)
+    val heading = stringResource(R.string.b22_bot_activity)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -252,8 +259,8 @@ internal fun GoatBotTaskActivityDisclosure(
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .clickable(role = Role.Button) { expanded = !expanded }
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "Activity"
-                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    contentDescription = heading
+                    stateDescription = foldState
                 }
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -266,7 +273,7 @@ internal fun GoatBotTaskActivityDisclosure(
                 modifier = Modifier.size(16.dp),
             )
             Text(
-                text = "Activity",
+                text = heading,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = colors.foreground,
@@ -288,7 +295,7 @@ internal fun GoatBotTaskActivityDisclosure(
                 }
                 if (!incompleteBeforeLabel.isNullOrBlank()) {
                     Text(
-                        text = "Activity before $incompleteBeforeLabel may be incomplete.",
+                        text = stringResource(R.string.b22_bot_activity_incomplete, incompleteBeforeLabel),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -297,3 +304,6 @@ internal fun GoatBotTaskActivityDisclosure(
         }
     }
 }
+
+@Composable
+private fun foldState(expanded: Boolean): String = stringResource(if (expanded) R.string.b22_bot_expanded else R.string.b22_bot_collapsed)
