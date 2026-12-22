@@ -152,6 +152,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod account_health;
 mod account_select;
+pub mod account_start;
 mod auth;
 pub mod binary_identity;
 pub mod bot_api_confined;
