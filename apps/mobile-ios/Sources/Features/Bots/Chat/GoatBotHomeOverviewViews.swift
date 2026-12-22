@@ -43,7 +43,7 @@ struct GoatBotHomeIdentityHeroCard: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                         if viewModel.bot?.isHubHosted == true {
-                            Text(GoatBotHomeL10n.isKorean(effectiveLocale) ? "허브" : "Hub")
+                            Text(BotL10n.hub(effectiveLocale))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.horizontal, 6)

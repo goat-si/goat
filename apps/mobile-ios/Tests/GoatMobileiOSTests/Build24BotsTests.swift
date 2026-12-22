@@ -66,6 +66,41 @@ final class Build24BotsTests: XCTestCase {
         XCTAssertEqual(sends.first?.files, ["photo A"], "The outbox sends the copy it keeps")
     }
 
+    /// After a restart the row shows the outbox's own copy, so a Retry that cannot be saved must leave that copy alone.
+    func testARetryThatCannotBeSavedKeepsThePhoto() async throws {
+        let folder = temporaryFolder(), staging = temporaryFolder(), files = FileManager.default
+        defer {
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            [folder, staging].forEach { try? files.removeItem(at: $0) }
+        }
+        let before = model(Build23BotCalls(), isConnected: false, outbox: GoatBotOutbox(folder: folder), staging: staging)
+        before.stageData(Data("photo".utf8), fileName: "photo.jpg", mimeType: "image/jpeg", failureTitle: "")
+        before.composerText = "Look"
+        before.send()
+        try files.removeItem(at: staging)
+        // The app was closed while the message went out.
+        _ = try GoatBotOutboxFileBackend(folder: folder).apply(.beginNext(threadID: "chat"), environmentID: "env-1")
+
+        let calls = Build23BotCalls()
+        let after = model(calls, isConnected: false, outbox: GoatBotOutbox(folder: folder), staging: staging)
+        after.restoreOutboxRows()
+        let key = try XCTUnwrap(after.rows.last?.id)
+        let kept = try XCTUnwrap(after.sentAttachmentsByKey[key]?.first.flatMap { URL(string: $0.localURI) })
+        XCTAssertTrue(files.fileExists(atPath: kept.path))
+
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        after.retry(rowID: key)
+        XCTAssertTrue(files.fileExists(atPath: kept.path), "The only copy stays")
+        XCTAssertNotNil(after.alert, "The person hears that it was not saved")
+        XCTAssertEqual(after.rows.last?.delivery, .failed(rejection: nil, reason: .unknownDelivery), "It still offers Retry")
+
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        after.bot = bot(chatID: "chat", isConnected: true)
+        after.retry(rowID: key)
+        let sends = await firstSends(calls)
+        XCTAssertEqual(sends.first?.files, ["photo"])
+    }
+
     // MARK: - Calls through the shipping app's wrappers
 
     /// The app hands every screen a gated client around a deferred one around the live one.
@@ -182,6 +217,20 @@ final class Build24BotsTests: XCTestCase {
                 XCTAssertNotEqual(line, original, language.rawValue)
             }
         }
+    }
+
+    func testTheChatAndItsHomeReadInEveryLanguage() {
+        func words(_ language: GoatSupportedLocale) -> [String] {
+            let locale = Locale(identifier: language.rawValue)
+            return [GoatBotLivePhase.thinking, .working, .wrappingUp].map { $0.localizedLabel(locale: locale) }
+                + [BotL10n.files(locale), BotL10n.findInConversation(locale), BotL10n.closeFind(locale), BotL10n.botUnavailable(locale)]
+        }
+        for language in GoatSupportedLocale.allCases where language != .en {
+            for (word, english) in zip(words(language), words(.en)) { XCTAssertNotEqual(word, english, language.rawValue) }
+        }
+        XCTAssertEqual(GoatSupportedLocale.allCases.map { BotL10n.home(Locale(identifier: $0.rawValue)) }, [
+            "Start", "Home", "Inicio", "Accueil", "ホーム", "홈", "Início", "Главная", "首页",
+        ])
     }
 
     // MARK: - Fixtures

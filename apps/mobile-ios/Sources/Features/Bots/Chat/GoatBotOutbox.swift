@@ -82,20 +82,21 @@ final class GoatBotOutbox {
     /// Keeps the message. After this returns it is on disk and `pump` may send it.
     func submit(_ record: GoatBotOutboxRecord, attachments: [ComposerAttachmentItem]) throws {
         var record = record
-        record.attachments = try attachments.map { try keep($0, for: record.clientKey) }
+        // A message tried again already has its copies, and they can be the only ones. Only new ones go when it is not saved.
+        let hadCopies = folder.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("files/\(record.clientKey)").path) } ?? false
         do {
+            record.attachments = try attachments.map { try keep($0, for: record.clientKey) }
             _ = try backend.apply(.submit(record), environmentID: record.bot.environmentId)
         } catch {
-            forget(record.clientKey)
+            if !hadCopies { forget(record.clientKey) }
             throw error
         }
         picked[record.clientKey] = attachments
     }
 
-    /// False when the outbox does not hold this message as failed.
-    func retry(clientKey: String, environmentID: String) -> Bool {
-        guard let view = try? backend.apply(.retry(clientKey: clientKey), environmentID: environmentID) else { return false }
-        return view.entries.contains { $0.record.clientKey == clientKey && $0.state == .waiting }
+    /// False when the outbox does not hold this message. Throws when it does and the new state could not be saved.
+    func retry(clientKey: String, environmentID: String) throws -> Bool {
+        try backend.apply(.retry(clientKey: clientKey), environmentID: environmentID).entries.contains { $0.record.clientKey == clientKey && $0.state == .waiting }
     }
 
     func discard(clientKey: String, environmentID: String) {
@@ -218,9 +219,11 @@ final class GoatBotOutbox {
         if let folder, let source = URL(string: item.localURI), source.isFileURL {
             path = "files/\(key)/" + Self.fileName(id: item.id, original: source.lastPathComponent)
             let copy = folder.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
-            try FileManager.default.copyItem(at: source, to: copy)
+            // The copy under this message and this file's id is the same file, and it can be the source itself.
+            if !FileManager.default.fileExists(atPath: copy.path) {
+                try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: source, to: copy)
+            }
         }
         return .init(id: item.id, name: item.fileName, mimeType: item.mimeType, sizeLabel: item.sizeLabel, path: path)
     }

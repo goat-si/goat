@@ -372,6 +372,10 @@ extension GoatBotFullViewModel {
 
     static func message(for error: any Error) -> String {
         if let serviceError = error as? GoatBotServiceError { return serviceError.message }
+        // The client's own sentence stays English in the error, because send failures are sorted by its words.
+        if case GoatCoreError.rpcFailure(let message) = error, message == BotL10n.botUnavailable(Locale(identifier: "en")) {
+            return BotL10n.botUnavailable(GoatL10n.activeLocale)
+        }
         return error.localizedDescription
     }
 }

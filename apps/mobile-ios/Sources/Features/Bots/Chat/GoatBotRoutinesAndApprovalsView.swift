@@ -83,10 +83,9 @@ public struct GoatBotRoutinesAndApprovalsView: View {
     }
 
     private var homeTabSwitcher: some View {
-        let isKorean = GoatBotHomeL10n.isKorean(effectiveLocale)
-        return HStack(spacing: 6) {
-            tabPill(tab: .home, label: isKorean ? "홈" : "Home", symbol: "house")
-            tabPill(tab: .files, label: isKorean ? "파일" : "Files", symbol: "folder")
+        HStack(spacing: 6) {
+            tabPill(tab: .home, label: BotL10n.home(effectiveLocale), symbol: "house")
+            tabPill(tab: .files, label: BotL10n.files(effectiveLocale), symbol: "folder")
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.top, 8)

@@ -146,6 +146,43 @@ extension BotL10n {
         )
     }
 
+    static func home(_ l: Locale) -> String {
+        text(
+            l, en: "Home", de: "Start", es: "Inicio", fr: "Accueil", ja: "ホーム", ko: "홈", ptBR: "Início", ru: "Главная", zh: "首页"
+        )
+    }
+
+    static func files(_ l: Locale) -> String {
+        text(
+            l, en: "Files", de: "Dateien", es: "Archivos", fr: "Fichiers", ja: "ファイル", ko: "파일", ptBR: "Arquivos", ru: "Файлы",
+            zh: "文件"
+        )
+    }
+
+    static func thinking(_ l: Locale) -> String {
+        text(
+            l, en: "Thinking", de: "Denkt nach", es: "Pensando", fr: "Réflexion en cours", ja: "思考中", ko: "생각 중", ptBR: "Pensando",
+            ru: "Думает", zh: "正在思考"
+        )
+    }
+
+    static func wrappingUp(_ l: Locale) -> String {
+        text(
+            l, en: "Wrapping up", de: "Schließt ab", es: "Terminando", fr: "Finalisation", ja: "仕上げ中", ko: "마무리 중",
+            ptBR: "Finalizando", ru: "Завершает", zh: "正在收尾"
+        )
+    }
+
+    static func botUnavailable(_ l: Locale) -> String {
+        text(
+            l, en: "This bot is no longer available on that computer.", de: "Dieser Bot ist auf dem Computer nicht mehr verfügbar.",
+            es: "Este bot ya no está disponible en ese equipo.", fr: "Ce bot n’est plus disponible sur cette machine.",
+            ja: "このボットは、そのマシンでは利用できなくなりました。", ko: "그 컴퓨터에서 이 봇을 더 이상 쓸 수 없어요.",
+            ptBR: "Este bot não está mais disponível nesse computador.", ru: "Этот бот больше не доступен на том компьютере.",
+            zh: "这个机器人在该设备上已不可用。"
+        )
+    }
+
     static func closeFind(_ l: Locale) -> String {
         text(
             l, en: "Close find", de: "Suche schließen", es: "Cerrar la búsqueda", fr: "Fermer la recherche", ja: "検索を閉じる",

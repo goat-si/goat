@@ -413,7 +413,7 @@ public enum GoatBotRoutineCopy {
     public static let sectionTitle = "Routines"
     public static var newRoutine: String { GoatBotHomeL10n.newRoutine(locale: GoatL10n.activeLocale) }
     /// The draft New routine puts in the chat composer (mobileBotRoutineEntry.ts:7).
-    public static let newRoutineDraft = "Set up a routine: "
+    public static var newRoutineDraft: String { BotL10n.draftRoutine(GoatL10n.activeLocale) }
     public static let emptyTitle = "No routines yet"
     public static let loading = "Loading routines…"
     public static let loadFailed = "Couldn't load routines. Try again"

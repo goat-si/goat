@@ -158,7 +158,7 @@ public struct GoatBotChatView: View {
                         .foregroundStyle(palette.icon.color)
                 }
                 .tint(palette.icon.color)
-                .accessibilityLabel(isFindOpen ? "Close find" : "Find in conversation")
+                .accessibilityLabel(isFindOpen ? BotL10n.closeFind(GoatL10n.activeLocale) : BotL10n.findInConversation(GoatL10n.activeLocale))
             }
         }
     }
@@ -275,7 +275,7 @@ public struct GoatBotChatView: View {
         if viewModel.showsChatChrome, isFindOpen, !staticLayout {
             ConversationFindBarView(
                 viewModel: findViewModel,
-                placeholder: "Find in conversation",
+                placeholder: BotL10n.findInConversation(GoatL10n.activeLocale),
                 olderHistory: ConversationFindOlderHistory(
                     hasMore: viewModel.hasOlderHistory,
                     isLoading: viewModel.isLoadingOlderHistory

@@ -69,7 +69,7 @@ extension GoatBotFullViewModel {
         do {
             try outbox.submit(record, attachments: sent)
         } catch {
-            alert = GoatBotAlertMessage(title: GoatBotParityCopy(GoatL10n.activeLocale).couldNotKeepMessage, message: Self.message(for: error))
+            showNotKept(error)
             return false
         }
         if let target { GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key) }
@@ -77,6 +77,10 @@ extension GoatBotFullViewModel {
         clearUnreadOnUserSend()
         pumpOutbox()
         return true
+    }
+
+    private func showNotKept(_ error: any Error) {
+        alert = GoatBotAlertMessage(title: GoatBotParityCopy(GoatL10n.activeLocale).couldNotKeepMessage, message: Self.message(for: error))
     }
 
     /// Sends what waits for this chat, now that the computer can take it.
@@ -144,14 +148,18 @@ extension GoatBotFullViewModel {
         default: return
         }
         let row = rows[index]
-        if !outbox.retry(clientKey: rowID, environmentID: outboxEnvironmentID) {
-            let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID)
-            let record = GoatBotOutboxRecord(
-                clientKey: rowID, text: row.text, createdAt: row.createdAt.ISO8601Format(),
-                bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(nil),
-                addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
-            )
-            do { try outbox.submit(record, attachments: sentAttachmentsByKey[rowID] ?? []) } catch { return }
+        do {
+            if try !outbox.retry(clientKey: rowID, environmentID: outboxEnvironmentID) {
+                let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID)
+                let record = GoatBotOutboxRecord(
+                    clientKey: rowID, text: row.text, createdAt: row.createdAt.ISO8601Format(),
+                    bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(nil),
+                    addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
+                )
+                try outbox.submit(record, attachments: sentAttachmentsByKey[rowID] ?? [])
+            }
+        } catch {
+            return showNotKept(error)
         }
         rows[index].delivery = isBotOnline ? .sending : .waitingForConnection
         refreshFeedRow(at: index)

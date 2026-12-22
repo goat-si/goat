@@ -129,15 +129,8 @@ extension LiveGoatCoreClient {
             return requestedMachineID
         case .direct(let hubEnvID, _, _):
             return hubEnvID
-        case .waiting:
-            throw GoatCoreError.rpcFailure(message: BotHubCreationTarget.waiting.blockNotice() ?? "Finding your default machine…")
-        case .offline(let name):
-            throw GoatCoreError.rpcFailure(message: BotHubCreationTarget.offline(name: name).blockNotice() ?? "\(name) is offline.")
-        case .unpaired(let name):
-            throw GoatCoreError.rpcFailure(
-                message: BotHubCreationTarget.unpaired(name: name).blockNotice()
-                    ?? "Bots on \(name) are created from a computer, or pair this phone with it."
-            )
+        case .waiting, .offline, .unpaired:
+            throw GoatCoreError.rpcFailure(message: BotL10n.hubBlockNotice(snapshot.target, GoatL10n.activeLocale) ?? "")
         }
     }
 
