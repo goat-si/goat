@@ -67,3 +67,9 @@ last fix has had no review of its own, since two rounds is the limit.
 - Linked on macOS with the real core of `origin/goat2` at `e0a494577d`, which has #7061: the routing, branching and lane suites
   pass, and the core reports the branching flag.
 - Headless renders of the pairing page in Light and Dark, English and Korean.
+- The routing, branching and lane suites pass 53 of 53 on `d94306a206` with each real core, the one from before #7061 and the
+  one of `origin/goat2` at `e0a494577d` (with the `.clientPong` line above added to the test copy).
+- `check-discipline`: 0 findings. `check:ratchets` passes, with 0 Swift files over 800 lines.
+- NOT RUN: the app on a simulator or a phone. The simulator check is a build only.
+- NOT RUN: a branch, switch or restore between two real machines, and a removal by a real host. Tests cover both.
+- NOT RUN: the iOS build and the full `swift test` with the core that has #7061.
