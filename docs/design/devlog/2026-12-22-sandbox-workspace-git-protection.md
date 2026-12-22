@@ -11,7 +11,7 @@ output while it streams.
 - A sandboxed program cannot change, replace or create repository control files or
   `.goat2`/`.claude`/`.cursor` in a writable root. Ordinary `git add`, `commit`, `checkout` and
   `status` keep working in a main checkout. The limits listed below remain and need the owner's acceptance.
-- `workflow.run` can ask a person for one extra path and can name the loopback ports it needs.
+- `workflow.run` can ask a person for up to 16 extra paths and can name the loopback ports it needs.
 - Secrets split across pipe reads are not stored or returned.
 
 Work class C4 (security). One worktree, one P-A-B-C-D cycle. Merge authority: none.
@@ -98,8 +98,8 @@ and no "always allow". Paths are resolved before asking. The card lists every re
 that write includes read. The approval is bound to a full SHA-256 over length-prefixed fields including
 `clientRequestId`, so another call needs another approval. A path that resolves elsewhere between the request and
 the approval is denied. The launcher opens an approved path without following symlinks and refuses it if it no longer
-resolves to itself. No rule may name a path anywhere inside a git folder or an agent settings folder, except managed worktrees
-under `.goat2/worktrees`.
+resolves to itself. No rule may name a path anywhere inside a folder named `.git` or an agent settings folder. Paths under
+`.goat2/worktrees` are the exception, in any `.goat2` folder. A git folder with another name can still be asked for.
 
 D9. **Output**: `stream_redact.rs` takes literal secrets and a redaction function. It emits only up to a line end
 that is at least one window (longest secret, minimum 4096 bytes) before the end of the buffer, and only if redacting both
@@ -138,7 +138,11 @@ Diff review, round 1 (another independent reviewer, 2026-12-22): FAIL, two P0 an
 - P1: ask rules could name files inside agent settings folders, `.git/info` and `.git/worktrees`. Now part of D8.
 
 From its report-only points: a missing write path is an error again and is not created, a linked `objects` folder counts, macOS
-matches existing names without regard to case too, and redaction work no longer grows with the square of a long line.
+matches existing names without regard to case too (see the limit for managed worktrees), and redaction work no longer grows with
+the square of the input after an unfinished `-----BEGIN` block.
+
+Round 2 (same reviewer, `4ee957289c`): PASS, no P0 or P1. Its P2 and P3 points are in the known limits and are not fixed here, so
+the reviewed code is the delivered code.
 
 ## File change map
 
@@ -177,7 +181,15 @@ Known limits, recorded for the owner:
 
 - A nested repository in the workspace is not protected. A host `git status` that descends into it can run its `core.fsmonitor`.
 - A symlink inside a protected hooks or settings folder can point at a file the program may write.
-- A program that makes more than 512 `.git/worktrees` entries causes later launches to be refused until they are removed.
+- A program can cause later launches to be refused, with more than 512 `.git/worktrees` entries, or with a look-alike git folder that
+  has a looping `hooks` link or `commondir`. They work again once a person removes those files.
+- P2: a run that may write the repository can replace a subfolder with a link to `.claude`, `.git/info` or `.git/worktrees`. A later run
+  whose only writable root is that subfolder can then write there. Write roots followed links before this change too. From reading,
+  `workflow.run` refuses the `.claude` case. Fix: refuse a root that resolves into a protected folder when the path as given does not.
+- macOS: the rule that ignores letter case is skipped for existing names below any `worktrees` folder, which includes managed
+  worktrees under `.goat2/worktrees`. Fix: skip it only below `.git/worktrees`.
+- Linux: a missing write root whose parent folder is named `info` makes the launcher create that parent.
+- `.git/rebase-merge/git-rebase-todo` is writable, and its `exec` lines run when a person continues a rebase.
 
 Out of scope: submodule git folders (`.git/modules`), nested repositories, a Linux port forwarder, Windows ACL
 writing, and removing placeholders.
@@ -202,7 +214,7 @@ NOT RUN here: any macOS or Windows kernel enforcement.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/p1-03-sandbox-git-policy` | Wave 2 lane P1-03 | all of the above | in progress (2026-12-22) |
+| `feat/p1-03-sandbox-git-policy` | Wave 2 lane P1-03 | all of the above | reviewed code `4ee957289c`, delivered as a git bundle, not merged (2026-12-22) |
 
 ## Verification Proofs
 
@@ -218,7 +230,7 @@ All on Linux 6.12 x86_64, git 2.43, 2026-12-22.
 | Diff review fixes: the new tests before and after | look-alike git folder, missing write path, ask rules and swapped path each fail, then pass |
 | `cargo test -p goat2-host-projects` | 162 passed, 2 ignored |
 | Before the diff review fixes: `goat2-host-mcp`, `goat2-host-mcp-catalog`, `goat2-host-ports`, `goat2-host-control-runtime` | 360, 36, 557 and 17 passed |
-| Before the diff review fixes: live host `part2_mcp_events_policy_sandbox` and `sandbox_launch` | 6 and 6 passed |
+| Live host `part2_mcp_events_policy_sandbox` and `sandbox_launch` | 6 and 6 passed, with `PATH` limited to system folders. With this machine's own `PATH`, 8 of the 12 fail, because the existing PATH check refuses its world-writable `/usr/local/cargo/bin` |
 | `cargo check -p goat2-sandbox --all-targets` for `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` and `aarch64-unknown-linux-gnu` | no errors or warnings. Types only, nothing was linked or run |
 | `check-layers.py --manifests`, `check-regex-linear.ts`, `check-ratchets.ts` | pass, no cap raised |
 | `cargo clippy --all-targets -- -D warnings` for every changed crate, `cargo fmt --all -- --check` | pass |
@@ -239,5 +251,6 @@ NOT RUN:
 2. Owner decision: accept the known limits above, first of all the `.git/config` one. Setting `core.fsmonitor=false` in the worktree git
    runner would keep GOAT itself out of it, at the cost of ignoring a person's fsmonitor there.
 3. Windows path ACLs, once the sandbox starts AppContainer processes.
-4. Submodule git folders (`.git/modules`) and nested repositories in the workspace.
-5. A loopback forwarder for `allow_local_ports` on Linux.
+4. The P2 and P3 points of diff review round 2, listed in the known limits.
+5. Submodule git folders (`.git/modules`) and nested repositories in the workspace.
+6. A loopback forwarder for `allow_local_ports` on Linux.
