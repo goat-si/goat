@@ -169,8 +169,8 @@ internal data class ThreadRowActionContext(
             (entry.depth > 0 || hasDisplayParent(metadata)) &&
             when (metadata?.status) {
                 ThreadListStatus.WORKING, ThreadListStatus.APPROVAL, ThreadListStatus.INPUT, ThreadListStatus.REQUEST -> true
-                null -> entry.thread.isRunning
-                else -> false
+                // Waiting with a turn of its own is a held one. Without, it only waits for its subagents.
+                else -> entry.thread.isRunning
             }
     val canMarkRemoteRead: Boolean
         get() = isRemote && canOperate && (entry.isUnread || entry.isWoke) &&

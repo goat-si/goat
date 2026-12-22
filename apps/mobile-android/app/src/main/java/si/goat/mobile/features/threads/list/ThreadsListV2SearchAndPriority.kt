@@ -62,12 +62,14 @@ private fun searchMatchTier(thread: ThreadSummary, needle: String): Int? {
         title == needle -> 0
         title.startsWith(needle) -> 1
         title.contains(needle) -> 2
-        thread.projectName.lowercase().contains(needle) ||
-            thread.environmentName.lowercase().contains(needle) ||
-            thread.lastMessagePreview.lowercase().contains(needle) -> 3
+        matchesNameOrPlace(thread, needle) || thread.lastMessagePreview.lowercase().contains(needle) -> 3
         else -> null
     }
 }
+
+/** Whether the title, project or machine of [thread] has [needle], which is in lower case (RN threadSearch.ts:258-279). */
+internal fun matchesNameOrPlace(thread: ThreadSummary, needle: String): Boolean =
+    listOf(thread.title, thread.projectName, thread.environmentName).any { needle in it.lowercase() }
 
 /**
  * The matches by the id their thread has in the list. A host names the thread by its own id, while a listed one also

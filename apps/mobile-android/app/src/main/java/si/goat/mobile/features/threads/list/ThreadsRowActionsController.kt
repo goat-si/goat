@@ -304,15 +304,6 @@ internal class ThreadsRowActionsController(
         if (!metadata.canOperate && !worksWithoutScope) {
             return ThreadsActionAlertState("Could not change thread", "This connection cannot change threads.")
         }
-        // A menu can stay open while the connection moves to a host that does not forward these.
-        val access = hostAccessFor(metadata.environmentId)
-        val deletes = action == ThreadRowAction.Delete
-        if ((deletes || action == ThreadRowAction.Archive) && metadata.isRemoteMachine && access != null && !access.remoteDeleteArchive) {
-            return ThreadsActionAlertState(
-                if (deletes) "Could not delete thread" else "Could not archive thread",
-                "Update GOAT on the computer this phone is paired with to archive or delete threads on other machines.",
-            )
-        }
         if (snoozes && !metadata.canSnooze) {
             val waitsOnPerson = metadata.status == ThreadListStatus.APPROVAL || metadata.status == ThreadListStatus.REQUEST
             return ThreadsActionAlertState(

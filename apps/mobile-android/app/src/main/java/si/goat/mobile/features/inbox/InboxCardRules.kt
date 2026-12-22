@@ -23,8 +23,8 @@ internal fun InboxQueueItem.allowsHandoff(action: InboxHandoffAction): Boolean {
 }
 
 /**
- * A person may dismiss any question this phone can answer, without answering it (web `inbox/feed.ts:360-376`). It is the
- * request the thread shows "Dismiss without answering" for.
+ * A person may dismiss any question this phone can answer, without answering it (web `inbox/feed.ts:360-376`). The
+ * thread's own card asks the request for `dismissible`, which the Inbox does not receive.
  */
 internal fun InboxQueueItem.isDismissibleQuestion(): Boolean =
     kind == InboxQueueKind.QUESTION && requestRef() != null && InboxFleetFanInDedup.isQuestionResumable(this)

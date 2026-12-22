@@ -660,9 +660,10 @@ private fun buildSearchPartition(
     val titleMatches = rankThreadsForSearch(scoped, query)
     val titleIds = titleMatches.mapTo(HashSet()) { it.id }
     val scopedById = scoped.associateBy { it.id }
-    // A row listed for its title opens where the person left off, so only the others keep their match.
-    val matchByListedId = messageMatchesByListedId(input.messageMatchesByThreadId.values, scopedById.keys) - titleIds
-    val contentOnly = matchByListedId.keys.mapNotNull(scopedById::get)
+    // A row listed for its name or place opens where the person left off. The others open at the message that matched.
+    val matchByListedId = messageMatchesByListedId(input.messageMatchesByThreadId.values, scopedById.keys)
+        .filterKeys { !matchesNameOrPlace(scopedById.getValue(it), query.lowercase()) }
+    val contentOnly = matchByListedId.keys.filter { it !in titleIds }.mapNotNull(scopedById::get)
     val combined = titleMatches + contentOnly
 
     val entries = combined.map { thread ->

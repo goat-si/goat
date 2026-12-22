@@ -1,6 +1,8 @@
 package si.goat.mobile
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.core.app.ApplicationProvider
 import java.util.Locale
@@ -63,7 +65,6 @@ import si.goat.mobile.features.threads.list.ThreadHostRoute
 import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2ShelfKind
-import si.goat.mobile.features.threads.list.ThreadRowAction
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.arrangeThreadsRows
@@ -302,7 +303,17 @@ class Beta24ThreadListInboxTest {
         flip(SettingsControlIds.THREAD_SHOW_GOAT_BOT, true)
         flip(SettingsControlIds.GOAT_BOT_SHOW_THREADS, false)
         val saved = JSONObject(context.getSharedPreferences("goat_threads_filters", Context.MODE_PRIVATE).getString("goat.threads.botThreadsSwitch.v1", null)!!)
-        assertEquals("The next start reads what the list showed", listOf(true, false, false), listOf("threadsPage", "botPage", "shown").map(saved::getBoolean))
+        assertEquals(listOf(true, false, false), listOf("threadsPage", "botPage", "shown").map(saved::getBoolean))
+
+        // A new process has another preferences object, so the store reads everything again.
+        val nextStart = object : ContextWrapper(context) {
+            private val settings = object : SharedPreferences by context.getSharedPreferences(SettingsLocalPrefsStore.PREFS_NAME, MODE_PRIVATE) {}
+            override fun getApplicationContext() = this
+            override fun getSharedPreferences(name: String, mode: Int) =
+                if (name == SettingsLocalPrefsStore.PREFS_NAME) settings else super.getSharedPreferences(name, mode)
+        }
+        ThreadListSettingsStore.attach(nextStart)
+        assertFalse(ThreadListSettingsStore.settings.value.showGoatBotThreads)
     }
 
     @Test
@@ -373,17 +384,10 @@ class Beta24ThreadListInboxTest {
     @Test
     fun aHostThatCannotForwardThemOffersNoArchiveOrDelete() {
         hostStatus("remoteThreadCommands")
-        val client = remoteClient()
-        val model = model(client)
-        screen(client, model).use { screen ->
+        screen(remoteClient()).use { screen ->
             screen.longPress("Remote work")
             assertTrue(screen.shows("Rename"))
             assertFalse(screen.shows("Archive") || screen.shows("Delete"))
-            // A menu that was open before the host changed can still ask for it.
-            val row = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ThreadRow>().single()
-            model.performRowAction(ThreadRowAction.Archive, row)
-            screen.awaitText("Could not archive thread")
-            assertEquals(emptyList<Any>(), client.sent)
         }
     }
 
@@ -442,6 +446,23 @@ class Beta24ThreadListInboxTest {
             assertEquals("A title match opens where the person left off", emptyMap<String, String>(), ThreadPendingJumps.requests.value)
             screen.tap("Release")
             assertEquals(opened("thr_2"), navigator.topRoute)
+            assertEquals(mapOf("thr_2" to "msg_7"), ThreadPendingJumps.requests.value)
+        }
+    }
+
+    @Test
+    fun aThreadWhosePreviewHasTheWordsTooOpensAtTheMessage() {
+        val client = Client(
+            threads = listOf(thread("thr_2", "Release").copy(lastMessagePreview = "Now the socket test")),
+            matches = listOf(match("thr_2", "msg_7")),
+        )
+        val model = model(client)
+        screen(client, model).use { screen ->
+            model.openSearch()
+            model.updateSearchQuery("Socket")
+            screen.awaitText("the flaky socket test")
+            assertEquals("Listed once", listOf("Release"), model.rows())
+            screen.tap("Release")
             assertEquals(mapOf("thr_2" to "msg_7"), ThreadPendingJumps.requests.value)
         }
     }
@@ -521,14 +542,15 @@ class Beta24ThreadListInboxTest {
     fun aRunningChildThreadIsStoppedFromTheList() {
         val parent = thread("thr_1", "Plan the release")
         val running = thread("thr_2", "Write the notes", status = ThreadListStatus.WORKING)
-        val done = thread("thr_3", "Check the links")
+        val done = thread("thr_3", "Check the links", status = ThreadListStatus.WAITING)
+        val held = thread("thr_4", "Ask the provider", status = ThreadListStatus.WAITING).copy(isRunning = true)
         fun child(of: ThreadSummary) = meta(of).copy(launchedByThreadId = parent.id, launchedByEnvironmentId = "env_1", launchedByKind = "launch")
-        val client = Client(threads = listOf(parent, running, done), metadata = listOf(meta(parent), child(running), child(done)))
+        val client = Client(threads = listOf(parent, running, done, held), metadata = listOf(meta(parent), child(running), child(done), child(held)))
         val model = model(client)
         screen(client, model).use { screen ->
             val group = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
             model.toggleLaunchGroup(group.parentKey, group.expanded)
-            screen.await("The children are listed") { model.rows().size == 3 }
+            screen.await("The children are listed") { model.rows().size == 4 }
             for (title in listOf("Plan the release", "Check the links")) {
                 screen.longPress(title)
                 assertFalse("$title has nothing to stop", screen.shows("Stop"))
@@ -537,7 +559,9 @@ class Beta24ThreadListInboxTest {
             }
             screen.longPress("Write the notes")
             screen.tap("Stop")
-            assertEquals(listOf("stop" to "env_1::thr_2"), client.sent)
+            screen.longPress("Ask the provider")
+            screen.tap("Stop")
+            assertEquals(listOf("stop" to "env_1::thr_2", "stop" to "env_1::thr_4"), client.sent)
         }
     }
 
