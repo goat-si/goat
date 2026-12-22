@@ -12,10 +12,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -23,6 +25,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,9 +56,11 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.core.rpc.isLiveBacked
+import si.goat.mobile.core.rpc.sidePenSocketRequest
 import si.goat.mobile.core.rpc.unwrapLiveCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.core.transport.MissingMigratedPhoneKeyException
 import si.goat.mobile.core.transport.PairingHostPersistence
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -79,9 +84,12 @@ import si.goat.mobile.features.voice.live.HostBackedLiveVoiceSessionController
 import si.goat.mobile.features.voice.live.LiveV2AudioFormat
 import si.goat.mobile.features.voice.live.LiveV2ErrorCode
 import si.goat.mobile.features.voice.live.LiveV2Offer
+import si.goat.mobile.features.voice.live.LiveV2ServerPayload
 import si.goat.mobile.features.voice.live.LiveV2StartRequest
+import si.goat.mobile.features.voice.live.LiveVoiceV2Codec
 import si.goat.mobile.features.voice.live.LiveVoiceV2Error
 import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
+import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
 import si.goat.mobile.features.voice.live.RustLiveVoiceState
 import si.goat.mobile.features.voice.live.hostLiveVoiceWireClient
 import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceController
@@ -338,10 +346,35 @@ class Beta21ClientIdentityAndVoiceTest {
         val keylessWire = hostLiveVoiceWireClient(keyless.overlay, ENV) { _, _, _ -> error("must not dial") }
         assertTrue(keylessWire.startSession(START_REQUEST).isFailure)
         assertTrue(keyless.httpRequests.isEmpty())
+        assertThrows(MissingMigratedPhoneKeyException::class.java) {
+            keyless.live.sidePenSocketRequest(ENV, "/ws/speech/live/v2/sess_b21", "live-voice-v2")
+        }
 
         // A session this client did not start has no bootstrap.
         val unknown = hostLiveVoiceWireClient(ProdChain().apply { attach() }.overlay, ENV).openSessionSocket("sess_other")
         assertEquals(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, (unknown.exceptionOrNull() as LiveVoiceV2Error).code)
+    }
+
+    @Test
+    fun p02_longCallsKeepShowingTheNewestCaptions() = runBlocking {
+        val chain = ProdChain().apply { attach() }
+        val binding = FakeLiveVoiceBinding()
+        val wire = hostLiveVoiceWireClient(chain.overlay, ENV) { _, _, _ -> binding }
+        val started = wire.startSession(START_REQUEST).getOrThrow()
+        val connection = wire.openSessionSocket(started.sessionId).getOrThrow()
+
+        // Rust keeps up to 256 turns, newest last; one caption snapshot carries 64.
+        val turns = JSONArray()
+        for (n in 1..70) {
+            turns.put(JSONObject().put("turnId", "t-$n").put("segmentId", "s-$n").put("role", "user").put("text", "line $n").put("rev", 1).put("finalized", true))
+        }
+        binding.snapshotJson = JSONObject().put("transcriptTurns", turns).toString()
+        binding.listener!!.onEvent(FfiLiveVoiceEnvelope(1, 2L, RustLiveVoiceState.LISTENING, "{}"))
+
+        val frame = connection.incomingFrames.first() as LiveVoiceWsFrame.Text
+        val payload = LiveVoiceV2Codec.decodeServerFrame(frame.payload, started.toBinding())!!.payload as LiveV2ServerPayload.Snapshot
+        assertEquals((7..70).map { "line $it" }, payload.snapshot.recentFinals.map { it.caption.text })
+        connection.close(1000, "done")
     }
 
     private suspend fun openVoiceSocketError(wire: LiveVoiceV2WireClient): LiveVoiceV2Error {
@@ -411,11 +444,14 @@ class Beta21ClientIdentityAndVoiceTest {
         var targetRef: String? = null
         var startedJson: String? = null
         var uplinkChunks = 0
+        var listener: RustLiveVoiceV2TransportListener? = null
+        var snapshotJson = "{}"
         private val envelope = FfiLiveVoiceEnvelope(1, 1L, RustLiveVoiceState.LISTENING, "{}")
         override fun openSession(
             options: PenOpenSocketRequest, targetRef: String, startedJson: String, listener: RustLiveVoiceV2TransportListener,
         ): FfiLiveVoiceEnvelope {
             this.options = options; this.targetRef = targetRef; this.startedJson = startedJson
+            this.listener = listener
             listener.onOpen("RELAY")
             return envelope
         }
@@ -430,7 +466,7 @@ class Beta21ClientIdentityAndVoiceTest {
         override fun endSession(reason: String?) = envelope
         override fun ingestDownlinkPcm16(pcm16: ByteArray): RustLiveVoiceAudioChunk? = null
         override fun ingestServerFrame(rawJson: String, nowMs: Long) = envelope
-        override fun snapshotJson() = envelope
+        override fun snapshotJson() = envelope.copy(payloadJson = snapshotJson)
         override fun stats() = RustLiveVoiceTransportStats(
             state = RustLiveVoiceState.LISTENING, revision = 1L, socketOpen = true, sampleRateHz = 24_000,
             uplinkFramesSent = 0L, uplinkBytesSent = 0L, downlinkFramesReceived = 0L, downlinkBytesReceived = 0L,
