@@ -390,4 +390,3 @@ interface Wave20UsageOmittedFfi {
         isFetchedTurnItem: Boolean,
     ): RustFfiOutcome<RustFileChangeInlineDiffResult, RustUsageOmittedError>
 }
-

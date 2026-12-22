@@ -382,4 +382,3 @@ interface Wave20ComposerSubagentFfi {
     fun composerCollapseGoatContextForDraft(text: String): String?
     fun composerStripGoatContextEnvelope(text: String): String?
 }
-

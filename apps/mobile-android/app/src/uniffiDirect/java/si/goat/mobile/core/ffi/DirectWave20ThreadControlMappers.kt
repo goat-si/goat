@@ -233,4 +233,3 @@ internal fun ULong.toWave20Long(): Long = coerceAtMost(Long.MAX_VALUE.toULong())
 internal fun UInt.toWave20Int(): Int = coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
 internal fun Long.toWave20ULong(): ULong = coerceAtLeast(0L).toULong()
 internal fun Int.toWave20UInt(): UInt = coerceAtLeast(0).toUInt()
-
