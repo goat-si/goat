@@ -33,7 +33,7 @@ default state (`PHIL-02`, Default Is Silent). The button goes away while the mas
    could reveal text in the middle of a screen share.
 3. **Own section in Settings › General.** A new "Screen sharing" section sits directly before "Reading & accessibility".
    The row keeps the id `privacy-mask`, so deep links and both search catalogs keep working.
-4. **An example line gives immediate feedback.** The row shows a made-up email, home path and address as plain text. The
+4. **An example line gives immediate feedback.** The row shows a made-up email, home path and IP address as plain text. The
    real mask covers them the moment the switch turns on, with no second masking code path.
 5. **Accurate copy.** The mask covers DOM text, including the contenteditable message box. Terminals (canvas), images,
    web previews and form fields stay visible, and the description says so.
@@ -77,3 +77,23 @@ Checks: `pnpm --filter @goat2/web typecheck`, focused Vitest unit and browser pr
   the only gap and missed that the message box is masked while terminals, images and web previews are not. Five P2: the
   indicator should open the setting, example strings must match the scanner, unsupported browsers, the i18n gate, and the
   test setup. All were taken in before the build. `gpt-6.1-terra` was tried first and stopped at a capacity error.
+- **Diff review** (same reviewer, on `f08a24525ec`): GO-WITH-FIXES, no P0 or P1. Taken in: clearer message box wording
+  in Korean, German and French, no reset arrow on unsupported browsers, a test with the mask saved as on where the
+  browser cannot hide text, and `apps/web/e2e/privacy-mask.spec.ts` for the rail link in the real workspace.
+
+## Verification
+
+- `pnpm --filter @goat2/web typecheck`: exit 0
+- `vitest run --project unit src/privacy src/settings src/components/settings src/palette src/app`: 169 files, 1177 passed
+- `vitest run --project browser src/privacy/PrivacyMask.browser.test.tsx`: 3 passed (Chromium build 1255)
+- `playwright test e2e/privacy-mask.spec.ts`: 1 passed. It fails when the `#privacy-mask` link is removed.
+- The unsupported browser test fails when the switch ignores missing browser support.
+- `pnpm check:i18n`: 9 languages, 0 missing keys, 0 problems
+- `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`, oxlint on the changed files: exit 0
+- `pnpm --filter @goat2/web check:entry-bundle`: passed on `f08a24525ec`
+- Looked at in the demo app at 1280 x 860, Light and Dark, English and Korean, mask on and off.
+- `node apps/web/scripts/check-web-flat.mjs`: exit 1 for `hover:bg-muted/80` in `ComposerSecretChipStrip.tsx`. The base
+  commit has the same class there, and this change does not touch that file.
+
+NOT RUN: full web test suite, the other e2e specs, the packaged desktop app, Windows and Linux, Safari and Firefox.
+NOT RUN: Chromium 1259, the build the repository pins. Build 1255 was installed on the machine.

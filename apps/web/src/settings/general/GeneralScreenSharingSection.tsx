@@ -43,7 +43,7 @@ export function GeneralScreenSharingSection() {
           )
         }
         resetAction={
-          enabled ? (
+          enabled && supported ? (
             <V1SettingResetButton
               label={webT("settings.general.reading.privacyMaskResetLabel")}
               onClick={() => setPrivacyMaskEnabled(false)}

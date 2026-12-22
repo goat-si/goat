@@ -129,7 +129,7 @@
   "settings.general.reading.mathDescription": "채팅 메시지의 LaTeX 수식($...$, $$...$$)을 KaTeX로 렌더링해요.",
   "settings.general.reading.mathResetLabel": "수식 렌더링",
   "settings.general.reading.mathTitle": "수식 렌더링",
-  "settings.general.reading.privacyMaskDescription": "입력창을 포함한 앱 텍스트에서 이메일, 홈 폴더 경로, API 토큰, 내부 호스트를 가려요. 복사한 텍스트는 그대로예요. 터미널, 이미지, 웹 미리보기, 양식 입력란은 가려지지 않아요.",
+  "settings.general.reading.privacyMaskDescription": "메시지 입력창을 포함한 앱 텍스트에서 이메일, 홈 폴더 경로, API 토큰, 내부 호스트를 가려요. 복사한 텍스트는 그대로예요. 터미널, 이미지, 웹 미리보기, 양식 입력란은 가려지지 않아요.",
   "settings.general.reading.privacyMaskIndicator": "프라이버시 마스크가 켜져 있어요. 설정 열기",
   "settings.general.reading.privacyMaskPaletteDisableDesc": "이메일, 경로, 토큰, 호스트를 다시 표시해요",
   "settings.general.reading.privacyMaskPaletteEnableDesc": "화면 공유 시 이메일, 경로, 토큰, 호스트를 가려요",

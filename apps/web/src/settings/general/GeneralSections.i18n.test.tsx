@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { V1I18n } from "../../surfaces.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
+import { PrivacyMaskIndicator } from "../../privacy/PrivacyMaskIndicator.tsx";
+import { setPrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
 import { resolveSettingsMachineScope, type SettingsScopeMachine } from "../settingsScope.tsx";
 import { searchGeneralPageAndOtherSettings } from "../settingsSearch.ts";
 import { GeneralBrowserSection } from "./GeneralBrowserSection.tsx";
@@ -16,6 +18,7 @@ import { GeneralSidebarSection } from "./GeneralSidebarSection.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
+  setPrivacyMaskEnabled(false);
   setWebLocaleForTest(null);
   document.body.innerHTML = "";
 });
@@ -66,6 +69,7 @@ it("finds settings by their Korean title and still by English words when the lan
 });
 
 it("keeps the privacy mask in its own section and says so when the browser cannot hide text", async () => {
+  setPrivacyMaskEnabled(true); // Saved as on, for example by a newer browser with the same profile.
   await loadWebLocale("ko");
   setWebLocaleForTest("ko");
   const container = document.createElement("div");
@@ -76,6 +80,7 @@ it("keeps the privacy mask in its own section and says so when the browser canno
       <V1I18n>
         <GeneralScreenSharingSection />
         <GeneralDisplayReadingSection />
+        <PrivacyMaskIndicator onOpenSetting={() => {}} />
       </V1I18n>,
     );
   });
@@ -90,6 +95,8 @@ it("keeps the privacy mask in its own section and says so when the browser canno
   const toggle = row?.querySelector('[role="switch"]');
   expect(toggle?.getAttribute("aria-checked")).toBe("false");
   expect(toggle?.hasAttribute("data-disabled")).toBe(true);
+  expect(row?.querySelectorAll("button")).toHaveLength(toggle?.tagName === "BUTTON" ? 1 : 0); // No reset arrow.
+  expect(container.querySelector("[data-privacy-mask-indicator]")).toBeNull();
 
   await act(async () => root.unmount());
 });
