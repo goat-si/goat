@@ -28,7 +28,7 @@ public struct BotsTabView: View {
 
     private func sendKeptBotMessages() {
         let online = onlineMachineIDs
-        guard !online.isEmpty, workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
+        guard workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
         GoatBotOutbox.shared.attach(workspace.client)
         GoatBotOutbox.shared.pumpAll(environmentIDs: online, service: ClientGoatBotFullService(client: workspace.client))
     }
@@ -63,6 +63,7 @@ public struct BotsTabView: View {
         }
         // Bot messages kept on this phone go out when their computer is back, also while no chat is open.
         .onChange(of: onlineMachineIDs, initial: true) { _, _ in sendKeptBotMessages() }
+        .onChange(of: workspace.snapshot?.machines.map(\.id)) { _, _ in sendKeptBotMessages() }
         .task(id: offlinePreloadTaskID) {
             let liveBots = workspace.snapshot?.bots ?? []
             guard liveBots.isEmpty else { return }

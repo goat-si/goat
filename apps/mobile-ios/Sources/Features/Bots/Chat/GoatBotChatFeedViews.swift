@@ -11,6 +11,8 @@ struct GoatBotChatFeedRows: View {
     var scrollViewportSpace: String = "goat-bot-scroll-viewport"
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
     var onDisclosureToggle: (() -> Void)? = nil
+    /// Show more (true) or Show less on a long reply.
+    var onReplyToggle: ((Bool) -> Void)? = nil
 
     var body: some View {
         ForEach(viewModel.chatListItems) { item in
@@ -73,7 +75,7 @@ struct GoatBotChatFeedRows: View {
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock,
-                onDisclosureToggle: onDisclosureToggle
+                onReplyToggle: onReplyToggle
             )
         case .user:
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
@@ -170,7 +172,7 @@ struct GoatBotBotReplyView: View {
     let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
-    var onDisclosureToggle: (() -> Void)? = nil
+    var onReplyToggle: ((Bool) -> Void)? = nil
 
     private var prefersFullWidth: Bool {
         if viewModel.cardReplies[row.id] != nil { return true }
@@ -263,9 +265,12 @@ struct GoatBotBotReplyView: View {
                         text: row.text,
                         isStreaming: row.isStreaming,
                         surfaceFill: colors.fill,
-                        onWillToggleDisclosure: onDisclosureToggle
+                        onWillToggleDisclosure: onReplyToggle
                     ) {
+                        // The words carry the label, so the buttons under them keep their own.
                         prose(ink: ink)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
                     }
                     if !row.options.isEmpty {
                         GoatBotInlineQuestionOptionsView(
@@ -280,7 +285,6 @@ struct GoatBotBotReplyView: View {
             .goatBotMessageActions(row.text, actions: botActions) { action in
                 if action == .quoteReply { viewModel.quoteReply(text: row.text) }
             }
-            .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
         }
     }
 

@@ -27,6 +27,7 @@ struct GoatBotToolbarTitleCluster: View {
                         eyeColor: pillFill,
                         loadAvatar: viewModel.loadAvatar
                     )
+                    .moving(viewModel.faceMotion)
                     Text(viewModel.bot?.name ?? "")
                         .font(.headline)
                         .foregroundStyle(palette.foreground.color)
@@ -82,6 +83,7 @@ struct GoatBotChatHeader: View {
                             eyeColor: pillFill,
                             loadAvatar: viewModel.loadAvatar
                         )
+                        .moving(viewModel.faceMotion)
                         Text(viewModel.bot?.name ?? "")
                             .font(.headline)
                             .foregroundStyle(palette.foreground.color)

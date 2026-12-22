@@ -396,7 +396,8 @@ public struct GoatBotChatView: View {
                                     contentFits: scrollTracker.contentFits
                                 )
                             },
-                            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) }
+                            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) },
+                            onReplyToggle: { handleDisclosureToggle(proxy: proxy, opensReply: $0) }
                         )
                         if let trailingMark = viewModel.visibleTrailingActivityMark {
                             let key: String = {
@@ -546,10 +547,7 @@ public struct GoatBotChatView: View {
                     anchorToBottom(proxy: proxy)
                 }
             }
-            .onChange(of: viewModel.rows.last?.id) { _, lastID in
-                guard lastID != nil, scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling else { return }
-                anchorToBottom(proxy: proxy)
-            }
+            .onChange(of: viewModel.rows.last?.id) { _, _ in followNewestRow(proxy: proxy) }
             .onChange(of: viewModel.unreadDividerRowID) { _, dividerID in
                 if dividerID == nil { scrollTracker.lastDividerFrame = nil }
                 viewModel.updateUnreadDividerViewport(

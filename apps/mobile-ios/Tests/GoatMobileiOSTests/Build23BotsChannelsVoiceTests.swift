@@ -73,6 +73,19 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
         XCTAssertEqual(goatBotApprovalPresentation(approval).options.map(\.decision), [.accept, .decline])
     }
 
+    /// A request without choices of its own gets the usual ones, and a session grant only where its kind has one.
+    func testARequestWithoutChoicesIsNotGivenASessionGrant() {
+        func choices(mayOfferSession: Bool) -> [GoatBotApprovalDecision] {
+            goatBotApprovalPresentation(GoatBotApproval(
+                requestID: "r1", threadTitle: "T", requestKind: .command, appName: nil, detail: "make deploy", reason: nil, mayOfferSession: mayOfferSession
+            )).options.map(\.decision)
+        }
+        XCTAssertEqual(choices(mayOfferSession: false), [.accept, .decline])
+        XCTAssertEqual(choices(mayOfferSession: true), [.accept, .acceptForSession, .decline])
+        let opened = project([["type": "request.opened", "seq": 1, "requestId": "r1", "kind": "approval", "summary": "Deploy"]]).approvals.first
+        XCTAssertEqual(opened.map(goatBotApprovalPresentation)?.options.map(\.decision), [.accept, .decline])
+    }
+
     // MARK: - Session divider (I10)
 
     func testClearingTheSessionLeavesADivider() {
@@ -359,17 +372,22 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
 private final class Flag { var isOn = true }
 
 /// A computer that answers every call at once and remembers what was started.
-private final class Build23VoiceRig: GoatCoreLiveVoiceProviding, @unchecked Sendable {
+final class Build23VoiceRig: GoatCoreLiveVoiceProviding, @unchecked Sendable {
     let thread = LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-a", title: "Fix audio")
     let bot = LiveVoiceV2Target(environmentID: "env-1", threadID: "chat", botID: "goat", title: "GOAT")
     @MainActor let consent = LiveVoiceConsentStore(defaults: UserDefaults(suiteName: "build23-\(UUID().uuidString)")!)
     private let lock = NSLock()
     private var targets: [String] = []
+    private var refuses = false
     private let unattached = ThreadUnattachedLiveVoiceProvider()
     private let features = LiveVoiceV2Features(canType: true, canSaveSummary: false, workScopes: [.thread], playbackFeedback: false, observations: [.thread])
 
     @MainActor init() {}
 
+    var refusesCalls: Bool {
+        get { lock.withLock { refuses } }
+        set { lock.withLock { refuses = newValue } }
+    }
     var startedTargets: [String] { lock.withLock { targets } }
 
     @MainActor func makeStore() -> ThreadLiveVoiceSessionStore {
@@ -391,6 +409,7 @@ private final class Build23VoiceRig: GoatCoreLiveVoiceProviding, @unchecked Send
         LiveVoiceV2Capabilities(features: features, transports: [.localStt], providers: [.local])
     }
     func createLiveVoiceV2Session(environmentID: String, request: LiveVoiceV2StartRequest) async throws -> LiveVoiceV2Started {
+        if refusesCalls { throw GoatCoreError.rpcFailure(message: "refused") }
         lock.withLock { targets.append(request.targetRef) }
         return LiveVoiceV2Started(
             sessionID: "s", epoch: "e", scopeRevision: 1, acceptedFeatures: features,

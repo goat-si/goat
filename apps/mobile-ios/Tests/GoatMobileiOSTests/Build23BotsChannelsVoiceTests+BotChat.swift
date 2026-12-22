@@ -106,25 +106,27 @@ extension Build23BotsChannelsVoiceTests {
         await stuck.answer()
     }
 
-    /// The computer shows the message and the connection goes before it confirms the send.
-    func testAMessageTheBotAlreadyShowsDoesNotComeBackAsFailed() async {
+    /// The same words from another device hide the row while it is on its way. They prove nothing about this message.
+    func testAMessageIsNotLostWhenTheSameWordsCameFromElsewhere() async throws {
         let outbox = GoatBotOutbox()
         let service = Build23BotCalls(answers: false)
         let model = makeBotModel(service, outbox: outbox)
         model.enqueueMessage("Ship it", attachments: [])
         await service.waitForSends(1)
-        model.enqueueMessage("Then rest", attachments: [])
+        let key = try XCTUnwrap(model.rows.first?.id)
         model.apply(snapshot: GoatBotChatSnapshot(botID: "goat", chatID: "chat", rows: [
             GoatBotChatRow(id: "input-1", kind: .user, text: "Ship it", createdAt: Date(), delivery: .sent),
         ]))
-        XCTAssertEqual(model.rows.map(\.text), ["Ship it", "Then rest"])
+        XCTAssertEqual(model.rows.map(\.id), ["input-1"])
         await service.answer(throwing: .rpcFailure(message: "timed out"))
+        await settle { model.rows.count == 2 }
+        XCTAssertEqual(model.rows.map(\.id), ["input-1", key], "It comes back at once, with Retry")
+        XCTAssertEqual(outbox.entries(environmentID: "env-mac", chatID: "chat").map(\.state), [.failed])
+        model.retry(rowID: key)
         await service.waitForSends(2)
         await settle { outbox.entries(environmentID: "env-mac", chatID: "chat").isEmpty }
-        model.restoreOutboxRows()
-        XCTAssertEqual(model.rows.filter { $0.text == "Ship it" }.map(\.id), ["input-1"])
-        let sends = await service.sends
-        XCTAssertEqual(sends.map(\.text), ["Ship it", "Then rest"])
+        let keys = await service.sends.map(\.key)
+        XCTAssertEqual(keys, [key, key], "The same id, so the computer can tell a repeat")
     }
 
     func testAMessageToAnotherBotRemembersItsBot() throws {
@@ -141,6 +143,29 @@ extension Build23BotsChannelsVoiceTests {
         second.discardTriggerAware(rowID: key)
         XCTAssertTrue(second.rows.isEmpty)
         XCTAssertTrue(GoatBotOutbox(folder: folder).entries(environmentID: "env-mac", chatID: "chat").isEmpty)
+    }
+
+    func testARemovedComputerLeavesNoUnsentMessages() throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "build23-\(UUID().uuidString)"))
+        func kept(_ outbox: GoatBotOutbox) -> Int { outbox.entries(environmentID: "env-mac", chatID: "chat").count }
+        let first = GoatBotOutbox(folder: folder, defaults: defaults)
+        first.keepOnly(paired: ["env-mac", "env-b"])
+        makeBotModel(isConnected: false, outbox: first).enqueueMessage("private", attachments: [])
+        first.keepOnly(paired: ["env-mac"])
+        XCTAssertEqual(kept(first), 1, "Another computer went")
+
+        // The next start: a list that has not loaded is no removal, one without the computer is.
+        let second = GoatBotOutbox(folder: folder, defaults: defaults)
+        second.keepOnly(paired: [])
+        XCTAssertEqual(kept(second), 1)
+        second.keepOnly(paired: ["env-b"])
+        XCTAssertEqual(kept(second), 0)
+        XCTAssertEqual(kept(GoatBotOutbox(folder: folder)), 0)
+
+        makeBotModel(isConnected: false, outbox: second).enqueueMessage("again", attachments: [])
+        XCTAssertEqual(kept(second), 1, "A computer that is paired again takes messages")
     }
 
     func testKeptMessagesGoOutWithoutTheirChatOnceTheBotIsReachable() async {
@@ -314,6 +339,103 @@ extension Build23BotsChannelsVoiceTests {
         await work.setWorker(BotWorkerState(isArchived: true, activeRunID: nil))
         await controller.refreshWorkers()
         XCTAssertTrue(controller.currentStalls.isEmpty, "An archived worker needs nothing")
+    }
+
+    // MARK: - Show more (live QA 5)
+
+    func testShowMoreKeepsTheReadersPlace() {
+        func geometry(_ offset: CGFloat, _ height: CGFloat) -> GoatBotFeedScrollGeometry {
+            .measure(offsetY: offset, containerHeight: 600, contentHeight: height, insetBottom: 0)
+        }
+        for keepsPlace in [true, false] {
+            var anchor = GoatBotFeedAnchorState()
+            let folded = geometry(400, 1_000), open = geometry(400, 2_000)
+            XCTAssertFalse(anchor.handleGeometryChange(old: folded, new: folded))
+            XCTAssertTrue(anchor.isFollowingBottom)
+            let toggle = anchor.beginDisclosureToggle(keepsPlace: keepsPlace)
+            XCTAssertFalse(anchor.handleGeometryChange(old: folded, new: open))
+            XCTAssertEqual(anchor.finishDisclosureToggle(generation: toggle, contentFits: false), !keepsPlace)
+            // The bot goes on writing below.
+            XCTAssertEqual(anchor.handleGeometryChange(old: open, new: geometry(400, 2_100)), !keepsPlace)
+            // Back at the end the chat follows again.
+            _ = anchor.handleGeometryChange(old: geometry(400, 2_100), new: geometry(1_500, 2_100))
+            XCTAssertTrue(anchor.isFollowingBottom)
+        }
+    }
+
+    func testSendingFromAnOpenedReplyGoesBackToTheEnd() {
+        var anchor = GoatBotFeedAnchorState()
+        let toggle = anchor.beginDisclosureToggle(keepsPlace: true)
+        anchor.followEnd()
+        XCTAssertTrue(anchor.isFollowingBottom)
+        XCTAssertFalse(anchor.isDisclosureSettling)
+        XCTAssertFalse(anchor.finishDisclosureToggle(generation: toggle, contentFits: false), "The fold no longer has a say")
+
+        let model = makeBotModel(isConnected: false)
+        model.enqueueMessage("hi", attachments: [])
+        var row = model.rows[0]
+        XCTAssertTrue(GoatBotChatView.isJustSent(row))
+        row.delivery = .failed(rejection: nil, reason: .unknownDelivery)
+        XCTAssertFalse(GoatBotChatView.isJustSent(row), "A failed message that returns does not move the reader")
+    }
+
+    // MARK: - The moving face (live QA 6)
+
+    func testAFaceBlinksAndLooksAround() throws {
+        for state in [BotFaceMotionState.idle, .reading, .working, .waiting] {
+            for seed in ["goat", "main", "researcher"] {
+                let motion = BotFaceMotion.motion(for: state, seed: seed)
+                XCTAssertLessThan(try XCTUnwrap(motion.eyes.map(\.scaleY).min()), 0.2, "\(state) blinks")
+                XCTAssertTrue(motion.eyes.contains { $0.x != 0 }, "\(state) looks around")
+                XCTAssertEqual(motion.eyes.map(\.at), motion.eyes.map(\.at).sorted())
+                XCTAssertEqual([motion.eyes.first?.at, motion.eyes.last?.at, motion.body.first?.at, motion.body.last?.at], [0, 1, 0, 1])
+                XCTAssertEqual(motion.eyeAnimation(side: 1, isSpherical: true, size: 40).duration, motion.cycle)
+            }
+        }
+        // hashSeed in botFaceMotion.ts.
+        XCTAssertEqual(BotFaceMotion.hash(""), 2_166_136_261)
+        XCTAssertEqual(BotFaceMotion.hash("a"), 3_826_002_220)
+        let left = BotFaceMotion.project(x: 0.85, side: -1), right = BotFaceMotion.project(x: 0.85, side: 1)
+        XCTAssertEqual(left.scaleX, 1.11, accuracy: 0.01, "The near eye widens")
+        XCTAssertEqual(right.scaleX, 0.715, accuracy: 0.01, "The far eye narrows")
+    }
+
+    func testOneFaceMovesAndOnlyWhereItIsSeen() {
+        let arbiter = BotFaceMotionArbiter(), row = UUID(), working = UUID(), header = UUID()
+        arbiter.claim(.init(state: .idle, place: .header), for: header)
+        XCTAssertEqual(arbiter.owner, header)
+        arbiter.claim(.init(state: .working, place: .list, since: Date(timeIntervalSince1970: 10)), for: row)
+        XCTAssertEqual(arbiter.owner, row, "Work beats rest")
+        arbiter.claim(.init(state: .working, place: .list, since: Date(timeIntervalSince1970: 20)), for: working)
+        XCTAssertEqual(arbiter.owner, working, "The newest work moves")
+        arbiter.claim(nil, for: working)
+        arbiter.claim(nil, for: row)
+        XCTAssertEqual(arbiter.owner, header)
+        arbiter.claim(nil, for: header)
+        XCTAssertNil(arbiter.owner)
+
+        let request = BotFaceMotionRequest(state: .working, place: .header)
+        func claim(tab: Bool = true, scene: Bool = true, calm: Bool = false, away: Bool = false) -> BotFaceMotionRequest? {
+            BotDrawnFace.claim(request, tabActive: tab, sceneActive: scene, reduceMotion: calm, isScrolledAway: away)
+        }
+        XCTAssertEqual(claim(), request)
+        XCTAssertNil(claim(tab: false))
+        XCTAssertNil(claim(scene: false))
+        XCTAssertNil(claim(calm: true))
+        XCTAssertNil(claim(away: true))
+    }
+
+    func testTheFaceSaysWhatTheBotDoes() {
+        let model = makeBotModel()
+        XCTAssertEqual(model.faceMotion?.state, .idle)
+        model.turnRunning = true
+        model.liveStatus = .thinking
+        XCTAssertEqual(model.faceMotion?.state, .reading)
+        model.liveStatus = .working
+        XCTAssertEqual(model.faceMotion?.state, .working)
+        model.approvals = [GoatBotApproval(requestID: "r", threadTitle: "T", requestKind: .command, appName: nil, detail: "make", reason: nil)]
+        XCTAssertEqual(model.faceMotion?.state, .waiting)
+        XCTAssertNil(makeBotModel(isConnected: false).faceMotion, "A computer that is away has a still face")
     }
 
     // MARK: - Cold start (defect F)

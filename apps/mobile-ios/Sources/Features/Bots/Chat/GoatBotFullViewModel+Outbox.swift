@@ -88,7 +88,11 @@ extension GoatBotFullViewModel {
     }
 
     private func applyOutcome(_ outcome: GoatBotOutbox.Outcome, key: String) {
-        guard let index = rowIndexByID[key] else { return }
+        guard let index = rowIndexByID[key] else {
+            // The same words on the computer's page took this row's place. They may be another message, so it returns.
+            if case .failed = outcome { restoreOutboxRows() }
+            return
+        }
         switch outcome {
         case .sending: rows[index].delivery = .sending
         case .sent:
@@ -113,14 +117,6 @@ extension GoatBotFullViewModel {
             show(entry, attachments: outbox.attachments(of: entry.record), createdAt: try? Date(entry.record.createdAt, strategy: .iso8601))
         }
         if kept.contains(where: { $0.state == .waiting }) { pumpOutbox() }
-    }
-
-    /// The computer's page took the place of these local rows.
-    func settleShownMessages(keeping merged: [GoatBotChatRow]) {
-        let sending = rows.filter { $0.delivery == .sending && $0.id.hasPrefix("local-") }.map(\.id)
-        guard !sending.isEmpty else { return }
-        let kept = Set(merged.map(\.id))
-        outbox.hostShows(sending.filter { !kept.contains($0) }, environmentID: outboxEnvironmentID)
     }
 
     private func show(_ entry: GoatBotOutboxEntry, attachments: [ComposerAttachmentItem], createdAt: Date?) {

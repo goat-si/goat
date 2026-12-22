@@ -194,7 +194,8 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 Task { await store.handleBackgroundTransition() }
             }
             .onChange(of: store.controller?.phase) { previous, next in
-                if next == .idle, previous != nil { store.callDidGoIdle() }
+                // A new call begins idle too, in the place of one that had dropped.
+                if next == .idle, previous?.isActiveSession == true { store.callDidGoIdle() }
             }
             .onChange(of: boundThreadID) { previous, next in
                 guard previous != nil, next != nil else { return }

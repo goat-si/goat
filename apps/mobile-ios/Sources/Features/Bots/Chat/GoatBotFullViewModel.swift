@@ -531,7 +531,6 @@ public final class GoatBotFullViewModel {
             hasLoadedOlderPages: hasLoadedOlderPages,
             baselineCounts: optimisticBaselineUserCountByKey
         )
-        settleShownMessages(keeping: mergedRows)
         replaceRows(mergedRows)
         if let snapModel = snapshot.modelState,
            !shouldIgnoreSnapshotModelState(snapModel, startedModelSwitchSeq: startedModelSwitchSeq),

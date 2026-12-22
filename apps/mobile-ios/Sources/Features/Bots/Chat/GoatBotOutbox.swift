@@ -4,7 +4,9 @@ import Foundation
 /// an app restart, while the computer is offline, and while another chat is open.
 @MainActor
 final class GoatBotOutbox {
-    static let shared = GoatBotOutbox(folder: URL.applicationSupportDirectory.appendingPathComponent("goat-bot-outbox", isDirectory: true))
+    static let shared = GoatBotOutbox(
+        folder: URL.applicationSupportDirectory.appendingPathComponent("goat-bot-outbox", isDirectory: true), defaults: .standard
+    )
 
     enum Outcome: Equatable {
         case sending
@@ -20,24 +22,43 @@ final class GoatBotOutbox {
     private var observers: [UUID: (String, Outcome) -> Void] = [:]
     /// The picked files of this session's messages. After a restart the copies in the folder take their place.
     private var picked: [String: [ComposerAttachmentItem]] = [:]
+    /// The computers this phone was paired with when the outbox last looked, kept over a restart.
+    private let defaults: UserDefaults?
+    private var pairedSeen: Set<String> = []
+    private static let pairedKey = "goat.botOutbox.pairedComputers"
 
     /// Without a folder the messages live as long as this object.
-    init(folder: URL? = nil) {
+    init(folder: URL? = nil, defaults: UserDefaults? = nil) {
         self.folder = folder
+        self.defaults = defaults
         files = GoatBotOutboxFileBackend(folder: folder)
         backend = files
     }
 
-    /// Moves to the Rust core's store as soon as the app's client has one.
+    /// Moves to the Rust core's store as soon as the app's client has one, and drops what a removed computer left behind.
     func attach(_ client: any GoatCoreClientProtocol) {
+        guard folder != nil, let live = client as? LiveGoatCoreClient
+            ?? (client as? any GoatCoreClientForwarding)?.readyForwardingTarget as? LiveGoatCoreClient else { return }
         #if canImport(GoatClientCore)
-        guard !hasCore, folder != nil else { return }
-        let live = client as? LiveGoatCoreClient
-            ?? (client as? any GoatCoreClientForwarding)?.readyForwardingTarget as? LiveGoatCoreClient
-        guard let core = live?.goatBotOutboxBackend(files: files) else { return }
-        backend = core
-        hasCore = true
+        if !hasCore, let core = live.goatBotOutboxBackend(files: files) {
+            backend = core
+            hasCore = true
+        }
         #endif
+        keepOnly(paired: Set(live.lock.withLock { live.pairedMachines.keys }))
+    }
+
+    /// Deletes the unsent messages of computers that are no longer paired. A computer that is only offline stays paired.
+    func keepOnly(paired: Set<String>) {
+        // Nothing paired and nothing seen in this run can also be a list that has not loaded.
+        if paired.isEmpty, pairedSeen.isEmpty { return }
+        let before = pairedSeen.union(defaults?.stringArray(forKey: Self.pairedKey) ?? [])
+        for environmentID in before.subtracting(paired) {
+            guard let view = try? backend.view(environmentID: environmentID) else { continue }
+            acknowledge(view.entries.map(\.record.clientKey), environmentID: environmentID)
+        }
+        pairedSeen = paired
+        if before != paired { defaults?.set(paired.sorted(), forKey: Self.pairedKey) }
     }
 
     /// Tells `report` what became of each message until the returned token goes away.
@@ -81,16 +102,9 @@ final class GoatBotOutbox {
         forget(clientKey)
     }
 
-    /// The host shows these messages before it confirmed them, so a reply that never comes is no failure. One that is
-    /// still waiting was matched by its words alone and goes out as usual.
-    func hostShows(_ keys: [String], environmentID: String) {
-        let open = (try? backend.view(environmentID: environmentID).entries.filter { $0.state == .sending }) ?? []
-        let shown = open.map(\.record.clientKey).filter(keys.contains)
-        if !shown.isEmpty { acknowledge(shown, environmentID: environmentID) }
-    }
-
     /// The host shows these messages itself, so nothing is left to send.
     func acknowledge(_ keys: [String], environmentID: String) {
+        guard !keys.isEmpty else { return }
         _ = try? backend.apply(.acknowledge(keys: keys), environmentID: environmentID)
         keys.forEach(forget)
     }
