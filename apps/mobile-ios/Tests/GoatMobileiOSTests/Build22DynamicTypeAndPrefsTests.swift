@@ -315,6 +315,31 @@ final class Build22DynamicTypeAndPrefsTests: XCTestCase {
         XCTAssertFalse((settled + working).contains { if case .runFold = $0 { true } else { false } }, "RN zen has no folds")
     }
 
+    func testAQueuedFollowUpDoesNotChangeWhatZenShows() {
+        let turn = [
+            Self.message("ask", .user, 0),
+            Self.message("writing", .assistant, 1, phase: .commentary, body: "Reading the log."),
+        ]
+        let queued = OutboxMessageEntry(id: "next", threadID: "t", text: "Then deploy", status: .queued)
+        let withQueue = turn + [.message(ThreadFeedMessage(
+            item: ThreadMessageItem(
+                id: "next", role: .user, authorLabel: "", body: "Then deploy", timestampLabel: "", isStreaming: false,
+                localTime: .queued(queued)
+            ),
+            runID: nil, createdAt: Date(timeIntervalSince1970: 2_000)
+        ))]
+        let before = Self.resolved(turn, status: .running).source
+        let after = Self.resolved(withQueue, status: .running).source
+        XCTAssertEqual(ThreadToolVisibilityPreference.zenAnswerIDs(before), [])
+        XCTAssertEqual(ThreadToolVisibilityPreference.zenAnswerIDs(after), [])
+        XCTAssertEqual(ThreadToolVisibilityPreference.liveAnswerPreview(after), "Reading the log.")
+        // Work the host has not given a run yet: only its position says the reply is still being written.
+        let runless = ThreadFeedSource(
+            entries: withQueue, activeWorkStartedAt: Date(timeIntervalSince1970: 1_000), runlessWorkActive: true
+        )
+        XCTAssertEqual(ThreadToolVisibilityPreference.zenAnswerIDs(runless), [])
+    }
+
     func testZenShowsAReplyOpenedFromSearch() {
         let state = ThreadFeedState()
         SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("zen")

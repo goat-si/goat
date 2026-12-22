@@ -36,7 +36,7 @@ enum ThreadToolVisibilityPreference {
 
     /// RN `liveAnswerPreview`: in Zen the live row reads the latest line the agent wrote or thought in the open response.
     static func liveAnswerPreview(_ source: ThreadFeedSource) -> String? {
-        for entry in source.entries.reversed() {
+        for entry in turnEntries(source).reversed() {
             let text: String?
             switch entry {
             case .message(let message) where message.item.role == .user && message.intent != .steer: return nil
@@ -93,13 +93,21 @@ enum ThreadToolVisibilityPreference {
         }
     }
 
+    /// The entries without messages still waiting to be sent, which belong to no turn (`ThreadQueuedMessages.swift`).
+    private static func turnEntries(_ source: ThreadFeedSource) -> [ThreadFeedSourceEntry] {
+        source.entries.filter { entry in
+            if case .message(let message) = entry, case .queued = message.item.localTime { false } else { true }
+        }
+    }
+
     /// RN `zenAnswerMessageIds`: each response's last reply once the response ends, replies marked final, finished
     /// substantive replies, and the answer to a steer.
     static func zenAnswerIDs(_ source: ThreadFeedSource) -> Set<String> {
         let run = source.latestRun
         let answering = source.activeWorkStartedAt != nil && run?.status != .preparing && run?.turnEnded != true
         let answeringRunID = answering && run?.isUnsettled == true ? run?.runID : nil
-        var kept = ThreadFeedRunFolds.retainedAnswerIDs(source.entries.compactMap { entry in
+        let entries = turnEntries(source)
+        var kept = ThreadFeedRunFolds.retainedAnswerIDs(entries.compactMap { entry in
             if case .message(let message) = entry { .message(message) } else { nil }
         })
         var replies: [(message: ThreadFeedMessage, index: Int)] = []
@@ -107,8 +115,8 @@ enum ThreadToolVisibilityPreference {
         var userMessages = 0
         var awaitingReply = false
         var candidate: String?
-        var answeringFrom = answering ? 0 : source.entries.count
-        for (index, entry) in source.entries.enumerated() {
+        var answeringFrom = answering ? 0 : entries.count
+        for (index, entry) in entries.enumerated() {
             var reply: ThreadFeedMessage?
             var startsResponse = false
             switch entry {
