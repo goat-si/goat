@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -48,6 +50,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.GoatFcmPushIngressHandler
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -142,34 +145,25 @@ class Beta21PushAndTextAppearanceTest {
         assertEquals(2, tags().size)
     }
 
-    private fun alert(id: String, thread: String, kind: String, viaPush: Boolean = false, request: String? = null) = JSONObject()
-        .put("type", "phone_alert").put("eventId", id).put("threadId", thread).put("kind", kind).put("viaPush", viaPush)
-        .apply { request?.let { put("requestId", it) } }.toString()
-
     @Test
-    fun a5_oneAskOnBothFeedsAlertsOnce() {
-        val poster = PhoneAlertPoster(context, foreground = { false })
-        poster.onAttention("env", attention(event("att", 1, "approval", "t1", "r1")), safe)
-        poster.onFrame("env", alert("host", "t1", "needs_you", request = "r1"), safe)
-        assertEquals(setOf("env/att"), tags())
-        poster.onFrame("env", alert("host-2", "t1", "needs_you", request = "r2"), safe)
-        assertEquals("another ask of the same thread still alerts", setOf("env/att", "env/host-2"), tags())
-        poster.onFrame("env", alert("done", "t9", "bot_reply"), safe)
-        poster.onAttention("env", attention(event("fin", 2, "finished", "t9")), safe)
-        assertEquals(setOf("env/att", "env/host-2", "env/done"), tags())
-    }
-
-    @Test
-    fun a5_anAlertTheSystemPushShowsIsNotRepeatedFromTheAttentionFeed() {
-        val poster = PhoneAlertPoster(context, foreground = { false }, pushRegistered = { true })
-        poster.onAttention("env", attention(event("att", 1, "approval", "t1", "r1")), safe)
-        poster.onFrame("env", alert("p1", "t1", "needs_you", viaPush = true, request = "r1"), safe)
-        assertEquals("the push takes over", emptySet<String>(), tags())
-        poster.onFrame("env", alert("p2", "t2", "needs_you", viaPush = true, request = "r2"), safe)
-        poster.onAttention("env", attention(event("att2", 2, "approval", "t2", "r2")), safe)
-        assertEquals(emptySet<String>(), tags())
-        poster.onFrame("env", alert("p2", "t2", "needs_you", viaPush = false, request = "r2"), safe)
-        assertEquals("the host's fallback for a missed push still shows", setOf("env/p2"), tags())
+    fun a5_computersThatSendPhoneAlertsAlertThroughThoseOnly() {
+        for ((capabilities, expected) in listOf(listOf("phone_alerts/1") to setOf("env/host"), emptyList<String>() to setOf("env/a", "env/host"))) {
+            manager.cancelAll()
+            context.getSharedPreferences("goat_attention_cursors", Context.MODE_PRIVATE).edit().clear().commit()
+            val bridge = FakeNativeClientBridge()
+            val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, alertContext = context, ioDispatcher = StandardTestDispatcher())
+            val hello = JSONObject().put("type", "phone_hello").put("environmentId", "env").put("label", "Mac")
+                .put("capabilities", JSONArray(capabilities))
+            bridge.emitInboundFrame("env", "socket", hello.toString())
+            client.didBecomeActive()
+            client.didEnterBackground()
+            bridge.emitInboundFrame("env", "socket", attention(event("a", 1, "question", "t1", "r1")))
+            bridge.emitInboundFrame(
+                "env", "socket",
+                """{"type":"phone_alert","eventId":"host","threadId":"t1","requestId":"r1","kind":"needs_you","viaPush":false}""",
+            )
+            assertEquals("capabilities $capabilities", expected, tags())
+        }
     }
 
     // ---- P1-66: text appearance ----
@@ -323,6 +317,14 @@ class Beta21PushAndTextAppearanceTest {
     }
 
     @Test
+    fun p0_3_playServicesMayNotDrawPushesForTheApp() {
+        val info = context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+        val key = "firebase_messaging_notification_delegation_enabled"
+        assertTrue(info.metaData.containsKey(key))
+        assertFalse(info.metaData.getBoolean(key, true))
+    }
+
+    @Test
     fun p0_3_aNotificationMessageBecomesDataSoTheAppDrawsIt() {
         val intent = Intent("com.google.android.c2dm.intent.RECEIVE")
             .putExtra("gcm.n.e", "1").putExtra("gcm.n.title", "GOAT").putExtra("gcm.notification.body", "Needs you")
@@ -343,6 +345,17 @@ class Beta21PushAndTextAppearanceTest {
         ingress.onMessage(emptyMap())
         ingress.onMessage(mapOf("kind" to "dismiss", "threadId" to "t1", "environmentId" to "env", "reason" to "request_resolved", "threadOpenAsks" to "0"))
         assertEquals(setOf("env/0%3Asame"), tags())
+    }
+
+    @Test
+    fun p0_3_theSocketRepeatOfAPushThatArrivedIsDropped() {
+        GoatPushMessageHandler.isAppInForeground = { false }
+        GoatFcmPushIngressHandler(context).onMessage(mapOf("kind" to "bot_reply", "eventId" to "ev", "threadId" to "t1", "environmentId" to "env"))
+        val shown = manager.activeNotifications.single().notification
+        PhoneAlertPoster(context, foreground = { false }).onFrame(
+            "env", """{"type":"phone_alert","eventId":"ev","threadId":"t1","kind":"bot_reply","viaPush":false}""", safe,
+        )
+        assertSame("not posted again, which would sound twice", shown, manager.activeNotifications.single().notification)
     }
 
     @Test
