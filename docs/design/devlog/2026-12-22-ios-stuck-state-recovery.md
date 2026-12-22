@@ -15,7 +15,8 @@ computer reached through a hub (defect E).
 ## Baseline & Audit Evidence
 
 - Base: ecf48e4289, 2026-12-22. SL-01 to SL-06 were reported by the stuck-state audit, D and E by lane iOS-B23-L6.
-- Observed: 13 of the first 14 tests failed on the base. The 14th checks that nothing is sent while offline.
+- Observed: the first 14 tests, written before the fix against the API of the base, gave 13 failures there. The 14th
+  checks that nothing is sent while offline. The committed test file also uses new API and does not compile on the base.
 - Observed: no host crate at the base handles `provider.consumeResetCredit` or `notes.*`, or defines a capability for them.
 
 ## Decisions
@@ -46,16 +47,25 @@ computer reached through a hub (defect E).
 - Full macOS suite, failing XCTest tests: 67 on the base, 69 at 97299f2c99. Four of the six new ones need updated test setups.
   The other two passed six repeats.
 - Trial merge of a361eedc5a with iOS-B23-L6 (cb6a9e5388) and L7 (8372824099) plus those setups: 4564 tests run, 3 failures,
-  all in GenUI tests that iOS-B23-L4 reports as fixed on its branch.
+  all in GenUI tests that iOS-B23-L4 reports as fixed on its branch. L5 was not part of this merge.
+- Independent review: round 1 failed on the `editQueuedMessage` P1 below, round 2 passed at 7f932e0c30. Only this entry changed
+  after that.
 - NOT RUN: a Simulator build with the Rust core, because the iOS Rust targets are not installed on the build machine.
 - NOT RUN: Keychain failure, database failure or note revocation on a simulator or phone.
 
 ## Open Gaps
 
-- P1, owned by iOS-B23-L5: `editQueuedMessage` can lose a waiting message that was already attempted. SL-01 makes this easier to
-  reach, so both must land together.
+- P1, owned by iOS-B23-L5 (fix committed there as 34f0774034): `editQueuedMessage` can lose a waiting message that was already
+  attempted. SL-01 makes this easier to reach, so both must land together.
+- SL-04 needs iOS-B23-L7, which guards the saved list in `NativePairedMachineStore`. Without it, a pairing after the Keychain
+  recovers and before a retry still overwrites the saved list.
+- P2: on the first launch after the upgrade no native list exists yet, and L7's guard lets a save through. Calling
+  `retryMachineHydrationIfNeeded()` first in `persistMachinesSnapshot()` closes this for a failed Keychain read. The line is in
+  the integration patch.
+- Test setups for `Build22NotesP0AndParityTests` and `LiveWave2AThreadPerfAndParityTests` are in the integration patch, not on
+  this branch.
 - Owned by iOS-B23-L1: `LiveGoatCoreClient+Usage.swift` must pass `supportsResetCredits`. Until then reset credits stay off even
   on a host that supports them.
-- P2: a failed read of the older app's local catalog still counts as "no computers". A damaged file would fail every time, and
-  waiting for it would stop new pairings from being saved, so this needs its own decision.
+- P2: a failed read of the older app's local catalog still counts as "no computers" and is not retried. Adding
+  `catalog_v2_error` to `needsRetry` would retry it.
 - P3: the app has no message for "saved computers could not be read yet".
