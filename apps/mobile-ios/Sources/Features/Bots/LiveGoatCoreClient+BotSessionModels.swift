@@ -606,8 +606,7 @@ extension LiveGoatCoreClient {
             if let closedAt = tab["closedAt"] as? String, !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             guard let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !tabThread.isEmpty, !tabThread.contains("::"), seen.insert(tabThread).inserted else { continue }
-            let cardTitle = liveThreadsByRawID[tabThread]?.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedTitle = (cardTitle?.isEmpty == false ? cardTitle : nil)
+            let resolvedTitle = BotL10n.ownTitle(liveThreadsByRawID[tabThread]?.title)
                 ?? (tab["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
                 ?? botName
             chats.append(GoatBotChat(id: tabThread, title: resolvedTitle))
@@ -630,8 +629,7 @@ extension LiveGoatCoreClient {
             return (RFC3339FastParser.parseDate(closedAt) ?? .distantPast, index, id)
         }
         return closed.sorted { ($0.0, $0.1) > ($1.0, $1.1) }.map { _, _, id in
-            let title = liveThreadsByRawID[id]?.title.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
-            return GoatBotChat(id: id, title: title ?? botName)
+            GoatBotChat(id: id, title: BotL10n.ownTitle(liveThreadsByRawID[id]?.title) ?? botName)
         }
     }
 

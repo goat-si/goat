@@ -122,7 +122,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         return waiting.compactMap { item in
             guard let thread = threads[item.threadID], HostScopedThreadID.rawThreadID(from: thread.id) != chatID else { return nil }
             guard lineage.isStarted(thread, by: [chatID]), seen.insert(item.id).inserted else { return nil }
-            return GoatBotChildApproval(item: item, title: thread.title)
+            return GoatBotChildApproval(item: item, title: BotL10n.threadTitle(thread.title, GoatL10n.activeLocale))
         }
     }
 
@@ -207,7 +207,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
     public func goatBotResumeQueue(botID: String, chatID: String) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
         let host = try requireOperableBotSettingsEnvironment(
-            target.transportEnvironmentID, message: "Permission required to send queued messages."
+            target.transportEnvironmentID, message: BotL10n.sendQueuedDenied(GoatL10n.activeLocale)
         )
         var params: [String: Any] = ["threadId": chatID]
         if let machine = target.remoteMachine?.wireObject { params["machine"] = machine }

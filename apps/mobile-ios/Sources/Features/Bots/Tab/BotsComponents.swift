@@ -131,7 +131,7 @@ struct BotsRosterColumn: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(hiddenOpen ? "Expanded" : "Collapsed")
+            .accessibilityValue(hiddenOpen ? BotL10n.expanded(locale) : BotL10n.collapsed(locale))
 
             if hiddenOpen {
                 ForEach(hidden) { entry in
@@ -279,6 +279,8 @@ struct PinnedBotFace: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                // Every part of the face opens the bot, moving or still, and so does the space down to the name.
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(openLabel)
@@ -287,7 +289,7 @@ struct PinnedBotFace: View {
                     HStack(spacing: 4) {
                         Image(systemName: "pin")
                             .font(.system(size: 14))
-                        Text(GoatL10n.string(.threadsUnpin, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                        Text(GoatL10n.string(.threadsUnpin, locale: effectiveLocale))
                             .font(.system(size: 12))
                     }
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -299,20 +301,22 @@ struct PinnedBotFace: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
-                .accessibilityLabel("Unpin " + bot.name)
+                .accessibilityLabel(BotL10n.unpinBot(bot.name, effectiveLocale))
             }
         }
         .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 320 : 112)
     }
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var openLabel: String {
         if showsStatus {
-            return "Open " + bot.name + ". " + status.subtitle
+            return BotL10n.openBot(bot.name, effectiveLocale) + ". " + status.subtitle
         }
         if status.needsYou {
-            return "Open " + bot.name + ", needs you"
+            return BotL10n.openBotNeedsYou(bot.name, effectiveLocale)
         }
-        return "Open " + bot.name
+        return BotL10n.openBot(bot.name, effectiveLocale)
     }
 }
 
@@ -328,6 +332,8 @@ struct BotRosterRow: View, Equatable {
     var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: () -> Void
     let onPin: () -> Void
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     nonisolated static func == (lhs: BotRosterRow, rhs: BotRosterRow) -> Bool {
         lhs.bot == rhs.bot
@@ -350,7 +356,7 @@ struct BotRosterRow: View, Equatable {
                                 .foregroundStyle(isHiddenBot ? palette.foregroundMuted.color : palette.foreground.color)
                                 .lineLimit(1)
                             if isHiddenBot {
-                                Text(GoatBotHomeL10n.hiddenBadge(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                                Text(GoatBotHomeL10n.hiddenBadge(locale: effectiveLocale))
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
@@ -369,7 +375,7 @@ struct BotRosterRow: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open " + bot.name + ". " + status.subtitle)
+            .accessibilityLabel(BotL10n.openBot(bot.name, effectiveLocale) + ". " + status.subtitle)
             if showsPin {
                 Button(action: onPin) {
                     Image(systemName: "pin")
@@ -381,7 +387,7 @@ struct BotRosterRow: View, Equatable {
                 .buttonStyle(.plain)
                 .disabled(!canPin)
                 .padding(.trailing, 12)
-                .accessibilityLabel("Pin " + bot.name)
+                .accessibilityLabel(BotL10n.pinBot(bot.name, effectiveLocale))
             }
         }
     }
@@ -416,6 +422,7 @@ struct BotRosterRow: View, Equatable {
 
 struct ShowMoreChip: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let showAll: Bool
     let hiddenCount: Int
     let action: () -> Void
@@ -439,7 +446,8 @@ struct ShowMoreChip: View {
     }
 
     private var label: String {
-        showAll ? "Show less" : "Show more (" + String(hiddenCount) + ")"
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return showAll ? BotL10n.showLess(locale) : BotL10n.showMore(hiddenCount, locale)
     }
 }
 
@@ -473,6 +481,7 @@ struct BotFaceMark: View {
             }
         }
         .frame(width: size, height: size)
+        .contentShape(Rectangle())
         .accessibilityHidden(true)
     }
 }

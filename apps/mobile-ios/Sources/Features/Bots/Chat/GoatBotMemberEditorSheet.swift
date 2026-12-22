@@ -104,13 +104,13 @@ struct GoatBotMemberEditorSheet: View {
             }
             if profile.imagePath == nil {
                 Picker(copy.face, selection: field(\.shape)) {
-                    ForEach(faces, id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(faces, id: \.self) { Text(BotL10n.faceShape($0, fallback: $0.capitalized, copy.locale)).tag($0) }
                 }
                 Picker(copy.color, selection: field(\.color)) {
                     if !SettingsBotColorOption.all.contains(where: { $0.value == profile.color }) {
                         Text(copy.customColor).tag(profile.color)
                     }
-                    ForEach(SettingsBotColorOption.all, id: \.value) { Text($0.name).tag($0.value) }
+                    ForEach(SettingsBotColorOption.all, id: \.value) { Text(BotL10n.faceColor($0.name, copy.locale)).tag($0.value) }
                 }
             } else {
                 Picker(copy.crop, selection: field(\.imageCrop)) {

@@ -54,6 +54,7 @@ public enum GoatBotQuestionChoiceLetter {
     }
 }
 
+/// The fixed English here is the source text of the localized question card copy in `BotL10n`, so it stays English.
 public enum GoatBotQuestionCopy {
     public static let badgeQuestion = "Question"
     public static let badgeDecision = "Decision needed"
@@ -64,12 +65,14 @@ public enum GoatBotQuestionCopy {
     public static let submitMultiple = "Submit answers"
     public static let dismissWithoutAnswering = "Dismiss without answering"
     public static let cannotOperate = "This connection cannot answer questions."
-    public static let notResumable = GoatBotApprovalCopy.notResumable
-    public static let closedTitle = GoatBotApprovalCopy.closedTitle
-    public static let closedDetail = GoatBotApprovalCopy.closedDetail
+    public static let notResumable =
+        "The provider process for this request is no longer available. Interrupt or restart the run to continue."
+    public static let closedTitle = "This request is no longer open"
+    public static let closedDetail =
+        "Another device may have answered it, or the agent closed it. Nothing more to do here."
     public static let waiting = "Sending answer…"
-    public static let submitFailedFallback = "Could not send answer."
-    public static let dismissFailedFallback = "Could not dismiss the question."
+    public static var submitFailedFallback: String { BotL10n.chatQuestionSubmitFailed(GoatL10n.activeLocale) }
+    public static var dismissFailedFallback: String { BotL10n.chatQuestionDismissFailed(GoatL10n.activeLocale) }
 }
 
 /// Parses structured pending question cards and inline choice arrays from `HostFrame::Page` entries.
@@ -141,7 +144,7 @@ enum GoatBotQuestionProjection {
             ?? nonEmpty(entry["context"])
             ?? nonEmpty(entry["summary"])
             ?? title
-            ?? (kind == .decision ? "Decision required" : "Input requested")
+            ?? (kind == .decision ? BotL10n.chatDecisionRequired(GoatL10n.activeLocale) : BotL10n.chatInputRequested(GoatL10n.activeLocale))
 
         let rawOptions = (entry["options"] as? [[String: Any]])
             ?? (itemObj?["options"] as? [[String: Any]])

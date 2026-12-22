@@ -13,11 +13,19 @@ extension LiveGoatCoreClient {
                 var knownRowIDs: Set<String> = []
                 var pendingSnapshotTask: Task<Void, Never>?
                 var observerToken: (any NSObjectProtocol)?
+                /// The computers whose thread changes belong to this chat: the bot's own and the one that relays it.
+                var environmentIDs: [String] = []
+                private var isFinished = false
 
                 func setObserver(_ token: any NSObjectProtocol) { lock.withLock { observerToken = token } }
+                func setTarget(_ target: ConfirmedBotTarget) {
+                    lock.withLock { environmentIDs = [target.transportEnvironmentID, target.botEnvironmentID] }
+                }
+                func isTarget(_ environmentID: String) -> Bool { lock.withLock { environmentIDs.contains(environmentID) } }
                 func tearDown() {
                     let (task, token) = lock.withLock { () -> (Task<Void, Never>?, (any NSObjectProtocol)?) in
                         defer { pendingSnapshotTask = nil; observerToken = nil }
+                        isFinished = true
                         return (pendingSnapshotTask, observerToken)
                     }
                     task?.cancel()
@@ -25,6 +33,7 @@ extension LiveGoatCoreClient {
                 }
                 func replacePendingSnapshot(_ task: Task<Void, Never>) {
                     let previous = lock.withLock { () -> Task<Void, Never>? in
+                        if isFinished { return task }
                         defer { pendingSnapshotTask = task }
                         return pendingSnapshotTask
                     }
@@ -50,23 +59,31 @@ extension LiveGoatCoreClient {
             catch { continuation.finish(throwing: error); return }
 
             let state = StreamState()
-            let transportEnvID = target.transportEnvironmentID
-            let botEnvID = target.botEnvironmentID
-            let transportScoped = HostScopedThreadID.format(environmentID: transportEnvID, threadID: chatID)
-            let botScoped = HostScopedThreadID.format(environmentID: botEnvID, threadID: chatID)
+            state.setTarget(target)
 
             let scheduleCoalescedSnapshot: @Sendable (UInt64) -> Void = { [weak self] delayNanoseconds in
                 let reloadTask = Task { [weak self] in
                     if delayNanoseconds > 0 { try? await Task.sleep(nanoseconds: delayNanoseconds) }
-                    guard let self, !Task.isCancelled else { return }
-                    do {
-                        let snapshot = try await self.goatBotLoadChat(botID: botID, chatID: chatID)
-                        guard !Task.isCancelled else { return }
-                        state.recordSnapshot(snapshot)
-                        continuation.yield(.snapshot(snapshot))
-                    } catch is CancellationError {
-                    } catch {
-                        GoatCoreLog.warning("goatBotChatEvents coalesced snapshot failed bot=\(botID)")
+                    var failures = 0
+                    // While the computer or the Hub before it is away, a reload fails. Nothing else would ask again, because
+                    // the reload is also what subscribes to the chat.
+                    while !Task.isCancelled {
+                        let changes = GoatBotWorkspaceChanges()
+                        do {
+                            guard let self else { return }
+                            let snapshot = try await self.goatBotLoadChat(botID: botID, chatID: chatID)
+                            guard !Task.isCancelled else { return }
+                            if let target = try? self.confirmedBotTarget(botID, thread: chatID) { state.setTarget(target) }
+                            state.recordSnapshot(snapshot)
+                            continuation.yield(.snapshot(snapshot))
+                            return
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            failures += 1
+                            GoatCoreLog.warning("goatBotChatEvents reload failed bot=\(botID) failures=\(failures)")
+                        }
+                        await GoatBotChatRecovery.pause(GoatBotChatRecovery.delay(afterFailures: failures), changes)
                     }
                 }
                 state.replacePendingSnapshot(reloadTask)
@@ -78,8 +95,9 @@ extension LiveGoatCoreClient {
                 let postedThreadID = info?["threadId"] as? String
                 let postedRawID = info?["rawThreadId"] as? String
                 let postedEnvID = info?["environmentId"] as? String
-                let matchesScoped = postedThreadID == transportScoped || postedThreadID == botScoped
-                let matchesRaw = postedRawID == chatID && (postedEnvID == transportEnvID || postedEnvID == botEnvID)
+                let scoped = postedThreadID.flatMap(HostScopedThreadID.parse)
+                let matchesScoped = scoped.map { $0.threadID == chatID && state.isTarget($0.environmentID) } == true
+                let matchesRaw = postedRawID == chatID && postedEnvID.map(state.isTarget) == true
                 guard matchesScoped || matchesRaw else { return }
 
                 if let deltaText = info?["deltaText"] as? String, let deltaIsFinal = info?["deltaIsFinal"] as? Bool {
@@ -97,13 +115,12 @@ extension LiveGoatCoreClient {
 
                     enum DeltaAction { case emit([GoatBotStreamEvent]), emitAndRefresh([GoatBotStreamEvent]), refreshOnly }
 
-                    let currentActiveMarkdown: () -> String? = { [weak self] in
-                        guard let self else { return nil }
-                        return self.bridge.activeMarkdownSnapshot(environmentID: transportEnvID, threadID: chatID)
-                            ?? (botEnvID != transportEnvID ? self.bridge.activeMarkdownSnapshot(environmentID: botEnvID, threadID: chatID) : nil)
-                    }
-
                     let action: DeltaAction = state.withState { s in
+                        let currentActiveMarkdown: () -> String? = { [weak self] in
+                            guard let self else { return nil }
+                            return s.environmentIDs.lazy
+                                .compactMap { self.bridge.activeMarkdownSnapshot(environmentID: $0, threadID: chatID) }.first
+                        }
                         var events: [GoatBotStreamEvent] = []
                         let rowID = (rawItemID?.isEmpty == false ? rawItemID! : nil) ?? s.activeRowID ?? "streaming-tail"
                         if !deltaText.isEmpty {

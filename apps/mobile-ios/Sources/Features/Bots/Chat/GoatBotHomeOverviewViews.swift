@@ -43,7 +43,7 @@ struct GoatBotHomeIdentityHeroCard: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                         if viewModel.bot?.isHubHosted == true {
-                            Text(GoatBotHomeL10n.isKorean(effectiveLocale) ? "허브" : "Hub")
+                            Text(BotL10n.hub(effectiveLocale))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.horizontal, 6)
@@ -265,7 +265,7 @@ struct GoatBotHomeWorkSectionView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityValue(expanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
                 }
             }
             if expanded {
@@ -300,7 +300,7 @@ struct GoatBotHomeWorkSectionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(viewModel.showSnoozedWork ? "Expanded" : "Collapsed")
+        .accessibilityValue(viewModel.showSnoozedWork ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
 
         if viewModel.showSnoozedWork {
             ForEach(snoozed) { item in
@@ -315,9 +315,7 @@ struct GoatBotHomeWorkSectionView: View {
         let dotColor: Color = isRunning
             ? palette.foreground.color
             : (GoatBotHomeWorkItem(thread: thread).isWaiting ? palette.warning.color : palette.iconMuted.color)
-        let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
-            : thread.title
+        let title = BotL10n.threadTitle(thread.title, effectiveLocale)
         return Button {
             openThread(thread)
         } label: {

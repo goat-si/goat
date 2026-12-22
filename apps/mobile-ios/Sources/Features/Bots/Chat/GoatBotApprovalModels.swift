@@ -12,13 +12,15 @@ public enum GoatBotApprovalRequestKind: String, Sendable, Equatable, Hashable {
     case permission
 
     /// RN APPROVAL_TITLE (PendingApprovalCard.tsx:80-86).
-    public var title: String {
+    public var title: String { localizedTitle(locale: GoatL10n.activeLocale) }
+
+    public func localizedTitle(locale: Locale) -> String {
         switch self {
-        case .command: return "Run a command"
-        case .fileRead: return "Read a file"
-        case .fileChange: return "Change files"
-        case .mcpElicitation: return "App access"
-        case .permission: return "App permission"
+        case .command: return BotL10n.chatApprovalRunCommand(locale)
+        case .fileRead: return BotL10n.chatApprovalReadFile(locale)
+        case .fileChange: return BotL10n.chatApprovalChangeFiles(locale)
+        case .mcpElicitation: return BotL10n.chatApprovalAppAccess(locale)
+        case .permission: return BotL10n.chatApprovalAppPermission(locale)
         }
     }
 }
@@ -32,12 +34,13 @@ public enum GoatBotApprovalDecision: String, Sendable, Equatable, Hashable {
 
     /// Used when a request names a choice without words for it.
     var fallbackLabel: String {
+        let locale = GoatL10n.activeLocale
         switch self {
-        case .accept: return "Allow once"
-        case .acceptForSession: return "Allow session"
-        case .acceptAlways: return "Always allow"
-        case .decline: return "Decline"
-        case .cancel: return "Cancel"
+        case .accept: return BotL10n.chatAllowOnce(locale)
+        case .acceptForSession: return BotL10n.chatAllowSession(locale)
+        case .acceptAlways: return BotL10n.chatAlwaysAllow(locale)
+        case .decline: return BotL10n.chatDecline(locale)
+        case .cancel: return BotL10n.chatApprovalCancel(locale)
         }
     }
 }
@@ -68,14 +71,14 @@ public enum GoatBotFullAccessOverride: Sendable, Equatable, Hashable {
     case askRule
     case safetyCheck
 
-    public static let question = "Why am I being asked this?"
+    public static var question: String { BotL10n.chatWhyAsked(GoatL10n.activeLocale) }
 
-    public var explanation: String {
+    public var explanation: String { localizedExplanation(locale: GoatL10n.activeLocale) }
+
+    public func localizedExplanation(locale: Locale) -> String {
         switch self {
-        case .askRule:
-            return "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts."
-        case .safetyCheck:
-            return "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. GOAT can't turn these off, so check the request and approve it if it's what you expect."
+        case .askRule: return BotL10n.chatFullAccessAskRule(locale)
+        case .safetyCheck: return BotL10n.chatFullAccessSafetyCheck(locale)
         }
     }
 }
@@ -129,19 +132,21 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
     }
 
     /// RN ChildThreadApprovals heading (ChildThreadApprovals.tsx:38-40); the own chat falls back to "this chat".
-    public var heading: String {
+    public var heading: String { localizedHeading(locale: GoatL10n.activeLocale) }
+
+    public func localizedHeading(locale: Locale) -> String {
         let title = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "Approval from \(title.isEmpty ? "this chat" : title)"
+        return title.isEmpty ? BotL10n.chatApprovalFromThisChat(locale) : BotL10n.chatApprovalFrom(title, locale)
     }
 }
 
 public enum GoatBotApprovalCopy {
-    public static let notResumable = "The provider process for this request is no longer available. Interrupt or restart the run to continue."
-    public static let cannotOperate = "This connection cannot respond to approvals."
-    public static let closedTitle = "This request is no longer open"
-    public static let closedDetail = "Another device may have answered it, or the agent closed it. Nothing more to do here."
-    public static let waiting = "Waiting for thread update…"
-    public static let failedFallback = "Failed to submit approval decision."
+    public static var notResumable: String { BotL10n.notResumable(GoatL10n.activeLocale) }
+    public static var cannotOperate: String { BotL10n.chatApprovalCannotRespond(GoatL10n.activeLocale) }
+    public static var closedTitle: String { BotL10n.requestClosedTitle(GoatL10n.activeLocale) }
+    public static var closedDetail: String { BotL10n.requestClosedDetail(GoatL10n.activeLocale) }
+    public static var waiting: String { BotL10n.chatApprovalWaiting(GoatL10n.activeLocale) }
+    public static var failedFallback: String { BotL10n.chatApprovalSubmitFailed(GoatL10n.activeLocale) }
 }
 
 public struct GoatBotApprovalPresentation: Sendable, Equatable {
@@ -155,27 +160,37 @@ public struct GoatBotApprovalPresentation: Sendable, Equatable {
 }
 
 private enum GoatBotApprovalFallbackOptions {
-    static let standard = [
-        GoatBotApprovalOption(decision: .accept, label: "Allow once"),
-        GoatBotApprovalOption(decision: .acceptForSession, label: "Allow session"),
-        GoatBotApprovalOption(decision: .decline, label: "Decline"),
-    ]
-    static let singleCall = [
-        GoatBotApprovalOption(decision: .accept, label: "Allow once"),
-        GoatBotApprovalOption(decision: .decline, label: "Decline"),
-    ]
-    static let signIn = [
-        GoatBotApprovalOption(decision: .accept, label: "Continue"),
-        GoatBotApprovalOption(decision: .cancel, label: "Cancel"),
-    ]
-    static let computerUseResume = [
-        GoatBotApprovalOption(decision: .accept, label: "Resume"),
-        GoatBotApprovalOption(decision: .decline, label: "Keep paused"),
-    ]
-    static let computerUsePermission = [
-        GoatBotApprovalOption(decision: .accept, label: "Check again"),
-        GoatBotApprovalOption(decision: .cancel, label: "Not now"),
-    ]
+    static func standard(_ locale: Locale) -> [GoatBotApprovalOption] {
+        [
+            GoatBotApprovalOption(decision: .accept, label: BotL10n.chatAllowOnce(locale)),
+            GoatBotApprovalOption(decision: .acceptForSession, label: BotL10n.chatAllowSession(locale)),
+            GoatBotApprovalOption(decision: .decline, label: BotL10n.chatDecline(locale)),
+        ]
+    }
+    static func singleCall(_ locale: Locale) -> [GoatBotApprovalOption] {
+        [
+            GoatBotApprovalOption(decision: .accept, label: BotL10n.chatAllowOnce(locale)),
+            GoatBotApprovalOption(decision: .decline, label: BotL10n.chatDecline(locale)),
+        ]
+    }
+    static func signIn(_ locale: Locale) -> [GoatBotApprovalOption] {
+        [
+            GoatBotApprovalOption(decision: .accept, label: BotL10n.chatApprovalContinue(locale)),
+            GoatBotApprovalOption(decision: .cancel, label: BotL10n.chatApprovalCancel(locale)),
+        ]
+    }
+    static func computerUseResume(_ locale: Locale) -> [GoatBotApprovalOption] {
+        [
+            GoatBotApprovalOption(decision: .accept, label: BotL10n.chatApprovalResume(locale)),
+            GoatBotApprovalOption(decision: .decline, label: BotL10n.chatApprovalKeepPaused(locale)),
+        ]
+    }
+    static func computerUsePermission(_ locale: Locale) -> [GoatBotApprovalOption] {
+        [
+            GoatBotApprovalOption(decision: .accept, label: BotL10n.chatApprovalCheckAgain(locale)),
+            GoatBotApprovalOption(decision: .cancel, label: BotL10n.chatApprovalNotNow(locale)),
+        ]
+    }
 }
 
 private func goatBotMatches(_ pattern: String, _ text: String) -> Bool {
@@ -190,41 +205,52 @@ private let goatBotSingleCallTextPattern = #"this\s+exact\s+single\s+call\s+only
 
 /// RN resolveApprovalPresentation + option choice (PendingApprovalCard.tsx:95-157).
 public func goatBotApprovalPresentation(_ approval: GoatBotApproval) -> GoatBotApprovalPresentation {
+    goatBotApprovalPresentation(approval, locale: GoatL10n.activeLocale)
+}
+
+/// The `appName` values compared here are what the host sends, so they stay English.
+public func goatBotApprovalPresentation(_ approval: GoatBotApproval, locale: Locale) -> GoatBotApprovalPresentation {
     let appName = approval.appName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let isComputerUseID = approval.requestID.hasPrefix("cua_")
     let combined = "\(appName) \(approval.detail ?? "") \(approval.reason ?? "")"
 
     let base: (badge: String, title: String, symbol: String, fallback: [GoatBotApprovalOption])
     if appName == "Sign in" {
-        base = ("Sign-in required", "Sign in", "person.crop.circle", GoatBotApprovalFallbackOptions.signIn)
+        base = (
+            BotL10n.chatSignInRequired(locale), BotL10n.chatSignIn(locale),
+            "person.crop.circle", GoatBotApprovalFallbackOptions.signIn(locale)
+        )
     } else if appName == "Computer use paused" || (isComputerUseID && goatBotMatches(goatBotHumanPausePattern, combined)) {
-        base = ("Computer use paused", "Resume computer use", "pause", GoatBotApprovalFallbackOptions.computerUseResume)
+        base = (
+            BotL10n.chatComputerUsePaused(locale), BotL10n.chatComputerUseResume(locale),
+            "pause", GoatBotApprovalFallbackOptions.computerUseResume(locale)
+        )
     } else if appName == "Computer use permission"
         || (isComputerUseID && goatBotMatches(goatBotPermissionTextPattern, combined)) {
         base = (
-            "Computer use permission",
-            "Permission required",
+            BotL10n.chatComputerUsePermission(locale),
+            BotL10n.chatPermissionRequired(locale),
             "desktopcomputer",
-            GoatBotApprovalFallbackOptions.computerUsePermission
+            GoatBotApprovalFallbackOptions.computerUsePermission(locale)
         )
     } else if appName.hasPrefix("Computer use") || isComputerUseID {
         let target = appName.hasPrefix("Computer use:")
             ? String(appName.dropFirst("Computer use:".count)).trimmingCharacters(in: .whitespaces)
             : appName
         base = (
-            "Computer use approval",
-            target.isEmpty ? "Computer use" : target,
+            BotL10n.chatComputerUseApproval(locale),
+            target.isEmpty ? BotL10n.chatComputerUse(locale) : target,
             "desktopcomputer",
-            GoatBotApprovalFallbackOptions.singleCall
+            GoatBotApprovalFallbackOptions.singleCall(locale)
         )
     } else {
         base = (
-            "Approval needed",
-            appName.isEmpty ? approval.requestKind.title : appName,
+            BotL10n.chatApprovalNeeded(locale),
+            appName.isEmpty ? approval.requestKind.localizedTitle(locale: locale) : appName,
             "exclamationmark.shield",
             goatBotMatches(goatBotSingleCallTextPattern, combined)
-                ? GoatBotApprovalFallbackOptions.singleCall
-                : GoatBotApprovalFallbackOptions.standard
+                ? GoatBotApprovalFallbackOptions.singleCall(locale)
+                : GoatBotApprovalFallbackOptions.standard(locale)
         )
     }
     let fallback = approval.mayOfferSession ? base.fallback : base.fallback.filter { $0.decision != .acceptForSession }
@@ -266,11 +292,13 @@ public struct GoatBotApprovalText: Sendable, Equatable {
     }
 
     /// RN note (PendingApprovalCard.tsx:209-213).
-    public var hiddenNote: String? {
+    public var hiddenNote: String? { localizedHiddenNote(locale: GoatL10n.activeLocale) }
+
+    public func localizedHiddenNote(locale: Locale) -> String? {
         guard hiddenLength > 0 else { return nil }
         let count = hiddenLength.formatted()
         return hiddenLength == 1
-            ? "… \(count) character in the middle is not shown. The text ends with:"
-            : "… \(count) characters in the middle are not shown. The text ends with:"
+            ? BotL10n.chatHiddenOneCharacter(count, locale)
+            : BotL10n.chatHiddenCharacters(count, locale)
     }
 }
