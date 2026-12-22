@@ -5,15 +5,24 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
 import si.goat.mobile.navigation.GoatThreadRef
+import java.io.File
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class ValidatedShareAttachment(
     val uri: Uri,
@@ -55,6 +64,76 @@ object ThreadShareComposerBridge {
         _notices.value = emptyMap()
     }
 }
+
+/**
+ * Private copies of files another app shared or offered. Android withdraws the read permission on their
+ * content:// address, so a draft that waits needs its own file. They live in filesDir because the system and
+ * "Clear cache" may empty cacheDir while a draft is still waiting; copies older than [MAX_AGE_MS] are removed.
+ */
+internal object DurableAttachmentCopies {
+    private const val FOLDER = "shared-attachments"
+    private const val MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
+    private const val MAX_COPY_BYTES = 50L * 1024L * 1024L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val started = ConcurrentHashMap<String, Deferred<File?>>()
+
+    /** Starts copying [uri] now, while its permission is fresh; [obtain] hands the result over. */
+    fun start(context: Context, uri: String, name: String) {
+        started[uri] = copyAsync(context, uri, name)
+    }
+
+    /** The private copy of [uri], or null when it cannot be read (the caller keeps the original address). */
+    suspend fun obtain(context: Context, uri: String, name: String): File? =
+        (started.remove(uri) ?: copyAsync(context, uri, name)).await()
+
+    fun copyInto(context: Context, threadKey: String, files: List<ValidatedShareAttachment>, drafts: ThreadDraftStore) {
+        for (file in files) {
+            val uri = file.uri.toString()
+            val copy = copyAsync(context, uri, file.name)
+            scope.launch {
+                val local = copy.await() ?: return@launch
+                drafts.mutate(threadKey) { draft -> draft.copy(attachments = draft.attachments.map { it.withLocalCopy(uri, local) }) }
+            }
+        }
+    }
+
+    private fun copyAsync(context: Context, uri: String, name: String): Deferred<File?> {
+        val app = context.applicationContext
+        return scope.async { copy(app, uri, name) }
+    }
+
+    private fun copy(context: Context, uri: String, name: String): File? {
+        val root = File(context.filesDir, FOLDER)
+        val expired = System.currentTimeMillis() - MAX_AGE_MS
+        root.listFiles()?.filter { it.lastModified() in 1L until expired }?.forEach { it.deleteRecursively() }
+        val folder = File(root, UUID.randomUUID().toString())
+        val target = File(folder, ShareIntentIntake.sanitizeFilename(name))
+        val copied = runCatching {
+            check(folder.mkdirs())
+            val input = checkNotNull(context.contentResolver.openInputStream(Uri.parse(uri)))
+            input.use { source ->
+                target.outputStream().use { sink ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        check(total <= MAX_COPY_BYTES)
+                        sink.write(buffer, 0, count)
+                    }
+                    check(total > 0L)
+                }
+            }
+        }.isSuccess
+        if (!copied) folder.deleteRecursively()
+        return target.takeIf { copied }
+    }
+}
+
+/** This attachment reading from [local] when it still points at [uri]. */
+internal fun ComposerAttachment.withLocalCopy(uri: String, local: File): ComposerAttachment =
+    if (uriString != uri) this else copy(uriString = Uri.fromFile(local).toString(), sizeBytes = sizeBytes?.takeIf { it > 0L } ?: local.length())
 
 /**
  * Hardened `PAR-06` validator and router for Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE` share
@@ -227,6 +306,7 @@ object ShareIntentIntake {
         ) {
             val threadKey = threadKeyResolver(activeThreadRef.environmentId, activeThreadRef.threadId)
             val overflowDropped = applyToThreadDraftStore(threadKey, validated, draftStore)
+            DurableAttachmentCopies.copyInto(context, threadKey, validated.attachments, draftStore)
             val allWarnings = buildList {
                 addAll(validated.warnings)
                 if (overflowDropped > 0) {
@@ -239,6 +319,7 @@ object ShareIntentIntake {
             return RouteDestination.ACTIVE_THREAD_COMPOSER
         }
 
+        validated.attachments.forEach { DurableAttachmentCopies.start(context, it.uri.toString(), it.name) }
         val sanitizedIntent = buildSanitizedNewTaskIntent(validated)
         val ingested = IncomingShareIntentInbox.ingestIntent(context, sanitizedIntent)
         return if (ingested != null) RouteDestination.NEW_TASK_SHEET else RouteDestination.REJECTED
@@ -363,7 +444,7 @@ object ShareIntentIntake {
         return UNSAFE_TEXT_SCHEMES.any { lower.startsWith(it) }
     }
 
-    private fun sanitizeFilename(raw: String): String {
+    internal fun sanitizeFilename(raw: String): String {
         val cleaned = raw
             .replace('\\', '/')
             .substringAfterLast('/')

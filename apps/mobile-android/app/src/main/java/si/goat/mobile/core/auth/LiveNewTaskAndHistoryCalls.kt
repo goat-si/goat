@@ -42,6 +42,7 @@ import si.goat.mobile.core.rpc.optNonNullString
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
+import si.goat.mobile.features.git.GitPreparePullRequestThreadMode
 import si.goat.mobile.features.git.LiveGitHostCalls
 import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -265,6 +266,40 @@ internal class LiveNewTaskAndHistoryCalls(
         return CoreValueResult.Success(wireObjects)
     }
 
+    /**
+     * RN deliverCreation (threadOutboxDelivery.ts:569-600): a worktree draft from a pull request starts in that pull
+     * request's own worktree, prepared by the host first. A draft that already names a worktree keeps it.
+     */
+    private suspend fun preparePullRequestWorkspace(
+        request: NewTaskStartRequest, transportEnv: String?, machineRef: JSONObject?,
+    ): CoreValueResult<NewTaskStartRequest> {
+        val reference = request.pullRequestReference?.trim()?.takeIf(String::isNotEmpty)
+        if (reference == null || request.workspaceMode != NewTaskWorkspaceMode.WORKTREE || !request.worktreePath.isNullOrBlank()) {
+            return CoreValueResult.Success(request)
+        }
+        val cwd = request.workspaceRoot.trim().takeIf { it.isNotEmpty() && it != "." }
+            ?: resolveAbsoluteProjectCwd(request.environmentId, request.projectId)
+            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val params = JSONObject().put("cwd", cwd).put("reference", reference).put("mode", GitPreparePullRequestThreadMode.WORKTREE.wireValue)
+            .apply { machineRef?.let { put("machine", it) } }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_GIT_PREPARE_PULL_REQUEST_THREAD, params, freshCid(), PULL_REQUEST_CHECKOUT_TIMEOUT_MS)) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val checkout = root.optJSONObject("gitPreparePullRequestThread") ?: root
+                val worktree = checkout.optNonNullString("worktreePath").trim()
+                val branch = checkout.optNonNullString("branch").trim()
+                if (worktree.isEmpty() || branch.isEmpty() || !checkout.optBoolean("isOnPullRequestHead", false)) {
+                    CoreValueResult.Failure("The PR worktree could not advance to the latest commit. Your message is back in the draft.")
+                } else {
+                    CoreValueResult.Success(
+                        request.copy(workspaceMode = NewTaskWorkspaceMode.LOCAL, branch = branch, worktreePath = worktree, startFromOrigin = false),
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
         val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
@@ -274,11 +309,15 @@ internal class LiveNewTaskAndHistoryCalls(
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
         }
+        val workspace = when (val prepared = preparePullRequestWorkspace(request, transportEnv, machineRef)) {
+            is CoreValueResult.Failure -> return prepared
+            is CoreValueResult.Success -> prepared.value
+        }
         val params = buildStartThreadParams(
-            request.environmentId, transportEnv, machineRef, request.projectId, request.worktreePath, request.workspaceRoot,
+            request.environmentId, transportEnv, machineRef, request.projectId, workspace.worktreePath, request.workspaceRoot,
             effectiveText, if (encoded.isNotEmpty()) JSONArray(encoded) else null, request.runtimeMode.wire,
-            resolveNewTaskInteractionMode(request.interactionMode).wire, request.workspaceMode, request.branch,
-            request.startFromOrigin, request.selection, contextRecords,
+            resolveNewTaskInteractionMode(request.interactionMode).wire, workspace.workspaceMode, workspace.branch,
+            workspace.startFromOrigin, request.selection, contextRecords,
         )
         return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
             is CoreValueResult.Failure -> res
@@ -717,6 +756,9 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 }
+
+/** A pull request checkout may fetch from the forge first. */
+private const val PULL_REQUEST_CHECKOUT_TIMEOUT_MS = 120_000L
 
 private val ALL_TIME_USAGE_WINDOW = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC")
 
