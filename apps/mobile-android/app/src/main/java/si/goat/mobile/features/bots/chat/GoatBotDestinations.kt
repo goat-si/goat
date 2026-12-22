@@ -73,8 +73,6 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             botId = snapshot?.botId,
         )
         val canOpenSettingsGoatBot = navigator.canOpen(GoatRouteName.SettingsGoatBot)
-        val editTarget = GoatBotHomeTargets.editBotRoute(snapshot, canOpenSettingsGoatBot)
-            ?.let { GoatBotHomeActionTarget.OpenSettingsGoatBot(it) }
         val customizeTarget = GoatBotHomeTargets.customizeTarget(snapshot, canOpenSettingsGoatBot)
         val pairTarget = GoatBotHomeTargets.pairComputerTarget(
             navigator.canOpen(GoatRouteName.SettingsEnvironmentNew),
@@ -103,7 +101,6 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             } else {
                 null
             },
-            onEditBot = editTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onCustomize = customizeTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onPairComputer = pairTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onManageComputers = if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
@@ -112,6 +109,9 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
                         navigator.push(page)
                     }
                 }
+            } else null,
+            onOpenChannels = if (navigator.canOpen(GoatRouteName.SettingsChannels)) {
+                { GoatRoute.settingsPageRoute(GoatRouteName.SettingsChannels)?.let(navigator::push) }
             } else null,
             canOpenThread = { envId, threadId ->
                 GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw) != null

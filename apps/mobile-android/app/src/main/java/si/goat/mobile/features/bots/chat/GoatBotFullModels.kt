@@ -6,8 +6,10 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import si.goat.mobile.features.bots.GoatBotHostLink
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.detail.ThreadHtmlRenderReference
 import si.goat.mobile.features.threads.find.ConversationFindEntry
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.features.threads.find.findConversationMatches
@@ -61,6 +63,7 @@ data class GoatBotUserAttachment(
     val mimeType: String = "application/octet-stream",
     val sizeLabel: String = "",
     val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
+    val sizeBytes: Long = 0L,
 )
 
 sealed interface GoatBotEntry {
@@ -139,6 +142,19 @@ sealed interface GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val displayTitle: String
             get() = title ?: "Artifact"
+    }
+
+    /** A page the bot made with html.render (GoatBotHtmlRender.tsx). */
+    data class HtmlRender(
+        override val id: String,
+        override val createdAtMillis: Long,
+        val itemId: String,
+        val runId: String?,
+        val reference: ThreadHtmlRenderReference?,
+        val fallbackTitle: String,
+        val allowProbedNoRender: Boolean = false,
+    ) : GoatBotEntry {
+        override val side: GoatBotSide = GoatBotSide.BOT
     }
 
     data class Event(
@@ -418,6 +434,8 @@ data class GoatBotFullSnapshot(
     val botPurpose: String? = null,
     /** Dedicated task id when inspecting a specific task/work thread; null in Main and Member Bot Chat (D3). */
     val taskId: String? = null,
+    /** How the chat reaches the bot's host; null while no paired computer can. */
+    val hostLink: GoatBotHostLink? = null,
 ) {
     /** True strictly when viewing a dedicated task/work thread; Main and Member Bot Chat use D3 Clean View. */
     val showsTaskSteps: Boolean
@@ -514,6 +532,7 @@ object GoatBotFindMatches {
         is GoatBotEntry.User -> entry.text
         is GoatBotEntry.Bot -> entry.text
         is GoatBotEntry.Artifact -> entry.displayTitle
+        is GoatBotEntry.HtmlRender -> entry.reference?.title.orEmpty().ifBlank { entry.fallbackTitle }
         is GoatBotEntry.Event -> entry.text
         is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose.orEmpty()}".trim()
         is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}".trim()

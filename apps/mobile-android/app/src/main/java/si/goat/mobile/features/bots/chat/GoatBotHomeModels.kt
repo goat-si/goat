@@ -238,36 +238,22 @@ object GoatBotHomeSuggestions {
  */
 object GoatBotHomeTargets {
     /**
-     * RN `MobileNewBotNameRow.tsx:20,51`, `useMobileBotManage.ts:82`, `GoatBotScreen.tsx:1032-1039`:
-     * header Edit shows only for an online, non-deleted, editable member bot when its destination can open.
+     * RN `MobileNewBotNameRow.tsx:20,51`, `useMobileBotManage.ts:82`, `GoatBotScreen.tsx:1032-1039`: the chat opens its own
+     * editor sheet for an online, editable member bot that was not deleted. The main bot is edited in Settings.
      */
-    fun canEditBot(snapshot: GoatBotFullSnapshot?, canOpenSettingsGoatBot: Boolean): Boolean = false
+    fun canEditBot(snapshot: GoatBotFullSnapshot?): Boolean =
+        snapshot != null && snapshot.isMember && snapshot.isOnline && snapshot.canEditBot && !snapshot.memberDeleted
 
     /**
-     * RN opens the member's own edit sheet (MobileNewBotNameRow.tsx:36,51; GoatBotScreen.tsx:1032). Android has no
-     * member edit screen yet, and the GOAT Bot settings page cannot edit one member, so Edit stays hidden (review
-     * round 1). Kept as a function so the header and Customize ask one place.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    fun editBotRoute(snapshot: GoatBotFullSnapshot?, canOpenSettingsGoatBot: Boolean): GoatRoute? = null
-
-    /**
-     * RN `MobileBotWork.tsx:531-535`: for members, customize uses Edit bot; for the main bot,
-     * it opens `SettingsGoatBot` when `capabilities.goatBotHome` is true and the route is registered.
+     * RN `MobileBotWork.tsx:531-535`: the main bot's Customize opens `SettingsGoatBot` when
+     * `capabilities.goatBotHome` is true and the route is registered. A member's Customize opens its editor sheet.
      */
     fun customizeTarget(
         snapshot: GoatBotFullSnapshot?,
         canOpenSettingsGoatBot: Boolean,
     ): GoatBotHomeActionTarget.OpenSettingsGoatBot? {
-        if (snapshot == null) return null
-        val route = if (snapshot.isMember) {
-            editBotRoute(snapshot, canOpenSettingsGoatBot)
-        } else if (snapshot.goatBotHomeSupported && canOpenSettingsGoatBot) {
-            GoatRoute.settingsPageRoute(GoatRouteName.SettingsGoatBot)
-        } else {
-            null
-        }
-        return route?.let { GoatBotHomeActionTarget.OpenSettingsGoatBot(it) }
+        if (snapshot == null || snapshot.isMember || !snapshot.goatBotHomeSupported || !canOpenSettingsGoatBot) return null
+        return GoatRoute.settingsPageRoute(GoatRouteName.SettingsGoatBot)?.let { GoatBotHomeActionTarget.OpenSettingsGoatBot(it) }
     }
 
     /**

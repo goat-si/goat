@@ -6,6 +6,7 @@ import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraft
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraftChallenge
+import si.goat.mobile.features.bots.chat.GoatBotProactiveSourceKind
 import si.goat.mobile.features.bots.chat.GoatBotProactiveState
 import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
@@ -56,19 +57,26 @@ internal object LiveGoatBotProactiveParsers {
                     val items = buildList(itemsArr.length()) {
                         for (j in 0 until itemsArr.length()) {
                             val it = itemsArr.optJSONObject(j) ?: continue
+                            val itemId = it.string("id") ?: it.string("causeKey") ?: "item-$j"
                             add(
                                 GoatBotProactiveBriefingItem(
-                                    id = it.string("id") ?: "item-$j",
+                                    id = itemId,
                                     title = it.optString("title"),
                                     summary = it.optString("summary"),
                                     source = it.optString("sourceLabel").ifBlank { it.optString("source") },
-                                    causeKey = it.string("causeKey"),
+                                    causeKey = it.string("causeKey") ?: itemId,
                                     draftId = it.string("draftId"),
+                                    sourceKind = GoatBotProactiveSourceKind.entries.firstOrNull { kind -> kind.wire == it.string("sourceKind") },
+                                    muteSourceId = it.string("muteSourceId"),
+                                    threadId = it.string("threadId"),
+                                    externalUrl = it.string("externalUrl"),
+                                    whySurfaced = it.optString("whySurfaced"),
                                 ),
                             )
                         }
                     }
                     val status = b.string("status")?.lowercase().orEmpty()
+                    val provenance = b.optJSONObject("provenance")
                     add(
                         GoatBotProactiveBriefing(
                             id = id,
@@ -78,6 +86,11 @@ internal object LiveGoatBotProactiveParsers {
                             read = status == "read" || b.optBoolean("read", false),
                             dismissed = status == "dismissed" || b.optBoolean("dismissed", false),
                             items = items,
+                            botId = b.string("botId"),
+                            kind = b.string("kind") ?: "morning_briefing",
+                            triggerKind = provenance?.string("triggerKind") ?: b.string("triggerKind").orEmpty(),
+                            sourcesScanned = provenance?.optJSONArray("sourcesScanned").strings(),
+                            incompleteSources = provenance?.optJSONArray("incompleteSources").strings(),
                         ),
                     )
                 }
@@ -90,6 +103,9 @@ internal object LiveGoatBotProactiveParsers {
         payload.optJSONObject("draft")?.let(::parseProactiveDraft)?.let { draftsMap[it.id] = it }
         return GoatBotProactiveState(briefings, draftsMap.values.toList(), payload.string("runOutcome") ?: current.lastOutcome)
     }
+
+    private fun JSONArray?.strings(): List<String> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull { opt(it) as? String }
 
     fun parseProactiveDraftChallenge(rawJson: String): GoatBotProactiveDraftChallenge? {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null

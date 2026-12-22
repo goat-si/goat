@@ -215,7 +215,7 @@ internal class LiveGoatBotFullService(
             .withRoute(route, runtime, includeExpectedPoolOwner = false)
         val res = runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
-            val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+            val page = LiveGoatCoreClientProjections.parseThreadPage(res.value).also { LiveGoatBotParityCalls.keepQueue(scopedKey, res.value, prependOlder) }
             val root = runCatching { JSONObject(res.value) }.getOrNull()
             val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
             if (lines != null && runtime.frames.threadModels.current(scopedKey).modelId.isEmpty()) {
@@ -463,7 +463,7 @@ internal class LiveGoatBotFullService(
             proactive = cachedProactive,
             activeWork = activeWork,
             botPurpose = profile?.entry?.purpose,
-        ).also { lastSnapshot = it }
+        ).let { LiveGoatBotParityCalls.withHostLink(it, route, profile, runtime) }.also { lastSnapshot = it }
     }
 
     override suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot> =
