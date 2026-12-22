@@ -397,6 +397,8 @@ private fun Toggle(label: Int, detail: Int, checked: Boolean, enabled: Boolean, 
 @Composable
 internal fun SavedField(saved: String, label: Int, enabled: Boolean, onSave: (String) -> Unit) {
     var edit by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    // Once the saved value moves on, the typed text is done with, even if the computer later goes back to the old value.
+    LaunchedEffect(saved) { if (edit?.first != saved) edit = null }
     val draft = edit?.takeIf { it.first == saved }?.second ?: saved
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Input(draft, label, enabled) { edit = saved to it }

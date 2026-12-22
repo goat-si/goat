@@ -9,6 +9,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import java.time.Duration
 import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
@@ -54,7 +55,7 @@ class Beta21ChannelsP0AndSettingsTest {
 
     @After
     fun tearDown() {
-        openUi?.close()
+        closeUi()
         SettingsLiveSubscriptionStore.resetForTesting()
         RustPreferencesStoreAdapter.resetForTests()
         RustWave2SettingsAdapter.resetForTests()
@@ -67,10 +68,8 @@ class Beta21ChannelsP0AndSettingsTest {
         val bridge = FakeNativeClientBridge()
         val service = liveService(bridge)
         bridge.rpcResponder = { rpc -> true to if (channelOp(rpc) == "start_oauth") oauthStart("https://slack.com/a") else emptyAnswer(rpc) }
-
         service.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_CONNECT_PREFIX + SettingsChannelPlatform.SLACK.name))
         runCurrent()
-
         val request = channelRequests(bridge).single { it.getString("op") == "start_oauth" }
         assertEquals("slack", request.getString("platform"))
         assertEquals("mobile", request.getString("clientSurface"))
@@ -82,7 +81,6 @@ class Beta21ChannelsP0AndSettingsTest {
         val service = liveService(bridge)
         bridge.rpcResponder = { rpc -> if (channelOp(rpc) == "start_oauth") false to "{}" else true to emptyAnswer(rpc) }
         val result = service.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_CONNECT_PREFIX + SettingsChannelPlatform.DISCORD.name))
-
         assertTrue("A refused connect must fail, got $result", result is M4CResult.Failure)
     }
 
@@ -93,15 +91,12 @@ class Beta21ChannelsP0AndSettingsTest {
         val client = channelClient(sent, opened) { op ->
             if (op == "start_oauth") oauthStart("https://slack.com/oauth/v2/authorize?state=s") else connectionAnswer()
         }
-
         assertEquals(BotChannelOutcome.Ok(ChannelConnectStarted.BrowserOpened), client.connect(ENV, SettingsChannelPlatform.SLACK))
         assertEquals(listOf("https://slack.com/oauth/v2/authorize?state=s"), opened)
         assertEquals(BotChannelOperationsClient.CALLBACK_URI, sent.single().second.getString("callbackOrigin"))
-
         val forged = client.completeOAuth(BotChannelOperationsClient.CALLBACK_URI + "?handoff=h1&state=someone-elses-state")
         assertEquals(BotChannelFailure.STATE_MISMATCH, (forged as BotChannelOutcome.Failed).reason)
         assertEquals("A forged return must not reach the computer", 1, sent.size)
-
         assertEquals("Acme", (client.completeOAuth(BotChannelOperationsClient.CALLBACK_URI + "?handoff=h1&state=$OAUTH_STATE") as BotChannelOutcome.Ok).value.title)
         val request = sent.last().also { assertEquals(ENV, it.first) }.second
         assertEquals("complete_oauth", request.getString("op"))
@@ -118,7 +113,6 @@ class Beta21ChannelsP0AndSettingsTest {
         val failed = blocked.connect(ENV, SettingsChannelPlatform.DISCORD) as BotChannelOutcome.Failed
         assertEquals(BotChannelFailure.CANNOT_OPEN, failed.reason)
         assertNull(blocked.pendingOAuth)
-
         val opened = mutableListOf<String>()
         val unsafe = channelClient(mutableListOf(), opened) { oauthStart("https://evil.example/start") }
         assertEquals(BotChannelOutcome.Failed(BotChannelFailure.UNSAFE_URL), unsafe.connect(ENV, SettingsChannelPlatform.TELEGRAM))
@@ -137,7 +131,6 @@ class Beta21ChannelsP0AndSettingsTest {
         val controller = BotChannelsController(client, ENV, this)
         var cleared = false
         fun save() = controller.saveByob(SettingsChannelPlatform.SLACK, "Mac Studio", token, "xapp-1-secret", "", null, { it.name }) { cleared = true }
-
         save()
         testScheduler.advanceUntilIdle()
         val refused = controller.notes.getValue("byob.SLACK")
@@ -148,7 +141,6 @@ class Beta21ChannelsP0AndSettingsTest {
         assertEquals("configure_byob", request.getString("op"))
         assertEquals(token, request.getJSONObject("credentials").getString("botToken"))
         assertEquals("xapp-1-secret", request.getJSONObject("credentials").getString("appToken"))
-
         accept = true
         save()
         testScheduler.advanceUntilIdle()
@@ -157,7 +149,7 @@ class Beta21ChannelsP0AndSettingsTest {
     }
 
     @Test
-    fun byobChecksSlackTokensBeforeSending() = runTest {
+    fun byobChecksTokensBeforeSendingAndTheAnswerAfter() = runTest {
         val sent = mutableListOf<Pair<String, JSONObject>>()
         val client = channelClient(sent) { connectionAnswer() }
         suspend fun reason(platform: SettingsChannelPlatform, bot: String, app: String = "") =
@@ -166,6 +158,8 @@ class Beta21ChannelsP0AndSettingsTest {
         assertEquals(BotChannelFailure.SLACK_BOT_TOKEN, reason(SettingsChannelPlatform.SLACK, "wrong", "xapp-1"))
         assertEquals(BotChannelFailure.BOT_TOKEN, reason(SettingsChannelPlatform.DISCORD, " "))
         assertTrue(sent.isEmpty())
+        val empty = channelClient(sent) { "{}" }.configureByob(ENV, SettingsChannelPlatform.TELEGRAM, "123456:token")
+        assertEquals("An empty answer is never success", BotChannelOutcome.Failed(BotChannelFailure.UNEXPECTED_ANSWER), empty)
     }
 
     @Test
@@ -181,16 +175,13 @@ class Beta21ChannelsP0AndSettingsTest {
         }
         val connection = (client.connections(ENV) as BotChannelOutcome.Ok).value.single()
         assertEquals("U1", connection.linkedUsers.single().externalUserId)
-
         val controller = BotChannelsController(client, ENV, this)
         controller.ping(connection)
         testScheduler.advanceUntilIdle()
         assertTrue("A failed ping is an error", controller.notes.getValue(connection.connectionId).error)
-
         val code = (client.issueLinkCode(ENV, connection) as BotChannelOutcome.Ok).value
         assertEquals("link ABC123", channelLinkCommand(connection, code.code))
-        assertTrue(client.reconnect(ENV, connection) is BotChannelOutcome.Ok)
-        assertTrue(client.unlinkUser(ENV, connection, "U1") is BotChannelOutcome.Ok)
+        assertTrue(client.reconnect(ENV, connection) is BotChannelOutcome.Ok && client.unlinkUser(ENV, connection, "U1") is BotChannelOutcome.Ok)
         assertEquals("U1", sent.last().second.getString("externalUserId"))
         assertTrue(client.updateBindings(ENV, connection, listOf(ChannelBotBinding("C1", "goat"))) is BotChannelOutcome.Ok)
         assertEquals("C1", sent.last().second.getJSONArray("botBindings").getJSONObject(0).getString("scopeId"))
@@ -216,16 +207,9 @@ class Beta21ChannelsP0AndSettingsTest {
         val connection = (client.connections(ENV) as BotChannelOutcome.Ok).value.single()
         assertTrue(client.setToolOptIns(ENV, connection, SlackToolOptIns(members = true)) is BotChannelOutcome.Ok)
         assertEquals(listOf("set_tool_opt_ins"), methods)
-
         saved = JSONObject().put("members", false)
         val ignored = client.setToolOptIns(ENV, connection, SlackToolOptIns(members = true)) as BotChannelOutcome.Failed
         assertEquals(BotChannelFailure.UNEXPECTED_ANSWER, ignored.reason)
-    }
-
-    @Test
-    fun anEmptyAnswerIsNeverSuccess() = runTest {
-        val result = channelClient(mutableListOf()) { "{}" }.configureByob(ENV, SettingsChannelPlatform.TELEGRAM, "123456:token")
-        assertEquals(BotChannelOutcome.Failed(BotChannelFailure.UNEXPECTED_ANSWER), result)
     }
 
     @Test
@@ -262,11 +246,9 @@ class Beta21ChannelsP0AndSettingsTest {
         assertTrue(client.completeOAuth(url) is BotChannelOutcome.Failed)
         assertTrue("The sign-in waits for a retry", client.pendingOAuth != null)
         assertFalse(client.isAnswered(url))
-
         online = true
         assertTrue(client.completeOAuth(url) is BotChannelOutcome.Ok)
         assertNull(client.pendingOAuth)
-
         client.connect(ENV, SettingsChannelPlatform.SLACK)
         assertFalse("The old link must not answer the new sign-in", BotChannelsController(client, ENV, this).onCallback(url))
         assertEquals(2, completions)
@@ -311,7 +293,7 @@ class Beta21ChannelsP0AndSettingsTest {
     fun profilePatchHasOnlyWhatChanged() {
         val saved = BotProfileDraft("GOAT Bot", runtimeMode = null, finalConfirm = null)
         assertEquals(0, botProfilePatch(saved, saved).length())
-        val patch = botProfilePatch(saved, saved.copy(avatar = "hex", color = "#3E9DA0", runtimeMode = "auto", finalConfirm = false))
+        val patch = botProfilePatch(saved, saved.copy(avatar = "hex", runtimeMode = "auto", finalConfirm = false))
         assertEquals(setOf("face", "runtimeMode", "finalConfirm"), patch.keys().asSequence().toSet())
         assertEquals("hex", patch.getJSONObject("face").getString("shape"))
         assertFalse(patch.getJSONObject("face").getBoolean("goat"))
@@ -356,16 +338,13 @@ class Beta21ChannelsP0AndSettingsTest {
         var registry = SaveableStateRegistry(null) { true }
         var baseline: BotProfileDraft? = null
         var time = "08:30"
-        fun open() = render {
-            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
-                baseline = rememberProfileBaseline { computer }
-                SavedField(time, R.string.b21_proactive_title, enabled = true) {}
-            }
+        fun open() = render(registry) {
+            baseline = rememberProfileBaseline { computer }
+            SavedField(time, R.string.b21_proactive_title, enabled = true) {}
         }
         open()
         val state = registry.performSave()
-        openUi?.close()
-        openUi = null
+        closeUi()
         registry = SaveableStateRegistry(state) { true }
         computer = computer.copy(instructions = "new")
         time = "07:15"
@@ -398,7 +377,6 @@ class Beta21ChannelsP0AndSettingsTest {
         settingsFrame("last")
         bridge.rpcResponder = { rpc -> true to emptyAnswer(rpc) }
         assertTrue("Accepted but ignored is a failure", service.saveDefaultMachineImpl(ENV, "node-2") is M4CResult.Failure)
-
         bridge.rpcResponder = { rpc ->
             if (rpc.method == "update_settings") settingsFrame(JSONObject(rpc.paramsJson).getString(DEFAULT_MACHINE_KEY))
             true to emptyAnswer(rpc)
@@ -445,8 +423,7 @@ class Beta21ChannelsP0AndSettingsTest {
         val tokens = computerThemeTokens(customTheme("canvas" to "url(evil)", "text" to "#111111"), true, false)
         assertEquals(stock.screen, tokens?.screen)
         assertEquals(stock.foreground, tokens?.foreground)
-        assertNull(safeThemeColor("var(--x)"))
-        assertNull(safeThemeColor("rgb(1, 2)"))
+        assertEquals(listOf(null, null), listOf(safeThemeColor("var(--x)"), safeThemeColor("rgb(1, 2)")))
         assertEquals(Color(0xFFFF0000), safeThemeColor("rgb(255 0 0)"))
         assertEquals(Color(0x80FF0000), safeThemeColor("#ff000080"))
         assertEquals(1f, safeThemeColor("oklch(100% 0 0)")!!.red, 0.01f)
@@ -502,15 +479,13 @@ class Beta21ChannelsP0AndSettingsTest {
         testScheduler.advanceUntilIdle()
         assertEquals("no", controller.error)
         assertFalse(controller.settings!!.getBoolean("enabled"))
-
         accept = true
         controller.updateSources { put("slackEnabled", true) }
         testScheduler.advanceUntilIdle()
         assertNull(controller.error)
-        val saved = saves.last()
-        assertEquals(7, saved.getInt("futureField"))
-        assertTrue(saved.getJSONObject("sources").getBoolean("slackEnabled"))
-        assertTrue(saved.getJSONObject("sources").getBoolean("githubEnabled"))
+        assertEquals(7, saves.last().getInt("futureField"))
+        val sources = saves.last().getJSONObject("sources")
+        assertTrue(sources.getBoolean("slackEnabled") && sources.getBoolean("githubEnabled"))
     }
 
     @Test
@@ -540,6 +515,23 @@ class Beta21ChannelsP0AndSettingsTest {
         }
         assertEquals("07:15", saves.last().getString("morningBriefingTime"))
         assertTrue("The first change stays although no new reading came", saves.last().getBoolean("enabled"))
+    }
+
+    @Test
+    fun savedTextNeverComesBackAsAnEditAndUnsavedTextSurvivesARestore() {
+        var saved by mutableStateOf("C1")
+        var registry = SaveableStateRegistry(null) { true }
+        fun open() = render(registry) { SavedField(saved, R.string.b21_proactive_title, enabled = true) { saved = it } }
+        open().type("C1, C2")
+        val state = registry.performSave()
+        closeUi()
+        registry = SaveableStateRegistry(state) { true }
+        val ui = open()
+        ui.click("Save")
+        assertEquals("C1, C2", saved)
+        saved = "C1"
+        ui.settle()
+        assertFalse("The computer went back to C1 and nothing was typed since", ui.has("Save"))
     }
 
     // ---- P2-79: GOAT Bot routines ----
@@ -647,7 +639,6 @@ class Beta21ChannelsP0AndSettingsTest {
         }
         private var frameNanos = 0L
         private val view = ComposeView(controller.get())
-
         init {
             view.setParentCompositionContext(recomposer)
             view.setContent { GoatNativeTheme { content() } }
@@ -690,7 +681,6 @@ class Beta21ChannelsP0AndSettingsTest {
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
         fun texts(): List<String> = nodes().flatMap(::textsOf)
-
         fun has(text: String): Boolean = texts().any { it.contains(text) }
 
         private fun clickable(label: String) = nodes().filter { node ->
@@ -703,6 +693,11 @@ class Beta21ChannelsP0AndSettingsTest {
             settle()
         }
 
+        fun type(text: String) {
+            nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.SetText) }.action?.invoke(AnnotatedString(text))
+            settle()
+        }
+
         fun close() {
             view.disposeComposition()
             shadowOf(Looper.getMainLooper()).idle()
@@ -712,8 +707,16 @@ class Beta21ChannelsP0AndSettingsTest {
         }
     }
 
-    private fun render(content: @Composable () -> Unit): Ui {
+    private fun closeUi() {
         openUi?.close()
+        openUi = null
+    }
+
+    private fun render(registry: SaveableStateRegistry, content: @Composable () -> Unit) =
+        render { CompositionLocalProvider(LocalSaveableStateRegistry provides registry, content) }
+
+    private fun render(content: @Composable () -> Unit): Ui {
+        closeUi()
         return Ui(content).also { openUi = it }
     }
 
@@ -746,11 +749,8 @@ class Beta21ChannelsP0AndSettingsTest {
     private fun channelRequests(bridge: FakeNativeClientBridge, method: String = "bot_channel"): List<JSONObject> =
         bridge.sentRpcs.filter { it.method == method }.mapNotNull { JSONObject(it.paramsJson).optJSONObject("request") }
 
-    private fun oauthStart(url: String): String = answer(
-        "oauth_start", "oauthStart",
-        JSONObject().put("authorizeUrl", url).put("state", OAUTH_STATE).put("expiresAtMs", 4_000_000_000_000L)
-            .put("manualHandoffSupported", true),
-    )
+    private fun oauthStart(url: String): String =
+        answer("oauth_start", "oauthStart", JSONObject().put("authorizeUrl", url).put("state", OAUTH_STATE).put("expiresAtMs", 4_000_000_000_000L))
 
     private fun emptyAnswer(rpc: FakeNativeClientBridge.SentRpc) = if (rpc.method == "bot_channel") connectionsAnswer() else "{}"
 
