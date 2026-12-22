@@ -92,14 +92,24 @@ fix after its review:
 - `cargo clippy -p goat2-engine-api -p goat2-engine-acp -p goat2-host-diagnostics --all-targets --locked -- -D warnings`,
   `cargo fmt --check`, `pnpm check:ratchets` and `scripts/check-layers.py --manifests` -> exit 0. No line changed in
   `crates/goat2-host-core/src` or `crates/goat2-host/src`.
+- CI on PR #7031 at `2737f1aa78` (self-hosted Linux runner) failed the runaway test: the command was not killed within
+  60 s. Reported by the coordinator: the runner has swap. The test had ignored the result of a direct write to
+  `memory.swap.max`, so why it did not hold there is not known. Observed here: the user owns that file and can write
+  it, but systemd puts `max` back on `daemon-reload`, while `MemorySwapMax=0` set with `SetUnitProperties` stays.
+- The test now sets the swap limit through systemd and checks it. Its allocator stops at 512 MiB, and a failure prints
+  the scope's memory and swap state. Red checks: with the memory limit lifted it failed with "ended 3", and with 1 MiB
+  of swap allowed it failed on the swap check. 50 runs under the same CPU load -> 0 failures.
 
-NOT RUN: macOS and Windows builds. A systemd without `OOMPolicy` on scopes (a fake `busctl` stands in for it).
+NOT RUN: the changed test on a machine with swap (the test machine has none). macOS and Windows builds. A systemd
+without `OOMPolicy` on scopes (a fake `busctl` stands in for it).
 systemd-oomd choosing a command's scope. A real host as a user service (the stop order was checked with a scratch
 service).
 
 ## Open Gaps
 - P2: when systemd accepts a tool scope but needs more than 1 s to move the command, the command goes to the agent's
   scope and the late scope has no owner. It ends with the agent's scope, later than the terminal's release.
+- Scopes limit RAM and not swap (accepted since the first version). On a machine with swap, a runaway command fills the
+  swap before it is killed. `MemorySwapMax` on tool scopes would close this and needs an owner decision.
 - P2: in the fallback to the agent's scope, processes the command had already started keep their OOM score.
 - P2: no test covers raising the score of processes a command had already started.
 - An aggregate budget for an agent and all its commands (a shared parent slice) is not part of this change.
