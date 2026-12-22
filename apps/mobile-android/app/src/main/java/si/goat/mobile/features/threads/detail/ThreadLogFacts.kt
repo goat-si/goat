@@ -169,6 +169,8 @@ internal object ThreadLogFactsStore {
         val readAt = HashMap<String, Long>()
         val itemStarts = ConcurrentHashMap<String, ThreadItemStart>()
         var steerPlaces: Map<String, ThreadSteerPlace> = emptyMap()
+        /** The log line each turn started on. */
+        var runStarts: Map<String, Long> = emptyMap()
 
         fun noteOutcome(line: JSONObject) {
             fun id(json: JSONObject?, key: String) = json?.takeUnless { it.isNull(key) }?.optString(key)?.trim().orEmpty()
@@ -228,6 +230,7 @@ internal object ThreadLogFactsStore {
                 entry.deliveries = ThreadLogFacts.deliveries(entry.facts.values)
                 entry.modelOverrideRuns = ThreadLogFacts.modelOverrideRuns(entry.facts.values, entry.deliveries)
                 entry.steerPlaces = ThreadSteerOrder.places(entry.facts.values)
+                entry.runStarts = entry.facts.values.filter { it.type == "run.started" && it.runId != null }.associate { it.runId.orEmpty() to it.seq }
                 val branches = ThreadBranchProjection.project(entry.facts.values)
                 if (branches != entry.branches) {
                     entry.branches = branches
@@ -260,7 +263,7 @@ internal object ThreadLogFactsStore {
     /** [items], newest first, with each steer where it was sent. */
     fun arrangeSteers(rawThreadId: String, items: List<ThreadFeedItem>, activeRunId: String?): List<ThreadFeedItem> {
         val entry = entries[rawThreadId] ?: return items
-        return synchronized(entry) { ThreadSteerOrder.arrange(items, entry.steerPlaces, entry.itemStarts, activeRunId) }
+        return synchronized(entry) { ThreadSteerOrder.arrange(items, entry.steerPlaces, entry.itemStarts, entry.runStarts, activeRunId) }
     }
 
     fun modelOverrideRunsFor(rawThreadId: String): Set<String> =

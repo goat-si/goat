@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
 
 /** When a steer reached the thread: its first steer line and that line's time on the host. */
 internal data class ThreadSteerPlace(val seq: Long, val atMs: Long?)
@@ -12,8 +13,8 @@ internal data class ThreadItemStart(val startedAtMs: Long? = null, val shownAfte
  * Where a steer sits among the rows of its turn (port of `packages/contracts-rs/src/steerOrder.ts`). The log writes an item
  * when it finishes, so an answer or a command that was already on screen when the steer was sent is logged after it. Within
  * the steer's turn, everything that began before it stays above it and everything that began after it goes below. The steer
- * itself moves down past the rows that began before it, so nothing crosses a row of another turn on its way up. A message
- * of no turn yet, or of another one, stays below the steer when it was logged after it.
+ * itself moves down past the rows that began before it, so nothing crosses a row of another turn on its way up. Messages
+ * that had not reached the agent by then keep the order they were sent in, also around one that was queued first.
  *
  * The host's own times decide when both are known, so an order does not change when the thread is opened again. What the
  * phone saw first decides for an item without a start time.
@@ -45,11 +46,20 @@ internal object ThreadSteerOrder {
         return if (seq != null) false else null
     }
 
+    /** Whether [row], which is not of the steer's turn, belongs below the steer. */
+    private fun followsFromElsewhere(row: ThreadFeedItem, steer: ThreadFeedItem, place: ThreadSteerPlace, runStarts: Map<String, Long>): Boolean {
+        val seq = row.seq ?: 0L
+        if (row.kind != ThreadMessageKind.USER) return seq > place.seq
+        val waiting = row.runId == null || (runStarts[row.runId] ?: 0L) > place.seq
+        return waiting && seq > (steer.seq?.takeIf { it > 0L } ?: place.seq)
+    }
+
     /** [items] and the result are newest first. The same list comes back when nothing moves. */
     fun arrange(
         items: List<ThreadFeedItem>,
         places: Map<String, ThreadSteerPlace>,
         starts: Map<String, ThreadItemStart>,
+        runStarts: Map<String, Long>,
         activeRunId: String?,
     ): List<ThreadFeedItem> {
         if (places.isEmpty()) return items
@@ -73,7 +83,7 @@ internal object ThreadSteerOrder {
             for (index in 0..end) {
                 val row = rows[index]
                 val goesBelow = when {
-                    row.runId != runId -> (row.seq ?: 0L) > place.seq
+                    row.runId != runId -> index != at && followsFromElsewhere(row, steer, place, runStarts)
                     index < at -> before[index] == false
                     else -> before[index] != true
                 }

@@ -280,6 +280,31 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
     }
 
     @Test
+    fun steerOrder_steerNowKeepsALaterQueuedMessageBelow() {
+        fun shown(vararg later: String): List<String> {
+            ThreadLogFactsStore.clearAllForTests()
+            val lines = listOf(
+                """{"seq":1,"type":"input.accepted","inputId":"first","text":"First","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:00Z"}""",
+                """{"seq":2,"type":"run.started","runId":"r1","inputIds":["first"],"at":"2026-12-20T09:00:00Z"}""",
+                """{"seq":3,"type":"input.accepted","inputId":"b","text":"B","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:20Z"}""",
+                """{"seq":4,"type":"input.accepted","inputId":"q","text":"Q","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:30Z"}""",
+                """{"seq":5,"type":"item.completed","runId":"r1","item":{"id":"command","type":"command_execution","status":"completed","command":"ls","startedAt":"2026-12-20T09:00:10Z"}}""",
+                """{"seq":6,"type":"input.steering","inputId":"b","runId":"r1","at":"2026-12-20T09:00:40Z"}""",
+            ) + later
+            val page = LiveGoatCoreClientFeedParser.parseThreadPage("""{"threadId":"$rawThread","hasMore":false,"lines":[${lines.joinToString()}]}""")
+            return ThreadLogFactsStore.arrangeSteers(rawThread, page.items, "r1").asReversed().map { it.id }
+        }
+        assertEquals(listOf("first", "command", "b", "q"), shown())
+        assertEquals(
+            "It stays there once it has a turn of its own", listOf("first", "command", "b", "q"),
+            shown(
+                """{"seq":7,"type":"run.finished","runId":"r1","at":"2026-12-20T09:01:00Z"}""",
+                """{"seq":8,"type":"run.started","runId":"r2","inputIds":["q"],"at":"2026-12-20T09:01:01Z"}""",
+            ),
+        )
+    }
+
+    @Test
     fun steerOrder_aFollowUpQueuedAfterASteerStaysBelowIt() {
         fun shown(vararg later: String): List<String> {
             ThreadLogFactsStore.clearAllForTests()
