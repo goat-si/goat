@@ -37,6 +37,8 @@ the last paragraph. Bot list 8.9-12.2 s against 2.3-2.8 s on native. Memory 579 
 - After: all GoatMobileKit tests pass on the iOS 26.0 simulator. Mobile typecheck passes, and the state, review,
   diffs, startup graph, Hermes and React Compiler suites pass (3,251 tests).
 - `scripts/perf-guards-allowlist.json` lost the two entries this fixes.
+- The paired mobile test host seeds a 40-item numbered list (`--open-thread list`), so a build can show the fix. The
+  pull request description records the Release simulator run on its head.
 - Independent review (Sonnet 5.6, high) of `8a0b09aa1f`: PASS, no P0, P1 or P2. Later commits change only this file
   and a test comment.
 
