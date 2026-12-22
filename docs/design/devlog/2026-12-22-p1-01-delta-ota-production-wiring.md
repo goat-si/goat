@@ -1,0 +1,162 @@
+# Signed binary delta updates: production wiring (P1-01)
+
+## Goal
+
+A GOAT 2 host that kept the archive of its installed release updates by downloading a small signed
+patch, and rebuilds the exact release archive the signed `SHA256SUMS` lists. Anything recoverable
+falls back to the full download. Anything that looks like tampering stops the update. Host, Desktop
+and release CI use one patch format, `G2DT` version 1.
+
+Work class C4 (release, signing, update security). The lane may push a branch or hand over a bundle.
+It may not merge.
+
+## Baseline & Audit Evidence
+
+Baseline `0d6a765007cd3ffe4bef10f4c20489e06bd1ace5` (`origin/goat2`, 2026-12-22).
+
+Observed in the code:
+
+- `evaluate_delta_update_plan` and `apply_delta_file` have no caller outside tests.
+- `crates/goat2-host-service/src/update/release.rs` downloads the full archive before it checks the
+  signed sums.
+- `apps/desktop/src/updates/updateCache.ts` deletes every finished installer at the next start, so
+  Desktop never has a base to patch from.
+- `scripts/release/verify-release-artifacts.ts` never wrote a `delta` field into a feed. No released
+  feed carries a `G2D1` patch.
+- The host feed the release writes has no `serial`.
+
+Observed on published nightlies (`goat2-v0.1.0-nightly.20261221.2` to `goat2-v0.1.0-nightly.20261222.2`,
+Rust `G2DT` generator, 2026-12-22):
+
+| Artifact | Full size | Patch size | Patch / full |
+|---|---|---|---|
+| Linux x64 host `.tar.gz` | 294,384,156 | 263,720,018 | 89.6% |
+| Windows x64 host `.zip` | 315,302,684 | 242,557,162 | 76.9% |
+| macOS Desktop `.dmg` | 427,917,852 | 349,279,262 | 81.6% |
+| Windows x64 Desktop installer | 494,817,266 | 433,344,554 | 87.6% |
+
+The release rule drops a patch larger than 70% of the target, so none of these four would be
+published. The archives are compressed, and the largest file in them (`goat2-host`, 444 MB
+unpacked) changes in every build. See Open Gaps.
+
+## Decisions
+
+D1. **Order of work in a host download.** The small signed files come first: feed or `latest`,
+`SHA256SUMS`, signatures. The target policy and the signatures are checked, then the archive is
+obtained by patch or by full download. The existing private stage then checks the archive digest again.
+
+D2. **Error classes.** `DeltaError::should_fallback_to_full` decides. A download failure or a non-2xx
+answer for the patch is recoverable. A redirect to a disallowed host is `DisallowedUrl` and stops the
+update. A 404 for the manifest means "not published". Any other failure to fetch the manifest stops
+the update, like the other optional release file (`SHA256SUMS.mldsa65.sig`).
+
+D3. **When a patch is attempted.** Only when a base archive is cached, deltas are not disabled, and the
+target is an advance: reinstalling the running version, a downgrade and a channel change never have a
+matching patch, so they take the full path without reading the manifest. A local build without a
+channel attempts it.
+
+D4. **Serial floor is read, never written, from a delta manifest.** `admit_feed_serial` refuses a host
+feed without a serial once its channel has a floor. Host feeds carry none today, so recording the
+manifest serial would stop every later update.
+
+D5. **Host base cache.** `<prefix>/delta-base/<version>/<asset>`, folder mode 0700 (owner-only DACL on
+Windows). The verified copy already in the private stage is renamed into place after activation, then
+other generations are removed. A failure to store is a warning. A symlink or non-regular file at the
+cache root, version folder or archive stops the update with the path and the `--no-delta` way out.
+With deltas disabled nothing is stored.
+
+D6. **Opt-out.** `goat2-host update --no-delta` or `GOAT2_UPDATE_DISABLE_DELTA=1`. The variable covers
+`goat2 update apply` and automatic updates.
+
+D7. **One TypeScript implementation.** `apps/desktop/src/updates/g2dt.ts` (format and streaming
+applier) and `apps/desktop/src/updates/deltaManifest.ts` (validation, canonical bytes, signature
+check, plan) use only Node built-ins. `scripts/release/binary-delta.ts` imports them, so the release
+proves each patch with the applier Desktop ships.
+
+D8. **Encoder.** TypeScript, with the same 64-bit rolling hash and match rules as `diff.rs`. The op
+stream is byte-identical to Rust. The compressed bytes may differ because the zlib encoders differ.
+Running the freshly built host binary in the job that holds the signing keys was rejected.
+
+D9. **Desktop discovery.** Desktop reads `delta-manifest-<os>-<arch>.json` beside the installer URL of
+the signed feed. The manifest version must equal the feed version. The descriptor target digest must
+equal the feed's installer digest, so the signed feed stays the authority and no second serial floor
+is needed. (A rollback re-signs the feed with a new serial for an older release, whose manifest keeps
+its old serial. A floor there would block the rollback.)
+
+D10. **Desktop base retention.** A verified installer is kept after installation only when its own
+release published a manifest with a patch for that installer. The disk cost (about 430 MB) then starts
+only on channels that really ship patches. One generation is kept.
+
+D11. **Desktop ML-DSA-65.** Same table as the host: with no built-in key Ed25519 alone decides. With a
+key, a signature that is present must verify, and stable requires one. The key constant is null, like
+the host's, until the owner commits the release key.
+
+D12. **`G2D1`.** The generator is deleted. The reader moves to `legacyDeltaG2d1.ts` and runs only for a
+feed whose envelope signature was verified.
+
+D13. **CI.** A step without secrets downloads and verifies the bases, a second step (`assemble`) signs.
+A prior release that is missing, unsigned or does not verify is never used, with a workflow warning.
+Free disk space is checked before each download, newest prior first. A release never fails because a
+prior could not be used. It does fail when a generated patch does not rebuild its target.
+
+D14. **Windows.** `goat2-windows-release.yml` hands its signed files to the `assemble` job, which
+generates the Windows patches with the others. That workflow needs no change.
+
+## Plan
+
+Loop: satisfy the PRD, one work phase (P, A, B, C, D). Non-goals: patching unpacked trees or running
+executables, key distribution, mobile, changing how archives are packed. Stop when every acceptance
+criterion has fresh proof, or a blocker is reported.
+
+| Step | Files | Change |
+|---|---|---|
+| 1 | `crates/goat2-host-kit/src/delta_ota/{mod,fs_guard,manifest,tests}.rs` | `hash_regular_file`, `SignedDeltaManifest::to_canonical_json`, golden interop test |
+| 2 | `crates/goat2-host-service/src/update/delta_base.rs` (new) | cache lookup, store, rotation |
+| 3 | `.../update/delta_apply.rs` (new) | fetch manifest, plan, fetch patch, apply, fallback |
+| 4 | `.../update/{release,run,serial,delta_manifest}.rs`, `update.rs` | split download, typed redirect error, retained stage, `no_delta`, floor reader |
+| 5 | `crates/goat2-host-cli/src/cli/update_cmd.rs`, `service/updater/cli.rs`, host README | new option field, flag routing, docs |
+| 6 | `apps/desktop/src/updates/{g2dt,deltaManifest,legacyDeltaG2d1}.ts` (new), `deltaOta.ts`, `ElectronUpdaterAdapter.ts`, `desktopUpdateBackend.ts`, `updateCache.ts` | streaming applier, verification, retention, wiring |
+| 7 | `scripts/release/binary-delta.ts`, `release-deltas.ts` (new), `fetch-prior-releases.ts` (new), `mldsa65.ts`, `verify-release-artifacts.ts` | encoder, generation, signing, `--delta-base-dir` |
+| 8 | `.github/workflows/goat2-release.yml` | fetch step, `DELTA_PRIOR_RELEASES` (default 3, 0 disables, at most 10), longer job limits |
+
+Verifiers: `cargo fmt --check`, Clippy and tests of the three crates, the Desktop and release Node
+tests on Node 26.12.1, `tsc` for Desktop, `python3 scripts/check-layers.py --manifests`,
+`pnpm check:ratchets`, and a run of the generator on the published archives above.
+
+Every conditional path is driven by a test:
+
+| Path | How the test triggers it | Observable |
+|---|---|---|
+| patch applied | mirror serves manifest and patch, base cached | archive route never requested |
+| 404 manifest, no base, disabled, not an advance | remove route, clear cache, set flag, change version | full archive requested |
+| each recoverable error | altered base, patch bytes, target digest, op stream, limits, 404 patch | full archive requested, no scratch file left |
+| each hard error | altered Ed25519 or ML-DSA-65 signature, missing required one, expired, low serial, disallowed URL or redirect, symlinked base | error, archive route never requested |
+| rotation | two activations | one generation left |
+
+Field chain for `Options.no_delta`: parsed in `Options::parse`, read in `delta_apply` and `run`, not
+serialized (process-local). Bypass record for the 70% rule and signature checks: executed by the
+`assemble` job and by each client. A person with the release keys can publish anything the clients
+accept, as today.
+
+Rollback: remove the manifest from a release, set `DELTA_PRIOR_RELEASES=0`, or use the opt-out.
+
+Process note: the loop's command-line tool is not installed on this machine, so phase evidence is kept
+here. No separate architect consultation was held. The PRD supplied the design, and the plan goes to
+an independent audit.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/p1-01-delta-ota-wiring` | P1-01 lane | everything above | see the pull request |
+
+## Verification Proofs
+
+Pending.
+
+## Open Gaps
+
+1. Current release archives do not produce patches under the 70% rule (table above). Repacking the
+   Linux host archive with `gzip --rsyncable` gives 65.3%. Diffing the uncompressed tar gives
+   149,814,364 bytes, 50.9% of the full download, with 2,965,281 ops (limit 1,000,000) and a different
+   reconstruction contract. Packaging is outside this lane.
