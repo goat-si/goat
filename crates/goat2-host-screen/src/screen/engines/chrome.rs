@@ -448,11 +448,17 @@ impl ChromeExtensionEngine {
         // it right now keeps it until it stops (its lease ends with its turn or runs out).
         let leases = runtime.port.presence_leases();
         let minted_tab_id = format_tab_id(&info.profile_key, external_tab_id);
-        let already_ours = runtime
+        let (already_ours, held_by_person) = runtime
             .browser
-            .with_tab(&minted_tab_id, |t| t.thread_key == thread_key.as_str())
-            == Some(true);
-        let lease = match leases.acquire_shared_tab(thread_key.as_str(), &minted_tab_id) {
+            .with_tab(&minted_tab_id, |t| {
+                (t.thread_key == thread_key.as_str(), t.live.active)
+            })
+            .unwrap_or_default();
+        // A person's lease runs out while they only watch; their hold on the tab does not.
+        if held_by_person && !already_ours {
+            return refused_reason(ScreenTabRefusalReason::UserInControl);
+        }
+        let lease = match leases.acquire_shared_tab(thread_key.as_str(), &minted_tab_id, None) {
             Ok(lease) => lease,
             Err(conflict) => return refused_reason(map_wire_code(conflict.wire_code())),
         };
@@ -505,8 +511,13 @@ impl ChromeExtensionEngine {
             give_back();
             return refused_reason(ScreenTabRefusalReason::BlockedHost);
         }
-        self.register_and_reply(thread_key, &info, &runtime, summary, false)
-            .await
+        let registered = self
+            .register_and_reply(thread_key, &info, &runtime, summary, false)
+            .await;
+        if !matches!(registered, TabSend::Answered(ScreenTabOutcome::Ok { .. })) {
+            give_back();
+        }
+        registered
     }
 
     async fn register_and_reply(
@@ -526,6 +537,9 @@ impl ChromeExtensionEngine {
         ) {
             Ok(pair) => pair,
             Err("tab_limit") => return refused_reason(ScreenTabRefusalReason::TabLimit),
+            Err("user_in_control") => {
+                return refused_reason(ScreenTabRefusalReason::UserInControl);
+            }
             Err(_) => return refused_reason(ScreenTabRefusalReason::Unavailable),
         };
         if let Ok(mut guard) = self.tab_profiles.lock() {

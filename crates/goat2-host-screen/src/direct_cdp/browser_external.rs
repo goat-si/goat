@@ -13,7 +13,8 @@ impl Browser {
     /// Registers an external Chrome MV3 tab (opened via `open_tab` or claimed in-place via
     /// `claim_user_tab`) into this `Browser`'s shared `direct_cdp` tab table.
     ///
-    /// Idempotent when the same `(thread_key, external_tab_id)` is already registered.
+    /// Idempotent when the same `(thread_key, external_tab_id)` is already registered. A tab another
+    /// thread had is taken over from it, unless a person holds it in that thread's live view.
     pub(crate) fn register_external_tab(
         &self,
         thread_key: &str,
@@ -66,6 +67,15 @@ impl Browser {
 
         let synthetic_id = format!("ext:{}", summary.external_tab_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut frame_sessions = HashMap::new();
+        if let Some(previous) = state.tabs.get_mut(&tab_id) {
+            if previous.live.active {
+                return Err("user_in_control");
+            }
+            // The debugger may still be attached, and Chrome does not announce its frames again.
+            frame_sessions = std::mem::take(&mut previous.frame_sessions);
+            previous.changed.notify_waiters();
+        }
         state
             .sessions
             .insert(synthetic_id.clone(), SessionRole::Tab(tab_id.clone()));
@@ -81,7 +91,7 @@ impl Browser {
                 agent_owned,
                 lifecycle_state: TabLifecycleState::DetachedIdle,
                 must_look_again: false,
-                frame_sessions: HashMap::new(),
+                frame_sessions,
                 main_frame_id: UNRESOLVED_MAIN_FRAME.to_owned(),
                 context,
                 url: summary.url.clone(),

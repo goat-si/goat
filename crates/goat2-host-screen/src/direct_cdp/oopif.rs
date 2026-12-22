@@ -34,6 +34,10 @@ const COLLECT_BUDGET: Duration = Duration::from_secs(4);
 /// How long one child session may take to answer its frame tree.
 const TREE_BUDGET: Duration = Duration::from_secs(1);
 
+#[path = "oopif_logs.rs"]
+mod logs;
+pub(crate) use logs::{ChildContexts, child_log_tab, sweep_after_child_log, sweep_secrets};
+
 const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
 
 /// Path parts that mark a sign-in, consent, payment or CAPTCHA page on an ordinary host.
@@ -103,6 +107,8 @@ pub(crate) struct OopifFrames {
     /// Slot numbers are never reused on a tab, so an old element id cannot name a newer element.
     next_slot: u64,
     slots: HashMap<u64, Slot>,
+    /// A background sweep runs (sweep_after_child_log), and whether another was asked for meanwhile.
+    pub(super) sweep: (bool, bool),
 }
 
 impl OopifFrames {
@@ -444,7 +450,7 @@ async fn read_frame(
     if let Some(query) = query {
         opts["query"] = query.clone();
     }
-    let raw = on
+    let mut raw = on
         .call_world(super::scripts::OBSERVE_FN, &[opts])
         .await
         .ok()?;
@@ -452,8 +458,78 @@ async fn read_frame(
     if is_fenced_frame_url(raw["url"].as_str()?, blocked_hosts) {
         return None;
     }
+    withhold_fenced_subframes(&mut raw, blocked_hosts);
     let secrets = frame_secrets(on).await?;
+    // The values must come from the document that was walked, not from one that replaced it since.
+    scope_is_open(on, on.frame.as_ref()?).ok()?;
     Some(FrameRead { raw, secrets })
+}
+
+/// Turns every fenced frame inside a child walk, and the frames below it, into an omission without
+/// content. Sharing the origin of an ordinary page does not make its checkout or sign-in page one.
+fn withhold_fenced_subframes(raw: &mut Value, blocked_hosts: &[String]) {
+    let mut withheld: HashSet<String> = HashSet::new();
+    // The walk lists a frame before the frames inside it.
+    for frame in raw["frames"].as_array_mut().into_iter().flatten().skip(1) {
+        let under_withheld = frame["parentFrameId"]
+            .as_str()
+            .is_some_and(|parent| withheld.contains(parent));
+        let fenced = frame["url"]
+            .as_str()
+            .is_some_and(|url| !inherits_parent(url) && is_fenced_frame_url(url, blocked_hosts));
+        if !(under_withheld || fenced) {
+            continue;
+        }
+        if let Some(id) = frame["frameId"].as_str() {
+            withheld.insert(id.to_owned());
+        }
+        *frame = json!({
+            "frameId": frame["frameId"],
+            "parentFrameId": frame["parentFrameId"],
+            "omitted": "cross_origin",
+        });
+    }
+    if withheld.is_empty() {
+        return;
+    }
+    if let Some(elements) = raw["elements"].as_array_mut() {
+        elements.retain(|e| {
+            e["frameId"]
+                .as_str()
+                .is_some_and(|frame| !withheld.contains(frame))
+        });
+    }
+}
+
+/// The addresses of the document an element is in and of the same-origin frames around it, innermost
+/// first; null when the element is gone.
+const ELEMENT_ADDRESSES_FN: &str = "(function (id) { \
+var reg = globalThis.__goat2_isolated_reg__; \
+var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; \
+var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; \
+var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; \
+if (!win) return null; \
+var out = []; \
+for (var depth = 0; win && depth < 16; depth += 1) { \
+  out.push(String(win.location.href)); \
+  var host = null; \
+  try { host = win.frameElement; } catch (e) { host = null; } \
+  if (!host) return out; \
+  win = host.ownerDocument.defaultView; \
+} \
+return null; })";
+
+/// Whether the element is still in a document agents may act on. A page can move a frame to its
+/// checkout address without loading a new document, so the walk's verdict does not last.
+async fn element_is_open(on: &TabHandle, local: u64, blocked_hosts: &[String]) -> bool {
+    let Ok(Value::Array(addresses)) = on.call_world(ELEMENT_ADDRESSES_FN, &[json!(local)]).await
+    else {
+        return false;
+    };
+    addresses
+        .iter()
+        .filter_map(Value::as_str)
+        .all(|url| inherits_parent(url) || !is_fenced_frame_url(url, blocked_hosts))
 }
 
 /// Rewrites one frame's elements to tab-wide ids and admits the non-sensitive ones for ops.
@@ -630,45 +706,6 @@ pub(crate) async fn merge_frames(
     secrets
 }
 
-/// Reads the sensitive values of every child frame whose log lines are kept (see
-/// [is_logged_child]) into the tab's seen secrets. False when a frame could not be read, so its log
-/// lines cannot be masked.
-pub(crate) async fn sweep_secrets(handle: &TabHandle) -> bool {
-    let Some(sessions) = handle.with_tab(|t| t.frame_sessions.len()) else {
-        return false;
-    };
-    if sessions == 0 {
-        return true;
-    }
-    let Some(map) = FrameMap::read(handle).await else {
-        return false;
-    };
-    if sessions > map.sessions.len() {
-        return false;
-    }
-    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
-    let swept = join_all(
-        map.sessions
-            .keys()
-            .filter_map(|frame| map.admit(frame, &blocked_hosts))
-            .map(|scope| {
-                let on = handle.scoped(scope);
-                async move { frame_secrets(&on).await }
-            }),
-    )
-    .await;
-    let mut complete = true;
-    for values in swept {
-        match values {
-            Some(values) => {
-                handle.with_tab(|t| super::ops::remember_secrets(t, &values));
-            }
-            None => complete = false,
-        }
-    }
-    complete
-}
-
 fn refused_target() -> Value {
     super::outcome::refused("field_mismatch")
 }
@@ -695,7 +732,14 @@ pub(crate) async fn localize(handle: &TabHandle, id: u64) -> Result<(TabHandle, 
     let map = FrameMap::read(handle).await.ok_or_else(refused_target)?;
     let blocked_hosts = (handle.browser.policy)().blocked_hosts;
     match map.admit(&known.frame_id, &blocked_hosts) {
-        Some(current) if current == known => Ok((handle.scoped(known), local)),
+        Some(current) if current == known => {
+            let on = handle.scoped(known);
+            if element_is_open(&on, local, &blocked_hosts).await {
+                Ok((on, local))
+            } else {
+                Err(refused_target())
+            }
+        }
         Some(_) => Err(refused_target()),
         None if map.sessions.contains_key(&known.frame_id) => {
             Err(super::outcome::refused("redaction_refused"))
@@ -722,12 +766,6 @@ pub(crate) fn names_foreign_element(handle: &TabHandle, request: &Map<String, Va
     })
 }
 
-/// Whether log events of this child session may be kept: only a frame (or worker) at a known,
-/// unfenced address, since nothing masks what a payment or sign-in frame prints.
-pub(crate) fn is_logged_child(url: Option<&str>, blocked_hosts: &[String]) -> bool {
-    url.is_some_and(|url| !is_fenced_frame_url(url, blocked_hosts))
-}
-
 /// Whether the browser's latest word on a scoped frame still allows talking to it.
 pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<(), OpError> {
     let blocked_hosts = (handle.browser.policy)().blocked_hosts;
@@ -737,6 +775,16 @@ pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if !state.sessions.contains_key(&scope.session_id) {
+        return Err(OpError::Failed);
+    }
+    // Another document took the frame since it was admitted. A document its parent's session reported
+    // is older than the frame's own session and proves nothing.
+    if state
+        .frames
+        .loader
+        .get(&scope.frame_id)
+        .is_some_and(|(session, loader)| *session == scope.session_id && *loader != scope.loader_id)
+    {
         return Err(OpError::Failed);
     }
     match state.frames.url.get(&scope.frame_id) {

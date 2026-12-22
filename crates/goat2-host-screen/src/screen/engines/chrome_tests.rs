@@ -1111,6 +1111,31 @@ async fn a_chrome_tab_one_thread_drives_is_refused_to_another_until_its_turn_end
     engine.notify_turn_ended(&first).await;
     assert_eq!(claim(&second, "7").await, "ok");
 
+    // A person took the tab over in the second thread's live view and only watches: their lease has
+    // run out, their hold has not.
+    let runtimes: Vec<_> = engine
+        .runtimes
+        .lock()
+        .await
+        .iter()
+        .map(|(key, runtime)| (key.clone(), runtime.clone()))
+        .collect();
+    let (profile, runtime) = &runtimes[0];
+    let tab_id = super::format_tab_id(profile, 7);
+    engine.notify_turn_ended(&second).await;
+    let held = |on: bool| {
+        runtime
+            .browser
+            .with_tab(&tab_id, |t| t.live.active = on)
+            .expect("claimed tab")
+    };
+    let asked = *claims.lock().expect("lock");
+    held(true);
+    assert_eq!(claim(&first, "7").await, "user_in_control");
+    assert_eq!(*claims.lock().expect("lock"), asked, "Chrome was not asked");
+    held(false);
+    assert_eq!(claim(&first, "7").await, "ok");
+
     // A claim that fails leaves no lease behind.
     assert_eq!(claim(&first, "9").await, "tab_closed");
     assert_eq!(claim(&second, "9").await, "tab_closed");

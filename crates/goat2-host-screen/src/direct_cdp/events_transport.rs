@@ -149,7 +149,7 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                     .as_deref()
                     .is_some_and(|url| without_fragment(url) != without_fragment(&tab.url));
                 if entered_loading || new_address {
-                    tab.invalidate_document();
+                    tab.invalidate_external_document();
                     tab.load_fired = false;
                 }
                 if let Some(url) = url {
@@ -194,7 +194,7 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 .values_mut()
                 .filter(|t| t.external_tab_id.is_some())
             {
-                tab.invalidate_document();
+                tab.invalidate_external_document();
                 tab.needs_fresh_observe = true;
                 tab.must_look_again = true;
                 tab.changed.notify_waiters();

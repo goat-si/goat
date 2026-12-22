@@ -1297,6 +1297,10 @@ fn a_corrupt_pair_store_is_set_aside_before_any_pairing_can_overwrite_it() {
     let store = PairKeyStore::load(tmp.path()).expect("partly readable");
     assert!(store.get(VALID_EXT_ID, VALID_INSTANCE_A).is_some());
     assert!(backup(".corrupt.2").exists());
+    // Nothing paired since, and the next start still has it.
+    let store = PairKeyStore::load(tmp.path()).expect("written back");
+    assert!(store.get(VALID_EXT_ID, VALID_INSTANCE_A).is_some());
+    assert!(!backup(".corrupt.3").exists());
 
     // Nowhere left to keep the original: refuse to load, and leave it untouched.
     for n in 3..16 {

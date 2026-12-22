@@ -58,28 +58,21 @@ fn tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
 }
 
 /// The tab whose log ring takes a Runtime or Network event of this session: the tab's own session, or
-/// a child frame or worker at an address agents may read (nothing masks what a payment or sign-in
-/// frame prints, so its events are dropped).
-fn log_tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
+/// a child frame agents may read (oopif.rs [child_log_tab](super::oopif::child_log_tab)).
+fn log_tab_of_session(
+    browser: &Browser,
+    session: Option<&str>,
+    method: &str,
+    params: &Value,
+) -> Option<String> {
     let session = session?;
     let blocked_hosts = (browser.policy)().blocked_hosts;
-    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    match state.sessions.get(session)? {
-        SessionRole::Tab(tab) => Some(tab.clone()),
-        SessionRole::Child {
-            tab: Some(tab),
-            worker_url,
-            ..
-        } => {
-            let frame_url = state
-                .tabs
-                .get(tab)?
-                .frame_sessions
-                .iter()
-                .find(|(_, child)| child.as_str() == session)
-                .and_then(|(frame, _)| state.frames.url.get(frame));
-            let url = frame_url.or(worker_url.as_ref()).map(String::as_str);
-            super::oopif::is_logged_child(url, &blocked_hosts).then(|| tab.clone())
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    match state.sessions.get(session)?.clone() {
+        SessionRole::Tab(tab) => Some(tab),
+        SessionRole::Child { tab: Some(tab), .. } => {
+            super::oopif::child_log_tab(&mut state, &tab, session, method, params, &blocked_hosts)
+                .then_some(tab)
         }
         SessionRole::Child { tab: None, .. } => None,
     }
@@ -287,16 +280,21 @@ pub(super) fn handle_with_target(
         }
         // The tab's console, exceptions and requests for logs (ops_logs.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
-            if let Some(tab) = log_tab_of_session(browser, session) {
-                browser.with_tab(&tab, |t| {
+            if let Some(tab) = log_tab_of_session(browser, session, method, params) {
+                let from_child = browser.with_tab(&tab, |t| {
                     let child = session.filter(|s| *s != t.session_id);
                     t.logs.record_from(child, method, params);
+                    child.is_some()
                 });
                 if matches!(
                     method,
                     "Runtime.consoleAPICalled" | "Runtime.exceptionThrown"
                 ) {
-                    super::ops_logs::sweep_after_log(browser, &tab);
+                    if from_child == Some(true) {
+                        super::oopif::sweep_after_child_log(browser, &tab);
+                    } else {
+                        super::ops_logs::sweep_after_log(browser, &tab);
+                    }
                 }
             }
         }
@@ -561,6 +559,10 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let tab = tab_of_session(browser, session);
     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
     state.frames.navigated(frame, url, parent);
+    if let (Some(session), Some(loader)) = (session, &loader) {
+        let reported = (session.to_owned(), loader.clone());
+        state.frames.loader.insert(frame.to_owned(), reported);
+    }
     let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) else {
         return;
     };

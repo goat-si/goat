@@ -160,6 +160,13 @@ impl TabEntry {
         self.paint_state.mark_unpainted();
     }
 
+    /// [Self::invalidate_document] when only the tab strip reported the change. The new document may
+    /// also live in another main frame (a prerendered page that was shown), so its id is read again.
+    pub(crate) fn invalidate_external_document(&mut self) {
+        self.invalidate_document();
+        self.main_frame_id = UNRESOLVED_MAIN_FRAME.to_owned();
+    }
+
     /// Transition into bounded COOP/process-swap `Reattaching` state without destroying the tab.
     #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn enter_reattaching(&mut self, deadline: Instant) {
@@ -221,6 +228,8 @@ impl TabEntry {
 pub(crate) struct Frames {
     pub(crate) url: HashMap<String, String>,
     pub(crate) parent: HashMap<String, String>,
+    /// The session that last reported a navigation of the frame, and the document (CDP loader id).
+    pub(crate) loader: HashMap<String, (String, String)>,
 }
 
 impl Frames {
@@ -230,6 +239,7 @@ impl Frames {
         if self.url.len() >= Self::MAX && !self.url.contains_key(frame_id) {
             self.url.clear();
             self.parent.clear();
+            self.loader.clear();
         }
         self.url.insert(frame_id.to_owned(), url.to_owned());
         if let Some(parent) = parent {
@@ -246,6 +256,7 @@ impl Frames {
     pub(crate) fn detached(&mut self, frame_id: &str) {
         self.url.remove(frame_id);
         self.parent.remove(frame_id);
+        self.loader.remove(frame_id);
     }
 
     pub(crate) fn parent_url(&self, frame_id: &str) -> Option<&str> {

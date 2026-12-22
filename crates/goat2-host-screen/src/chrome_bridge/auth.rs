@@ -703,9 +703,11 @@ impl PairKeyStore {
         })?;
         let path = dir.join(PAIR_STORE_FILENAME);
         let mut entries = HashMap::new();
+        let mut aside = None;
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {
                 let (readable, intact) = parse_pair_store(&path)?;
+                let mut kept_aside = None;
                 if !intact {
                     // The next pairing rewrites this file, which would erase every pairing in it
                     // for good. Refuse to start unless the original is safely out of the way.
@@ -715,13 +717,25 @@ impl PairKeyStore {
                         recovered = readable.len(),
                         "chrome bridge pairing store is corrupt; kept the original aside, profiles missing from it must pair again"
                     );
+                    kept_aside = Some(kept);
                 }
                 entries = readable;
+                aside = kept_aside;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(AuthError::Io(err)),
         }
-        Ok(Self { path, entries })
+        let store = Self { path, entries };
+        // The pairs that could be read live only in memory now: write them back at once, or put the
+        // original back so that the next start can try again.
+        if let Some(kept) = aside
+            && !store.entries.is_empty()
+            && let Err(err) = store.save()
+        {
+            std::fs::rename(&kept, &store.path)?;
+            return Err(err);
+        }
+        Ok(store)
     }
 
     /// Look up an already-persisted pair secret without modifying disk.

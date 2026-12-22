@@ -101,12 +101,48 @@ fn an_element_id_never_outlives_its_frame_document() {
     assert!(frames.slot_for(&scope("two")) > second);
 }
 
+#[test]
+fn fenced_frames_inside_a_child_walk_keep_only_their_omission() {
+    let frame = |id: &str, parent: Value, url: &str| json!({"frameId": id, "parentFrameId": parent, "url": url, "ownerBackendNodeId": 1});
+    let mut raw = json!({
+        "frames": [
+            frame("F", Value::Null, "https://widget.test/embed"),
+            frame("F/1", json!("F"), "https://widget.test/checkout"),
+            frame("F/2", json!("F/1"), "https://widget.test/step"),
+            frame("F/3", json!("F"), "https://widget.test/step"),
+            frame("F/4", json!("F"), "about:srcdoc"),
+        ],
+        "elements": [
+            {"frameId": "F", "backendNodeId": 1, "name": "own"},
+            {"frameId": "F/1", "backendNodeId": 2, "name": "Pay now"},
+            {"frameId": "F/2", "backendNodeId": 3, "name": "below"},
+            {"frameId": "F/3", "backendNodeId": 4, "name": "step"},
+            {"frameId": "F/4", "backendNodeId": 5, "name": "inline"},
+        ],
+    });
+    withhold_fenced_subframes(&mut raw, &[]);
+    let names: Vec<&str> = raw["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert_eq!(names, ["own", "step", "inline"]);
+    for index in [1, 2] {
+        let entry = &raw["frames"][index];
+        assert_eq!(entry["omitted"], "cross_origin");
+        assert!(entry.get("url").is_none(), "{entry}");
+    }
+    assert!(raw["frames"][3]["url"].is_string());
+}
+
 const MAIN: &str = r##"<!doctype html><title>main</title><body style="margin:0">
 <h1>Main heading</h1>
 <iframe id="same" src="/inner" style="position:absolute;left:40px;top:100px;width:400px;height:220px;border:5px solid;padding:3px"></iframe>
 <iframe id="widget" src="__CROSS__/widget" style="position:absolute;left:500px;top:100px;width:420px;height:300px;border:4px solid;padding:6px"></iframe>
 <iframe id="fenced" src="__CROSS__/login" style="position:absolute;left:40px;top:500px;width:300px;height:200px"></iframe>
 <iframe id="far" src="__CROSS__/far" style="position:absolute;left:40px;top:4000px;width:300px;height:200px"></iframe>
+<iframe id="stretched" src="/stretched" style="position:absolute;left:40px;top:740px;width:200px;height:100px;border:0;transform:scale(2,1.2);transform-origin:0 0"></iframe>
 </body>"##;
 const INNER: &str = r##"<!doctype html><body style="margin:0">
 <button style="position:absolute;left:10px;top:20px;width:80px;height:30px" onclick="this.textContent='inner clicked'">Inner go</button>
@@ -122,7 +158,15 @@ const WIDGET: &str = r##"<!doctype html><body style="margin:0">
 <input type="password" value="w1dget-pass" style="position:absolute;left:10px;top:120px">
 <a href="/login" style="position:absolute;left:10px;top:150px">Widget sign in</a>
 <p id="out" style="position:absolute;left:10px;top:180px">no file</p>
+<iframe src="/checkout" style="position:absolute;left:10px;top:200px;width:180px;height:60px"></iframe>
+<iframe src="/step" style="position:absolute;left:200px;top:200px;width:180px;height:60px;border:0"></iframe>
 <script>console.log('widget ready w1dget-pass')</script></body>"##;
+const CHECKOUT: &str = r##"<!doctype html><body><button>Pay now</button>
+<script>console.log('checkout frame log')</script></body>"##;
+/// Turns into a checkout page without loading a new document.
+const STEP: &str = r##"<!doctype html><body style="margin:0"><button onclick="this.textContent='step taken'; history.pushState(null, '', '/checkout')">Next step</button></body>"##;
+const STRETCHED: &str = r##"<!doctype html><body style="margin:0">
+<button style="position:absolute;left:150px;top:70px;width:40px;height:20px;padding:0" onclick="this.textContent='hit'">Edge</button></body>"##;
 const LOGIN: &str = r##"<!doctype html><body><button>Fenced button</button>
 <script>console.log('fenced frame log')</script></body>"##;
 const FAR: &str = r##"<!doctype html><body><button onclick="this.textContent='far clicked'">Far go</button></body>"##;
@@ -135,6 +179,9 @@ async fn frames_page() -> Server {
             "/widget" => WIDGET,
             "/login" => LOGIN,
             "/far" => FAR,
+            "/checkout" => CHECKOUT,
+            "/step" => STEP,
+            "/stretched" => STRETCHED,
             _ => MAIN,
         };
         // Only the main page embeds the cross-site address, handed over in its query.
@@ -202,6 +249,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
         ("Inner go", 40 + 5 + 3 + 10, 100 + 5 + 3 + 20),
         ("Nested go", 48 + 200 + 2 + 5, 108 + 10 + 2 + 5),
         ("Widget go", 500 + 4 + 6 + 10, 100 + 4 + 6 + 20),
+        ("Edge", 40 + 2 * 150, 740 + 84),
     ] {
         let bounds = &find(&seen, label).unwrap()["bounds"];
         assert_eq!(
@@ -220,7 +268,11 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
         .iter()
         .filter(|f| f["omitted"] == "cross_origin")
         .collect();
-    assert_eq!(omitted.len(), 1, "{}", seen["frames"]);
+    assert_eq!(omitted.len(), 2, "{}", seen["frames"]);
+    assert!(
+        !whole.contains("Pay now"),
+        "the widget's own checkout: {whole}"
+    );
     let widget_frame = find(&seen, "Widget go").unwrap()["frameId"].clone();
     assert!(
         seen["frames"]
@@ -236,6 +288,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
         ("Inner go", "inner clicked"),
         ("Nested go", "nested clicked"),
         ("Widget go", "widget clicked true"),
+        ("Edge", "hit"),
         ("Far go", "far clicked"),
     ] {
         let seen = observe_until(&port, &tab, label).await;
@@ -312,7 +365,9 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
     let logs = logs.unwrap().to_string();
     assert!(logs.contains("widget ready"), "{logs}");
     assert!(
-        !logs.contains("w1dget-pass") && !logs.contains("fenced frame log"),
+        ["w1dget-pass", "fenced frame log", "checkout frame log"]
+            .iter()
+            .all(|hidden| !logs.contains(hidden)),
         "{logs}"
     );
 
@@ -320,6 +375,13 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
     let mixed = json!({"kind": "ref", "elementRef": {"frameId": widget_frame, "backendNodeId": 1}});
     let refused = act(&port, json!({"op": "click", "target": mixed}), &tab).await;
     assert_eq!(refusal(refused), "field_mismatch");
+
+    // A frame that becomes a checkout page without loading one closes with its refs.
+    let seen = observe_until(&port, &tab, "Next step").await;
+    let step = json!({"op": "click", "target": ref_of(&seen, "Next step")});
+    ok_parts(act(&port, step.clone(), &tab).await);
+    assert_eq!(refusal(act(&port, step, &tab).await), "field_mismatch");
+    assert!(find(&observe(&port, &tab).await, "step taken").is_none());
 
     // The widget moves on to a sign-in page: its elements disappear and old refs are refused.
     let seen = observe(&port, &tab).await;

@@ -336,10 +336,10 @@
     if (rect.width === 0 && rect.height === 0) {
       states.push("offscreen");
     } else {
-      var left = frame.x + rect.left * frame.scale;
-      var top = frame.y + rect.top * frame.scale;
-      var right = left + rect.width * frame.scale;
-      var bottom = top + rect.height * frame.scale;
+      var left = frame.x + rect.left * frame.scaleX;
+      var top = frame.y + rect.top * frame.scaleY;
+      var right = left + rect.width * frame.scaleX;
+      var bottom = top + rect.height * frame.scaleY;
       if (right <= frame.clip.left || bottom <= frame.clip.top || left >= frame.clip.right || top >= frame.clip.bottom) {
         states.push("offscreen");
       }
@@ -362,37 +362,40 @@
   var rootFrameId = (opts && typeof opts.frameId === "string" && opts.frameId) ? opts.frameId : "main";
   var MAX_FRAME_DEPTH = 5;
   // The document being walked and where its viewport sits in the tab's viewport: a point p of the
-  // document is at (x + p.x * scale, y + p.y * scale) and shows only inside clip.
+  // document is at (x + p.x * scaleX, y + p.y * scaleY) and shows only inside clip.
   var frame = {
     id: rootFrameId,
     doc: document,
     win: window,
     x: numberOpt(opts.offsetX, 0),
     y: numberOpt(opts.offsetY, 0),
-    scale: numberOpt(opts.scale, 1),
+    scaleX: numberOpt(opts.scale, 1),
+    scaleY: numberOpt(opts.scale, 1),
     clip: opts.clip || { left: 0, top: 0, right: window.innerWidth || 0, bottom: window.innerHeight || 0 },
     depth: 0
   };
   function tabBounds(rect) {
     return {
-      x: Math.round(frame.x + rect.left * frame.scale),
-      y: Math.round(frame.y + rect.top * frame.scale),
-      width: Math.round(rect.width * frame.scale),
-      height: Math.round(rect.height * frame.scale)
+      x: Math.round(frame.x + rect.left * frame.scaleX),
+      y: Math.round(frame.y + rect.top * frame.scaleY),
+      width: Math.round(rect.width * frame.scaleX),
+      height: Math.round(rect.height * frame.scaleY)
     };
   }
   // The frame inside a same-origin <iframe> element, or null when none of its document can show.
   function innerFrame(el, style, id, doc, win) {
     var rect = el.getBoundingClientRect();
     if (!el.offsetWidth || !el.offsetHeight) return null;
-    var scale = rect.width / el.offsetWidth;
+    var scaleX = rect.width / el.offsetWidth;
+    var scaleY = rect.height / el.offsetHeight;
     var padLeft = parseFloat(style.paddingLeft) || 0;
     var padTop = parseFloat(style.paddingTop) || 0;
-    var x = frame.x + (rect.left + (el.clientLeft + padLeft) * scale) * frame.scale;
-    var y = frame.y + (rect.top + (el.clientTop + padTop) * scale) * frame.scale;
-    scale *= frame.scale;
-    var width = (el.clientWidth - padLeft - (parseFloat(style.paddingRight) || 0)) * scale;
-    var height = (el.clientHeight - padTop - (parseFloat(style.paddingBottom) || 0)) * scale;
+    var x = frame.x + (rect.left + (el.clientLeft + padLeft) * scaleX) * frame.scaleX;
+    var y = frame.y + (rect.top + (el.clientTop + padTop) * scaleY) * frame.scaleY;
+    scaleX *= frame.scaleX;
+    scaleY *= frame.scaleY;
+    var width = (el.clientWidth - padLeft - (parseFloat(style.paddingRight) || 0)) * scaleX;
+    var height = (el.clientHeight - padTop - (parseFloat(style.paddingBottom) || 0)) * scaleY;
     if (!(width >= 1 && height >= 1)) return null;
     return {
       id: id,
@@ -400,7 +403,8 @@
       win: win,
       x: x,
       y: y,
-      scale: scale,
+      scaleX: scaleX,
+      scaleY: scaleY,
       clip: {
         left: Math.max(frame.clip.left, x),
         top: Math.max(frame.clip.top, y),

@@ -28,29 +28,50 @@ agent may read. Everything is in `crates/goat2-host-screen/src` unless a path sa
   A drag between two frames is refused.
 - **Closed frames.** A frame is read only if it and every frame above it are ordinary http(s) pages. Fenced: the existing
   sensitive hosts and labels (now at any label), blocked hosts, and sign-in, consent, payment and CAPTCHA paths on any host.
+  This holds for each frame inside a cross-origin frame too, also when it shares that frame's origin or session, and is
+  checked again on the element's current address before an op.
 - **Limits.** 5 frame levels, 16 cross-origin frames and 4 s per observation, one element budget for all frames. A frame
   that cannot be read stays a `cross_origin` omission; it never fails the observation.
-- **Child logs** are shown only when that frame's own secret values could be read, so they can be masked.
+- **Child logs** (`direct_cdp/oopif_logs.rs`) are matched to the frame that wrote them through its script context. A line
+  is kept only from the session's root frame or a frame of the same real origin below it, with no fenced or unknown frame
+  above, and shown only when the values of that session were read, so they can be masked. Worker lines are not kept.
+  The background read of those values runs once at a time with a 250 ms pause.
 - **Leases.** An agent lease lasts for its op and 30 s after it, or until the turn ends. A person always takes a tab from
-  an agent. A Chrome tab that one thread drives is refused to another with `presence_lease_conflict`.
-- **Corrupt pairing store.** The bridge starts with the pairs it can still read. If the original cannot be set aside it
+  an agent. A Chrome tab that one thread drives is refused to another with `presence_lease_conflict`, for ops as well as
+  claims. A tab a person holds is refused with `user_in_control` even after their lease ran out, checked again under the
+  state lock when the tab changes threads.
+- **Corrupt pairing store.** The bridge starts with the pairs it can still read and writes them back at once. If the original cannot be set aside it
   does not start. A profile whose key was lost must pair again.
+
+## Review
+
+An independent review of `fd13912a97` found 0 P0 and 3 P1: log lines of a fenced frame that shares its parent's session, a
+same-origin checkout frame inside a cross-origin one, and a thread claiming a tab a person still held. All three are fixed
+with tests, as are its P2 findings: a stale main frame id after a prerendered page is shown, recovered pairings that
+were not written back, click points in unevenly scaled frames, agent ops that did not check other threads' leases, input
+into a document that replaced the observed one, and unthrottled reads after child log lines.
 
 ## Proof
 
-- `cargo test -p goat2-host-screen`: see the PR for the numbers of the final head. Baseline on the base commit: 877 passed.
+- `cargo test -p goat2-host-screen`: 903 passed, 0 failed, 1 ignored (it needs a signed-in Aside app). Baseline on the
+  base commit: 877 passed.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
 - `cargo check -p goat2-host -p goat2-host-ws --tests`: exit 0.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
-- Red check: nine fixes undone one by one in the source, one build; each made at least one new test fail.
-- `direct_cdp/oopif_tests.rs` drives a real Chromium with nested same-origin frames, a cross-site frame and a fenced one.
-- `scripts/disk-preflight.sh`: 155 GB free, but exit 1 because this machine has no kache.
+- Red check: the nine first fixes and the review fixes were undone in the source; each test that covers them failed.
+- `direct_cdp/oopif_tests.rs` drives a real Chromium with nested same-origin frames, a stretched frame, a cross-site frame
+  that holds its own checkout, and a fenced one.
+- `scripts/disk-preflight.sh`: enough free space, but exit 1 because this machine has no kache and no OpenSSL headers.
+
+NOT RUN: `pnpm check:ratchets` (no node packages installed on this machine).
 
 NOT RUN: a signed-in Chrome with the real extension. The external path is covered by a scripted transport and by the broker
 over its real local socket.
 
 ## Left as it was
 
+- A cross-origin frame that is scaled unevenly stays an omission; same-origin ones are placed correctly.
+- A page with more than 64 child sessions has the rest omitted, picked by frame id.
 - File upload into a cross-origin frame works for GOAT's own browser; the Chrome extension refuses it, so external tabs
   answer `unsupported_oopif_upload`.
 - CSS selectors and in-page text waits still look at the main document only. Element refs and role selectors reach frames.

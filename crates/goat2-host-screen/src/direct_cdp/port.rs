@@ -559,7 +559,7 @@ impl DirectCdpTabPort {
             let ttl = deadline
                 .saturating_duration_since(Instant::now())
                 .max(DEFAULT_PRESENCE_LEASE_TTL);
-            match leases.acquire(thread, tab_id, thread, LeaseOwnerKind::Agent, Some(ttl)) {
+            match leases.acquire_shared_tab(thread, tab_id, Some(ttl)) {
                 Ok(lease) => Some(lease.lease_id),
                 Err(conflict) => return refused(conflict.wire_code()),
             }

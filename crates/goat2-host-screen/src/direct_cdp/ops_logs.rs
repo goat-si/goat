@@ -59,8 +59,8 @@ struct LogEntry {
     kind: &'static str,
     text: String,
     network: Option<NetworkInfo>,
-    /// Logged by a child frame or worker, whose own field values must be known to mask it.
-    child: bool,
+    /// The child session of the frame that logged it, whose field values must be known to mask it.
+    child: Option<String>,
 }
 
 /// One tab's recorded log entries (no Debug: entries may hold page secrets until read).
@@ -75,7 +75,7 @@ pub(crate) struct LogBuffer {
 impl LogBuffer {
     fn push(
         &mut self,
-        child: bool,
+        child: Option<&str>,
         kind: &'static str,
         text: String,
         network: Option<NetworkInfo>,
@@ -95,7 +95,7 @@ impl LogBuffer {
             kind,
             text,
             network,
-            child,
+            child: child.map(str::to_owned),
         });
         if self.entries.len() > LOG_BUFFER_LIMIT {
             self.entries.pop_front();
@@ -116,7 +116,6 @@ impl LogBuffer {
             Some(session) => format!("{session}:{id}"),
             None => id.to_owned(),
         };
-        let from_child = child.is_some();
         let text_at = |pointer: &str| params.pointer(pointer).and_then(Value::as_str);
         match method {
             "Runtime.consoleAPICalled" => {
@@ -133,11 +132,11 @@ impl LogBuffer {
                     .map(remote_object_text)
                     .collect::<Vec<_>>()
                     .join(" ");
-                self.push(from_child, kind, text, None);
+                self.push(child, kind, text, None);
             }
             "Runtime.exceptionThrown" => {
                 let details = &params["exceptionDetails"];
-                self.push(from_child, "exception", exception_message(details), None);
+                self.push(child, "exception", exception_message(details), None);
             }
             "Network.requestWillBeSent" => {
                 if let (Some(id), Some(method), Some(url)) = (
@@ -163,7 +162,7 @@ impl LogBuffer {
                     let url =
                         url.or_else(|| self.requests.get(&request_key(id)).map(|(_, u)| u.clone()));
                     self.push(
-                        from_child,
+                        child,
                         "network_failed",
                         format!("HTTP {status}"),
                         Some(NetworkInfo {
@@ -180,7 +179,7 @@ impl LogBuffer {
                 {
                     let reason = text_at("/errorText").unwrap_or("request_failed").to_owned();
                     self.push(
-                        from_child,
+                        child,
                         "network_failed",
                         reason,
                         Some(NetworkInfo {
@@ -269,7 +268,6 @@ pub(crate) fn sweep_after_log(browser: &std::sync::Arc<super::browser::Browser>,
                 frame: None,
             };
             let _ = super::ops::field_secrets(&handle).await;
-            let _ = super::oopif::sweep_secrets(&handle).await;
             let again = browser.with_tab(&tab_id, |t| {
                 if t.sweep.1 {
                     t.sweep.1 = false;
@@ -299,9 +297,12 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         return refused("redaction_refused");
     };
     // A child frame's lines are only shown when its own field values are known too.
-    let has_child_entries = handle.with_tab(|t| t.logs.entries.iter().any(|e| e.child));
-    let children_known =
-        has_child_entries != Some(true) || super::oopif::sweep_secrets(handle).await;
+    let has_child_entries = handle.with_tab(|t| t.logs.entries.iter().any(|e| e.child.is_some()));
+    let swept = if has_child_entries == Some(true) {
+        super::oopif::sweep_secrets(handle).await
+    } else {
+        std::collections::HashSet::new()
+    };
     // Values the page held earlier (and may have cleared since) stay masked in what it logged then.
     let Some(seen) = super::ops::seen_secrets(handle) else {
         return refused("redaction_refused");
@@ -316,7 +317,7 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             .logs
             .entries
             .iter()
-            .filter(|e| children_known || !e.child)
+            .filter(|e| e.child.as_ref().is_none_or(|child| swept.contains(child)))
             .cloned()
             .collect();
         let withheld = (t.logs.entries.len() - kept.len()) as u64;

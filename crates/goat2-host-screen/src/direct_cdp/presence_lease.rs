@@ -303,6 +303,7 @@ impl BrowserPresenceLeaseRegistry {
         &self,
         thread_id: &str,
         tab_id: &str,
+        ttl: Option<Duration>,
         now: Instant,
     ) -> Result<BrowserPresenceLease, PresenceLeaseError> {
         validate_key(thread_id, tab_id)?;
@@ -317,7 +318,7 @@ impl BrowserPresenceLeaseRegistry {
             (thread_id, tab_id),
             thread_id,
             LeaseOwnerKind::Agent,
-            None,
+            ttl,
             now,
         )
     }
@@ -327,8 +328,9 @@ impl BrowserPresenceLeaseRegistry {
         &self,
         thread_id: &str,
         tab_id: &str,
+        ttl: Option<Duration>,
     ) -> Result<BrowserPresenceLease, PresenceLeaseError> {
-        self.acquire_shared_tab_at(thread_id, tab_id, Instant::now())
+        self.acquire_shared_tab_at(thread_id, tab_id, ttl, Instant::now())
     }
 
     /// Ends every agent lease of `thread_id` (its turn ended), so other threads need not wait for them.

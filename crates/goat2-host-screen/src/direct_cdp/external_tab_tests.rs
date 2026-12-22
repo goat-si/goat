@@ -356,7 +356,7 @@ async fn presence_leases_follow_agent_ops_and_a_persons_takeover() {
     // Another agent session cannot act on the tab while that lease is live, nor claim it.
     let leases = port.presence_leases();
     let other_thread = leases
-        .acquire_shared_tab("thr-b", TAB)
+        .acquire_shared_tab("thr-b", TAB, None)
         .expect_err("held by thr-a");
     assert_eq!(other_thread.wire_code(), PRESENCE_LEASE_CONFLICT_CODE);
 
@@ -391,7 +391,7 @@ async fn presence_leases_follow_agent_ops_and_a_persons_takeover() {
 
     // The turn ends: other threads need not wait for the lease to run out.
     leases.release_agent_thread(THREAD);
-    assert!(leases.acquire_shared_tab("thr-b", TAB).is_ok());
+    assert!(leases.acquire_shared_tab("thr-b", TAB, None).is_ok());
 }
 
 fn child_event(session: &str, method: &str, params: Value) -> TransportEvent {
@@ -400,6 +400,36 @@ fn child_event(session: &str, method: &str, params: Value) -> TransportEvent {
         method: method.to_owned(),
         params,
     }
+}
+
+/// A script context of one frame in a child session.
+fn context(browser: &Arc<Browser>, session: &str, id: i64, frame: &str, origin: &str) {
+    handle_transport_event(
+        browser,
+        child_event(
+            session,
+            "Runtime.executionContextCreated",
+            json!({"context": {"id": id, "origin": origin, "auxData": {"frameId": frame, "isDefault": true}}}),
+        ),
+    );
+}
+
+/// A navigation of a frame inside a child session.
+fn child_navigated(browser: &Arc<Browser>, session: &str, frame: &str, parent: &str, url: &str) {
+    handle_transport_event(
+        browser,
+        child_event(
+            session,
+            "Page.frameNavigated",
+            json!({"frame": {"id": frame, "parentId": parent, "url": url, "loaderId": format!("L-{url}")}}),
+        ),
+    );
+}
+
+fn main_frame(browser: &Browser) -> String {
+    browser
+        .with_tab(TAB, |t| t.main_frame_id.clone())
+        .expect("tab")
 }
 
 fn attach_child(browser: &Arc<Browser>, session: &str, frame: &str, url: &str) {
@@ -418,6 +448,7 @@ fn attach_child(browser: &Arc<Browser>, session: &str, frame: &str, url: &str) {
 #[tokio::test]
 async fn child_frame_logs_reach_the_tab_except_from_sensitive_frames() {
     let (_, browser, _) = external_tab().await;
+    browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
     attach_child(
         &browser,
         "S-widget",
@@ -426,15 +457,60 @@ async fn child_frame_logs_reach_the_tab_except_from_sensitive_frames() {
     );
     attach_child(&browser, "S-pay", "F-pay", "https://js.stripe.com/v3");
     attach_child(&browser, "S-early", "F-early", "");
-    let line = |text: &str| json!({"type": "log", "args": [{"type": "string", "value": text}]});
-    for (session, text) in [
-        ("S-widget", "widget ready"),
-        ("S-pay", "card 4242"),
-        ("S-early", "unknown address"),
+    // Frames the widget holds share its session: its own next step, its checkout, a sign-in page of
+    // another host with an ordinary frame below, a frame of another origin and a sandboxed one.
+    let widget = "https://widget.test";
+    for (frame, parent, url) in [
+        ("F-step", "F-widget", "https://widget.test/step"),
+        ("F-checkout", "F-widget", "https://widget.test/checkout"),
+        ("F-login", "F-widget", "https://login.widget.test/"),
+        ("F-in-login", "F-login", "https://widget.test/embed"),
+        ("F-other", "F-widget", "https://cdn.widget.test/"),
+        ("F-sandboxed", "F-widget", "https://widget.test/step"),
+    ] {
+        child_navigated(&browser, "S-widget", frame, parent, url);
+    }
+    for (session, id, frame, origin) in [
+        ("S-widget", 1, "F-widget", widget),
+        ("S-pay", 1, "F-pay", "https://js.stripe.com"),
+        ("S-early", 1, "F-early", "://"),
+        ("S-widget", 2, "F-step", widget),
+        ("S-widget", 3, "F-checkout", widget),
+        ("S-widget", 4, "F-login", "https://login.widget.test"),
+        ("S-widget", 5, "F-in-login", widget),
+        ("S-widget", 6, "F-other", "https://cdn.widget.test"),
+        ("S-widget", 7, "F-sandboxed", "://"),
+    ] {
+        context(&browser, session, id, frame, origin);
+    }
+    // An ordinary frame in a payment frame, in a session of its own.
+    attach_child(&browser, "S-in-pay", "F-in-pay", "https://bank.test/step");
+    handle_transport_event(
+        &browser,
+        child_event(
+            "S-pay",
+            "Page.frameAttached",
+            json!({"frameId": "F-in-pay", "parentFrameId": "F-pay"}),
+        ),
+    );
+    context(&browser, "S-in-pay", 1, "F-in-pay", "https://bank.test");
+    let line = |id: i64, text: &str| json!({"type": "log", "executionContextId": id, "args": [{"type": "string", "value": text}]});
+    for (session, id, text) in [
+        ("S-widget", 1, "widget ready"),
+        ("S-widget", 2, "step ready"),
+        ("S-pay", 1, "card 4242"),
+        ("S-early", 1, "unknown address"),
+        ("S-widget", 3, "checkout card"),
+        ("S-widget", 4, "login password"),
+        ("S-widget", 5, "below the login"),
+        ("S-widget", 6, "another origin"),
+        ("S-widget", 7, "sandboxed"),
+        ("S-widget", 99, "unknown context"),
+        ("S-in-pay", 1, "bank code"),
     ] {
         handle_transport_event(
             &browser,
-            child_event(session, "Runtime.consoleAPICalled", line(text)),
+            child_event(session, "Runtime.consoleAPICalled", line(id, text)),
         );
     }
     handle_transport_event(
@@ -442,13 +518,13 @@ async fn child_frame_logs_reach_the_tab_except_from_sensitive_frames() {
         child_event(
             "S-widget",
             "Runtime.exceptionThrown",
-            json!({"exceptionDetails": {"text": "widget broke"}}),
+            json!({"exceptionDetails": {"text": "widget broke", "executionContextId": 1}}),
         ),
     );
     for (method, params) in [
         (
             "Network.requestWillBeSent",
-            json!({"requestId": "1", "request": {"method": "GET", "url": "https://widget.test/a.js"}}),
+            json!({"requestId": "1", "frameId": "F-widget", "request": {"method": "GET", "url": "https://widget.test/a.js"}}),
         ),
         (
             "Network.loadingFailed",
@@ -475,6 +551,7 @@ async fn child_frame_logs_reach_the_tab_except_from_sensitive_frames() {
         seen,
         [
             ("console.log", "widget ready"),
+            ("console.log", "step ready"),
             ("exception", "widget broke"),
             ("network_failed", "net::ERR_FAILED"),
         ]
@@ -521,4 +598,113 @@ async fn a_frame_swapped_to_its_own_process_keeps_its_session() {
     };
     assert_eq!(detach("swap"), Some(true));
     assert_eq!(detach("remove"), Some(false));
+}
+
+/// Chrome can show a prerendered page: the tab strip then reports the new address, and the document
+/// lives in another main frame.
+#[tokio::test]
+async fn a_tab_update_or_a_gap_forgets_the_main_frame() {
+    let (_, browser, _) = external_tab().await;
+    for event in [
+        updated(Some("https://shop.test/next"), "Next", "complete"),
+        TransportEvent::EventsLost { missed: 1 },
+    ] {
+        browser.with_tab(TAB, |t| t.main_frame_id = "OLD-MAIN".into());
+        handle_transport_event(&browser, event);
+        assert_eq!(main_frame(&browser), super::tab::UNRESOLVED_MAIN_FRAME);
+    }
+}
+
+#[tokio::test]
+async fn a_tab_a_person_holds_is_never_registered_for_another_thread() {
+    let (_, browser, port) = external_tab().await;
+    let take_over = || browser.register_external_tab("thr-b", TAB.to_owned(), &summary(), false);
+    browser.with_tab(TAB, |t| t.live.active = true);
+    assert_eq!(take_over(), Err("user_in_control"));
+    assert_eq!(
+        browser.with_tab(TAB, |t| (t.thread_key.clone(), t.live.active)),
+        Some((THREAD.to_owned(), true))
+    );
+
+    // Given back, the tab can change threads, and its attached frames come along.
+    browser.with_tab(TAB, |t| t.live.active = false);
+    attach_child(&browser, "S", "F", "https://widget.test/embed");
+    assert!(take_over().is_ok());
+    assert_eq!(
+        browser.with_tab(TAB, |t| (
+            t.thread_key.clone(),
+            t.frame_sessions.contains_key("F")
+        )),
+        Some(("thr-b".to_owned(), true))
+    );
+    assert_ne!(run(&port, "click", click()).await["kind"], "ok");
+}
+
+#[tokio::test]
+async fn an_agent_op_is_refused_while_another_thread_drives_the_tab() {
+    let (transport, _, port) = external_tab().await;
+    port.presence_leases()
+        .acquire_shared_tab("thr-b", TAB, None)
+        .expect("free");
+    assert_eq!(
+        run(&port, "click", click()).await["reason"],
+        PRESENCE_LEASE_CONFLICT_CODE
+    );
+    assert_eq!(transport.sent("Input.dispatchMouseEvent"), 0);
+}
+
+#[tokio::test]
+async fn a_frame_scope_ends_with_its_document() {
+    let (_, browser, _) = external_tab().await;
+    attach_child(&browser, "S", "F", "https://widget.test/embed");
+    let scope = super::tab::FrameScope {
+        frame_id: "F".into(),
+        session_id: "S".into(),
+        loader_id: "L-https://widget.test/embed".into(),
+    };
+    let handle = TabHandle {
+        browser: browser.clone(),
+        tab_id: TAB.into(),
+        session_id: "ext:7".into(),
+        external_tab_id: Some(7),
+        request_id: String::new(),
+        deadline: Instant::now() + Duration::from_secs(5),
+        frame: None,
+    };
+    let open = || super::oopif::scope_is_open(&handle, &scope).is_ok();
+    assert!(open());
+    // The page's own session reported the blank document the frame started with.
+    child_navigated(&browser, "ext:7", "F", "REAL-MAIN", "about:blank");
+    child_navigated(&browser, "S", "F", "REAL-MAIN", "https://widget.test/embed");
+    assert!(open());
+    child_navigated(&browser, "S", "F", "REAL-MAIN", "https://widget.test/next");
+    assert!(!open());
+}
+
+#[tokio::test]
+async fn chatty_child_frames_share_one_sweep() {
+    let (transport, browser, _) = external_tab().await;
+    browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
+    attach_child(&browser, "S", "F", "https://widget.test/embed");
+    context(&browser, "S", 1, "F", "https://widget.test");
+    let swept = || transport.sent("Page.getFrameTree");
+    let before = swept();
+    for _ in 0..50 {
+        handle_transport_event(
+            &browser,
+            child_event(
+                "S",
+                "Runtime.consoleAPICalled",
+                json!({"type": "log", "executionContextId": 1, "args": []}),
+            ),
+        );
+        tokio::task::yield_now().await;
+    }
+    let idle = super::test_support::eventually(|| async {
+        browser.with_tab(TAB, |t| t.oopif.sweep.0) == Some(false)
+    })
+    .await;
+    assert!(idle, "the sweep never ended");
+    // One sweep reads the page's tree and the frame's; a second one follows for the later lines.
+    assert_eq!(swept(), before + 4);
 }

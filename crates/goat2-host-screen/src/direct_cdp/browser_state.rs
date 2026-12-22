@@ -53,6 +53,8 @@ pub(crate) struct State {
     /// Every context by id (shared and incognito).
     pub(crate) contexts: HashMap<String, Arc<Context>>,
     pub(crate) frames: Frames,
+    /// Which frame each script context of a child session belongs to (oopif.rs).
+    pub(crate) child_contexts: super::oopif::ChildContexts,
     pub(crate) hops: HashMap<String, String>,
     hop_order: VecDeque<String>,
     /// Pages auto-attached before their opener claimed them: target id -> session id.

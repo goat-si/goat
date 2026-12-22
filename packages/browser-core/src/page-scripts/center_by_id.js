@@ -39,14 +39,13 @@
     var win = node.ownerDocument.defaultView;
     for (var depth = 0; win && win !== window && depth < 8; depth += 1) {
       var host = win.frameElement;
-      if (!host || !host.offsetWidth) return null;
+      if (!host || !host.offsetWidth || !host.offsetHeight) return null;
       win = host.ownerDocument.defaultView;
       if (!win) return null;
       var box = host.getBoundingClientRect();
       var style = win.getComputedStyle(host);
-      var scale = box.width / host.offsetWidth;
-      x = box.left + (host.clientLeft + (parseFloat(style.paddingLeft) || 0) + x) * scale;
-      y = box.top + (host.clientTop + (parseFloat(style.paddingTop) || 0) + y) * scale;
+      x = box.left + (host.clientLeft + (parseFloat(style.paddingLeft) || 0) + x) * (box.width / host.offsetWidth);
+      y = box.top + (host.clientTop + (parseFloat(style.paddingTop) || 0) + y) * (box.height / host.offsetHeight);
     }
     return win === window ? { x: Math.round(x), y: Math.round(y) } : null;
   }
