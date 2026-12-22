@@ -463,6 +463,242 @@ fn collect_archive_files_recursive(
     Ok(())
 }
 
+fn path_allowed_by_scopes(
+    logical_path: &str,
+    thread_scope: ThreadPurgeScope<'_>,
+    bot_scope: BotPurgeScope<'_>,
+) -> bool {
+    if logical_path.starts_with("threads/") {
+        match thread_scope {
+            ThreadPurgeScope::None => return false,
+            ThreadPurgeScope::OnlyThread(tid) if logical_path != format!("threads/{tid}.md") => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    if let Some(rest) = logical_path.strip_prefix("bots/") {
+        let bot_id = rest.split('/').next().unwrap_or("");
+        match bot_scope {
+            BotPurgeScope::None => return false,
+            BotPurgeScope::OnlyBot(allowed) if bot_id != allowed => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn tombstone_matches_logical_and_text(
+    tombstone: &ForgetTombstone,
+    logical_path: &str,
+    text: &str,
+) -> bool {
+    if tombstone.is_whole_path_tombstone() {
+        return tombstone.path.as_deref() == Some(logical_path);
+    }
+    if let Some(ref tp) = tombstone.path
+        && !crate::parts::same_page_family(logical_path, tp)
+    {
+        return false;
+    }
+    text.lines()
+        .any(|line| tombstone.matches_item(None, None, None, line))
+        || tombstone.matches_item(None, None, None, text)
+}
+
+/// Scrubs `.dream/` staging pre-images (`files/*-base-*.md`), staged proposals (`files/*.md`),
+/// staging manifests (`manifest.json`), and `.dream/pending_l1_approval.json` under the store
+/// lock so permanent local or remote `forget` leaves zero forgotten text behind on disk.
+pub fn scrub_dream_staging_for_tombstone(
+    root: &Path,
+    tombstone: &ForgetTombstone,
+    thread_scope: ThreadPurgeScope<'_>,
+    bot_scope: BotPurgeScope<'_>,
+) -> Result<u32, MemoryError> {
+    let dream_dir = resolve_no_symlinks(root, Path::new(".dream"))?;
+    if !dream_dir.exists() {
+        return Ok(0);
+    }
+    let mut scrubbed = 0u32;
+
+    // 1. Scrub `.dream/pending_l1_approval.json` (both envelope and legacy single-object form).
+    let pending_rel = ".dream/pending_l1_approval.json";
+    let pending_abs = resolve_no_symlinks(root, Path::new(pending_rel))?;
+    if pending_abs.is_file()
+        && let Ok(raw) = fs::read_to_string(&pending_abs)
+        && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        let item_matches = |item: &serde_json::Value| -> bool {
+            let logical = item
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("MEMORY.md");
+            if !path_allowed_by_scopes(logical, thread_scope, bot_scope) {
+                return false;
+            }
+            let proposed = item
+                .get("proposedContent")
+                .or_else(|| item.get("proposed_content"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let diff = item
+                .get("unifiedDiff")
+                .or_else(|| item.get("unified_diff"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            tombstone_matches_logical_and_text(tombstone, logical, proposed)
+                || tombstone_matches_logical_and_text(tombstone, logical, diff)
+        };
+        if let Some(items) = val.get_mut("items").and_then(|v| v.as_array_mut()) {
+            let before = items.len();
+            items.retain(|it| !item_matches(it));
+            let removed = before.saturating_sub(items.len());
+            if removed > 0 {
+                scrubbed = scrubbed.saturating_add(u32::try_from(removed).unwrap_or(u32::MAX));
+                if items.is_empty() {
+                    let _ = atomic_remove(root, pending_rel);
+                } else if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
+                    atomic_write(root, pending_rel, &bytes)?;
+                }
+            }
+        } else if item_matches(&val) {
+            scrubbed = scrubbed.saturating_add(1);
+            let _ = atomic_remove(root, pending_rel);
+        }
+    }
+
+    // 2. Scrub `.dream/dream-*/` transactional staging directories.
+    for entry in fs::read_dir(&dream_dir)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let Some(run_name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !run_name.starts_with("dream-") {
+            continue;
+        }
+        let run_dir = entry.path();
+        let manifest_rel = format!(".dream/{run_name}/manifest.json");
+        let Ok(manifest_abs) = resolve_no_symlinks(root, Path::new(&manifest_rel)) else {
+            continue;
+        };
+        let Ok(raw) = fs::read_to_string(&manifest_abs) else {
+            continue;
+        };
+        let Ok(mut manifest) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let state = manifest
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let Some(entries_arr) = manifest.get_mut("entries").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+
+        let mut drop_indices = std::collections::BTreeSet::new();
+        let mut dropped_families = std::collections::BTreeSet::new();
+
+        for (idx, item) in entries_arr.iter().enumerate() {
+            let logical = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if logical.is_empty() || !path_allowed_by_scopes(logical, thread_scope, bot_scope) {
+                continue;
+            }
+            let mut matched =
+                tombstone.is_whole_path_tombstone() && tombstone.path.as_deref() == Some(logical);
+            if !matched {
+                for key in ["stagedRel", "beforeRel"] {
+                    if let Some(rel) = item.get(key).and_then(|v| v.as_str())
+                        && let Ok(abs) = resolve_no_symlinks(&run_dir, Path::new(rel))
+                        && let Ok(text) = fs::read_to_string(&abs)
+                        && tombstone_matches_logical_and_text(tombstone, logical, &text)
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if !matched && let Some(arch) = item.get("archiveEntries").and_then(|v| v.as_array()) {
+                for group in arch {
+                    if let Some(lines) = group.as_array() {
+                        let joined = lines
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if tombstone_matches_logical_and_text(tombstone, logical, &joined) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if matched {
+                drop_indices.insert(idx);
+                if let Some(fam) = item.get("family").and_then(|v| v.as_str()) {
+                    dropped_families.insert(fam.to_owned());
+                }
+            }
+        }
+
+        if drop_indices.is_empty() {
+            continue;
+        }
+
+        // If a family receiver was dropped, also drop any retiring parts in that family so
+        // recovery never retires a part whose receiver was scrubbed by forget.
+        if !dropped_families.is_empty() {
+            for (idx, item) in entries_arr.iter().enumerate() {
+                let retire = item
+                    .get("retire")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let fam = item.get("family").and_then(|v| v.as_str());
+                if retire && fam.is_some_and(|f| dropped_families.contains(f)) {
+                    drop_indices.insert(idx);
+                }
+            }
+        }
+
+        scrubbed = scrubbed.saturating_add(u32::try_from(drop_indices.len()).unwrap_or(u32::MAX));
+
+        // Remove staged proposal & base pre-image files for every dropped entry.
+        for &idx in &drop_indices {
+            if let Some(item) = entries_arr.get(idx) {
+                for key in ["stagedRel", "beforeRel"] {
+                    if let Some(rel) = item.get(key).and_then(|v| v.as_str())
+                        && let Ok(abs) = resolve_no_symlinks(&run_dir, Path::new(rel))
+                    {
+                        let _ = fs::remove_file(&abs);
+                    }
+                }
+            }
+        }
+
+        let surviving: Vec<serde_json::Value> = entries_arr
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !drop_indices.contains(idx))
+            .map(|(_, v)| v.clone())
+            .collect();
+
+        if state == "staged" || surviving.is_empty() {
+            let _ = fs::remove_dir_all(&run_dir);
+        } else {
+            *entries_arr = surviving;
+            if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
+                atomic_write(root, &manifest_rel, &bytes)?;
+            }
+        }
+    }
+
+    Ok(scrubbed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

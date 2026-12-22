@@ -203,6 +203,7 @@ pub(crate) fn apply_family_writes(
         current_revision: path.to_owned(),
         current_content: String::new(),
     };
+    let live_tombstones = goat2_memory::forget::read_tombstones(s.root())?;
     let mut already = Vec::with_capacity(writes.len());
     for w in &writes {
         if w.retire {
@@ -219,6 +220,27 @@ pub(crate) fn apply_family_writes(
         if sha == w.new_sha256 {
             already.push(true);
         } else if sha == w.base_sha256 {
+            // Re-check live tombstones under the store lock before any write lands so a
+            // concurrent local or remote `forget` can never be resurrected by a racing commit or
+            // crash recovery replay.
+            if !w.retire
+                && !live_tombstones.is_empty()
+                && w.req.content.lines().any(|line| {
+                    live_tombstones.iter().any(|ts| {
+                        if let Some(ref tp) = ts.path
+                            && !goat2_memory::parts::same_page_family(&w.req.path, tp)
+                        {
+                            return false;
+                        }
+                        ts.matches_item(None, None, None, line)
+                    })
+                })
+            {
+                return Err(MemoryError::InvalidRequest(format!(
+                    "refused to resurrect forgotten tombstone in {}",
+                    w.req.path
+                )));
+            }
             already.push(false);
         } else {
             return Err(conflict(&w.req.path));

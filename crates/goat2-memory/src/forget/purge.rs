@@ -460,9 +460,20 @@ pub fn purge_files_and_history_with_bot_scope(
     let archive_scrubbed =
         crate::archive::scrub_archive_for_tombstone(root, tombstone, thread_scope, bot_scope)?;
 
+    // 4c. Scrub `.dream/` staged pre-images, staged proposals, manifests, and pending L1 approvals
+    // under the exact same store lock and scope rules so permanent forget leaves zero forgotten
+    // text behind in staging directories.
+    let staging_scrubbed = crate::archive::scrub_dream_staging_for_tombstone(
+        root,
+        tombstone,
+        thread_scope,
+        bot_scope,
+    )?;
+
     outcome.scrubbed_history_entries = page_scrubbed
         .saturating_add(runs_scrubbed)
-        .saturating_add(archive_scrubbed);
+        .saturating_add(archive_scrubbed)
+        .saturating_add(staging_scrubbed);
     outcome.removed_files.sort();
     outcome.updated_files.sort();
     Ok(outcome)

@@ -1,7 +1,7 @@
 //! Per-session outputs stay in memory until all scopes have finished successfully.
 use super::*;
 
-pub(super) struct AgenticBatch {
+pub(in crate::memory::dream) struct AgenticBatch {
     pub plans: Vec<CandidateFilePlan>,
     pub pending_l1: Vec<PendingL1Approval>,
     pub bindings: BTreeMap<String, Option<String>>,
@@ -50,15 +50,6 @@ impl AgenticBatch {
             self.targets.insert(entry.entry_id.clone(), touched.clone());
         }
         let memory_root = req.sandbox.service.memory_root();
-        // Identify every page family that has an emptied part retiring in this batch so all
-        // receiving members (main + surviving parts) and retiring parts commit together as one
-        // atomic dependency group under a single store lock (receivers first, retirements after).
-        let retiring_families: BTreeSet<String> = out
-            .staged_edits
-            .iter()
-            .filter(|e| is_emptied_part_page(&e.path, &e.new_content))
-            .map(|e| goat2_memory::parts::page_family_root(&e.path))
-            .collect();
 
         for edit in out.staged_edits.drain(..) {
             self.bindings.insert(
@@ -83,10 +74,6 @@ impl AgenticBatch {
                 continue;
             }
             let retire = is_emptied_part_page(&edit.path, &edit.new_content);
-            let family_root = goat2_memory::parts::page_family_root(&edit.path);
-            let bound_family = retiring_families
-                .contains(&family_root)
-                .then_some(family_root);
             let (capped_content, archive_entries) = if retire {
                 (
                     String::new(),
@@ -118,7 +105,7 @@ impl AgenticBatch {
                 facts_added: added,
                 facts_moved_to_history: moved,
                 facts_removed: removed,
-                family: bound_family,
+                family: None,
                 family_order: if retire { 100 } else { 1 },
                 gate: None,
                 allow_shrink: true,
@@ -128,6 +115,7 @@ impl AgenticBatch {
                 retire,
             });
         }
+        self.bind_retiring_families();
         self.tier = req.tier.clone();
         self.usage.turns += out.turns.max(1);
         self.usage.duration_ms += out.duration_ms;
@@ -159,6 +147,29 @@ impl AgenticBatch {
                 .as_deref()
                 .map(|s| sanitize_summary_fragment(s, 240))
                 .filter(|s| !s.is_empty());
+        }
+    }
+
+    /// Binds every plan across ALL accepted sessions that belongs to a page family with at least
+    /// one retiring part into one atomic dependency group (`family: Some(root)`, receivers first,
+    /// retirements after). Safe to call incrementally after each session or once over the whole
+    /// batch so cross-session receiver + retirement plans never split apart.
+    pub fn bind_retiring_families(&mut self) {
+        let retiring_families: BTreeSet<String> = self
+            .plans
+            .iter()
+            .filter(|p| p.retire)
+            .map(|p| goat2_memory::parts::page_family_root(&p.path))
+            .collect();
+        if retiring_families.is_empty() {
+            return;
+        }
+        for plan in &mut self.plans {
+            let root = goat2_memory::parts::page_family_root(&plan.path);
+            if retiring_families.contains(&root) {
+                plan.family = Some(root);
+                plan.family_order = if plan.retire { 100 } else { 1 };
+            }
         }
     }
 }

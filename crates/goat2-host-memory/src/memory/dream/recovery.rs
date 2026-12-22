@@ -410,9 +410,10 @@ impl MemoryDreamEngine {
                         }
                     }
 
-                    // Idempotently publish a revertible Dreaming run in `.history/runs.jsonl` when
-                    // recovery rolled forward files and the original run was never recorded.
-                    if !recovered_diffs.is_empty() {
+                    // Idempotently publish a revertible Dreaming run in `.history/runs.jsonl` ONLY
+                    // once no transient I/O failures remain, so a partial recovery pass never
+                    // locks out remaining entries on a subsequent retry.
+                    if !transient_io_failure && !recovered_diffs.is_empty() {
                         let already_recorded =
                             goat2_memory::history::read_history_runs(&self.memory_root)
                                 .unwrap_or_default()

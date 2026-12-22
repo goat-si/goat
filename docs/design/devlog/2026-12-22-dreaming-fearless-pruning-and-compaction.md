@@ -134,6 +134,12 @@ Phase A Round 1 (`codex / gpt-6.1-terra`, `high`) returned `FAIL` with 5 concret
 3. **Agentic part retirement bound to receiving page family (`transaction/agentic.rs`, `transaction/gate.rs`, `recovery.rs`):** Every staged edit in a family with a retiring part is tagged with `family: Some(page_family_root)` and ordered receivers-first (`family_order: 1`), retirements-last (`family_order: 100`). Any receiver failure or concurrent-edit conflict drops the entire family in `gate_dream`, `commit_dream`, `apply_family_writes`, and `recover_incomplete_dreams_inner`.
 4. **Synced with `origin/goat2` (`ff804e60e6c` / PR #7009):** Merged `origin/goat2` into the feature branch so `crates/goat2-host-service/src/service/systemd/manager.rs` carries zero diff against `origin/goat2`.
 
+### C-Gate Round 2 P1 Resolutions (2026-12-22)
+1. **Synced with latest `origin/goat2`:** Merged latest `origin/goat2` into the feature branch so `git diff origin/goat2...HEAD` (and `origin/goat2..HEAD`) contains strictly the dreaming/memory changes.
+2. **No partial run publication during transient recovery I/O errors (`recovery.rs`):** `recover_incomplete_dreams_inner` now publishes the `Dreaming` `MemoryHistoryRun` ONLY when `!transient_io_failure && !recovered_diffs.is_empty()`, retaining the manifest until every remaining entry resolves so a subsequent retry publishes the full run cleanly without being blocked by an earlier partial run record.
+3. **Permanent `forget` scrubs `.dream/` staging pre-images, proposals, manifests & pending L1 approvals + commit-time tombstone re-check (`archive.rs`, `forget/purge.rs`, `service.rs`):** `purge_files_and_history_with_bot_scope` now invokes `scrub_dream_staging_for_tombstone` under the `self.store` mutex (covering local `forget`, remote incremental `MemoryOpKind::Forget`, and remote snapshot `forget`), removing matching `files/*-base-*.md`, `files/*.md`, manifest entries (and any retiring parts whose receiver was scrubbed), and matching `pending_l1_approval.json` items. `apply_family_writes` also fail-closed re-checks live `forgotten.jsonl` tombstones under `self.store` mutex before writing.
+4. **Cross-session family binding (`transaction/agentic.rs`, `transaction.rs`):** Added `AgenticBatch::bind_retiring_families()` called across all accepted sessions in the batch so receiving edits and retiring parts produced in separate sessions still bind into one atomic family group.
+
 ---
 
 ## 5. Verification (Phase C)

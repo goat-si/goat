@@ -482,3 +482,189 @@ async fn agentic_part_retirement_aborts_when_receiving_main_page_conflicts() {
         .unwrap();
     assert!(p2_live.content.contains("Important migrated fact."));
 }
+
+#[tokio::test]
+async fn forget_scrubs_staged_base_preimages_manifests_and_blocks_recovery_resurrection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
+
+    let keep_base = "# Keep\n\n## Current\n- Unrelated retained fact.\n";
+    let secret_base =
+        "# Sensitive\n\n## Current\n- SECRET_FORGET_STAGED_TOKEN_991.\n- Other fact.\n";
+    let keep_res = svc
+        .write_file(EditRequest {
+            path: "concepts/keep.md".to_owned(),
+            content: keep_base.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "user".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+    let secret_res = svc
+        .write_file(EditRequest {
+            path: "concepts/sensitive.md".to_owned(),
+            content: secret_base.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "user".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+    let keep_after = "# Keep\n\n## Current\n- Unrelated retained fact.\n- Newly merged fact.\n";
+    let secret_after =
+        "# Sensitive\n\n## Current\n- SECRET_FORGET_STAGED_TOKEN_991.\n- Other fact.\n- Extra.\n";
+    let plans = vec![
+        CandidateFilePlan {
+            path: "concepts/keep.md".to_owned(),
+            is_l1: false,
+            base_content: keep_base.to_owned(),
+            base_revision: Some(keep_res.revision),
+            base_sha256: sha256_str_hex(keep_base),
+            new_content: keep_after.to_owned(),
+            facts_added: 1,
+            facts_moved_to_history: 0,
+            facts_removed: 0,
+            family: None,
+            family_order: 0,
+            gate: None,
+            allow_shrink: true,
+            archived_demoted_keys: BTreeSet::new(),
+            archive_deps: BTreeSet::new(),
+            archive_entries: Vec::new(),
+            retire: false,
+        },
+        CandidateFilePlan {
+            path: "concepts/sensitive.md".to_owned(),
+            is_l1: false,
+            base_content: secret_base.to_owned(),
+            base_revision: Some(secret_res.revision),
+            base_sha256: sha256_str_hex(secret_base),
+            new_content: secret_after.to_owned(),
+            facts_added: 1,
+            facts_moved_to_history: 0,
+            facts_removed: 0,
+            family: None,
+            family_order: 0,
+            gate: None,
+            allow_shrink: true,
+            archived_demoted_keys: BTreeSet::new(),
+            archive_deps: BTreeSet::new(),
+            archive_entries: vec![vec!["- SECRET_FORGET_STAGED_TOKEN_991.".to_owned()]],
+            retire: false,
+        },
+    ];
+
+    let mut sess = DiskStagingSession::materialize_to_disk(
+        svc.memory_root(),
+        "dream-forget-race",
+        7,
+        &format_rfc3339(Utc::now()),
+        &plans,
+    )
+    .unwrap();
+    sess.mark_committing().unwrap();
+    let staging_dir = sess.staging_dir().to_path_buf();
+    drop(sess);
+
+    // Confirm the staged base pre-image exists on disk before `forget`.
+    assert!(
+        staging_dir
+            .join("files/0001-base-concepts-sensitive.md")
+            .exists()
+    );
+
+    // Execute permanent `forget` while the `Committing` manifest is on disk.
+    svc.forget(goat2_memory::ForgetRequest {
+        path: None,
+        memory_id: None,
+        source_id: None,
+        sentence: Some("SECRET_FORGET_STAGED_TOKEN_991".to_owned()),
+        actor: "user".to_owned(),
+        caller_thread_id: None,
+    })
+    .await
+    .unwrap();
+
+    // Both the staged proposal AND staged base pre-image for the forgotten entry must be gone,
+    // and manifest.json must no longer contain the forgotten phrase!
+    assert!(
+        !staging_dir
+            .join("files/0001-base-concepts-sensitive.md")
+            .exists()
+    );
+    assert!(
+        !staging_dir
+            .join("files/0001-concepts-sensitive.md")
+            .exists()
+    );
+    let manifest_raw = fs::read_to_string(staging_dir.join("manifest.json")).unwrap();
+    assert!(!manifest_raw.contains("SECRET_FORGET_STAGED_TOKEN_991"));
+
+    // Boot recovery rolls forward the unrelated entry cleanly and NEVER resurrects the forgotten
+    // phrase!
+    svc.recover_incomplete_dreams().await.unwrap();
+    let keep_live = svc
+        .read_file("concepts/keep.md".to_owned(), false)
+        .await
+        .unwrap();
+    assert!(keep_live.content.contains("Newly merged fact."));
+    let sens_live = svc
+        .read_file("concepts/sensitive.md".to_owned(), false)
+        .await
+        .unwrap();
+    assert!(!sens_live.content.contains("SECRET_FORGET_STAGED_TOKEN_991"));
+}
+
+#[test]
+fn cross_session_batch_binds_retiring_family_across_separate_accept_calls() {
+    let mut batch = super::transaction::agentic::AgenticBatch::default();
+    batch.plans.push(CandidateFilePlan {
+        path: "projects/gamma.md".to_owned(),
+        is_l1: false,
+        base_content: "# Gamma\n".to_owned(),
+        base_revision: None,
+        base_sha256: sha256_str_hex("# Gamma\n"),
+        new_content: "# Gamma\n- Merged.\n".to_owned(),
+        facts_added: 1,
+        facts_moved_to_history: 0,
+        facts_removed: 0,
+        family: None,
+        family_order: 1,
+        gate: None,
+        allow_shrink: true,
+        archived_demoted_keys: BTreeSet::new(),
+        archive_deps: BTreeSet::new(),
+        archive_entries: Vec::new(),
+        retire: false,
+    });
+    batch.plans.push(CandidateFilePlan {
+        path: "projects/gamma/part-2.md".to_owned(),
+        is_l1: false,
+        base_content: "## Current\n- Old.\n".to_owned(),
+        base_revision: None,
+        base_sha256: sha256_str_hex("## Current\n- Old.\n"),
+        new_content: String::new(),
+        facts_added: 0,
+        facts_moved_to_history: 0,
+        facts_removed: 1,
+        family: None,
+        family_order: 100,
+        gate: None,
+        allow_shrink: true,
+        archived_demoted_keys: BTreeSet::new(),
+        archive_deps: BTreeSet::new(),
+        archive_entries: Vec::new(),
+        retire: true,
+    });
+
+    batch.bind_retiring_families();
+    assert_eq!(batch.plans[0].family.as_deref(), Some("projects/gamma.md"));
+    assert_eq!(batch.plans[1].family.as_deref(), Some("projects/gamma.md"));
+    assert!(batch.plans[0].family_order < batch.plans[1].family_order);
+}

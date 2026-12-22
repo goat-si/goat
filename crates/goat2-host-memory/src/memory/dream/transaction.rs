@@ -2,7 +2,7 @@
 
 use super::*;
 
-mod agentic;
+pub(super) mod agentic;
 use agentic::AgenticBatch;
 mod commit;
 mod gate;
@@ -549,6 +549,7 @@ impl MemoryDreamEngine {
                 // A concurrent user edit may have changed an L1 base while the
                 // model ran. Preserve existing approvals for the commit gate.
             }
+            batch.bind_retiring_families();
             Some(batch)
         };
 
