@@ -48,16 +48,28 @@ each feature is reachable, and ready for the Rust client framework rebuild and T
 
 ## Verification Proofs
 
-- The new integration tests failed on the plain merge: 32 assertion failures in 8 tests.
+On the plain merge, before the wiring commit:
+
+- The new integration tests failed: 32 assertion failures in 8 tests.
+
+On 2548afeca4:
+
+- Independent review: no P0 or P1. Its three P3 findings are fixed in 7960e81cd1.
+- Full macOS suite: testOfflineOutboxAutoDrainsOnReconnectWithoutManualRetry failed once. It passed
+  alone 5 of 5 times and in the full run on 7960e81cd1. The test asserts while the automatic drain
+  may still be acknowledging, in code this branch does not change.
+
+On the code of 7960e81cd1 (later commits change only this entry):
+
 - `swift build --build-tests -Xswiftc -warnings-as-errors`: passed.
 - Build 22 suites and S12PullRequestNumberAndDemoGitTests on macOS: 420 tests, 1 skipped, 0 failures.
 - Full macOS suite: no test fails that passes on the base. One base failure is fixed
-  (S12PullRequestNumberAndDemoGitTests). In one earlier full run
-  testOfflineOutboxAutoDrainsOnReconnectWithoutManualRetry failed once. It passed alone 5 of 5 times
-  and in the next full run. The test asserts while the automatic drain may still be acknowledging.
-- iOS Simulator: app build, test target build, and the package build with warnings as errors.
+  (S12PullRequestNumberAndDemoGitTests).
+- iOS Simulator: app build, test target build, and the package build with warnings as errors passed.
+- The same suites plus Build21FeedBlankWorkingTokensTests on an iPhone simulator: 440 tests,
+  4 skipped, 0 failures.
 - Ratchets 0 / 0, discipline 0 findings.
-- Independent review: no P0 or P1. Its three P3 findings are fixed.
+- Independent review, second round: no P0, P1 or P2.
 
 NOT RUN: anything that needs the Rust client framework (`GoatClientCore`), which was not present. Code
 inside `#if canImport(GoatClientCore)` was not compiled.
@@ -66,6 +78,7 @@ NOT RUN: live hosts, paired-device QA, pull request screenshots, TestFlight.
 ## Open Gaps
 
 1. Compile and test with the rebuilt framework.
-2. The task banner does not keep an unfinished Claude list once a newer run starts, as React Native
-   does. The feed does not say which provider wrote a list, so `keepsListAcrossRuns` has no caller.
+2. React Native keeps an unfinished Claude task list after a newer run starts, and this banner hides
+   it. The feed does not say which provider wrote a list, so no production code passes
+   `keepsListAcrossRuns`.
 3. The 72 remaining base failures keep the opt-in Native iOS job red.
