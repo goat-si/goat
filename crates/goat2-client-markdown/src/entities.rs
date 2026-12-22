@@ -208,6 +208,38 @@ const ENTITIES: &[(&str, &str)] = &[
     ("zwnj", "\u{200C}"),
 ];
 
+/// Every HTML5 named character reference, one `name value` line each, sorted by name (from the
+/// character-entities 2.0.2 package, MIT, which the web client decodes with). `NewLine` and `Tab` are escaped.
+const HTML_ENTITIES: &str = include_str!("entity_names.txt");
+
+/// The value of an HTML5 named character reference (`name` without `&` and `;`).
+pub(crate) fn html_entity(name: &str) -> Option<&'static str> {
+    let b = HTML_ENTITIES.as_bytes();
+    let (mut low, mut high) = (0, b.len());
+    while low < high {
+        // The line around the middle: neither a name nor a value contains a line feed.
+        let middle = low + (high - low) / 2;
+        let start = b[low..middle]
+            .iter()
+            .rposition(|&c| c == b'\n')
+            .map_or(low, |at| low + at + 1);
+        let end = middle + b[middle..high].iter().position(|&c| c == b'\n')?;
+        let (key, value) = HTML_ENTITIES[start..end].split_once(' ')?;
+        match key.cmp(name) {
+            std::cmp::Ordering::Less => low = end + 1,
+            std::cmp::Ordering::Greater => high = start,
+            std::cmp::Ordering::Equal => {
+                return Some(match value {
+                    "\\n" => "\n",
+                    "\\t" => "\t",
+                    _ => value,
+                });
+            }
+        }
+    }
+    None
+}
+
 /// The text a named character reference stands for.
 pub(crate) fn lookup_entity(name: &str) -> Option<&'static str> {
     ENTITIES
@@ -267,6 +299,27 @@ pub fn decode_html_entity(input: &str) -> Option<(String, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use super::{HTML_ENTITIES, html_entity};
+
+    #[test]
+    fn every_html_entity_is_found() {
+        let mut count = 0;
+        for line in HTML_ENTITIES.lines() {
+            let (name, value) = line.split_once(' ').unwrap();
+            let found = html_entity(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(
+                found == value || matches!(name, "NewLine" | "Tab"),
+                "{name}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 2125);
+        assert_eq!(html_entity("NewLine"), Some("\n"));
+        for unknown in ["", "A", "zzz", "copyright", "amp;"] {
+            assert_eq!(html_entity(unknown), None, "{unknown}");
+        }
+    }
+
     #[test]
     fn table_is_sorted_for_binary_search() {
         assert!(super::ENTITIES.windows(2).all(|w| w[0].0 < w[1].0));
