@@ -274,6 +274,7 @@ final class Build23StorageMediaCacheTests: XCTestCase {
         defer { window.close() }
         var seen: Set<[UInt8]> = []
         for _ in 0..<60 where seen.count < 2 {
+            // discipline-allow: test-fixed-sleep bounded poll of rendered pixels, no child process
             try await Task.sleep(nanoseconds: 25_000_000)
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -373,7 +374,10 @@ final class Build23StorageMediaCacheTests: XCTestCase {
             let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "max-age=9999"]))
             responses.storeCachedResponse(CachedURLResponse(response: response, data: Data(repeating: 1, count: 1_000_000)), for: URLRequest(url: url))
         }
-        for _ in 0..<200 where storage.measure().renderBytes < 4_000_000 { try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<200 where storage.measure().renderBytes < 4_000_000 {
+            // discipline-allow: test-fixed-sleep bounded poll until URLCache has written, no child process
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         let stored = storage.measure().renderBytes
         XCTAssertGreaterThanOrEqual(stored, 4_000_000)
         await storage.clear()
