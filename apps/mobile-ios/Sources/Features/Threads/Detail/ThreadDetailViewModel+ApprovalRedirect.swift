@@ -26,7 +26,10 @@ extension ThreadDetailViewModel {
             .first { !closedApprovalDecisionIDs.contains($0.decisionID) }
         let open = redirectableApprovals
         guard !open.isEmpty else { return .proceed }
-        guard !open.contains(where: { isDecisionBusy($0.decisionID) }) else { return .blocked }
+        guard !open.contains(where: { isDecisionBusy($0.decisionID) }) else {
+            explainHeldSend()
+            return .blocked
+        }
         sendErrorMessage = nil
         isSending = true
         defer { isSending = false }

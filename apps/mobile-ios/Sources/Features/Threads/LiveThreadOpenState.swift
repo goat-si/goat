@@ -32,7 +32,9 @@ final class LiveThreadOpenState: @unchecked Sendable {
     private var persistedAt: [String: Date] = [:]
     private var replySizes: [String: Int] = [:]
     private var replaying: Set<String> = []
-    private var awaiting: Set<String> = []
+    /// Loads that still wait for their first page, and the threads somebody wanted to subscribe meanwhile.
+    private var holds: [String: Int] = [:]
+    private var deferred: Set<String> = []
     private var followsFrames = false
 
     var timing: Timing {
@@ -82,13 +84,26 @@ final class LiveThreadOpenState: @unchecked Sendable {
     func endReplay(environmentID: String, key: String) { lock.withLock { _ = replaying.remove(Self.slot(environmentID, key)) } }
     func isReplaying(environmentID: String, key: String) -> Bool { lock.withLock { replaying.contains(Self.slot(environmentID, key)) } }
 
-    func setAwaitsFirstPage(_ awaits: Bool, environmentID: String, key: String) {
+    func holdSubscription(environmentID: String, key: String) { lock.withLock { holds[Self.slot(environmentID, key), default: 0] += 1 } }
+
+    /// Ends one hold; true when it was the last and somebody asked for the subscription meanwhile.
+    func releaseSubscription(environmentID: String, key: String) -> Bool {
         lock.withLock {
-            if awaits { awaiting.insert(Self.slot(environmentID, key)) } else { awaiting.remove(Self.slot(environmentID, key)) }
+            let slot = Self.slot(environmentID, key), left = (holds[slot] ?? 1) - 1
+            holds[slot] = left > 0 ? left : nil
+            return left <= 0 && deferred.remove(slot) != nil
         }
     }
 
-    func awaitsFirstPage(environmentID: String, key: String) -> Bool { lock.withLock { awaiting.contains(Self.slot(environmentID, key)) } }
+    /// True while a load holds this subscription back. It is then remembered for the release.
+    func defersSubscription(environmentID: String, key: String) -> Bool {
+        lock.withLock {
+            let slot = Self.slot(environmentID, key)
+            guard holds[slot] != nil else { return false }
+            deferred.insert(slot)
+            return true
+        }
+    }
 }
 
 private enum LiveThreadOpenAssociation {

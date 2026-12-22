@@ -36,6 +36,8 @@ public final class ThreadOpenStatus {
     /// Reads the window behind the first page; true once older messages arrived.
     @ObservationIgnored var filling: Task<Bool, Never>?
     @ObservationIgnored var failedSocketID: String?
+    /// Why the last send waits, shown until the machine confirms the open requests.
+    @ObservationIgnored var heldSendMessage: String?
     /// Frames of this thread arrived after its load failed, so the connection works again.
     @ObservationIgnored var heardSinceFailure = false
 
@@ -191,9 +193,11 @@ extension ThreadDetailViewModel {
         if wasOffline, case .up = status, isDetailLoaded { requestLiveRefresh(debounceMs: 150) }
     }
 
-    func readOpenPage() async throws -> ThreadOpenPage {
+    func readOpenPage(fillsGap: Bool) async throws -> ThreadOpenPage {
         try await resolveOpenClient()
-        if let opener = opening.client { return try await opener.readThread(threadID: threadID, machineID: machineID) }
+        if let opener = opening.client {
+            return try await opener.readThread(threadID: threadID, machineID: machineID, fillsGap: fillsGap)
+        }
         let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
         return ThreadOpenPage(
             detail: detail, savedAt: detail.connection.snapshotCapturedAt, isFromHost: !detail.isMachineOffline, lineCount: detail.messages.count
@@ -211,6 +215,10 @@ extension ThreadDetailViewModel {
             savedAt: page.isFromHost ? page.savedAt ?? opening.now() : page.savedAt, isFromHost: page.isFromHost,
             confirmsRequests: page.isFromHost || opening.client == nil
         )
+        if opening.requestsConfirmed, let held = opening.heldSendMessage {
+            if sendErrorMessage == held { sendErrorMessage = nil }
+            opening.heldSendMessage = nil
+        }
         syncSocketStatus()
     }
 
@@ -227,6 +235,15 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// A message cannot settle an approval that the machine has not confirmed. Says so instead of keeping the draft in silence.
+    func explainHeldSend() {
+        guard !opening.requestsConfirmed else { return }
+        let copy = ThreadOpenCopy(machine: openMachineName, locale: GoatL10n.activeLocale)
+        let message = opening.isRequesting ? copy.checkingRequest : linkState == .offline ? copy.isOffline : copy.couldNotUpdate
+        opening.heldSendMessage = message
+        sendErrorMessage = message
+    }
+
     /// A failed load is tried again on its own only when something changed: another socket, or frames of this thread.
     var retriesFailedLoad: Bool {
         guard let opener = opening.client, let failure = opening.failure else { return true }
@@ -241,7 +258,11 @@ extension ThreadDetailViewModel {
     func settleOpening(_ hold: UUID, page: ThreadOpenPage) {
         opening.isFirstPagePending = false
         guard let opener = opening.client, page.isFromHost else {
-            _ = opening.endHold(hold)
+            guard let waited = opening.endHold(hold), let opener = opening.client else { return }
+            // A connection that came up while the saved messages were read is used now.
+            var isUp = false
+            if case .up = opener.threadSocketStatus(threadID: threadID, machineID: machineID) { isUp = true }
+            if waited || isUp { requestLiveRefresh(debounceMs: 150) }
             return
         }
         let missing = ThreadHistoryPageMerger.defaultPageLimit - page.lineCount

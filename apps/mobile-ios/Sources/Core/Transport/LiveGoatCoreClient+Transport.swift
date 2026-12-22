@@ -287,10 +287,7 @@ extension LiveGoatCoreClient {
         guard let focused else { return }
         if let target = try? resolveReadPageTarget(threadID: HostScopedThreadID.format(environmentID: focused.envID, threadID: focused.rawThreadID), machineID: focused.envID) {
             guard target.transportEnvironmentID == environmentID else { return }
-            // A screen still waiting for its first page reads that first and subscribes afterwards; the notification below starts it.
-            if !threadOpens.awaitsFirstPage(environmentID: environmentID, key: target.subscriptionKey) {
-                ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire)
-            }
+            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire)
             let notifyEnv = (target.remoteMachineWire?["nodeId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? focused.envID
             notifyThreadChanged(environmentID: notifyEnv, rawThreadID: target.wireThreadID)
         } else if focused.envID == environmentID {
@@ -299,8 +296,13 @@ extension LiveGoatCoreClient {
         }
     }
 
-    func ensureThreadSubscribed(environmentID: String, rawThreadID: String, remoteMachineWire: [String: Any]? = nil) {
+    /// While a thread waits for its first page only the load itself subscribes (`afterFirstPage`), once the page settled. Any
+    /// other caller's request waits for the end of the load.
+    func ensureThreadSubscribed(
+        environmentID: String, rawThreadID: String, remoteMachineWire: [String: Any]? = nil, afterFirstPage: Bool = false
+    ) {
         let subKey = Self.threadSubscriptionKey(rawThreadID: rawThreadID, remoteNodeID: remoteMachineWire?["nodeId"] as? String)
+        if !afterFirstPage, threadOpens.defersSubscription(environmentID: environmentID, key: subKey) { return }
         let scopeID = "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subKey)"
         // One at a time: ending an evicted thread must not overtake the same thread being subscribed again.
         threadOpens.subscriptionOrder.lock()

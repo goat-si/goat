@@ -420,6 +420,9 @@ public final class ThreadDetailViewModel {
         if !hadMessages { loadState = .loading }
         let hold = opening.beginHold(), request = opening.beginRequest(announcesSync: true)
         defer { opening.endRequest(request) }
+        // Before anything waits: the screen's other feeds ask for the same subscription right away.
+        var release = (opening.client ?? Self.readyLiveClient(client))?.holdSubscription(threadID: threadID, machineID: machineID)
+        defer { release?() }
         let requested = beginSnapshotRequest()
         var cachedPaint: Duration?
         func log(_ outcome: String, firstPage: Duration? = nil) {
@@ -429,13 +432,15 @@ public final class ThreadDetailViewModel {
         }
         do {
             try await resolveOpenClient()
+            if release == nil { release = opening.client?.holdSubscription(threadID: threadID, machineID: machineID) }
             if !hadMessages, let saved = try? await opening.client?.savedThread(threadID: threadID, machineID: machineID),
                gen == explicitLoadGeneration {
                 show(saved, requestedAt: requested)
                 cachedPaint = ContinuousClock.now - started
                 onFirstContent?()
             }
-            let page = try await readOpenPage()
+            // Without messages on screen the short page shows at once and the window behind it fills afterwards.
+            let page = try await readOpenPage(fillsGap: hadMessages)
             guard gen == explicitLoadGeneration else {
                 _ = opening.endHold(hold)
                 return
@@ -483,7 +488,7 @@ public final class ThreadDetailViewModel {
         let request = opening.beginRequest(announcesSync: isAsked)
         defer { opening.endRequest(request) }
         do {
-            let page = try await readOpenPage()
+            let page = try await readOpenPage(fillsGap: true)
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
             show(page, requestedAt: requested)
         } catch {

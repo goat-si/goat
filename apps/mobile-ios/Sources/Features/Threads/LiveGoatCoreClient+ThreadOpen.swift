@@ -42,8 +42,11 @@ public enum ThreadOpenError: Error, LocalizedError, Sendable, Equatable {
 /// paging is, so `GoatCoreClientProtocol` stays as it is.
 public protocol ThreadOpenClient: Sendable {
     func savedThread(threadID: String, machineID: String?) async throws -> ThreadOpenPage?
-    /// The newest messages. Without a connection these are the saved ones, with `isFromHost` false.
-    func readThread(threadID: String, machineID: String?) async throws -> ThreadOpenPage
+    /// The newest messages. Without a connection these are the saved ones, with `isFromHost` false. `fillsGap`: when more was
+    /// written than a short page holds, the lines before it are read too, so a screen with messages keeps a full window.
+    func readThread(threadID: String, machineID: String?, fillsGap: Bool) async throws -> ThreadOpenPage
+    /// Keeps every subscription of this thread behind its first page until the returned closure is called.
+    func holdSubscription(threadID: String, machineID: String?) -> () -> Void
     /// The `limit` lines before the ones already held; nil when there are none.
     func fillThread(threadID: String, machineID: String?, limit: Int) async throws -> ThreadOpenPage?
     /// Returns once the subscription that follows a first page has caught up.
@@ -88,27 +91,50 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         return try await openPage(target, threadID: threadID, machineID: machineID, page: page, isFromHost: false)
     }
 
-    public func readThread(threadID: String, machineID: String?) async throws -> ThreadOpenPage {
+    public func holdSubscription(threadID: String, machineID: String?) -> () -> Void {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return {} }
+        return holdSubscription(target)
+    }
+
+    private func holdSubscription(_ target: ReadPageTarget) -> () -> Void {
+        threadOpens.holdSubscription(environmentID: target.transportEnvironmentID, key: target.subscriptionKey)
+        return { [weak self] in
+            guard let self, self.threadOpens.releaseSubscription(
+                environmentID: target.transportEnvironmentID, key: target.subscriptionKey
+            ) else { return }
+            self.ensureThreadSubscribed(
+                environmentID: target.transportEnvironmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire
+            )
+        }
+    }
+
+    public func readThread(threadID: String, machineID: String?, fillsGap: Bool) async throws -> ThreadOpenPage {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         guard !isSignInRequired(target) else { throw ThreadOpenError.signInRequired }
-        let environmentID = target.transportEnvironmentID, key = target.subscriptionKey
+        let environmentID = target.transportEnvironmentID
         guard lock.withLock({ pairedMachines[environmentID] != nil || socketIDByEnv[environmentID] != nil }) else {
             throw GoatCoreError.environmentOffline(environmentID: environmentID)
         }
-        if lock.withLock({ subscribedThreadsByEnv[environmentID]?.contains(key) != true }) {
-            threadOpens.setAwaitsFirstPage(true, environmentID: environmentID, key: key)
-        }
+        let release = holdSubscription(target)
+        defer { release() }
+        let heldOldest = fillsGap ? historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.oldestSeq : nil
         do {
             let page = try await loadThread(threadID: threadID, machineID: machineID, limit: Self.firstPageLimit)
-            guard page.isFromHost, page.detail.hasMoreHistory, lacksOpenRequest(target, detail: page.detail),
-                  let filled = try? await fillThread(
-                      threadID: threadID, machineID: machineID, limit: ThreadHistoryPageMerger.defaultPageLimit - Self.firstPageLimit
-                  ) else { return page }
+            let missing = ThreadHistoryPageMerger.defaultPageLimit - page.lineCount
+            guard page.isFromHost, page.detail.hasMoreHistory, missing > 0,
+                  lacksOpenRequest(target, detail: page.detail) || replaced(heldOldest, target),
+                  let filled = try? await fillThread(threadID: threadID, machineID: machineID, limit: missing) else { return page }
             return filled
         } catch {
             if isSignInRequired(target) { throw ThreadOpenError.signInRequired }
             throw error
         }
+    }
+
+    /// The new page did not touch the lines held before, so those are gone.
+    private func replaced(_ heldOldest: UInt64?, _ target: ReadPageTarget) -> Bool {
+        guard let heldOldest, let oldest = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.oldestSeq else { return false }
+        return heldOldest < oldest
     }
 
     /// The card says the thread waits for an answer, and the first page is too short to show what it asks.
@@ -171,9 +197,9 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     }
 
     private func subscribe(_ target: ReadPageTarget) {
-        threadOpens.setAwaitsFirstPage(false, environmentID: target.transportEnvironmentID, key: target.subscriptionKey)
         ensureThreadSubscribed(
-            environmentID: target.transportEnvironmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire
+            environmentID: target.transportEnvironmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire,
+            afterFirstPage: true
         )
     }
 
