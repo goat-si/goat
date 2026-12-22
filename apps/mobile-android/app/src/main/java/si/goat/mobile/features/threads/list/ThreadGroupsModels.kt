@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.list
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.threads.ThreadListStatus
 
 /** Open enum matching Rust `ThreadGroupRole` (`crates/goat2-contracts/src/thread_group.rs:50-56`). */
 enum class ThreadGroupRole(val wireValue: String) {
@@ -56,13 +57,18 @@ data class ThreadGroupCardInfo(
     val threadId: String,
     val machineId: String?,
     val title: String?,
-    val status: String,
+    val status: ThreadListStatus,
     val needsYou: Boolean = false,
     val openPrCount: Int = 0,
     /** The machine id the groups' host uses for this thread; null when the thread is on that host itself. */
     val wireMachineId: String? = null,
     val canJoinGroup: Boolean = false,
-)
+) {
+    val isRunning: Boolean get() = status == ThreadListStatus.WORKING
+
+    /** The groups' machine has this thread: it runs there, or on a machine it relays. */
+    fun isKnownTo(environmentId: String): Boolean = machineId == environmentId || wireMachineId != null
+}
 
 data class ThreadGroupsFramePayload(
     val subId: String,

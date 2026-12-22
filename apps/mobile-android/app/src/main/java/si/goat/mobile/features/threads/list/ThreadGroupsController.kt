@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -33,6 +34,8 @@ data class ThreadGroupsUiState(
 data class LiveAttentionUiState(
     val events: List<ChannelAttentionEventRecord> = emptyList(),
     val dismissedEventIds: Set<String> = emptySet(),
+    /** Events the host sent again from before this phone started to listen (web `coordinator.ts:606-607`). */
+    val replayedEventIds: Set<String> = emptySet(),
     val lastSequence: Long? = null,
     val gap: AttentionGapNotice? = null,
     val live: Boolean = false,
@@ -45,19 +48,18 @@ data class LiveAttentionUiState(
  * Phase 3A manual thread groups & live attention subscription/mutation controller (`U-P0-13`,
  * mirroring Web `features/orchestration/useThreadGroups.ts` & `useBoardAttention.ts`).
  *
- * Mount point note (strict zero-overlap):
- * - Host frame ingress (`thread_groups` & `attention` HostFrames) forwards into [onHostFrame] from
- *   `core/rpc/LiveGoatCoreClientFrames.kt` (owned by sibling frame-bus lane).
- * - UI surfaces [ThreadGroupsSection] and [LiveAttentionStrip] mount inside the Threads list
- *   container (`ThreadsListV2Partition.kt` / `ThreadsListScreen.kt`, outside AND-20-19F ownership).
+ * [ThreadGroupsHub] keeps one for each connected machine. [stop] ends the subscriptions and keeps the state, and the
+ * next [start] continues after the last attention event.
  */
 internal class ThreadGroupsAndAttentionController(
     private val rpc: LiveViewHostRpc?,
-    private val environmentId: String?,
+    val environmentId: String?,
     private val scope: CoroutineScope,
     private val localeProvider: () -> Locale = { Locale.getDefault() },
+    private val folds: ThreadGroupFolds = ThreadGroupFolds(),
+    private val startedAtEpochMs: Long = System.currentTimeMillis(),
 ) {
-    private val _groupsState = MutableStateFlow(ThreadGroupsUiState())
+    private val _groupsState = MutableStateFlow(ThreadGroupsUiState(collapsedGroupIds = folds.groupIds))
     val groupsState: StateFlow<ThreadGroupsUiState> = _groupsState.asStateFlow()
 
     private val _attentionState = MutableStateFlow(LiveAttentionUiState())
@@ -158,9 +160,12 @@ internal class ThreadGroupsAndAttentionController(
                 val expectedSub = attentionSubId
                 if (expectedSub != null && parsed.subId != expectedSub) return false
                 _attentionState.update { current ->
+                    // After a reconnect the host may send events again that this phone already had or dropped.
+                    val fresh = parsed.events.filter { event -> current.lastSequence?.let { event.sequence > it } != false }
+                    val replayed = if (current.lastSequence != null) emptySet() else fresh.filter(::isOldNews).mapTo(HashSet()) { it.eventId }
                     val mergedById = LinkedHashMap<String, ChannelAttentionEventRecord>()
                     current.events.forEach { mergedById[it.eventId] = it }
-                    parsed.events.forEach { mergedById[it.eventId] = it }
+                    fresh.forEach { mergedById[it.eventId] = it }
                     val ordered = mergedById.values
                         .sortedWith(compareByDescending<ChannelAttentionEventRecord> { it.sequence }.thenByDescending { it.occurredAt })
                         .take(MAX_ATTENTION_EVENTS)
@@ -172,6 +177,7 @@ internal class ThreadGroupsAndAttentionController(
                     val nextSeq = seqCandidates.maxOrNull()
                     current.copy(
                         events = ordered,
+                        replayedEventIds = current.replayedEventIds + replayed,
                         lastSequence = nextSeq,
                         gap = parsed.gap ?: current.gap,
                         live = true,
@@ -184,15 +190,12 @@ internal class ThreadGroupsAndAttentionController(
     }
 
     fun toggleCollapse(groupId: String) {
-        _groupsState.update { current ->
-            val next = if (groupId in current.collapsedGroupIds) {
-                current.collapsedGroupIds - groupId
-            } else {
-                current.collapsedGroupIds + groupId
-            }
-            current.copy(collapsedGroupIds = next)
-        }
+        val folded = folds.toggle(groupId)
+        _groupsState.update { it.copy(collapsedGroupIds = folded) }
     }
+
+    private fun isOldNews(event: ChannelAttentionEventRecord): Boolean =
+        (LiveGoatCoreClientProjections.parseRfc3339Ms(event.occurredAt) ?: 0L) < startedAtEpochMs
 
     fun toggleBoard(groupId: String) {
         _groupsState.update { current ->
@@ -200,8 +203,10 @@ internal class ThreadGroupsAndAttentionController(
         }
     }
 
-    fun dismissAttentionEvent(eventId: String) {
-        _attentionState.update { it.copy(dismissedEventIds = it.dismissedEventIds + eventId) }
+    /** Dismisses an event and the older ones of its thread, which would otherwise take its place. */
+    fun dismissAttentionThrough(event: ChannelAttentionEventRecord) = _attentionState.update { current ->
+        val ended = current.events.filter { it.threadId == event.threadId && it.sequence <= event.sequence }.map { it.eventId }
+        current.copy(dismissedEventIds = current.dismissedEventIds + ended + event.eventId)
     }
 
     fun dismissAttentionGap() {
@@ -236,6 +241,7 @@ internal class ThreadGroupsAndAttentionController(
                     .sortedWith(compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt }.thenBy { it.groupId })
                 current.copy(groups = merged, errorMessage = null)
             }
+            members.forEach { leaveOtherPersonGroups(created.groupId, it) }
         }
     }
 
@@ -301,6 +307,7 @@ internal class ThreadGroupsAndAttentionController(
     fun deleteGroup(groupId: String, expectedRevision: Long?) {
         val params = ThreadGroupsWireCodec.deleteGroupParams(groupId, expectedRevision) ?: return
         dispatchOrchestration(busyKey = groupId, isCreate = false, params = params) { _ ->
+            folds.forget(groupId)
             _groupsState.update { current ->
                 current.copy(
                     groups = current.groups.filterNot { it.groupId == groupId },
