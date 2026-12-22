@@ -1,10 +1,5 @@
 package si.goat.mobile.features.devtools.terminal
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
 /** Keys typed while a terminal reconnects, in order. They reach the shell once it is back (iOS reconnectingInputs). */
 internal class TerminalReconnectBuffer(private val limitBytes: Int = LIMIT_BYTES) {
     private val inputs = mutableMapOf<String, ArrayDeque<String>>()
@@ -41,50 +36,47 @@ internal class TerminalReconnectBuffer(private val limitBytes: Int = LIMIT_BYTES
     }
 }
 
-/** Decides when held input goes out: when its terminal reports back, or a moment after a send found no connection. */
-internal class TerminalHeldInputs(
-    private val scope: () -> CoroutineScope,
-    /** The terminal is being reattached; its own answer releases the input. */
-    private val isReattaching: (sessionId: String) -> Boolean,
-    private val send: (sessionId: String, inputs: List<String>) -> Unit,
-) {
+/** Input that waits for its terminal, and the shell it was typed for. */
+internal class TerminalHeldInputs {
     private val buffer = TerminalReconnectBuffer()
-    private var retryJob: Job? = null
+    private val shells = mutableMapOf<String, Long>()
 
     fun counts(): Map<String, Int> = buffer.counts()
 
-    /** Keys typed now must wait, behind those already waiting. */
-    fun mustHold(sessionId: String): Boolean = buffer.count(sessionId) > 0 || isReattaching(sessionId)
+    fun isHolding(sessionId: String): Boolean = buffer.count(sessionId) > 0
 
-    fun hold(sessionId: String, input: String): Boolean = buffer.add(sessionId, input)
+    fun hold(sessionId: String, input: String, shell: Long): Boolean {
+        shells.getOrPut(sessionId) { shell }
+        return buffer.add(sessionId, input)
+    }
 
-    /** The phone has no connection to the machine. It comes back on its own, so sending is tried again until it does. */
-    fun connectionLost(sessionId: String, unsent: List<String>) {
+    /** Sending [unsent] found no connection; it goes ahead of anything typed since. */
+    fun putBack(sessionId: String, unsent: List<String>, shell: Long) {
+        shells.getOrPut(sessionId) { shell }
         buffer.putBack(sessionId, unsent)
-        retryJob?.cancel()
-        retryJob = scope().launch {
-            delay(RETRY_MS)
-            buffer.counts().keys.filterNot(isReattaching).forEach(::release)
-        }
     }
 
-    fun release(sessionId: String) {
+    /** What to send now that [sessionId] is back running [shell]. Null when it was typed for another shell, and is gone. */
+    fun release(sessionId: String, shell: Long): List<String>? {
+        val typedFor = shells.remove(sessionId)
         val inputs = buffer.take(sessionId)
-        if (inputs.isNotEmpty()) send(sessionId, inputs)
+        return inputs.takeIf { it.isEmpty() || typedFor == shell }
     }
 
-    fun move(from: String, to: String) = buffer.move(from, to)
+    /** Reconnecting gave the terminal a new id, which starts counting its shells again. */
+    fun move(from: String, to: String, shell: Long) {
+        if (from == to) return
+        shells.remove(from)?.let { shells[to] = shell }
+        buffer.move(from, to)
+    }
 
     fun drop(sessionId: String) {
+        shells.remove(sessionId)
         buffer.take(sessionId)
     }
 
     fun clear() {
-        retryJob?.cancel()
+        shells.clear()
         buffer.clear()
-    }
-
-    companion object {
-        internal const val RETRY_MS = 1_000L
     }
 }

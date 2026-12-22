@@ -49,7 +49,8 @@ open class GoatTerminalCoreView(
     set(value) {
       if (field == value || value <= 0) return
       field = value
-      onCapture?.invoke(mapOf("text" to screenText()))
+      val frame = if (terminalHandle == 0L) null else TerminalFrame.decode(bridge.nativeSnapshot(terminalHandle))
+      onCapture?.invoke(mapOf("text" to frame?.capturedText().orEmpty()))
     }
 
   /** What is on screen now, as plain text. */
@@ -515,7 +516,8 @@ open class GoatTerminalCoreView(
     renderSnapshot()
   }
 
-  fun writeOutput(data: String, reset: Boolean) {
+  /** [replay]: the host repeats old output, whose questions must not be answered again. */
+  fun writeOutput(data: String, reset: Boolean, replay: Boolean = false) {
     if (isCleanedUp) return
     val output = streamedOutput ?: TerminalOutputBuffer()
     val bytes = data.toByteArray(Charsets.UTF_8)
@@ -525,7 +527,7 @@ open class GoatTerminalCoreView(
       recreateTerminal()
     } else if (terminalHandle != 0L) {
       // Fed at once (replies to device queries keep their timing); drawn once per frame.
-      feedOutput(bytes)
+      feedOutput(bytes, replay)
       renderScheduler.invalidate()
     }
   }

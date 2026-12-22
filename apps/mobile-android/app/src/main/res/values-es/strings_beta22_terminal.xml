@@ -29,4 +29,6 @@
     <string name="b22_terminal_read_only">Solo lectura. Este teléfono no puede escribir en las terminales de este equipo.</string>
     <string name="b22_terminal_no_read_title">Sin acceso a la terminal</string>
     <string name="b22_terminal_no_read_detail">Este teléfono se vinculó sin permiso para ver las terminales de este equipo.</string>
+    <string name="b22_terminal_queue_dropped">El shell se reinició, así que no se envió lo que escribiste durante la reconexión.</string>
+    <string name="b22_terminal_open_failed">No se pudo abrir la terminal. Inténtalo de nuevo.</string>
 </resources>

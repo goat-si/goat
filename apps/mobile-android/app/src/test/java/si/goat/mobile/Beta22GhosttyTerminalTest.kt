@@ -24,8 +24,6 @@ import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -50,20 +48,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.util.ReflectionHelpers
-import si.goat.mobile.core.auth.ConnectionRouteKind
-import si.goat.mobile.core.auth.HostConnectionSummary
-import si.goat.mobile.core.ffi.RustNormalizedHostFrame
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
-import si.goat.mobile.features.devtools.LiveTerminalFrameState
-import si.goat.mobile.features.devtools.LiveTerminalStreamClient
 import si.goat.mobile.features.devtools.TerminalDimensions
 import si.goat.mobile.features.devtools.terminal.LaunchedTerminal
 import si.goat.mobile.features.devtools.terminal.LauncherMachine
@@ -74,8 +62,6 @@ import si.goat.mobile.features.devtools.terminal.NewTerminalLogic
 import si.goat.mobile.features.devtools.terminal.NewTerminalMemory
 import si.goat.mobile.features.devtools.terminal.NewTerminalScreen
 import si.goat.mobile.features.devtools.terminal.TerminalAccess
-import si.goat.mobile.features.devtools.terminal.TerminalEmulationClient
-import si.goat.mobile.features.devtools.terminal.TerminalHeldInputs
 import si.goat.mobile.features.devtools.terminal.TerminalQuickKey
 import si.goat.mobile.features.devtools.terminal.TerminalRawOutput
 import si.goat.mobile.features.devtools.terminal.TerminalScreen
@@ -87,7 +73,6 @@ import si.goat.mobile.features.devtools.terminal.terminalAccess
 import si.goat.mobile.features.devtools.terminal.terminalHardwareKeySequence
 import si.goat.mobile.features.devtools.terminal.terminalRawOutput
 import si.goat.mobile.features.devtools.terminal.typesLayoutCharacterWithAlt
-import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
@@ -99,7 +84,6 @@ import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.newTerminalLauncher
 import si.goat.mobile.navigation.registerWorkspaceDestinations
-import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.terminal.GoatTerminalCoreView
 
 /** Android Beta .22 lane A1: full-screen terminal programs, the new-terminal picker, and typing across reconnects. */
@@ -124,7 +108,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun aFullScreenProgramIsDrawnOnATerminalGrid() {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val activity = render { TerminalScreen("env-1::thr-1", host, {}, environmentId = "env-1") }
         host.output("$ top\r\n")
         host.output("\u001B[?1049h\u001B[2J\u001B[3;5Hrow three\u001B[1;1Hfirst\u001B[2B\u001B[1Gx")
@@ -142,19 +126,30 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun theGridFollowsThePhoneAndTheProgramGetsItsAnswers() {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val activity = render { TerminalScreen("env-1::thr-1", host, {}, environmentId = "env-1") }
         val (cols, rows) = settledGrid(host)
         assertTrue("$cols columns", cols in 30..80)
         assertTrue("$rows rows", rows in 10..80)
 
-        // A replay repeats old questions; answering them would type into the shell.
-        host.frames.handleTerminalOutput("env-1", host.outputFrame("\u001B[6nold").put("reset", true))
+        // The screen is open before the history arrives, in more than one frame. It holds old questions, and
+        // answering those would type into the shell.
+        host.attach("\u001B[6nold", "\u001B[6n", "\u001B[c")
         idle()
         assertEquals(emptyList<String>(), host.inputs)
         host.output("\u001B[2;3H\u001B[6n")
         idle()
         assertEquals(listOf("\u001B[2;3R"), host.inputs)
+        host.attach("\u001B[6n")
+        idle()
+        assertEquals("asked while this phone was away", 1, host.inputs.size)
+        host.connected = false
+        host.output("\u001B[6n")
+        idle()
+        host.connected = true
+        host.attach()
+        idle()
+        assertEquals("a late answer is of no use", 1, host.inputs.size)
         assertEquals("the reply is no typing: nothing scrolls or composes", "old", terminal(activity).screenText().lines().first().trim())
     }
 
@@ -187,7 +182,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun theEmulatorGetsReplaysOnceAndStartsOverAfterAGap() {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val raw = host.frames.rawOutput("t1")
         host.output("abc")
         host.frames.handleTerminalOutput("env-1", host.outputFrame("abc", advance = false))
@@ -232,7 +227,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun copyingFromAFullScreenProgramTakesItsScreen() {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val activity = render { TerminalScreen("env-1::thr-1", host, {}, environmentId = "env-1") }
         host.output("\u001B[?1049h\u001B[2J\u001B[2;3Hmiddle\u001B[1;1Htop")
         idle()
@@ -248,7 +243,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun newTerminalWithoutAThreadAsksForAMachineAndFolder() {
-        val host = FakeHost().apply { showWorkspace() }
+        val host = Beta22FakeHost().apply { showWorkspace() }
         val registry = GoatDestinationRegistry().apply { registerWorkspaceDestinations(host, ThreadDraftStore(), false) { null } }
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         // What the Terminals list does (ThreadsScreenNavigation.kt resolveNewTerminalAction): a route without a thread.
@@ -269,6 +264,15 @@ class Beta22GhosttyTerminalTest {
         assertTrue(opened.getString("terminalId").startsWith("term-1-"))
         assertEquals("env-1", NewTerminalMemory(activity).lastMachineId)
         assertEquals("/home/jun/other", NewTerminalMemory(activity).lastFolder("env-1"))
+    }
+
+    @Test
+    fun theMachineThePickerWasOpenedForComesFirst() {
+        val host = Beta22FakeHost().apply { showWorkspace(miniOnline = true) }
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        NewTerminalMemory(app).remember("env-2", "~")
+        assertTrue("Folder on Studio" in texts(render { NewTerminalScreen(host, "env-1", {}, {}) }))
+        assertTrue("without one, the last used", "Folder on Mini" in texts(render { NewTerminalScreen(host, "", {}, {}) }))
     }
 
     @Test
@@ -345,7 +349,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun aMachineWithoutThreadsGetsOneForTheTerminal() = runTest(UnconfinedTestDispatcher()) {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val machine = LauncherMachine("env-1", "Studio", online = true)
         val inFolder = plan(listOf(machine), choice = NewTerminalChoice(folderMachineId = "env-1", typedFolder = "/srv/app"))
         val opened = (launchNewTerminal(host, inFolder) { "id" } as CoreValueResult.Success).value
@@ -358,7 +362,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun typingWhileReconnectingReachesTheShellAfterwards() = runTest(UnconfinedTestDispatcher()) {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val vm = openTerminal(host)
         host.exit("core_disconnected")
         vm.reconnectActiveSession()
@@ -369,9 +373,9 @@ class Beta22GhosttyTerminalTest {
         runCurrent()
         assertEquals("nothing is sent before the shell is back", emptyList<String>(), host.inputs)
         assertEquals(3, vm.uiState.value.activeHeldInputCount)
-        host.output("% ")
+        host.attach("% ", epoch = 8L)
         runCurrent()
-        assertEquals(listOf("l", "s", "\t"), host.inputs)
+        assertEquals("the host attached to the same shell again", listOf("l", "s", "\t"), host.inputs)
         assertEquals(0, vm.uiState.value.activeHeldInputCount)
         vm.sendLiveInput("x")
         runCurrent()
@@ -380,7 +384,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun aLostConnectionHoldsTypingUntilItIsBack() = runTest(UnconfinedTestDispatcher()) {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val vm = openTerminal(host)
         host.output("% ")
         host.connected = false
@@ -389,13 +393,14 @@ class Beta22GhosttyTerminalTest {
         assertEquals(3, vm.uiState.value.activeHeldInputCount)
         assertTrue(vm.uiState.value.isActiveReconnecting)
         assertEquals("no Retry card: this repairs itself", 0, vm.uiState.value.activeFailedQueuedCount)
-        advanceTimeBy(TerminalHeldInputs.RETRY_MS * 5)
         vm.sendLiveInput("d")
         assertEquals(emptyList<String>(), host.inputs)
         assertEquals("still waiting, in order", 4, vm.uiState.value.activeHeldInputCount)
 
         host.connected = true
-        advanceTimeBy(TerminalHeldInputs.RETRY_MS * 2)
+        advanceTimeBy(10_000)
+        assertEquals("a connection does not say which shell is there", emptyList<String>(), host.inputs)
+        host.attach("more output")
         runCurrent()
         assertEquals(listOf("a", "b", "c", "d"), host.inputs)
         assertFalse(vm.uiState.value.isActiveReconnecting)
@@ -403,27 +408,28 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun theReconnectBufferStopsAt64KiB() = runTest(UnconfinedTestDispatcher()) {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val vm = openTerminal(host)
         host.exit("core_disconnected")
         vm.reconnectActiveSession()
         runCurrent()
         val korean = "한".repeat(21_845) // 65,535 bytes
-        assertTrue(vm.holdWhileReconnecting(korean))
+        assertEquals(true, vm.holdWhileReconnecting(korean))
         vm.sendLiveInput("a")
         assertFalse(vm.uiState.value.heldInputFull)
         vm.sendLiveInput("b")
         assertTrue("byte 65,537 is refused, and the screen says so", vm.uiState.value.heldInputFull)
+        assertEquals("the sheet keeps what did not fit", false, vm.holdWhileReconnecting("composed"))
         assertEquals(2, vm.uiState.value.activeHeldInputCount)
-        host.output("% ")
+        host.attach("% ")
         runCurrent()
         assertEquals(korean + "a", host.inputs.joinToString(""))
-        assertFalse("connected again, a paste is sent the usual way", vm.holdWhileReconnecting("x"))
+        assertNull("connected again, a paste is sent the usual way", vm.holdWhileReconnecting("x"))
     }
 
     @Test
     fun heldTypingNeverReachesAnotherShell() = runTest(UnconfinedTestDispatcher()) {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val vm = openTerminal(host)
         host.output("% ")
         host.exit("core_disconnected")
@@ -433,21 +439,61 @@ class Beta22GhosttyTerminalTest {
         host.exit("exited")
         runCurrent()
         assertEquals(0, vm.uiState.value.activeHeldInputCount)
-        host.output("new % ")
+        host.attach("new % ", epoch = 8L)
         runCurrent()
         assertEquals(emptyList<String>(), host.inputs)
     }
 
     @Test
+    fun aNewShellUnderTheSameIdDropsWhatWasTypedForTheOldOne() = runTest(UnconfinedTestDispatcher()) {
+        val host = Beta22FakeHost()
+        val vm = openTerminal(host)
+        host.attach("% ")
+        host.exit("signaled")
+        runCurrent()
+        vm.sendLiveInput("rm -rf build\r")
+        host.attach("new % ", epoch = 8L)
+        runCurrent()
+        assertEquals("the host started another shell", emptyList<String>(), host.inputs)
+        assertTrue("and the screen says so", vm.uiState.value.heldInputDropped)
+
+        host.connected = false
+        vm.sendLiveInput("x")
+        host.connected = true
+        host.attach("newer % ", epoch = 9L)
+        runCurrent()
+        assertEquals("replaced while this phone was away", emptyList<String>(), host.inputs)
+        assertEquals(0, vm.uiState.value.activeHeldInputCount)
+        vm.sendLiveInput("y")
+        runCurrent()
+        assertEquals(listOf("y"), host.inputs)
+        assertFalse(vm.uiState.value.isActiveReconnecting)
+    }
+
+    @Test
+    fun arrowKeysFollowTheRunningProgram() = runTest(UnconfinedTestDispatcher()) {
+        val host = Beta22FakeHost()
+        val vm = openTerminal(host)
+        vm.sendQuickKey(TerminalQuickKey.ARROW_UP)
+        host.output("\u001B[?1h")
+        vm.sendQuickKey(TerminalQuickKey.ARROW_UP)
+        host.output("\u001B[?1l")
+        vm.sendQuickKey(TerminalQuickKey.ARROW_UP)
+        runCurrent()
+        assertEquals(listOf("\u001B[A", "\u001BOA", "\u001B[A"), host.inputs)
+    }
+
+    @Test
     fun theScreenShowsHowMuchIsWaiting() {
-        val host = FakeHost()
+        val host = Beta22FakeHost()
         val activity = render { TerminalScreen("env-1::thr-1", host, {}, environmentId = "env-1") }
         host.connected = false
         click(activity, "Send Tab")
         click(activity, "Send Escape")
         assertTrue("shown: " + texts(activity), "Reconnecting… (2 queued)" in texts(activity))
         host.connected = true
-        idle(2_000)
+        host.attach()
+        idle()
         assertFalse(texts(activity).any { "Reconnecting" in it })
         assertEquals(listOf("\t", "\u001B"), host.inputs)
     }
@@ -494,7 +540,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun aReadOnlyPhoneCannotTypeRestartOrClose() = runTest(UnconfinedTestDispatcher()) {
-        val host = FakeHost().apply { access.value = TerminalAccess(canOperate = false) }
+        val host = Beta22FakeHost().apply { access.value = TerminalAccess(canOperate = false) }
         val vm = openTerminal(host)
         host.output("% ")
         val before = host.methods.toList()
@@ -502,7 +548,7 @@ class Beta22GhosttyTerminalTest {
         vm.sendQuickKey(TerminalQuickKey.CTRL_C)
         vm.updateCommandInput("ls")
         vm.submitCommand()
-        vm.sendTerminalReply("\u001B[1;1R")
+        vm.sendTerminalReply("t1", "\u001B[1;1R")
         vm.requestRestartActiveSession()
         vm.confirmRestartSession()
         vm.requestKillActiveSession()
@@ -526,7 +572,7 @@ class Beta22GhosttyTerminalTest {
 
     @Test
     fun aReadOnlyPhoneShowsTheTerminalWithoutKeys() {
-        val host = FakeHost().apply { access.value = TerminalAccess(canOperate = false) }
+        val host = Beta22FakeHost().apply { access.value = TerminalAccess(canOperate = false) }
         val activity = render { TerminalScreen("env-1::thr-1", host, {}, environmentId = "env-1") }
         host.output("watching")
         idle()
@@ -565,6 +611,35 @@ class Beta22GhosttyTerminalTest {
         assertSame("the live client's output is the frames' output", frames.terminalState.rawOutput("t1"), client.terminalRawOutput("t1"))
     }
 
+    @Test
+    fun theLiveClientTellsAReplayFromNewOutput() = runTest {
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = FakeNativeClientBridge(),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        cleanups.addLast { client.runtime.scope.cancel() }
+        val frames = client.runtime.frames
+        frames.hostFrameRouterOverride = { raw -> routed(raw) }
+        fun receive(type: String, subId: String = "sub-1", fields: JSONObject.() -> Unit) = frames.handleInboundFrame(
+            "env-1", "sock-1", JSONObject().put("type", type).put("subId", subId).put("terminalId", "t1").apply(fields).toString(),
+        )
+        fun cursor(position: Long) = JSONObject().put("epoch", 5L).put("position", position)
+        fun output(data: String, position: Long) = receive("terminal_output") { put("data", data).put("cursor", cursor(position)) }
+        val raw = frames.terminalState.rawOutput("t1")
+        val start = raw.readFrom(null).next
+        receive("terminal_status") { put("status", "running").put("live", true) }
+        receive("terminal_resume") { put("cursor", cursor(3)).put("resumed", false) }
+        output("one", 3)
+        receive("terminal_resized", subId = "sub-other") { put("cols", 80).put("rows", 24) }
+        output("two", 6)
+        receive("terminal_resized") { put("cols", 80).put("rows", 24) }
+        output("live", 10)
+        val delta = raw.readFrom(start)
+        assertEquals("onetwolive" to 6, delta.data to delta.replayedLength)
+        assertEquals(TerminalRawOutput.Attachment(count = 1L), raw.attachment.value)
+    }
+
     // ---- Evidence ----
 
     /** Draws the changed screens from this build into app/build/outputs/beta22-terminal. */
@@ -572,7 +647,7 @@ class Beta22GhosttyTerminalTest {
     fun rendersTheChangedScreens() {
         for (dark in listOf(true, false)) {
             val suffix = if (dark) "dark" else "light"
-            val htop = FakeHost()
+            val htop = Beta22FakeHost()
             val terminal = render(dark) { TerminalScreen("env-1::thr-1", htop, {}, environmentId = "env-1") }
             htop.output(demoHtop(settledGrid(htop)))
             idle()
@@ -581,14 +656,14 @@ class Beta22GhosttyTerminalTest {
             click(terminal, "Send Tab")
             capture(terminal, "terminal-reconnecting-$suffix")
 
-            val watching = FakeHost().apply { access.value = TerminalAccess(canOperate = false) }
+            val watching = Beta22FakeHost().apply { access.value = TerminalAccess(canOperate = false) }
             val readOnly = render(dark) { TerminalScreen("env-1::thr-1", watching, {}, environmentId = "env-1") }
             watching.output("$ pnpm test\r\n\u001B[32m\u2713\u001B[0m 한글 출력 3 passed\r\n$ ")
             idle()
             capture(readOnly, "terminal-read-only-$suffix")
 
             val picker = render(dark) {
-                NewTerminalScreen(FakeHost().apply { showWorkspace() }, "env-1", {}, {})
+                NewTerminalScreen(Beta22FakeHost().apply { showWorkspace() }, "env-1", {}, {})
             }
             capture(picker, "new-terminal-$suffix")
         }
@@ -611,113 +686,11 @@ class Beta22GhosttyTerminalTest {
         append("\u001B[?25l")
     }
 
-    // ---- Fakes ----
-
-    private fun TestScope.openTerminal(host: FakeHost): TerminalViewModel =
+    private fun TestScope.openTerminal(host: Beta22FakeHost): TerminalViewModel =
         TerminalViewModel(threadId = "env-1::thr-1", coreClient = host, scope = backgroundScope, environmentId = "env-1").also {
             it.load()
             runCurrent()
         }
-
-    /** Runs the app's real frame and session code. Only the wire is fake. */
-    private class FakeHost(
-        private val base: PreviewGoatCoreClient = PreviewGoatCoreClient(),
-    ) : GoatCoreClient by base, LiveTerminalStreamClient, LiveViewHostRpc, TerminalEmulationClient {
-        val frames = LiveTerminalFrameState(clockMs = { 1_000L }, outputCoalesceMs = 0L)
-        val inputs = mutableListOf<String>()
-        val requests = mutableListOf<Pair<String, JSONObject>>()
-        val methods get() = requests.map { it.first }
-        val resizes = mutableListOf<Pair<Int, Int>>()
-        val access = MutableStateFlow(TerminalAccess())
-        var connected = true
-        private var position = 0L
-        private val shown = MutableStateFlow(base.workspace.value)
-        override val workspace: StateFlow<WorkspaceSnapshot> get() = shown
-
-        /** Two machines; the first has threads in two folders. */
-        fun showWorkspace() {
-            fun machine(id: String, name: String, online: Boolean) = HostConnectionSummary(
-                id = id, name = name, routeKind = ConnectionRouteKind.PEN_RELAY, endpointSummary = "", isActive = online, isOnline = online,
-            )
-            fun thread(id: String, folder: String, usedAt: Long) = ThreadSummary(
-                id = "env-1::$id", title = id, projectName = "", environmentName = "Studio", updatedRelativeLabel = "",
-                environmentId = "env-1", workspaceRoot = folder, updatedEpochMs = usedAt,
-            )
-            shown.value = shown.value.copy(
-                hosts = listOf(machine("env-1", "Studio", true), machine("env-2", "Mini", false)),
-                threads = listOf(thread("thr-1", "/home/jun/repo", 2L), thread("thr-2", "/home/jun/other", 1L), thread("bot", "~", 3L)),
-            )
-        }
-
-        fun outputFrame(data: String, advance: Boolean = true): JSONObject {
-            if (advance) position += data.toByteArray().size
-            return frame("terminal_output").put("data", data).put("cursor", JSONObject().put("epoch", 7L).put("position", position))
-        }
-
-        fun output(data: String) = frames.handleTerminalOutput("env-1", outputFrame(data))
-
-        fun exit(reason: String) = frames.handleTerminalExited("env-1", frame("terminal_exited").put("reason", reason))
-
-        fun frame(type: String): JSONObject = JSONObject().put("type", type).put("subId", "sub-1").put("terminalId", "t1")
-
-        private fun answer(method: String, params: JSONObject): CoreValueResult<String> {
-            requests += method to params
-            fun terminal(id: String, cwd: String) = JSONObject().put("terminalId", id).put("threadId", params.optString("threadId"))
-                .put("cwd", cwd).put("title", "Shell").put("cols", 80).put("rows", 24).put("live", true)
-            return CoreValueResult.Success(
-                when (method) {
-                    "terminal_list" -> {
-                        val open = if (params.optString("threadId") == "thr-1") listOf(terminal("t1", "/home/jun/repo")) else emptyList()
-                        JSONObject().put("terminals", JSONArray(open))
-                    }
-                    "terminal_open" -> JSONObject().put("terminal", terminal(params.getString("terminalId"), params.getString("cwd")))
-                    "start_thread" -> JSONObject().put("threadId", "thr-new")
-                    else -> JSONObject()
-                }.toString(),
-            )
-        }
-
-        private fun send(frame: JSONObject): Boolean {
-            if (!connected) return false
-            when (frame.getString("type")) {
-                "terminal_input" -> inputs += frame.getString("data")
-                "terminal_resize" -> resizes += frame.getInt("cols") to frame.getInt("rows")
-            }
-            return true
-        }
-
-        private val surfaces = LiveGoatCoreClientDevSurfaces(
-            performRpc = { _, method, params, _ -> answer(method, params) },
-            subscribeTopic = { _, _, _, _ -> connected },
-            sendFireAndForget = { _, frame -> send(frame) },
-            terminalState = frames,
-            subscribeTopicWithId = { _, _, _, _ -> if (connected) "surface-sub" else null },
-            unsubscribeTopic = { _, _ -> },
-        )
-
-        override fun threadKey(environmentId: String, threadId: String) =
-            HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
-        override suspend fun loadTerminalSnapshot(threadId: String?) = surfaces.loadTerminalSnapshot(threadId)
-        override suspend fun selectTerminalSession(sessionId: String) = surfaces.selectTerminalSession(sessionId)
-        override suspend fun sendTerminalInput(sessionId: String, input: String) = surfaces.sendTerminalInput(sessionId, input)
-        override suspend fun reconnectTerminalSession(sessionId: String) = surfaces.reconnectTerminalSession(sessionId)
-        override fun observeTerminalSession(sessionId: String) = frames.observeSession(sessionId)
-        override suspend fun resizeTerminalSession(sessionId: String, cols: Int, rows: Int, threadId: String?) =
-            surfaces.resizeTerminalSession(sessionId, cols, rows, threadId)
-        override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
-            answer(method, params)
-        override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?) =
-            if (connected) "sub-1" else null
-        override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
-        override fun terminalRawOutput(sessionId: String) = frames.rawOutput(sessionId)
-        override fun terminalAccess(environmentId: String?) = access
-    }
-
-    private fun routed(raw: String) = RustNormalizedHostFrame(
-        kindName = "", domainName = "", wireType = JSONObject(raw).getString("type"), subId = null, reqId = null, machineNodeId = null,
-        machineName = null, threadId = null, itemId = null, botId = null, boardId = null, terminalId = null, cwd = null, sequence = null,
-        epoch = null, ok = null, count = null, errorCode = null, errorMessage = null, hasReplayGap = false, requiresResync = false, rawJson = raw,
-    )
 
     private fun render(dark: Boolean = true, content: @Composable () -> Unit): ComponentActivity {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -741,7 +714,7 @@ class Beta22GhosttyTerminalTest {
     private fun terminal(activity: ComponentActivity) = views(activity).filterIsInstance<GoatTerminalCoreView>().single()
 
     /** The grid the host was given. The resize waits for the layout and its debounce, so this polls (up to 10 s). */
-    private fun settledGrid(host: FakeHost): Pair<Int, Int> {
+    private fun settledGrid(host: Beta22FakeHost): Pair<Int, Int> {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (host.resizes.isEmpty() && System.nanoTime() < deadline) {
             idle(200)

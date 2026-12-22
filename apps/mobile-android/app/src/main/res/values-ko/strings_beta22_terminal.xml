@@ -29,4 +29,6 @@
     <string name="b22_terminal_read_only">보기 전용이에요. 이 휴대폰에는 이 컴퓨터의 터미널에 입력할 권한이 없어요.</string>
     <string name="b22_terminal_no_read_title">터미널 권한이 없어요</string>
     <string name="b22_terminal_no_read_detail">이 휴대폰은 이 컴퓨터의 터미널을 볼 권한 없이 연결됐어요.</string>
+    <string name="b22_terminal_queue_dropped">셸이 다시 시작되어 연결 중에 입력한 내용은 보내지 않았어요.</string>
+    <string name="b22_terminal_open_failed">터미널을 열지 못했어요. 다시 시도해 주세요.</string>
 </resources>

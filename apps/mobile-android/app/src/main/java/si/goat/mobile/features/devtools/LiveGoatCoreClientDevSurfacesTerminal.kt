@@ -46,6 +46,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
     private val activeTerminalSubs = ConcurrentHashMap<String, ActiveTerminalSub>()
 
     init {
+        runtime?.let { terminalState.resumeFor = it.frames::terminalResumeFor }
         // Unconfined runs on the frame's own thread, before that connection reads its next frame.
         runtime?.scope?.launch(Dispatchers.Unconfined) {
             runtime.frames.lastRoutedHostFrame.collect { frame ->

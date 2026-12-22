@@ -105,6 +105,8 @@ data class TerminalUiState(
     val heldInputs: Map<String, Int> = emptyMap(),
     /** The last input did not fit in the reconnect buffer. */
     val heldInputFull: Boolean = false,
+    /** Another shell came back, so what waited for the old one was not sent. */
+    val heldInputDropped: Boolean = false,
 ) {
     val snapshot: TerminalSnapshot?
         get() = (loadState as? TerminalLoadState.Loaded)?.snapshot
@@ -265,6 +267,7 @@ internal fun TerminalUiState.detached(liveInput: Boolean): TerminalUiState = cop
     access = TerminalAccess(),
     heldInputs = emptyMap(),
     heldInputFull = false,
+    heldInputDropped = false,
     failedQueuedInputsBySession = emptyMap(),
     failedQueueErrorBySession = emptyMap(),
 )

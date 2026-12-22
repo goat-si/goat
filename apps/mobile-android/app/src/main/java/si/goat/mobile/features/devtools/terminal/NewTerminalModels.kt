@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
 import android.content.Context
+import androidx.compose.runtime.saveable.listSaver
 import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
@@ -44,7 +45,15 @@ internal data class NewTerminalChoice(
     val pickedFolder: String? = null,
     val typedFolder: String = "",
     val query: String = "",
-)
+) {
+    companion object {
+        /** Keeps the choice when the phone is turned. */
+        val Saver = listSaver<NewTerminalChoice, String?>(
+            save = { listOf(it.machineId, it.folderMachineId, it.pickedFolder, it.typedFolder, it.query) },
+            restore = { NewTerminalChoice(it[0], it[1], it[2], it[3].orEmpty(), it[4].orEmpty()) },
+        )
+    }
+}
 
 /** Why no terminal can open yet. */
 internal enum class NewTerminalBlock { NO_MACHINES, NONE_ONLINE, OFFLINE, NO_ACCESS, NEEDS_THREAD, BAD_FOLDER }
@@ -201,14 +210,15 @@ internal data class LaunchedTerminal(val ref: GoatThreadRef, val terminalId: Str
 
 /**
  * Stages the terminal that [plan] describes for the terminal screen, which opens it. A terminal belongs to a thread: it
- * joins the machine's thread in that folder, and a machine without one gets a new empty thread first.
+ * joins the machine's thread in that folder, and a machine without one gets a new empty thread first. A failure has the
+ * host's own message, or a blank one.
  */
 internal suspend fun launchNewTerminal(
     client: GoatCoreClient,
     plan: NewTerminalPlan,
     newId: () -> String = { UUID.randomUUID().toString() },
 ): CoreValueResult<LaunchedTerminal> {
-    val machine = plan.machine?.takeIf { plan.block == null } ?: return CoreValueResult.Failure("No machine is selected.")
+    val machine = plan.machine?.takeIf { plan.block == null } ?: return CoreValueResult.Failure("")
     val ref = plan.thread?.ref ?: when (val created = createTerminalThread(client, machine.id, plan.folder, newId())) {
         is CoreValueResult.Failure -> return created
         is CoreValueResult.Success -> created.value
@@ -229,7 +239,7 @@ private suspend fun createTerminalThread(
     folder: String,
     requestId: String,
 ): CoreValueResult<GoatThreadRef> {
-    val rpc = client as? LiveViewHostRpc ?: return CoreValueResult.Failure("This connection cannot start a thread.", isUnavailable = true)
+    val rpc = client as? LiveViewHostRpc ?: return CoreValueResult.Failure("", isUnavailable = true)
     val (transport, machineRef) = resolveTerminalTransportAndMachine(client, machineId)
     val model = (client.loadNewTaskModels(machineId, "") as? CoreValueResult.Success)?.value?.defaultSelection
     val params = JSONObject().put("kind", "user").put("runtimeMode", "full-access").put("interactionMode", "default")
@@ -243,7 +253,7 @@ private suspend fun createTerminalThread(
         is CoreValueResult.Failure -> result
         is CoreValueResult.Success -> {
             val threadId = runCatching { JSONObject(result.value).optString("threadId") }.getOrDefault("")
-            if (threadId.isBlank()) CoreValueResult.Failure("Host returned no thread ID.")
+            if (threadId.isBlank()) CoreValueResult.Failure("")
             else CoreValueResult.Success(GoatThreadRef(machineId, threadId))
         }
     }

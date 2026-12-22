@@ -3,6 +3,8 @@ package si.goat.mobile.features.devtools.terminal
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,10 +70,7 @@ class TerminalViewModel(
     private var reattachJob: Job? = null
     private var closingSessionId: String? = null
     private var accessJob: Job? = null
-    private val held = TerminalHeldInputs({ activeScope }, ::isReattaching) { id, inputs ->
-        inputs.forEach { opQueue.addLast(SessionOp.SendInput(id, clientEpoch, it)) }
-        ensureDrainRunning()
-    }
+    private val held = TerminalHeldInputs()
     /** Sessions seen running here. Only the end of one of these leaves the screen, never opening an ended one. */
     private val seenLive = mutableSetOf<String>()
 
@@ -107,19 +106,9 @@ class TerminalViewModel(
         (client as? LiveViewHostRpc)?.unsubscribeLiveViewTopic(sub.environmentId, sub.subId)
     }
 
-    private fun upsertPreservingWorktree(item: TerminalSessionItem): TerminalSessionItem =
-        terminalStore.upsertItem(item).let { clamped ->
-            if (clamped.worktreePath == null && item.worktreePath != null) clamped.copy(worktreePath = item.worktreePath) else clamped
-        }
+    private fun upsertPreservingWorktree(item: TerminalSessionItem) = terminalStore.upsertPreservingWorktree(item)
 
-    private fun syncStoreFromSnapshot(snap: TerminalSnapshot, activeIdOverride: String? = snap.activeSessionId): TerminalSnapshot {
-        terminalStore.clear()
-        val clampedSessions = snap.sessions.map(::upsertPreservingWorktree)
-        val resolvedActive = activeIdOverride?.takeIf { id -> clampedSessions.any { it.sessionId == id } }
-            ?: clampedSessions.firstOrNull()?.sessionId
-        terminalStore.setActiveSession(resolvedActive)
-        return snap.copy(activeSessionId = resolvedActive, sessions = clampedSessions)
-    }
+    private fun syncStoreFromSnapshot(snap: TerminalSnapshot, activeId: String? = snap.activeSessionId) = terminalStore.replaceAll(snap, activeId)
 
     internal fun attachClient(client: GoatCoreClient) {
         if (client === activeClient) return
@@ -328,7 +317,7 @@ class TerminalViewModel(
     fun toggleBrowseMode() = _uiState.update { val next = !it.browseMode; it.copy(browseMode = next, ctrlModifierActive = !next && it.ctrlModifierActive, metaModifierActive = !next && it.metaModifierActive) }
     fun exitBrowseMode() = _uiState.update { it.copy(browseMode = false) }
     fun consumeScrollToBottom() = _uiState.update { it.copy(pendingScrollToBottomSessionId = null) }
-    fun dismissBanner() = _uiState.update { it.copy(bannerMessage = null, bannerIsError = false, heldInputFull = false) }
+    fun dismissBanner() = _uiState.update { it.copy(bannerMessage = null, bannerIsError = false, heldInputFull = false, heldInputDropped = false) }
 
     fun resizeActiveSession(cols: Int, rows: Int) {
         val state = _uiState.value
@@ -370,8 +359,7 @@ class TerminalViewModel(
         val epoch = clientEpoch
         activeScope.launch {
             val res = executeSafeOp { client.resizeTerminalSession(session.sessionId, grid.cols, grid.rows, session.threadId.ifBlank { resolvedThreadKey() }) }
-            if (epoch != clientEpoch) return@launch
-            when (res) {
+            if (epoch == clientEpoch) when (res) {
                 is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
                 is CoreValueResult.Success -> _uiState.value.sessions.firstOrNull { it.sessionId == session.sessionId }?.let { replaceSession(it.copy(dimensions = res.value)) }
             }
@@ -401,6 +389,7 @@ class TerminalViewModel(
                     activeSubscription = ActiveSubscription(sessionId, env, subId)
                 }
             }
+            client.terminalRawOutput(sessionId)?.let { output -> launch { output.attachment.collect { releaseHeldInput(sessionId) } } }
             streamClient.observeTerminalSession(sessionId).filterNotNull().collect { liveItem ->
                 if (epoch != clientEpoch || liveItem.sessionId in closedSessionIds) return@collect
                 val wasDropped = _uiState.value.sessions.any { it.sessionId == sessionId && !it.status.isInteractive }
@@ -415,7 +404,7 @@ class TerminalViewModel(
             seenLive += item.sessionId
             exitJob?.cancel()
             _uiState.update { (if (wasDropped && it.bannerIsError) it.withBanner(null) else it).copy(exitNavigationPending = false) }
-            if (!isReattaching(item.sessionId)) held.release(item.sessionId)
+            releaseHeldInput(item.sessionId)
         } else if ((item.status == TerminalStatus.EXITED || item.status == TerminalStatus.CLOSED) && item.sessionId in seenLive) {
             exitJob?.cancel()
             dropHeldInput(item.sessionId)
@@ -493,9 +482,9 @@ class TerminalViewModel(
     }
 
     fun discardFailedInputs() {
-        val session = _uiState.value.activeSession ?: return
-        pausedFailedBySession.remove(session.sessionId)
-        _uiState.update { it.withoutFailedInputs(session.sessionId) }
+        val id = _uiState.value.activeSession?.sessionId ?: return
+        pausedFailedBySession.remove(id)
+        _uiState.update { it.withoutFailedInputs(id) }
     }
 
     fun copyActiveSessionOutput(): String? {
@@ -542,17 +531,16 @@ class TerminalViewModel(
         val old = _uiState.value.sessions.firstOrNull { it.sessionId == op.sessionId }
         val result = old?.let { executeSafeOp { restartLiveTerminalSession(client, it, resolvedEnvironmentId(it)) } }
         if (op.clientEpoch != clientEpoch) return
-        if (old == null || result == null || result is CoreValueResult.Failure) {
-            return _uiState.update { it.withBanner((result as? CoreValueResult.Failure)?.message, isError = true).copy(restartingSessionId = null) }
-        }
-        val fresh = upsertPreservingWorktree(preserveSessionWorktree(old, (result as CoreValueResult.Success).value))
-        closedSessionIds += old.sessionId
+        val restarted = (result as? CoreValueResult.Success)?.value
+            ?: return _uiState.update { it.withBanner((result as? CoreValueResult.Failure)?.message, isError = true).copy(restartingSessionId = null) }
+        val fresh = upsertPreservingWorktree(preserveSessionWorktree(old, restarted))
+        closedSessionIds += op.sessionId
         closedSessionIds -= fresh.sessionId
         // Listing first records the new terminal's folder and title, and drops the old one everywhere.
         val listed = executeSafeOp { client.loadTerminalSnapshot(resolvedThreadKey()) }
         if (op.clientEpoch != clientEpoch) return
         val activeId = _uiState.value.activeSession?.sessionId
-        val nextActive = if (activeId == null || activeId == old.sessionId) fresh.sessionId else activeId
+        val nextActive = if (activeId == null || activeId == op.sessionId) fresh.sessionId else activeId
         val merged = mergeCreatedSessionIntoSnapshot(listed, _uiState.value.snapshot, fresh)
         val synced = syncStoreFromSnapshot(merged.copy(sessions = merged.sessions.filterNot { it.sessionId in closedSessionIds }), nextActive)
         _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(synced), restartingSessionId = null) }
@@ -596,16 +584,30 @@ class TerminalViewModel(
         }
     }
 
-    /** Keeps a paste for a terminal that is reconnecting. False when it can be sent now; a full buffer says so itself. */
-    fun holdWhileReconnecting(payload: String): Boolean {
-        val id = _uiState.value.activeSession?.sessionId?.takeIf(held::mustHold) ?: return false
-        holdInput(id, payload)
-        return true
+    private fun rawOutput(sessionId: String) = activeClient.terminalRawOutput(sessionId)
+    private fun attachment(sessionId: String) = rawOutput(sessionId)?.attachment?.value ?: TerminalRawOutput.Attachment()
+
+    /** Keys typed now must wait: the terminal is away, or earlier keys still wait for it. */
+    private fun mustHold(sessionId: String) = held.isHolding(sessionId) || isReattaching(sessionId) || !attachment(sessionId).current
+
+    /** Keeps a paste for a terminal that is reconnecting: whether it fit, or null when it can be sent now. */
+    fun holdWhileReconnecting(payload: String): Boolean? =
+        _uiState.value.activeSession?.sessionId?.takeIf(::mustHold)?.let { holdInput(it, payload) }
+
+    private fun holdInput(sessionId: String, payload: String): Boolean {
+        val kept = held.hold(sessionId, payload, attachment(sessionId).shell)
+        _uiState.update { it.copy(heldInputs = held.counts(), heldInputFull = !kept, heldInputDropped = false) }
+        return kept
     }
 
-    private fun holdInput(sessionId: String, payload: String) {
-        val kept = held.hold(sessionId, payload)
-        _uiState.update { it.copy(heldInputs = held.counts(), heldInputFull = !kept) }
+    /** Sends what waited once the host has caught this phone up, unless another shell runs there now. */
+    private fun releaseHeldInput(sessionId: String) {
+        val now = attachment(sessionId)
+        if (!now.current || !held.isHolding(sessionId) || isReattaching(sessionId)) return
+        val inputs = held.release(sessionId, now.shell)
+        inputs?.forEach { opQueue.addLast(SessionOp.SendInput(sessionId, clientEpoch, it)) }
+        _uiState.update { it.copy(heldInputs = held.counts(), heldInputFull = false, heldInputDropped = inputs == null) }
+        ensureDrainRunning()
     }
 
     private fun dropHeldInput(sessionId: String) {
@@ -614,25 +616,23 @@ class TerminalViewModel(
     }
 
     /** What the terminal itself answers to a program's question. Too late to be of use after a reconnect. */
-    fun sendTerminalReply(data: String) {
-        val state = _uiState.value
-        val session = state.activeSession ?: return
-        if (!state.access.canOperate || !session.status.isInteractive || held.mustHold(session.sessionId)) return
-        enqueueSendInput(session.sessionId, data)
+    fun sendTerminalReply(sessionId: String, data: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.sessionId == sessionId } ?: return
+        if (!_uiState.value.access.canOperate || !session.status.isInteractive || mustHold(sessionId)) return
+        opQueue.addLast(SessionOp.SendInput(sessionId, clientEpoch, data, isReply = true))
+        ensureDrainRunning()
     }
 
     private fun enqueueSendInput(sessionId: String, payload: String, restoreDraftOnFailure: String? = null) {
-        if (held.mustHold(sessionId)) return holdInput(sessionId, payload)
+        if (mustHold(sessionId)) { holdInput(sessionId, payload); return }
         val chunks = LiveGoatCoreClientDevSurfaces.chunkTerminalInputUtf16(payload).filter { it.isNotEmpty() }
         if (chunks.isEmpty()) return
         val items = chunks.mapIndexed { idx, chunk ->
             SessionOp.SendInput(sessionId, clientEpoch, chunk, if (idx == 0) restoreDraftOnFailure else null)
         }
-        val existingPaused = pausedFailedBySession[sessionId]
-        if (existingPaused != null && existingPaused.isNotEmpty()) {
-            existingPaused.addAll(items)
-            _uiState.update { it.copy(failedQueuedInputsBySession = it.failedQueuedInputsBySession + (sessionId to existingPaused.size)) }
-            return
+        pausedFailedBySession[sessionId]?.takeIf { it.isNotEmpty() }?.let { paused ->
+            paused.addAll(items)
+            return _uiState.update { it.copy(failedQueuedInputsBySession = it.failedQueuedInputsBySession + (sessionId to paused.size)) }
         }
         items.forEach(opQueue::addLast)
         ensureDrainRunning()
@@ -654,10 +654,11 @@ class TerminalViewModel(
                     when (op) {
                         is SessionOp.SendInput -> {
                             _uiState.update { it.copy(isSendingInput = true) }
-                            val result = executeSafeOp { client.sendTerminalInput(op.sessionId, op.payload) }
+                            val before = attachment(op.sessionId)
+                            val result = executeSafeOp { client.sendTerminalInput(op.sessionId, rawOutput(op.sessionId)?.encodeKey(op.payload) ?: op.payload) }
                             if (op.clientEpoch != clientEpoch || op.sessionId in closedSessionIds) continue
                             when (result) {
-                                is CoreValueResult.Failure -> handleSendFailure(op, result)
+                                is CoreValueResult.Failure -> handleSendFailure(op, result, before)
                                 // The live stream reports a watched session itself; this answer is older than its echo.
                                 is CoreValueResult.Success -> if (client !is LiveTerminalStreamClient || observedSessionId != op.sessionId) replaceSession(result.value)
                             }
@@ -685,7 +686,7 @@ class TerminalViewModel(
                                     val done = result.value.status.isInteractive
                                     _uiState.update { it.withBanner(if (done) TerminalStrings.reconnected(result.value.metadata.title) else null).copy(isReconnecting = false) }
                                     observeLiveSession(client, result.value.sessionId, op.clientEpoch, subscribeOnHost = true, forceResubscribe = true)
-                                    if (done) held.release(result.value.sessionId) else reportStalledReconnect(result.value.sessionId)
+                                    if (done) releaseHeldInput(result.value.sessionId) else reportStalledReconnect(result.value.sessionId)
                                 }
                             }
                         }
@@ -716,7 +717,7 @@ class TerminalViewModel(
         closedSessionIds.remove(newId)
         if (newId != oldSessionId) {
             terminalStore.removeSession(oldSessionId)
-            held.move(oldSessionId, newId)
+            held.move(oldSessionId, newId, attachment(newId).shell)
             pausedFailedBySession.remove(oldSessionId)?.let { oldPaused ->
                 pausedFailedBySession[newId] = oldPaused.mapTo(mutableListOf()) { it.copy(sessionId = newId) }
             }
@@ -730,21 +731,21 @@ class TerminalViewModel(
 
     private suspend fun <T> executeSafeOp(block: suspend () -> CoreValueResult<T>): CoreValueResult<T> = runTerminalOp({ activeScope.isActive }, block)
 
-    private fun handleSendFailure(failedItem: SessionOp.SendInput, failure: CoreValueResult.Failure) {
+    private fun handleSendFailure(failedItem: SessionOp.SendInput, failure: CoreValueResult.Failure, before: TerminalRawOutput.Attachment) {
         if (failedItem.sessionId in closedSessionIds) return
         val remaining = mutableListOf(failedItem)
-        val iter = opQueue.iterator()
-        while (iter.hasNext()) {
-            val next = iter.next()
-            if (next is SessionOp.SendInput && next.sessionId == failedItem.sessionId) {
-                remaining.add(next)
-                iter.remove()
-            }
+        opQueue.filterIsInstance<SessionOp.SendInput>().filterTo(remaining) { it.sessionId == failedItem.sessionId }
+        opQueue.removeAll(remaining.toSet())
+        remaining.removeAll { it.isReply }
+        val output = rawOutput(failedItem.sessionId)
+        if (failure.isUnavailable && output != null) {
+            // The phone attaches again on its own. Only that shows which shell is there now.
+            output.detached(before)
+            if (remaining.isNotEmpty()) held.putBack(failedItem.sessionId, remaining.map { it.payload }, before.shell)
+            _uiState.update { it.copy(heldInputs = held.counts()) }
+            return releaseHeldInput(failedItem.sessionId)
         }
-        if (failure.isUnavailable && activeClient is LiveTerminalStreamClient) {
-            held.connectionLost(failedItem.sessionId, remaining.map { it.payload })
-            return _uiState.update { it.copy(heldInputs = held.counts()) }
-        }
+        if (remaining.isEmpty()) return
         val errorMessage = failure.message
         val current = _uiState.value
         val activeDraftEmpty = current.activeSession?.sessionId != failedItem.sessionId || current.commandInput.isEmpty()
@@ -788,12 +789,8 @@ class TerminalViewModel(
             coreClient: GoatCoreClient,
             environmentId: String? = null,
             terminalTarget: GoatTerminalTarget? = null,
-        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                require(modelClass.isAssignableFrom(TerminalViewModel::class.java)) { "Unsupported ViewModel class: ${modelClass.name}" }
-                return TerminalViewModel(threadId, coreClient, null, environmentId, terminalTarget) as T
-            }
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer { TerminalViewModel(threadId, coreClient, null, environmentId, terminalTarget) }
         }
     }
 }

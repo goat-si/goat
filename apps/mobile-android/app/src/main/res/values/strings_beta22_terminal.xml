@@ -29,4 +29,6 @@
     <string name="b22_terminal_read_only">View only. This phone may not type in this machine’s terminals.</string>
     <string name="b22_terminal_no_read_title">No terminal access</string>
     <string name="b22_terminal_no_read_detail">This phone was paired without permission to see terminals on this machine.</string>
+    <string name="b22_terminal_queue_dropped">The shell restarted, so what you typed while reconnecting was not sent.</string>
+    <string name="b22_terminal_open_failed">Could not open a terminal. Try again.</string>
 </resources>

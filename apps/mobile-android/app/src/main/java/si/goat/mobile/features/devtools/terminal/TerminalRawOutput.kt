@@ -20,7 +20,16 @@ class TerminalRawOutput(private val limitChars: Int = DEFAULT_LIMIT_CHARS) {
     class Position internal constructor(internal val generation: Long, internal val offset: Long)
 
     /** [data] follows what the reader has, or replaces all of it when [startsOver]. */
-    class Delta internal constructor(val data: String, val startsOver: Boolean, val next: Position)
+    class Delta internal constructor(
+        val data: String,
+        val startsOver: Boolean,
+        val next: Position,
+        /** How much of [data] the host repeated from before. Questions in it were answered long ago. */
+        val replayedLength: Int = 0,
+    )
+
+    /** Which shell the terminal runs, counted from the first one seen, and whether this phone follows it right now. */
+    data class Attachment(val count: Long = 0L, val shell: Long = 0L, val current: Boolean = true)
 
     private val lock = Any()
     private val text = StringBuilder()
@@ -28,26 +37,50 @@ class TerminalRawOutput(private val limitChars: Int = DEFAULT_LIMIT_CHARS) {
 
     /** The text before [textStart] left the terminal on its alternate screen. */
     private var startsFullScreen = false
+    private var startsWithCursorKeys = false
+    private var replayedUntil = 0L
+    private var epoch: Long? = null
     private var generation = 0L
     private val _revision = MutableStateFlow(0L)
+    private val _attachment = MutableStateFlow(Attachment())
 
     /** Changes with every write. */
     val revision: StateFlow<Long> = _revision.asStateFlow()
+    val attachment: StateFlow<Attachment> = _attachment.asStateFlow()
 
-    fun write(data: String, startsOver: Boolean = false) {
+    /** The host has caught this phone up. Another [epoch] is another shell, unless the host says it is the same one. */
+    fun attached(epoch: Long, sameShell: Boolean) = synchronized(lock) {
+        val replaced = !sameShell && this.epoch.let { it != null && it != epoch }
+        this.epoch = epoch
+        _attachment.update { Attachment(it.count + 1L, if (replaced) it.shell + 1L else it.shell, current = true) }
+    }
+
+    /** The connection to the shell is gone. Ignored when it is already back since [seen]. */
+    fun detached(seen: Attachment = attachment.value) =
+        _attachment.update { if (it.count == seen.count) it.copy(current = false) else it }
+
+    /** Clearing a terminal gives the same shell a new epoch. */
+    fun followEpoch(epoch: Long) = synchronized(lock) { this.epoch = epoch }
+
+    fun write(data: String, startsOver: Boolean = false, isReplay: Boolean = false) {
         if (data.isEmpty() && !startsOver) return
         synchronized(lock) {
             if (startsOver) {
                 text.setLength(0)
+                if (data.isEmpty()) text.trimToSize()
                 textStart = 0L
+                replayedUntil = 0L
                 startsFullScreen = false
+                startsWithCursorKeys = false
                 generation += 1L
             }
             text.append(data)
+            if (isReplay) replayedUntil = textStart + text.length
             // Trimmed a quarter at a time, so a chatty terminal does not move the whole history on every frame.
             if (text.length > limitChars + limitChars / 4) {
                 val cut = cutPoint(text.length - limitChars)
-                startsFullScreen = endsFullScreen(cut)
+                startsFullScreen = endsWith(ALTERNATE_SCREEN_MODES, cut, startsFullScreen)
+                startsWithCursorKeys = endsWith(CURSOR_KEY_MODES, cut, startsWithCursorKeys)
                 text.delete(0, cut)
                 textStart += cut
             }
@@ -63,23 +96,31 @@ class TerminalRawOutput(private val limitChars: Int = DEFAULT_LIMIT_CHARS) {
         if (position == null || position.generation != generation || position.offset < textStart) {
             Delta(if (startsFullScreen) ENTER_ALTERNATE_SCREEN + text else text.toString(), startsOver = true, next)
         } else {
-            Delta(text.substring((position.offset - textStart).toInt()), startsOver = false, next)
+            val data = text.substring((position.offset - textStart).toInt())
+            Delta(data, startsOver = false, next, (replayedUntil - position.offset).coerceIn(0L, data.length.toLong()).toInt())
         }
     }
 
     /** True while a full-screen program has the terminal: its screen is not a log of lines. */
     val showsFullScreenProgram: Boolean
-        get() = synchronized(lock) { endsFullScreen(text.length) }
+        get() = synchronized(lock) { endsWith(ALTERNATE_SCREEN_MODES, text.length, startsFullScreen) }
 
-    /** Whether the terminal is on its alternate screen after the first [length] characters of [text]. */
-    private fun endsFullScreen(length: Int): Boolean {
-        fun last(suffix: Char) = ALTERNATE_SCREEN_MODES.maxOf { mode ->
+    /** Arrow, Home and End keys as the running program asked for them (DECCKM, which full-screen programs turn on). */
+    fun encodeKey(input: String): String {
+        if (input.length != 3 || !input.startsWith("\u001B[") || input[2] !in "ABCDHF") return input
+        val applicationKeys = synchronized(lock) { endsWith(CURSOR_KEY_MODES, text.length, startsWithCursorKeys) }
+        return if (applicationKeys) "\u001BO" + input[2] else input
+    }
+
+    /** Whether one of [modes] is on after the first [length] characters of [text]; [before] it, at the start. */
+    private fun endsWith(modes: List<String>, length: Int, before: Boolean): Boolean {
+        fun last(suffix: Char) = modes.maxOf { mode ->
             val sequence = "\u001B[?$mode$suffix"
             if (length < sequence.length) -1 else text.lastIndexOf(sequence, length - sequence.length)
         }
-        val entered = last('h')
-        val left = last('l')
-        return if (entered == left) startsFullScreen else entered > left
+        val on = last('h')
+        val off = last('l')
+        return if (on == off) before else on > off
     }
 
     /** The kept text starts after a line break where there is one close by, else never inside a surrogate pair. */
@@ -94,6 +135,7 @@ class TerminalRawOutput(private val limitChars: Int = DEFAULT_LIMIT_CHARS) {
         private const val MAX_CUT_SEARCH = 4096
         private const val ENTER_ALTERNATE_SCREEN = "\u001B[?1049h"
         private val ALTERNATE_SCREEN_MODES = listOf("1049", "1047", "47")
+        private val CURSOR_KEY_MODES = listOf("1")
     }
 }
 

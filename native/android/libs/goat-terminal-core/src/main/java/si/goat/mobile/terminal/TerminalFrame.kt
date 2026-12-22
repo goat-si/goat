@@ -27,6 +27,11 @@ internal data class TerminalFrame(
   /** One cell's text, for the rare paths that need a String (capture). */
   fun cellText(index: Int): String = String(cellChars, cellTextStart[index], cellTextLength[index])
 
+  /** The React Native app's capture: printed cells only. */
+  fun capturedText(): String = (0 until rows).joinToString("\n") { row ->
+    (0 until cols).joinToString("") { col -> cellText(row * cols + col) }.trimEnd()
+  }
+
   /**
    * The text of one row, and where each column starts in it. A cell nothing was printed to is a space, unless it is
    * the second half of a wide glyph.

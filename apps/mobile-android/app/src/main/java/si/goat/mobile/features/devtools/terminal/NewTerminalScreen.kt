@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +88,8 @@ internal fun NewTerminalScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val memory = remember(context) { NewTerminalMemory(context) }
-    var choice by remember { mutableStateOf(NewTerminalChoice()) }
+    var choice by rememberSaveable(stateSaver = NewTerminalChoice.Saver) { mutableStateOf(NewTerminalChoice()) }
+    val openFailed = stringResource(R.string.b22_terminal_open_failed)
     var opening by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
 
@@ -100,7 +102,7 @@ internal fun NewTerminalScreen(
     val machines = remember(coreClient, workspace.hosts, access) { coreClient.launcherMachines(access) }
     val threads = remember(coreClient, workspace.threads) { coreClient.launcherThreads() }
     val plan = remember(machines, threads, choice, environmentId) {
-        NewTerminalLogic.plan(machines, threads, choice, listOfNotNull(memory.lastMachineId, environmentId), memory::lastFolder)
+        NewTerminalLogic.plan(machines, threads, choice, listOfNotNull(environmentId, memory.lastMachineId), memory::lastFolder)
     }
 
     val open: () -> Unit = {
@@ -111,7 +113,7 @@ internal fun NewTerminalScreen(
                 val result = launchNewTerminal(coreClient, plan)
                 opening = false
                 when (result) {
-                    is CoreValueResult.Failure -> failure = result.message
+                    is CoreValueResult.Failure -> failure = result.message.ifBlank { openFailed }
                     is CoreValueResult.Success -> {
                         plan.machine?.let { memory.remember(it.id, plan.folder) }
                         onOpened(result.value)

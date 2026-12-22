@@ -29,4 +29,6 @@
     <string name="b22_terminal_read_only">閲覧のみです。このスマートフォンにはこのマシンのターミナルに入力する権限がありません。</string>
     <string name="b22_terminal_no_read_title">ターミナルを使う権限がありません</string>
     <string name="b22_terminal_no_read_detail">このスマートフォンは、このマシンのターミナルを見る権限なしでペアリングされています。</string>
+    <string name="b22_terminal_queue_dropped">シェルが再起動したため、再接続中に入力した内容は送信されませんでした。</string>
+    <string name="b22_terminal_open_failed">ターミナルを開けませんでした。もう一度お試しください。</string>
 </resources>

@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -263,7 +264,7 @@ private fun ThreadTerminalScreen(
             pasteNotice = "Clipboard is empty." to false
         } else {
             val encoded = encodeTerminalPlainPaste(raw)
-            if (viewModel.holdWhileReconnecting(encoded)) return@paste
+            if (viewModel.holdWhileReconnecting(encoded) != null) return@paste
             isPasting = true
             uiScope.launch {
                 try {
@@ -308,11 +309,15 @@ private fun ThreadTerminalScreen(
     }
 
     if (showComposeSheet && activeSession != null) {
+        val queueFullText = stringResource(R.string.b22_terminal_queue_full)
         TerminalComposeSheet(
             onDismiss = { showComposeSheet = false },
             onSendPayload = { payload ->
-                if (viewModel.holdWhileReconnecting(payload)) CoreValueResult.Success(activeSession)
-                else sendTerminalChunkedPayload(coreClient, activeSession.sessionId, payload)
+                when (viewModel.holdWhileReconnecting(payload)) {
+                    true -> CoreValueResult.Success(activeSession)
+                    false -> CoreValueResult.Failure(queueFullText)
+                    null -> sendTerminalChunkedPayload(coreClient, activeSession.sessionId, payload)
+                }
             },
         )
     }
@@ -411,14 +416,14 @@ private fun ThreadTerminalScreen(
                             id = "terminal-attach",
                             title = TerminalStrings.attachOutput,
                             icon = Icons.Rounded.AttachFile,
-                            enabled = hasActiveSession,
+                            enabled = hasActiveSession && state.access.canRead,
                             onClick = openAttachSheet,
                         ),
                         GoatMenuAction(
                             id = "terminal-copy",
                             title = "Copy output",
                             icon = Icons.Rounded.ContentCopy,
-                            enabled = hasActiveSession,
+                            enabled = hasActiveSession && state.access.canRead,
                             onClick = {
                                 val text = fullScreenLines()?.joinToString("\n") ?: viewModel.copyActiveSessionOutput()
                                 if (text != null) clipboard.setText(AnnotatedString(text))
@@ -595,9 +600,13 @@ private fun ThreadTerminalScreen(
                         }
 
                         // Transient notifications: Dismiss ONLY clears the banner and never discards queued input.
-                        val bufferFull = if (state.heldInputFull) stringResource(R.string.b22_terminal_queue_full) else null
-                        val activeNotice = bufferFull ?: pasteNotice?.first ?: state.bannerMessage
-                        val activeNoticeIsError = bufferFull != null || (pasteNotice?.second ?: state.bannerIsError)
+                        val heldNotice = when {
+                            state.heldInputFull -> stringResource(R.string.b22_terminal_queue_full)
+                            state.heldInputDropped -> stringResource(R.string.b22_terminal_queue_dropped)
+                            else -> null
+                        }
+                        val activeNotice = heldNotice ?: pasteNotice?.first ?: state.bannerMessage
+                        val activeNoticeIsError = heldNotice != null || (pasteNotice?.second ?: state.bannerIsError)
                         if (activeNotice != null) {
                             GoatFeedbackBanner(
                                 message = activeNotice,
@@ -615,7 +624,7 @@ private fun ThreadTerminalScreen(
                         if (active != null) {
                             val activeIds = remember(state.sessions) { state.sessions.mapTo(mutableSetOf()) { it.sessionId } }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                if (rawOutput != null) TerminalSurface(
+                                if (rawOutput != null) key(active.sessionId) { TerminalSurface(
                                     output = rawOutput,
                                     grid = active.dimensions,
                                     fontSizePt = font.sizePt,
@@ -623,13 +632,13 @@ private fun ThreadTerminalScreen(
                                     composingText = if (state.liveInputEnabled) liveInput.pending else state.commandInput,
                                     scrollToBottom = state.pendingScrollToBottomSessionId == active.sessionId,
                                     onScrolledToBottom = viewModel::consumeScrollToBottom,
-                                    onReply = viewModel::sendTerminalReply,
+                                    onReply = { viewModel.sendTerminalReply(active.sessionId, it) },
                                     onGridMeasured = viewModel::resizeActiveSession,
                                     onOpenLink = openLink,
                                     onRequestKeyboard = showKeyboard,
                                     controller = surface,
                                     modifier = Modifier.fillMaxSize(),
-                                ) else TerminalViewportCard(
+                                ) } else TerminalViewportCard(
                                     session = active,
                                     activeSessionIds = activeIds,
                                     softWrapEnabled = state.softWrapEnabled,

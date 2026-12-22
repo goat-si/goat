@@ -77,7 +77,13 @@ internal fun TerminalSurface(
         output.revision.collect {
             val delta = output.readFrom(position)
             position = delta.next
-            if (delta.startsOver || delta.data.isNotEmpty()) view.writeOutput(delta.data, delta.startsOver)
+            if (delta.startsOver) {
+                view.writeOutput(delta.data, reset = true)
+            } else {
+                val live = delta.data.substring(delta.replayedLength)
+                if (delta.replayedLength > 0) view.writeOutput(delta.data.take(delta.replayedLength), reset = false, replay = true)
+                if (live.isNotEmpty()) view.writeOutput(live, reset = false)
+            }
         }
     }
     LaunchedEffect(view, scrollToBottom) {

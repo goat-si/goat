@@ -29,4 +29,6 @@
     <string name="b22_terminal_read_only">Nur ansehen. Dieses Telefon darf in Terminals dieses Rechners nichts eingeben.</string>
     <string name="b22_terminal_no_read_title">Kein Terminalzugriff</string>
     <string name="b22_terminal_no_read_detail">Dieses Telefon wurde ohne Berechtigung gekoppelt, Terminals auf diesem Rechner zu sehen.</string>
+    <string name="b22_terminal_queue_dropped">Die Shell wurde neu gestartet. Eingaben während der Wiederverbindung wurden nicht gesendet.</string>
+    <string name="b22_terminal_open_failed">Terminal konnte nicht geöffnet werden. Versuche es erneut.</string>
 </resources>
