@@ -51,6 +51,7 @@ extension LiveGoatCoreClient {
         pruneStaleRemotePoolBots()
         LiveRevokedMachinePurges.shared.start(client: self, environmentID: id) { [self] in
             await GoatClientCacheStorage.live.removeMachineFiles(environmentID: id)
+            await clearCachedArtifacts(machineID: id)
             await discardOwnedData(ofRemovedMachine: id)
             notifyWorkspaceChanged()
         }

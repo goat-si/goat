@@ -208,15 +208,17 @@ public final class GoatCorePenPairingService: PenPairingService {
             throw failure
         } catch {
             guard box.isCurrent(attempt) else { return nil }
-            return try Self.explain(error, direct: Self.directAddresses(in: payload))
+            return try Self.explain(error, payload: payload)
         }
     }
 
     /// What the card shows for an attempt that failed: the computer's no, or the reason with a next step. The transport's
     /// own text goes to the log only.
-    private static func explain(_ error: any Error, direct: [String]) throws -> PenPairingView {
+    private static func explain(_ error: any Error, payload: String) throws -> PenPairingView {
         if let refusal = error as? PenPairingHostRefusal { return .refused(reason: refusal.reason) }
-        guard let reason = PairingFailureReason.classify(error, direct: direct) else {
+        guard let reason = PairingFailureReason.classify(
+            error, direct: directAddresses(in: payload), inviteVersion: PairingFailureReason.inviteVersion(in: payload)
+        ) else {
             throw PenPairingFailure.message((error as? any LocalizedError)?.errorDescription ?? PairingFailureReason.unknown.message())
         }
         GoatCoreLog.warning("Pen pairing failed reason=\(reason.rawValue): \(DiagnosticsRedactor.redact(String(describing: error)))")
@@ -245,7 +247,7 @@ public final class GoatCorePenPairingService: PenPairingService {
             throw failure
         } catch {
             guard box.isCurrent(attempt) else { return nil }
-            return try Self.explain(error, direct: [])
+            return try Self.explain(error, payload: "")
         }
     }
 
@@ -338,7 +340,8 @@ extension PairingServices {
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: GoatCorePairingHubStore(client: client),
-            isNetworkOffline: PairingNetworkMonitor.shared.isOffline
+            isNetworkOffline: PairingNetworkMonitor.shared.isOffline,
+            notifications: notificationCenter()
         )
     }
 }

@@ -14,7 +14,10 @@ struct PenPairingHostRefusal: Error, Equatable, LocalizedError {
 enum PairingFailureReason: String, CaseIterable, Error, LocalizedError {
     case phoneOffline = "pairing_failure_phone_offline"
     case inviteRefused = "pairing_failure_invite_refused"
+    case codeExpired = "pairing_refused_expired"
     case codeDamaged = "pairing_failure_code_damaged"
+    case relayNotAllowed = "pairing_failure_relay_not_allowed"
+    case appOutdated = "pairing_failure_app_outdated"
     case machineOffline = "pairing_failure_machine_offline"
     case tailscaleUnreachable = "pairing_failure_tailscale"
     case localNetworkUnreachable = "pairing_failure_local_network"
@@ -41,6 +44,9 @@ enum PairingFailureReason: String, CaseIterable, Error, LocalizedError {
         case .phoneOffline: "This phone is offline. Connect to Wi-Fi or cellular, then try again."
         case .inviteRefused: "This code no longer works. It may be used or cancelled, or it is for another GOAT channel. Show a new QR code in GOAT on your computer and scan it."
         case .codeDamaged: "This pairing code looks damaged or incomplete. Show a new QR code and scan again."
+        case .codeExpired: "This pairing code expired. Show a new QR on your machine."
+        case .relayNotAllowed: "This app can't use the relay in that QR code. Check that GOAT on your computer and this app are on the same channel and up to date."
+        case .appOutdated: "This QR code needs a newer version of GOAT on this phone. Update the app, then scan again."
         case .machineOffline: "Your computer isn't connected right now. Wake it, check that GOAT is running, then try again."
         case .tailscaleUnreachable: "Can't reach your computer over Tailscale. Turn on Tailscale on both devices, signed in to the same tailnet, then try again."
         case .localNetworkUnreachable: "Can't reach your computer on this network. Put both devices on the same network and allow Local Network access for GOAT in iOS Settings."
@@ -57,17 +63,35 @@ enum PairingFailureReason: String, CaseIterable, Error, LocalizedError {
 
     /// The reason behind an error of the pairing calls. Nil for an error that already reads as a sentence for people, like
     /// the note to unlock the phone first.
-    static func classify(_ error: any Error, direct: [String]) -> PairingFailureReason? {
+    static func classify(_ error: any Error, direct: [String], inviteVersion: UInt8? = nil) -> PairingFailureReason? {
         if let known = error as? PairingFailureReason { return known }
         switch error as? GoatCoreError {
         case .environmentOffline?: return .machineOffline
         case .authExpired?: return .inviteRefused
-        case .invalidPairingInput?: return .codeDamaged
+        case .invalidPairingInput(let text)?: return inviteReason(text, version: inviteVersion)
         case .transportBackpressure?: return .dropped
         case .rpcFailure(let message)?: return isTransportText(message) ? transportReason(message, direct: direct) : nil
         case .coreBindingNotAttached?, .mcpAppRefused?, .remoteOutdated?: return nil
         case nil: return transportReason(transportText(error), direct: direct)
         }
+    }
+
+    /// The newest invite format this app reads (`PairingLinkParser.decodePenQrBytes`, Rust `decode_pairing_qr`).
+    private static let newestInviteVersion: UInt8 = 2
+
+    /// The constant texts of `map_qr_error` in `link_parser.rs`. The core reports a newer format as an invalid payload, so the
+    /// invite's own version byte tells the two apart.
+    private static func inviteReason(_ text: String, version: UInt8?) -> PairingFailureReason {
+        if let version, version > newestInviteVersion { return .appOutdated }
+        if text.contains("expired") { return .codeExpired }
+        if text.contains("allowlist") { return .relayNotAllowed }
+        return .codeDamaged
+    }
+
+    /// The first byte of a `goat2://pair?pen=` payload.
+    static func inviteVersion(in payload: String) -> UInt8? {
+        guard let token = URLComponents(string: payload)?.queryItems?.first(where: { $0.name == "pen" })?.value else { return nil }
+        return PairingLinkParser.decodeBase64URL(token)?.first
     }
 
     private static func transportText(_ error: any Error) -> String {

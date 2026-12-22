@@ -227,13 +227,14 @@ public struct PairingServices {
             clipboard: SystemPairingClipboard(),
             hubStore: UnattachedPairingHubStore(),
             isNetworkOffline: PairingNetworkMonitor.shared.isOffline,
-            notifications: systemNotifications()
+            notifications: notificationCenter()
         )
     }
 
-    static func systemNotifications() -> (any LocalNotificationControlling)? {
+    /// The phone's notification center, for both ways to build the shipping services. Tests put a double here.
+    static var notificationCenter: @MainActor () -> (any LocalNotificationControlling)? = {
         #if os(iOS)
-        // The notification center stops a process that is not an app, such as a unit test runner.
+        // It stops a process that is not an app, such as a unit test runner.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         return SystemLocalNotificationCenter()
         #else

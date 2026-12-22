@@ -63514,6 +63514,124 @@
           }
         }
       }
+    },
+    "pairing_failure_relay_not_allowed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese App kann das Relay in diesem QR-Code nicht verwenden. Prüfe, ob GOAT auf deinem Computer und diese App denselben Kanal nutzen und aktuell sind."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This app can't use the relay in that QR code. Check that GOAT on your computer and this app are on the same channel and up to date."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta app no puede usar el relé de ese código QR. Comprueba que GOAT en tu ordenador y esta app usen el mismo canal y estén actualizados."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette app ne peut pas utiliser le relais de ce code QR. Vérifiez que GOAT sur votre ordinateur et cette app utilisent le même canal et sont à jour."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリでは、そのQRコードのリレーを使用できません。コンピュータのGOATとこのアプリが同じチャンネルで、最新の状態か確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 앱에서는 해당 QR 코드의 릴레이를 쓸 수 없습니다. 컴퓨터의 GOAT와 이 앱이 같은 채널이고 최신 버전인지 확인하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este app não pode usar o relay desse código QR. Verifique se o GOAT no seu computador e este app estão no mesmo canal e atualizados."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это приложение не может использовать ретранслятор из этого QR-кода. Проверьте, что GOAT на компьютере и это приложение используют один канал и обновлены."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本应用无法使用该二维码中的中继。请确认电脑上的 GOAT 与本应用属于同一渠道且均为最新版本。"
+          }
+        }
+      }
+    },
+    "pairing_failure_app_outdated" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser QR-Code benötigt eine neuere GOAT-Version auf diesem Telefon. Aktualisiere die App und scanne erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This QR code needs a newer version of GOAT on this phone. Update the app, then scan again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este código QR necesita una versión más reciente de GOAT en este teléfono. Actualiza la app y vuelve a escanear."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce code QR nécessite une version plus récente de GOAT sur ce téléphone. Mettez l'app à jour, puis scannez à nouveau."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このQRコードには、この電話の新しいバージョンのGOATが必要です。アプリを更新してから、もう一度スキャンしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 QR 코드를 쓰려면 이 휴대폰의 GOAT가 더 최신 버전이어야 합니다. 앱을 업데이트한 뒤 다시 스캔하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este código QR precisa de uma versão mais recente do GOAT neste telefone. Atualize o app e escaneie novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для этого QR-кода нужна более новая версия GOAT на телефоне. Обновите приложение и отсканируйте код ещё раз."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此二维码需要此手机安装更新版本的 GOAT。请更新应用，然后重新扫描。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

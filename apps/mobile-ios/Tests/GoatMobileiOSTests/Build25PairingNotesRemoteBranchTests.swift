@@ -145,6 +145,28 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         }
     }
 
+    /// Each invite goes through the real parser first, as a scan does.
+    func testAnInviteThatCannotBeReadSaysWhich() async throws {
+        let cases: [(payload: String, reason: PairingFailureReason)] = [
+            (Self.penPayload(expires: 1_700_000_000), .codeExpired),
+            (Self.penPayload(relay: "https://relay.elsewhere.example"), .relayNotAllowed),
+            (Self.penPayload(version: 3), .appOutdated),
+            (String(Self.penPayload().dropLast(8)), .codeDamaged),
+        ]
+        for (payload, reason) in cases {
+            let link = "goat2://pair?pen=\(payload)"
+            do {
+                _ = try LiveGoatCoreClientPairing.parsePairingLink(link)
+                XCTFail("\(reason) is not readable")
+            } catch {
+                let service = GoatCorePenPairingService(client: PreviewGoatCoreClient(), live: FailingLive(error))
+                let view = try await service.pair(payload: link, onView: { _ in })
+                XCTAssertEqual(view, .notPaired(reason: reason.rawValue))
+            }
+        }
+        XCTAssertNoThrow(try LiveGoatCoreClientPairing.parsePairingLink("goat2://pair?pen=\(Self.penPayload())"))
+    }
+
     func testASentenceForPeopleIsKept() async throws {
         let sentence = "Unlock your iPhone to complete Keychain cutover before pairing machine."
         do {
@@ -221,6 +243,7 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         for env in [Self.hub, Self.other] {
             ComposerDraftStore.live.setDraft("unsent", attachments: [], for: ComposerDraftStore.key(environmentID: env, threadID: "thr-1"))
             client.lock.withLock { client.cachedBotsRawJSONByEnv[env] = "[]" }
+            GoatArtifactRustStore.shared.applyListSnapshot(environmentID: env, records: [Self.artifact], complete: true, nowMs: Self.nowMs)
         }
         addTeardownBlock { @MainActor in
             for env in [Self.hub, Self.other] {
@@ -228,6 +251,16 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
             }
             ComposerDraftStore.live.flush()
         }
+    }
+
+    private static let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+    private static let artifact = ArtifactRecord(
+        artifactId: "art_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", title: "Plan", kind: "markdown", latestVersion: 1,
+        latestVersionId: "artv_11111111111111111111111111111111", updatedAt: Date(), createdAt: Date(), pinnedCount: 0
+    )
+
+    private func savedArtifacts(_ env: String) -> Int {
+        GoatArtifactRustStore.shared.cachedList(environmentID: env, nowMs: Self.nowMs)?.records.count ?? 0
     }
 
     private func draft(_ env: String) -> String? {
@@ -242,6 +275,8 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["theirs"])
         XCTAssertNil(draft(Self.hub))
         XCTAssertEqual(draft(Self.other), "unsent")
+        XCTAssertEqual(savedArtifacts(Self.hub), 0)
+        XCTAssertEqual(savedArtifacts(Self.other), 1)
         XCTAssertEqual(client.lock.withLock { Set(client.cachedBotsRawJSONByEnv.keys) }, [Self.other])
         let row = try XCTUnwrap(client.directPairedMachinesSnapshot().first { $0.nodeId == Self.hub }, "The row says why")
         XCTAssertTrue(row.refused)
@@ -264,10 +299,11 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
     }
 
     /// A version 2 invite: node id, two keys, expiry, one relay, one Tailscale address.
-    private static func penPayload() -> String {
-        let relay = Array("https://158-180-76-7.sslip.io".utf8)
-        var bytes: [UInt8] = [2] + [UInt8](repeating: 0x11, count: 16) + [UInt8](repeating: 0x22, count: 32) + [UInt8](repeating: 0x33, count: 32)
-        let expiry = UInt32(1_900_000_000)
+    private static func penPayload(
+        version: UInt8 = 2, expires expiry: UInt32 = 1_900_000_000, relay origin: String = "https://158-180-76-7.sslip.io"
+    ) -> String {
+        let relay = Array(origin.utf8)
+        var bytes: [UInt8] = [version] + [UInt8](repeating: 0x11, count: 16) + [UInt8](repeating: 0x22, count: 32) + [UInt8](repeating: 0x33, count: 32)
         bytes += [24, 16, 8, 0].map { UInt8((expiry >> $0) & 0xFF) } + [1, UInt8(relay.count)] + relay + [1, 4, 100, 64, 1, 9, 0xB7, 0xAD]
         return Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -280,6 +316,7 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
             await close(Self.hub, refusal: refusal, client, bridge)
             XCTAssertEqual(Set(bridge.outboxEntries.map(\.entryID)), ["mine", "theirs"], "\(refusal ?? "none")")
             XCTAssertEqual(draft(Self.hub), "unsent")
+            XCTAssertEqual(savedArtifacts(Self.hub), 1)
         }
     }
 
@@ -354,6 +391,18 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         XCTAssertFalse(quiet.showsNotificationCard)
         let none = await makeModel()
         XCTAssertFalse(none.showsNotificationCard)
+    }
+
+    /// The page the app opens, with the services it ships with.
+    func testTheShippingPageHasTheNotificationCard() async {
+        let system = PairingServices.notificationCenter
+        defer { PairingServices.notificationCenter = system }
+        PairingServices.notificationCenter = { SpyNotifications(.undetermined) }
+        for client in [PreviewGoatCoreClient(), UnconfiguredGoatCoreClient()] as [any GoatCoreClientProtocol] {
+            let model = PairingViewModel(client: client, identity: .preview)
+            await model.load()
+            XCTAssertTrue(model.showsNotificationCard, "\(type(of: client))")
+        }
     }
 
     /// Draws the page's states. Set PAIRING_EVIDENCE_DIR to write PNGs.

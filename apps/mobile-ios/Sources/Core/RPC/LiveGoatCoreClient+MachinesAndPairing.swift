@@ -105,6 +105,7 @@ extension LiveGoatCoreClient {
         }
         clearLoadedData(environmentID: id)
         await GoatClientCacheStorage.live.removeMachineFiles(environmentID: id)
+        await clearCachedArtifacts(machineID: id)
         dropFromSavedShell(environmentID: id)
         let replacementHomeID: String? = lock.withLock {
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
