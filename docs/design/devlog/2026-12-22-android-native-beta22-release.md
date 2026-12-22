@@ -41,6 +41,10 @@ and the release build are in the pull request and the release notes.
   working button. Found by review. `loadingTheThreadKeepsAMessageHeldUnderAnotherComputer` fails without the first fix.
 - `projectOutboxItems` also converts node ids to environment ids now. In the current host code both are the same value, so this
   changes nothing for real data.
+- A thread stopped updating after another page (terminal, files) covered it, until the app was started again. Sent messages reached the
+  host but never showed. The page keeps its state and gives up its subscription, and the call that should subscribe again stops at
+  `CutoverGatedGoatCoreClient`, which hands out one flow for each thread. `setActiveThreadPresence` subscribes again now. Found on
+  the emulator. `aThreadThatWasCoveredByAnotherPageGoesOnUpdating` fails without the fix.
 - A cold compile of the three debug variants ran out of memory at the 4 GB that `native-android.yml` gave the Kotlin compiler. It
   passes at 6 GB, the value in `gradle.properties`. The job limit is now 45 minutes, because the terminal library is built there too.
 - The build picks the Rust bindings as soon as `generated/` holds them. `-PgoatPenRsBindingsDir` with a missing folder gives the
@@ -57,6 +61,7 @@ and the release build are in the pull request and the release notes.
 
 ## Open
 
+- After a restart of the app a thread row shows its project and its folder, also when both have the same name.
 - No unit test covers turning the hold on, the Resend fallback, the calls from the runtime into the card restart, or the image fields
   `source`, `state` and `viewedImagePath`. The adapters need the native library.
 - The app keeps those three image fields, but no screen reads them yet.
