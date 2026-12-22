@@ -19,9 +19,10 @@ public enum ThreadRNFeedStyle {
     public static let userBubbleHorizontalPadding: CGFloat = 14
     public static let userBubbleVerticalPadding: CGFloat = 10
 
-    public static let messageFooterHeight: CGFloat = 30
+    /// 30 pt at the default text size; larger timestamps keep the same 18 pt around them.
+    public static var messageFooterHeight: CGFloat { messageFooterTimestampSize + 18 }
     public static let messageFooterIconSize: CGFloat = 13
-    public static let messageFooterTimestampSize: CGFloat = 12
+    public static var messageFooterTimestampSize: CGFloat { scaled(12) }
 
     public static let codeBlockCornerRadius: CGFloat = 10
     public static let blockquoteCornerRadius: CGFloat = 8
@@ -36,23 +37,53 @@ public enum ThreadRNFeedStyle {
 
     // MARK: - Typography (1:1 RN FeedTheme: body 16/23, headings [21, 19, 17, 15, 15, 15] bold, code 13/19)
 
-    public static let bodyFontSize: CGFloat = 16
-    public static let bodyLineHeight: CGFloat = 23
+    // These follow the system text size and Settings > Appearance > Text size, so they are read each time.
+
+    /// Design sizes at the default text size.
+    static let bodyDesignSize: CGFloat = 16
+    static let codeDesignSize: CGFloat = 13
+    static let headingDesignSizes: [CGFloat] = [21, 19, 17, 15, 15, 15]
+
+    static func scaled(_ designSize: CGFloat) -> CGFloat {
+        GoatReadingPreferences.shared.metrics.pointSize(designSize)
+    }
+
+    public static var bodyFontSize: CGFloat { scaled(bodyDesignSize) }
+    public static var bodyLineHeight: CGFloat { bodyFontSize * 23 / bodyDesignSize }
     /// SF Pro 16pt natural line height is ~19pt; +4pt lineSpacing yields ~23pt optical line height.
-    public static let bodyLineSpacing: CGFloat = 4
+    public static var bodyLineSpacing: CGFloat {
+        GoatReadingPreferences.shared.metrics.lineSpacing(4, for: bodyDesignSize)
+    }
 
-    public static let codeFontSize: CGFloat = 13
-    public static let codeLineHeight: CGFloat = 19
+    public static var codeFontSize: CGFloat { scaled(codeDesignSize) }
+    public static var codeLineHeight: CGFloat { codeFontSize * 19 / codeDesignSize }
     /// SF Mono 13pt natural line height is ~15.5pt; +3.5pt lineSpacing yields ~19pt optical line height.
-    public static let codeLineSpacing: CGFloat = 3.5
+    public static var codeLineSpacing: CGFloat {
+        GoatReadingPreferences.shared.metrics.lineSpacing(3.5, for: codeDesignSize)
+    }
 
-    public static let headingFontSizes: [CGFloat] = [21, 19, 17, 15, 15, 15]
+    public static var headingFontSizes: [CGFloat] { headingDesignSizes.map(scaled) }
 
-    public static let bodyFont = Font.system(size: bodyFontSize, weight: .regular, design: .default)
-    public static let codeFont = Font.system(size: codeFontSize, weight: .regular, design: .monospaced)
-    public static let inlineCodeFont = Font.system(size: 14.5, weight: .regular, design: .monospaced)
-    public static let footerTimestampFont = Font.system(size: messageFooterTimestampSize, weight: .medium, design: .default)
-    public static let codeHeaderFont = Font.system(size: 12, weight: .medium, design: .default)
+    public static var bodyFont: Font { Font.system(size: bodyFontSize, weight: .regular, design: .default) }
+    public static var codeFont: Font { Font.system(size: codeFontSize, weight: .regular, design: .monospaced) }
+    static var inlineCodeFontSize: CGFloat { scaled(14.5) }
+    public static var inlineCodeFont: Font { Font.system(size: inlineCodeFontSize, weight: .regular, design: .monospaced) }
+    public static var footerTimestampFont: Font {
+        Font.system(size: messageFooterTimestampSize, weight: .medium, design: .default)
+    }
+    public static var codeHeaderFont: Font { Font.system(size: scaled(12), weight: .medium, design: .default) }
+
+    /// Drops parsed and styled text, which keeps the text size and the Render math choice it was built with.
+    static func trimTextCaches() {
+        ThreadInlineMarkdownRenderer.trimMemory()
+        MarkdownBlockParser.trimMemory()
+        InlineMarkdownParser.trimMemory()
+        MainActor.assumeIsolated {
+            ThreadMarkdownProseGroupBuilder.cache.trimMemory()
+            SelectableMarkdownSizeCache.shared.trimMemory()
+            SelectableMarkdownSizing.highlightedSizeCache.trimMemory()
+        }
+    }
 
     // MARK: - Appearance & RN Exact Colors
 

@@ -132,6 +132,9 @@ public enum ThreadFeedRow: Identifiable, Sendable, Equatable {
 
 /// Which folds, groups and rows the reader opened (RN `ThreadFeedInteractionState`).
 public struct ThreadFeedDisclosure: Sendable, Equatable {
+    /// Off in the Zen tool-call mode, where RN folds nothing (`lib/threadActivity.ts:1227-1229`, `threadLiveFold.ts:27`). The
+    /// marker for omitted history keeps its fold, because opening it is the only way to load that history.
+    var foldsRuns = true
     public var expandedRunIDs: Set<String> = []
     public var expandedWorkGroupIDs: Set<String> = []
     public var expandedWorkRowIDs: Set<String> = []
@@ -167,12 +170,13 @@ public enum ThreadFeedPresenter {
         }
         let failedRunIDs = ThreadFeedRunFolds.failedRunIDs(sourceFeed, latestRun: latestRun)
         let activeTailID = sourceFeed.last?.group?.id
+        let foldsRuns = disclosure.foldsRuns
         let folds = ThreadFeedRunFolds.derive(
-            sourceFeed,
+            foldsRuns ? sourceFeed : sourceFeed.filter { $0.group?.activities.contains(where: \.deferredWork) == true },
             latestRun: latestRun,
             runlessWorkActive: isWorking && source.runlessWorkActive,
-            failedRunIDs: failedRunIDs,
-            timingKnown: timingKnown
+            failedRunIDs: foldsRuns ? failedRunIDs : [],
+            timingKnown: foldsRuns && timingKnown
         )
         var collapsed = Set<String>()
         for fold in folds.values where !disclosure.expandedRunIDs.contains(fold.runID) {
@@ -193,7 +197,7 @@ public enum ThreadFeedPresenter {
             feed: sourceFeed,
             activeRunID: activeRunID,
             startedAt: source.activeWorkStartedAt,
-            working: isWorking,
+            working: isWorking && foldsRuns,
             runless: source.runlessWorkActive,
             timingKnown: timingKnown
         )
