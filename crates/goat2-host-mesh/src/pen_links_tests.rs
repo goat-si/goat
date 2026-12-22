@@ -10,6 +10,8 @@ mod pen_links_s4c_tests;
 mod pen_links_join_tests;
 #[path = "pen_links_memory_sync_tests.rs"]
 mod pen_links_memory_sync_tests;
+#[path = "pen_links_probe_wait_tests.rs"]
+mod pen_links_probe_wait_tests;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";

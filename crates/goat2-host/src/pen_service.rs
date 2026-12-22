@@ -658,6 +658,11 @@ async fn session(
                     tracing::debug!(target: "goat2_host::pen_service", "member stream refused: the member list is being refreshed");
                     continue;
                 }
+                if let Some(links) = &pen_links
+                    && let goat2_mesh::pen::ServiceFrom::Member(caller) = &delivery.identity.from
+                {
+                    links.note_inbound_stream(&caller.node_id);
+                }
                 dispatch_delivery(
                     delivery,
                     &access,

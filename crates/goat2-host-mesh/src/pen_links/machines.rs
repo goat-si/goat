@@ -359,6 +359,9 @@ impl PenLinks {
                         let was_online = existing.info.online;
                         let key_changed = existing.info.noise_pub != info.noise_pub;
                         existing.info = info.clone();
+                        if !was_online && info.online {
+                            self.probe_waits().clear(node);
+                        }
                         if key_changed {
                             existing.member_gen = self.next_gen();
                             existing.link_gen = self.next_gen();
