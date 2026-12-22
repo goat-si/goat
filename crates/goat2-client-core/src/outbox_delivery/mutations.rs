@@ -255,6 +255,15 @@ impl OutboxDeliveryEngine {
                 environment_id: env_id,
             });
         }
+        self.requeue_for_person(entry_id, now_ms)
+    }
+
+    /// Queues an entry again, with fresh automatic retries, because the person asked for it.
+    pub(crate) fn requeue_for_person(
+        &mut self,
+        entry_id: &str,
+        now_ms: u64,
+    ) -> Result<OutboxEntry, OutboxDeliveryError> {
         let entry =
             self.entries
                 .get_mut(entry_id)
@@ -267,7 +276,7 @@ impl OutboxDeliveryEngine {
         entry.is_editing = false;
         entry.next_retry_at_ms = None;
         entry.last_error = None;
-        entry.wait_reason = None;
+        entry.apply_wait_reason(None);
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());
@@ -359,7 +368,7 @@ impl OutboxDeliveryEngine {
         entry.is_editing = false;
         entry.next_retry_at_ms = None;
         entry.last_error = None;
-        entry.wait_reason = None;
+        entry.apply_wait_reason(None);
         entry.failed_attachment_paths.clear();
         entry.uploaded_attachments.clear();
         entry.updated_at_ms = now_ms;

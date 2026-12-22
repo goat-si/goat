@@ -9,17 +9,16 @@ use crate::contracts::CoreContractError;
 use crate::outbox_delivery::backoff::RetryPolicy;
 use crate::outbox_delivery::engine::OutboxDeliveryEngine;
 use crate::outbox_delivery::types::{
-    OutboxEntry, OutboxWaitReason, validate_payload_and_attachments, validate_uploaded_attachment,
+    OutboxEntry, validate_payload_and_attachments, validate_uploaded_attachment,
     validate_wait_reason,
 };
 use crate::outbox_delivery::{
     MAX_ACKED_REQUEST_LEDGER, MAX_OUTBOX_ENTRIES, OutboxDeliveryError, OutboxEntryStatus,
+    OutboxUncertainCause,
 };
 
 /// Current on-disk snapshot schema version for [`OutboxPersistentSnapshot`].
 pub const OUTBOX_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
-
-const PROCESS_RESTART_BEFORE_ACK_ERROR: &str = "process restarted before delivery ack";
 
 /// One entry in the persisted idempotency acknowledgment ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,14 +230,17 @@ impl OutboxDeliveryEngine {
                         entry.status = OutboxEntryStatus::RetryScheduled;
                         entry.next_retry_at_ms = Some(entry.updated_at_ms);
                     }
-                    entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
-                    entry.last_error = Some(PROCESS_RESTART_BEFORE_ACK_ERROR.into());
+                    entry.mark_uncertain(OutboxUncertainCause::AppRestarted);
                     report.recovered_in_flight += 1;
                     report.mutated_on_restore = true;
                 }
                 OutboxEntryStatus::Queued
                 | OutboxEntryStatus::RetryScheduled
                 | OutboxEntryStatus::FailedPermanent => {
+                    if entry.is_delivery_uncertain() && entry.uncertain_cause.is_none() {
+                        entry.mark_uncertain(OutboxUncertainCause::ResultUnknown);
+                        report.mutated_on_restore = true;
+                    }
                     if entry.in_flight_socket_generation.is_some() {
                         entry.in_flight_socket_generation = None;
                         report.mutated_on_restore = true;

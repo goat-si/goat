@@ -342,7 +342,7 @@ impl OutboxDeliveryEngine {
         if entry.wait_reason == wait_reason {
             return Ok(entry.clone());
         }
-        entry.wait_reason = wait_reason;
+        entry.apply_wait_reason(wait_reason);
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());
@@ -367,7 +367,11 @@ impl OutboxDeliveryEngine {
         }
         heads
             .into_values()
-            .filter(|entry| !entry.is_editing && entry.status == OutboxEntryStatus::RetryScheduled)
+            .filter(|entry| {
+                !entry.is_editing
+                    && entry.status == OutboxEntryStatus::RetryScheduled
+                    && !self.blocks_uncertain_dispatch(entry)
+            })
             .filter_map(|entry| entry.next_retry_at_ms)
             .min()
     }

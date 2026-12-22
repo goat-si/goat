@@ -36,6 +36,7 @@ pub struct OutboxDeliveryEngine {
     revision: u64,
     durable_version: u64,
     pub(crate) changes: VecDeque<OutboxChange>,
+    pub(crate) hold_uncertain_messages: bool,
 }
 
 impl Default for OutboxDeliveryEngine {
@@ -63,6 +64,7 @@ impl OutboxDeliveryEngine {
             revision: 0,
             durable_version: 0,
             changes: VecDeque::new(),
+            hold_uncertain_messages: false,
         }
     }
 
@@ -101,6 +103,7 @@ impl OutboxDeliveryEngine {
             revision: 0,
             durable_version: 0,
             changes: VecDeque::new(),
+            hold_uncertain_messages: false,
         }
     }
 
@@ -365,6 +368,8 @@ impl OutboxDeliveryEngine {
             in_flight_socket_generation: None,
             last_error: None,
             wait_reason: None,
+            uncertain_cause: None,
+            uncertain_checking: false,
             failed_attachment_paths: Vec::new(),
             uploaded_attachments: Vec::new(),
             upload_attempt_count: 0,

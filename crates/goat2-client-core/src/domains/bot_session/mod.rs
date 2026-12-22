@@ -7,6 +7,7 @@
 pub mod approvals;
 pub mod frames;
 pub mod frames_routines;
+mod message_delivery;
 pub mod outbox;
 pub mod outbox_store;
 pub mod projections;
@@ -19,6 +20,8 @@ pub mod types;
 mod tests;
 #[cfg(test)]
 mod tests_frames;
+#[cfg(test)]
+mod tests_message_delivery;
 #[cfg(test)]
 mod tests_outbox;
 
@@ -58,8 +61,9 @@ pub use store::BotSessionStore;
 pub use types::{
     ApprovalDecision, ApprovalOption, ApprovalRequestKind, ApprovalResponseCapability,
     BOT_SESSION_SCHEMA_VERSION, BotApprovalCard, BotChatTabRecord, BotChatTabsProjection,
-    BotFaceSummary, BotFrameIngestOutcome, BotModelSelection, BotProfileRecord,
-    BotRosterEntryProjection, BotRosterSnapshot, BotRoutineProjection, BotSessionDomainError,
-    BotSessionProjection, CachedHotShellBot, FullAccessOverride, HostRosterConnectionState,
-    RoutineRunOrigin, RoutineRunRecord, RoutineRunTone, RoutineScheduleKind, ThreadCardSummary,
+    BotFaceSummary, BotFrameIngestOutcome, BotMessageDelivery, BotMessageDeliveryState,
+    BotModelSelection, BotProfileRecord, BotRosterEntryProjection, BotRosterSnapshot,
+    BotRoutineProjection, BotSessionDomainError, BotSessionProjection, CachedHotShellBot,
+    FullAccessOverride, HostRosterConnectionState, RoutineRunOrigin, RoutineRunRecord,
+    RoutineRunTone, RoutineScheduleKind, ThreadCardSummary,
 };

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::domains::bot_session::message_delivery::MessageDeliveryTracker;
 use crate::domains::bot_session::projections::{normalize_raw_thread_id, project_bot_chat_tabs};
 use crate::domains::bot_session::roster::{
     ALL_ENVIRONMENTS_SCOPE, BOT_ROSTER_CACHE_MAX_SCOPES, BOT_ROSTER_CACHE_TTL_MS,
@@ -42,6 +43,7 @@ pub struct BotSessionStore {
     pub(super) routines_by_env: BTreeMap<String, Vec<BotRoutineProjection>>,
     pub(super) approvals_by_env_thread: BTreeMap<(String, String), Vec<BotApprovalCard>>,
     pub(super) active_tab_by_env_bot: BTreeMap<(String, String), String>,
+    pub(super) deliveries_by_env_thread: BTreeMap<(String, String), MessageDeliveryTracker>,
 }
 
 impl BotSessionStore {
@@ -234,6 +236,11 @@ impl BotSessionStore {
         let tabs = project_bot_chat_tabs(&profile, requested_active);
         let routines = self.project_routines(env_id, Some(bid));
         let approvals = self.project_approvals(env_id, &tabs.active_thread_id);
+        let message_deliveries = self
+            .deliveries_by_env_thread
+            .get(&(env_id.to_owned(), tabs.active_thread_id.clone()))
+            .map(MessageDeliveryTracker::project)
+            .unwrap_or_default();
         let pending_approval_count = i32::try_from(approvals.len()).unwrap_or(i32::MAX);
         let transport_environment_id = profile
             .transport_environment_id
@@ -256,6 +263,7 @@ impl BotSessionStore {
             approvals,
             pending_approval_count,
             is_bots_syncing: self.is_bots_syncing(env_id),
+            message_deliveries,
         })
     }
 
