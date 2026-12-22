@@ -279,8 +279,12 @@ extension ThreadDetailViewModel {
         let scopedID = inlineDiffScopedThreadID
         let next = ThreadBranchProjection.project(lines: live.loadedThreadLines(threadID: scopedID, machineID: machineID))
         if state.projection != next { state.projection = next }
-        let isRelayed = live.isThreadRelayed(threadID: scopedID, machineID: machineID)
-        if state.isRelayedThread != isRelayed { state.isRelayedThread = isRelayed }
+        applyThreadRoute(from: live)
+    }
+
+    private func applyThreadRoute(from live: LiveGoatCoreClient) {
+        let isRelayed = live.isThreadRelayed(threadID: inlineDiffScopedThreadID, machineID: machineID)
+        if branchState.isRelayedThread != isRelayed { branchState.isRelayedThread = isRelayed }
     }
 
     /// Asks the host what it serves. With keepsWatching it stays subscribed until the task is cancelled: the first answer can
@@ -293,7 +297,7 @@ extension ThreadDetailViewModel {
                 for await support in answers {
                     guard !Task.isCancelled else { return }
                     applyBranchSupport(support, routesRelayedFrames: ThreadBranchHostSupport.routesRelayedFrames)
-                    applyBranchProjection()
+                    applyThreadRoute(from: live)
                     if !keepsWatching { return }
                 }
             }

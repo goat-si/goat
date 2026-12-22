@@ -306,9 +306,14 @@ final class Build24ConversationBranchingTests: XCTestCase {
     func testASteerThatStartedItsOwnTurnIsEditable() {
         let steering: [String: Any] = ["seq": 13, "type": "input.steering", "inputId": "s", "runId": "run_2"]
         let own = Array(Self.turn(14, run: "run_3", input: "s", text: "Also").dropFirst())
-        let projection = ThreadBranchProjection.project(lines: Self.twoTurns + [Self.accepted(12, "s", text: "Also"), steering] + own)
-        XCTAssertFalse(projection.steerMessageIDs.contains("s"))
-        XCTAssertTrue(projection.editableMessageIDs.contains("s"))
+        // Either line says so by itself: the newest page can end after run.started, before the delivery is logged.
+        var bare = own
+        bare[0]["inputIds"] = [String]()
+        for tail in [own, Array(own.prefix(1)), bare] {
+            let projection = ThreadBranchProjection.project(lines: Self.twoTurns + [Self.accepted(12, "s", text: "Also"), steering] + tail)
+            XCTAssertFalse(projection.steerMessageIDs.contains("s"))
+            XCTAssertTrue(projection.editableMessageIDs.contains("s"))
+        }
     }
 
     /// The page starts after the message was accepted, so only the engine's echo says what it was.
@@ -453,7 +458,11 @@ final class Build24ConversationBranchingTests: XCTestCase {
     }
 
     func testARefusedPlanKeepsTheEditAndStillSendsWithoutFiles() async throws {
-        let refusals: [Reply] = [(false, nil, "checkpoint_restore is not available to phones"), (true, Self.plan(Self.hash, blocked: "Shared folder"), nil)]
+        let refused = #"{"type":"checkpoint_restore","threadId":"thr-1","answer":{"status":"refused","refusal":{"reason":"busy","message":"Busy"}}}"#
+        let refusals: [Reply] = [
+            (false, nil, "checkpoint_restore is not available to phones"), (true, refused, nil),
+            (true, Self.plan(Self.hash, blocked: "Shared folder"), nil),
+        ]
         for refusal in refusals {
             let (host, vm, task) = try await openEdit(flags: Self.restoring) { method, _ in method == "checkpoint_restore" ? refusal : nil }
             defer { task.cancel() }

@@ -41,6 +41,10 @@ enum ThreadBranchL10n {
     static func offline(_ locale: Locale) -> String {
         pick("This machine is not connected. Your edit stays here.", "이 머신에 연결되어 있지 않습니다. 수정한 내용은 그대로 남습니다.", locale)
     }
+    static func notServed(_ locale: Locale) -> String {
+        pick("This machine does not allow editing here right now. Your edit stays here.",
+             "지금은 이 머신에서 메시지를 수정할 수 없습니다. 수정한 내용은 그대로 남습니다.", locale)
+    }
     static func restoreFiles(_ locale: Locale) -> String {
         pick("Also restore changed files to this point", "변경된 파일도 이 시점으로 복원", locale)
     }
@@ -52,6 +56,9 @@ enum ThreadBranchL10n {
     }
     static func planBlocked(_ locale: Locale) -> String {
         pick("Files cannot be restored in this folder.", "이 폴더에서는 파일을 복원할 수 없습니다.", locale)
+    }
+    static func planBlockedByHost(_ locale: Locale) -> String {
+        pick("This machine does not restore files right now.", "지금은 이 머신에서 파일을 복원할 수 없습니다.", locale)
     }
     static func sendWithoutFiles(_ locale: Locale) -> String {
         pick("Turn this off to resend without files.", "이 옵션을 끄면 파일 복원 없이 다시 보낼 수 있습니다.", locale)
@@ -75,7 +82,7 @@ enum ThreadBranchL10n {
         pick("Not available on the first message", "첫 메시지에서는 사용할 수 없습니다", locale)
     }
     static func forkNotLoaded(_ locale: Locale) -> String {
-        pick("Earlier messages did not load. Try again.", "이전 메시지를 불러오지 못했어요. 다시 시도하세요.", locale)
+        pick("The messages before this one could not be loaded.", "이 메시지 이전의 대화를 불러오지 못했어요.", locale)
     }
     static func forkFailed(_ locale: Locale) -> String { pick("Could not fork thread", "스레드를 포크하지 못했어요", locale) }
     static func rewound(_ locale: Locale) -> String {
@@ -290,7 +297,8 @@ struct ThreadBranchEditSheetView: View {
 
     /// Why Resend is dimmed although there is text to send.
     private func blockedReason(_ locale: Locale) -> String? {
-        if !viewModel.canShowBranchControls { return ThreadBranchL10n.offline(locale) }
+        if viewModel.isMachineOffline { return ThreadBranchL10n.offline(locale) }
+        if !viewModel.canShowBranchControls { return ThreadBranchL10n.notServed(locale) }
         return viewModel.isStreamingActive ? ThreadBranchL10n.stopFirst(locale) : nil
     }
 }
@@ -313,7 +321,7 @@ private struct ThreadBranchFileRestoreRow: View {
             }
             .tint(palette.primary.color)
             .disabled(viewModel.branchState.isBranchMutating)
-            switch restore.plan {
+            switch restore.isOn && !viewModel.canRestoreFilesWithRewind ? .failed(ThreadBranchL10n.planBlockedByHost(locale)) : restore.plan {
             case .none: EmptyView()
             case .loading: line(ThreadBranchL10n.planLoading(locale))
             case .failed(let message): blockedLine(message, locale)
