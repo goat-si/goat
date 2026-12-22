@@ -57,6 +57,7 @@ internal object LiveSettingsSuiteRuntimeBindings {
             liveViewHttp = client as? LiveViewHostRpc
             cloudCalls = client as? Wave12GCloudCoreCalls
             LiveSettingsBeta17Registry.onClientAttached(client)
+            AttachedLiveSettings.onClientAttached(client)
         }
     }
 
@@ -106,7 +107,8 @@ internal class LiveSettingsSuiteService(
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
     internal val beta17 = LiveSettingsBeta17State()
-    init { registerLiveBeta17Service() }
+    init { registerLiveBeta17Service(); AttachedLiveSettings.register(this) }
+    internal val channels = si.goat.mobile.features.settings.bot.BotChannelOperationsClient(::openBrowserUrl, { runtime.clockMs() }, ::performScopedRpc)
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
     internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
@@ -355,6 +357,8 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId()
+        val connectId = (mutation as? SettingsMutation.Act)?.id?.takeIf { it.startsWith(SettingsControlIds.CHANNEL_CONNECT_PREFIX) }
+        if (connectId != null) return connectChannelImpl(envId, connectId.removePrefix(SettingsControlIds.CHANNEL_CONNECT_PREFIX))
         when (mutation) {
             is SettingsMutation.RunConfirmed -> return applyConfirmed(envId, mutation.confirmation)
             is SettingsMutation.SetConnectorAccess -> return applyConnectorAccessImpl(envId, mutation.connectorId, mutation.access, mutation.botId)
@@ -427,16 +431,7 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.Step -> { localPrefsStore.putStep(mutation.id, mutation.value); null }
             is SettingsMutation.SubmitText -> { localPrefsStore.putText(mutation.id, mutation.text); null }
             is SettingsMutation.Act -> handleActMutation(envId, mutation.id)
-            is SettingsMutation.UpdateBotProfile -> {
-                val botId = resolvedMainBotId(envId)
-                val boundedInstructions = mutation.instructions?.take(MAX_BOT_INSTRUCTIONS_CHARS)
-                val params = JSONObject().put("botId", botId).put("name", mutation.name).put("purpose", mutation.purpose).apply {
-                    boundedInstructions?.let { put("instructions", it) }
-                }
-                PlannedHostRpc("update_bot", params) {
-                    if (boundedInstructions != null) cachedBotInstructionsByKey[botCacheKey(envId, botId)] = boundedInstructions
-                }
-            }
+            is SettingsMutation.UpdateBotProfile -> buildUpdateBotProfileCallImpl(envId, mutation)
             is SettingsMutation.SelectBotModel -> {
                 val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
                 PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", slug)))

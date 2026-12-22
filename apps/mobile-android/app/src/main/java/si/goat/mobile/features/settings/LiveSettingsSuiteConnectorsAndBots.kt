@@ -7,7 +7,66 @@ import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.features.settings.bot.BotChannelOutcome
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The live service of the client the app shows now. Preview and demo clients resolve to null, so a settings screen
+ * drawn for them can never send anything to a paired computer.
+ */
+internal object AttachedLiveSettings {
+    @Volatile private var client: WeakReference<GoatCoreClient>? = null
+    @Volatile private var live: WeakReference<LiveSettingsSuiteService>? = null
+
+    val service: LiveSettingsSuiteService?
+        get() = when (val attached = client?.get()) {
+            null -> null
+            is CutoverGatedGoatCoreClient, is HotShellOverlayGoatCoreClient -> live?.get()
+            else -> attached.settingsSuite as? LiveSettingsSuiteService
+        }
+
+    fun register(service: LiveSettingsSuiteService) { live = WeakReference(service) }
+    fun onClientAttached(attached: GoatCoreClient) { client = WeakReference(attached) }
+}
+
+internal fun LiveSettingsSuiteService.openBrowserUrl(url: String): Boolean =
+    browserUrlLauncher?.let { runCatching { it(url) }.getOrDefault(false) } ?: contextProvider()?.let { ctx ->
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    } ?: false
+
+/** Starts a channel sign-in. The reloaded snapshot shows a connection only once the computer reports one. */
+internal suspend fun LiveSettingsSuiteService.connectChannelImpl(envId: String?, platformName: String): M4CResult<SettingsSuiteSnapshot> {
+    val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    val platform = SettingsChannelPlatform.entries.firstOrNull { it.name.equals(platformName, ignoreCase = true) }
+        ?: return M4CResult.Failure(M4CServiceError.NotFound("Channel platform"))
+    return when (val started = channels.connect(target, platform)) {
+        is BotChannelOutcome.Ok -> loadSnapshot()
+        is BotChannelOutcome.Failed -> M4CResult.Failure(
+            M4CServiceError.ValidationFailed(started.hostMessage ?: contextProvider()?.getString(started.reason.text) ?: started.reason.name),
+        )
+    }
+}
+
+internal fun LiveSettingsSuiteService.buildUpdateBotProfileCallImpl(
+    envId: String?,
+    mutation: SettingsMutation.UpdateBotProfile,
+): LiveSettingsSuiteService.PlannedHostRpc {
+    val botId = resolvedMainBotId(envId)
+    val instructions = mutation.instructions?.take(LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS)
+    val params = JSONObject().put("botId", botId).put("name", mutation.name).put("purpose", mutation.purpose)
+    instructions?.let { params.put("instructions", it) }
+    return LiveSettingsSuiteService.PlannedHostRpc("update_bot", params) {
+        if (instructions != null) cachedBotInstructionsByKey[botCacheKey(envId, botId)] = instructions
+    }
+}
 
 internal fun LiveSettingsSuiteService.isRemotePoolHubListBotsAllowed(
     transportEnvId: String?,
@@ -329,13 +388,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthLoginImpl(
         val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") }
             ?: return@postConnectorHttp M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
         cachedConnectorOAuthUrlById[connectorId] = authUrl
-        val launched = browserUrlLauncher?.let { runCatching { it(authUrl) }.getOrDefault(false) } ?: contextProvider()?.let { ctx ->
-            runCatching {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrDefault(false)
-        } ?: false
-        if (!launched) {
+        if (!openBrowserUrl(authUrl)) {
             M4CResult.Failure(
                 M4CServiceError.ValidationFailed("Could not open a browser for connector sign-in. Complete OAuth on GOAT Desktop or use the manual callback fallback."),
             )
