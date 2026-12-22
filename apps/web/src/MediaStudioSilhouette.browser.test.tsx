@@ -7,16 +7,18 @@ import "./index.css";
 import "./lift-entry.css";
 import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.tsx";
 
-// Media Studio keeps its silhouette: the prompt bar's option chips and the sidebar's Ratio and Quality sections keep
-// their slots for a model with no choices (dimmed Auto), and the providers pane fits the studio's width instead of a
-// fixed 288px column that squeezed the stage.
+// Media Studio keeps its silhouette: the prompt bar's option chips and the sidebar's Size and Quality sections keep
+// their slots for a model with no choices (dimmed Auto that says why on hover, focus and in its label), the Size popover
+// keeps its size across models (PHIL-04), and the providers pane fits the studio's width instead of a fixed 288px
+// column that squeezed the stage.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const BASE = { kind: "image", operations: ["generate_image", "edit_image"], configured: true, maxReferenceImages: 4, supportsTransparentBackground: true, supportsMask: false, supportsSvg: false, supportsFirstFrame: false, supportsLastFrame: false, maxKeyframes: 0, supportsAudio: false, supportsVideoEdit: false, supportsVideoExtend: false, durationsSeconds: [] };
 const CAPABILITIES = {
   models: [
     { ...BASE, provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", routeDetail: "codex CLI", aspectRatios: [], resolutions: [] },
-    { ...BASE, provider: "openai", modelId: "gpt-image-test", displayName: "GPT Image Test", routeKind: "byok", routeDetail: "OPENAI_API_KEY", requiredSecretName: "OPENAI_API_KEY", aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K"] },
+    { ...BASE, provider: "openai", modelId: "gpt-image-test", displayName: "GPT Image Test", routeKind: "byok", routeDetail: "OPENAI_API_KEY", requiredSecretName: "OPENAI_API_KEY", aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K"], qualities: ["low", "high"] },
+    { ...BASE, provider: "xai", modelId: "grok-test", displayName: "Grok Test", routeKind: "byok", routeDetail: "XAI_API_KEY", requiredSecretName: "XAI_API_KEY", aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"], resolutions: ["1k", "1.5k", "2k"], qualities: ["low", "medium", "high"] },
   ],
   providers: [
     { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "codex CLI", cliAuth: "signed_in" },
@@ -62,12 +64,15 @@ async function mountStudio(width: number) {
 const chipSlots = (host: HTMLElement) =>
   [...host.querySelectorAll<HTMLElement>("[data-media-prompt-bar] [data-media-chip]")].map((chip) => chip.dataset.mediaChip);
 
+/** The sidebar shows the chosen model; its list opens in a popover that closes on a pick. */
 async function pickModel(host: HTMLElement, modelId: string) {
+  await expect.poll(() => host.querySelector("[data-media-sidebar] [data-media-model-open]")).not.toBeNull();
+  await act(async () => host.querySelector<HTMLElement>("[data-media-sidebar] [data-media-model-open]")!.click());
   await expect.poll(() => host.querySelector(`[data-media-sidebar] [data-media-model="${modelId}"]`)).not.toBeNull();
   await act(async () => {
     host.querySelector<HTMLElement>(`[data-media-sidebar] [data-media-model="${modelId}"]`)!.click();
   });
-  await expect.poll(() => host.querySelector(`[data-media-sidebar] [data-media-model="${modelId}"]`)?.getAttribute("aria-checked")).toBe("true");
+  await expect.poll(() => host.querySelector("[data-media-sidebar] [data-media-model-open]")?.getAttribute("aria-expanded")).toBe("false");
 }
 
 describe("Media Studio silhouette", () => {
@@ -77,14 +82,14 @@ describe("Media Studio silhouette", () => {
       const { host } = studio;
       await pickModel(host, "gpt-image-test");
       const withChoices = chipSlots(host);
-      expect(withChoices).toEqual(["mode", "reference", "model", "ratio", "quality", "count"]);
+      expect(withChoices).toEqual(["mode", "reference", "model", "size", "quality", "count"]);
       expect(host.querySelectorAll("[data-media-chip-unavailable]")).toHaveLength(0);
       expect(host.querySelectorAll("[data-media-option-unavailable]")).toHaveLength(0);
 
       await pickModel(host, "codex-cli-image");
       expect(chipSlots(host)).toEqual(withChoices);
       const unavailable = [...host.querySelectorAll<HTMLElement>("[data-media-chip-unavailable]")];
-      expect(unavailable.map((chip) => chip.dataset.mediaChip)).toEqual(["ratio", "quality"]);
+      expect(unavailable.map((chip) => chip.dataset.mediaChip)).toEqual(["size", "quality"]);
       for (const chip of unavailable) {
         expect(chip.getAttribute("aria-disabled")).toBe("true");
         expect(chip.textContent).toBe("Auto");
@@ -93,12 +98,38 @@ describe("Media Studio silhouette", () => {
         await act(async () => chip.click());
         expect(host.querySelector(".ms-menu")).toBeNull();
       }
-      for (const section of ["ratio", "quality"]) {
+      for (const section of ["size", "quality"]) {
         const el = host.querySelector(`[data-media-side-section="${section}"]`);
         expect(el, section).not.toBeNull();
-        expect(el!.querySelector("[data-media-option-unavailable]"), section).not.toBeNull();
-        expect(el!.textContent).toContain("Set by the model");
+        const dimmed = el!.querySelector("[data-media-option-unavailable] [aria-disabled]");
+        expect(dimmed, section).not.toBeNull();
+        // The reason lives in the accessible name and the hover/focus hint, never as permanent text (PHIL-02).
+        expect(dimmed!.getAttribute("aria-label")).toContain("Set by the model");
+        expect(el!.textContent).not.toContain("Set by the model");
       }
+    } finally {
+      await studio.unmount();
+    }
+  });
+
+  it("keeps the Size popover's size across models", async () => {
+    const studio = await mountStudio(1280);
+    try {
+      const { host } = studio;
+      const popoverBox = async () => {
+        await act(async () => host.querySelector<HTMLElement>('[data-media-chip="size"]')!.click());
+        await expect.poll(() => host.querySelector('[data-media-menu="size"]')).not.toBeNull();
+        const menu = host.querySelector<HTMLElement>('[data-media-menu="size"]')!;
+        await Promise.all(menu.getAnimations().map((animation) => animation.finished));
+        const rect = menu.getBoundingClientRect();
+        await act(async () => host.querySelector<HTMLElement>('[data-media-chip="size"]')!.click());
+        return { width: Math.round(rect.width), height: Math.round(rect.height) };
+      };
+      await pickModel(host, "gpt-image-test");
+      const few = await popoverBox();
+      await pickModel(host, "grok-test");
+      const many = await popoverBox();
+      expect(many).toEqual(few);
     } finally {
       await studio.unmount();
     }
