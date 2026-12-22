@@ -460,7 +460,10 @@ async fn start_inner(
     // The doorbell decides every phone alert (output gate, settings, desktop hold and presence) and sends it to
     // the push relay when the host has one, and to paired phones' live sockets either way (phone_alerts/1), so a
     // phone without push still gets the host's decision instead of guessing it.
-    let phone_alerts = goat2_host_ports::push::phone_alerts::PhoneAlertHub::default();
+    // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
+    let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
+    let phone_alerts =
+        goat2_host_ports::push::phone_alerts::PhoneAlertHub::sealed(&data_dir, phones.clone());
     let relay = goat2_host_core::push::config::PushRelayConfig::load(&data_dir).map(|cfg| {
         let creds = goat2_host_core::push::doorbell::PenCredentials {
             pen_home: crate::pen_service::pen_node(&data_dir).dir,
@@ -593,8 +596,6 @@ async fn start_inner(
     // The test-only overflow trigger: the same object registers this host's cards subscriptions and serves
     // POST /debug/overflow below.
     let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
-    // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
-    let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
     let control_machine_id =

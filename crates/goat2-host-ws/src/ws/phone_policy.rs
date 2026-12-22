@@ -61,7 +61,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Local and remote thread boards (board_ws/1): a phone watches and reads them with the
         // scope it reads threads with, and posts, edits the plan or enrols a thread with operate scope.
         // The phone acts as the person, never as a thread.
-        ClientFrame::SubscribeBoard { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        // push_seal_key: the scope phone alerts need; push_seal.rs also wants a listed phone.
+        ClientFrame::SubscribeBoard { .. } | ClientFrame::PushSealKey { .. } => {
+            PhoneFramePolicy::Scope("orchestration:read")
+        }
         ClientFrame::BoardAction { action, .. } => {
             if action.is_mutation() {
                 PhoneFramePolicy::Scope("orchestration:operate")

@@ -405,6 +405,7 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
         "pong" | "unsubscribe" | "unsubscribe_board" | "set_push" | "set_client_presence" => {
             ok(&[])
         }
+        "push_seal_key" => ok(&["orchestration:read"]),
         "list_bots" => {
             if non_null(obj, "machine") {
                 ok(&["orchestration:read"])

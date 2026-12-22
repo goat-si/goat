@@ -18,8 +18,8 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn all_85_route_kinds_have_unique_snake_case_wire_types() {
-    assert_eq!(ALL_HOST_FRAME_ROUTE_KINDS.len(), 85);
+fn all_86_route_kinds_have_unique_snake_case_wire_types() {
+    assert_eq!(ALL_HOST_FRAME_ROUTE_KINDS.len(), 86);
     let mut seen = BTreeSet::new();
     for kind in ALL_HOST_FRAME_ROUTE_KINDS {
         let wire = kind.wire_type();

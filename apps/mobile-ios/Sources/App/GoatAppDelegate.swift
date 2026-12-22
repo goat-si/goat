@@ -403,6 +403,23 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        #if canImport(UserNotifications)
+        if SealedPushEnvelope.isPresent(in: userInfo) {
+            guard let clear = SealedPushProvisioner.live(identity: bootstrap.identity).openClear(userInfo) else {
+                completionHandler(.noData)
+                return
+            }
+            _ = MultiHostBadgeCoordinator.shared.applyHostDismiss(
+                environmentID: clear.payload.environmentId,
+                reportedBadgeCount: clear.payload.badgeCount
+            )
+            Task { @MainActor in
+                await SealedPushClears.removeDelivered(clear.payload, collapseToken: clear.collapseToken)
+                completionHandler(.newData)
+            }
+            return
+        }
+        #endif
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             guard MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) else {
                 completionHandler(.noData)
@@ -570,6 +587,10 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let userInfo = notification.request.content.userInfo
+        if SealedPushEnvelope(userInfo: userInfo)?.op == .clear {
+            completionHandler([.badge])
+            return
+        }
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             if MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) {
                 let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)

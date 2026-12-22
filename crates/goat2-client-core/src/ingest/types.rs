@@ -1,4 +1,4 @@
-//! Owned, flat, UniFFI-ready types for the exhaustive 85-`HostFrame` router.
+//! Owned, flat, UniFFI-ready types for the exhaustive 86-`HostFrame` router.
 
 use goat2_contracts::MachineRef;
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,7 @@ pub enum HostFrameRouteKind {
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
+    PushSealKey,
     // host_frame_vcs_runtime.rs (38 variants)
     VcsCommits,
     VcsDiff,
@@ -140,8 +141,8 @@ pub enum HostFrameRouteKind {
     BoardUpdate,
 }
 
-/// All 85 canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 85] = [
+/// All 86 canonical [`HostFrameRouteKind`] variants in contract declaration order.
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 86] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
     HostFrameRouteKind::Providers,
@@ -189,6 +190,7 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 85] = [
     HostFrameRouteKind::NotificationDismissed,
     HostFrameRouteKind::TemporaryWebSessionAlert,
     HostFrameRouteKind::PhoneAlert,
+    HostFrameRouteKind::PushSealKey,
     HostFrameRouteKind::VcsCommits,
     HostFrameRouteKind::VcsDiff,
     HostFrameRouteKind::VcsPatch,
@@ -280,6 +282,7 @@ impl HostFrameRouteKind {
             Self::NotificationDismissed => "notification_dismissed",
             Self::TemporaryWebSessionAlert => "temporary_web_session_alert",
             Self::PhoneAlert => "phone_alert",
+            Self::PushSealKey => "push_seal_key",
             Self::VcsCommits => "vcs_commits",
             Self::VcsDiff => "vcs_diff",
             Self::VcsPatch => "vcs_patch",
@@ -361,9 +364,10 @@ impl HostFrameRouteKind {
             | Self::PhonePairing
             | Self::PhonePairingEnded
             | Self::PhoneInviteEnded => HostFrameDomain::Phones,
-            Self::NotificationDismissed | Self::TemporaryWebSessionAlert | Self::PhoneAlert => {
-                HostFrameDomain::Notifications
-            }
+            Self::NotificationDismissed
+            | Self::TemporaryWebSessionAlert
+            | Self::PhoneAlert
+            | Self::PushSealKey => HostFrameDomain::Notifications,
             Self::VcsCommits
             | Self::VcsDiff
             | Self::VcsPatch
@@ -399,7 +403,7 @@ impl HostFrameRouteKind {
     }
 }
 
-/// Owned, flat, UniFFI-ready normalized event produced by the exhaustive 85-`HostFrame` router.
+/// Owned, flat, UniFFI-ready normalized event produced by the exhaustive 86-`HostFrame` router.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedHostFrame {

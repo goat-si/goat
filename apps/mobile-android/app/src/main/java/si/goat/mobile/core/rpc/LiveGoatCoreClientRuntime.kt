@@ -143,6 +143,8 @@ internal class LiveGoatCoreClientRuntime(
         performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs,
     )
 
+    @Volatile internal var onPushSealKey: ((String, String, String) -> Unit)? = null
+
     init {
         frames.onCardsCursorUpdated = { envId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
@@ -155,6 +157,7 @@ internal class LiveGoatCoreClientRuntime(
             if (isCurrentOrPendingSocket(envId, socketId)) {
                 lastInboundFrameMsByEnv[envId] = clockMs()
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
+                if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson)
                 if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {
                     onAlertFrame?.invoke(envId, rawJson)
                 }

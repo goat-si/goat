@@ -13,7 +13,7 @@ extension UniFFINativeClientBridge {
             "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up",
             "item_started", "text_append", "thread_status", "run.started", "item.completed",
             "run.finished", "outbox_ack", "artifact_updated", "artifact_changed",
-            "phone_alert", "notification_dismissed", "temporary_web_session_alert",
+            "phone_alert", "push_seal_key", "notification_dismissed", "temporary_web_session_alert",
             "thread_find_matches", "vcs_commits", "vcs_diff", "vcs_patch",
             "vcs_diff_file_contents", "checkpoint_restore", "checkpoint_redo",
             "card_page", "git_action_progress", "settings", "host_status", "phones",

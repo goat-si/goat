@@ -106,6 +106,7 @@ extension LiveGoatCoreClient {
         notifyTerminalsChanged()
         fileTreeCache.clearEnvironment(id)
         presenceAndPush.clearEnvironment(id)
+        sealedPush.forget(pairedAs: id)
         let replacementHomeID: String? = lock.withLock {
             cachedUsageLedgerByEnv.removeValue(forKey: id)
             cachedPRListPagesByKey.removeAll()

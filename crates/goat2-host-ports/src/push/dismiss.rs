@@ -31,6 +31,9 @@ impl Settle<'_> {
         for request in resolved {
             if let Some(doorbell) = self.doorbell {
                 doorbell.cancel_request(self.thread, request.as_str());
+                if self.open_asks > 0 {
+                    doorbell.clear_request(self.thread, request.as_str());
+                }
             }
             self.hub.emit(
                 self.thread,

@@ -66,7 +66,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Red-first & comprehensive proof suite for AND-20-FFI-Wire-3 + AND-19E:
  * - U-P0-7: 8 previously dropped live-sub HostFrames routed to Git/PR/Settings stores + 10 AND-only unhandled HostFrames.
  * - U-P1-5: 10 remaining live HostFrames routed cleanly (`thread_usage`, `prompt_suggestion`, `thread_groups`, `attention`, `history_backfill`, etc.).
- * - R-19C: Exhaustive 85-HostFrame router, internal delivery, and Bot Chat D3 clean-view wiring with headless `uniffiStub` parity.
+ * - R-19C: Exhaustive 86-HostFrame router, internal delivery, and Bot Chat D3 clean-view wiring with headless `uniffiStub` parity.
  * - R-17B/C: Feed `projectThreadPageJson`, `ThreadSessionHandle` replayGap/backfill, Markdown Rust seam, and Board projector wiring.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -254,10 +254,10 @@ class Beta20FfiWire3HostFramesTest {
     }
 
     @Test
-    fun r19C_exhaustive85HostFrameRouterAndZeroParseFastSkip() {
+    fun r19C_exhaustive86HostFrameRouterAndZeroParseFastSkip() {
         val wireTypes = LiveGoatCoreClientFrames.knownHostFrameWireTypes()
-        assertEquals(85, wireTypes.size)
-        assertEquals(85, wireTypes.toSet().size)
+        assertEquals(86, wireTypes.size)
+        assertEquals(86, wireTypes.toSet().size)
 
         val (frames, _, _) = newFrames()
         var routedCalls = 0

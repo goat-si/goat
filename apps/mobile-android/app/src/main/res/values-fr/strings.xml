@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Requiert votre attention</string>
     <string name="notifications_generic_turn_finished">Tour terminé</string>
     <string name="notifications_generic_turn_failed">Le tour a échoué</string>
+    <string name="notifications_generic_sealed">Nouvelle notification</string>
     <string name="settings_host_setting_not_saved">L’ordinateur n’a pas enregistré le paramètre.</string>
 
     <!-- Diagnostics -->

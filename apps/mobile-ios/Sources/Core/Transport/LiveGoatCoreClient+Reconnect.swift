@@ -557,6 +557,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         socketGovernor.releaseSocket(environmentID: environmentID, socketID: socketID)
         lock.withLock { _ = pushCoalesceSentSocketIDs.remove(socketID) }
         presenceAndPush.clearSocket(socketID)
+        sealedPush.forgetSocket(socketID)
         frames.memory.clear(environmentID, socketID: socketID)
         frames.livePreview.handleDisconnected(environmentID: environmentID)
         frames.botSettings.cancelHostStatusWaiters(for: environmentID)

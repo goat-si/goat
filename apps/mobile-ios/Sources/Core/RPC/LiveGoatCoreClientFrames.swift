@@ -78,6 +78,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var hostLabelsByEnv: [String: String] = [:]
     var phoneIDByEnv: [String: String] = [:]
     var phoneAlertsSupportedByEnv: [String: Bool] = [:]
+    var pushSealSupportedEnvs: Set<String> = []
     var pushCoalesceSupportedByEnv: [String: Bool] = [:]
     var cardsCaughtUpEnvs: Set<String> = []
     var bufferedPhoneAlerts: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = []
@@ -167,8 +168,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onHostStatusPoolOwnerUpdated: (@Sendable (_ environmentID: String, _ owner: LivePoolOwnerRecord?) -> Void)?
     var onProvidersUpdated: (@Sendable (_ targetEnvironmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
+    var onPushSealKey: (@Sendable (_ environmentID: String, _ socketID: String, _ answer: HostPushSealKeyAnswer) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
-    // Lock-guarded R-19C exhaustive 85-HostFrame + U-P1-5 typed live HostFrame callbacks.
+    // Lock-guarded R-19C exhaustive 86-HostFrame + U-P1-5 typed live HostFrame callbacks.
     var onHostFrameRouted: (@Sendable (_ event: NormalizedHostFrameEvent) -> Void)? {
         get { lock.withLock { _onHostFrameRouted } }
         set { lock.withLock { _onHostFrameRouted = newValue } }
@@ -242,6 +244,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     }
 
     func caughtUpCardEnvironments() -> Set<String> { lock.withLock { cardsCaughtUpEnvs } }
+    func supportsPushSeal(for environmentID: String) -> Bool { lock.withLock { pushSealSupportedEnvs.contains(environmentID) } }
     func supportsPhoneAlerts(for environmentID: String) -> Bool { lock.withLock { phoneAlertsSupportedByEnv[environmentID] ?? false } }
     func supportsPushCoalescing(for environmentID: String) -> Bool { lock.withLock { pushCoalesceSupportedByEnv[environmentID] ?? false } }
     func phoneID(for environmentID: String) -> String? { lock.withLock { phoneIDByEnv[environmentID] } }
@@ -580,6 +583,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             pendingInboxParts.removeValue(forKey: environmentID)
             phoneIDByEnv.removeValue(forKey: environmentID)
             phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
+            pushSealSupportedEnvs.remove(environmentID)
             pushCoalesceSupportedByEnv.removeValue(forKey: environmentID)
             cardsCaughtUpEnvs.remove(environmentID)
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
