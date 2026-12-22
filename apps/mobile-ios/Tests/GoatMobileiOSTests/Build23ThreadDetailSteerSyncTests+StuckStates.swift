@@ -279,3 +279,46 @@ private final class Build23RetryBridge: NativeClientBridgeProtocol, NativeOutbox
     func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) { inner.setInboundFrameHandler(handler) }
     func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) { inner.setSocketCloseDetailHandler(handler) }
 }
+
+// MARK: - G3-09 A thread link's prompt
+
+@MainActor
+final class Build23ThreadDetailSteerSyncLinkedPromptTests: XCTestCase {
+    private func makeStore() -> ComposerDraftStore {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("b23-link-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return ComposerDraftStore(fileURL: folder.appendingPathComponent("drafts.json"), scheduler: ManualDraftScheduler().schedule)
+    }
+
+    func testALinkedPromptFillsAnEmptyDraftAndSaysWhereItCameFrom() async {
+        let store = makeStore(), notices = ThreadLinkedPromptNotices()
+        await store.applyLinkedPrompt(.success(LinkedPrompt(text: "Fix it", hiddenCharacters: 2)), for: "k", notices: notices).value
+        XCTAssertEqual(store.draft(for: "k")?.text, "Fix it")
+        XCTAssertEqual(notices.byDraftKey["k"], .added(hiddenCharacters: 2))
+        XCTAssertTrue(ThreadLinkedPromptNoticeView.warning(hiddenCharacters: 2, isKorean: false).contains("hidden characters"))
+        XCTAssertFalse(ThreadLinkedPromptNoticeView.warning(hiddenCharacters: 0, isKorean: false).contains("hidden characters"))
+    }
+
+    func testALinkedPromptAsksBeforeItReplacesADraft() async {
+        let store = makeStore(), notices = ThreadLinkedPromptNotices()
+        let viewModel = ThreadDetailViewModel(
+            threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient(), draftStore: store
+        )
+        await viewModel.load()
+        viewModel.draftText = "My own words"
+        let prompt = LinkedPrompt(text: "Fix it", hiddenCharacters: 0)
+        await store.applyLinkedPrompt(.success(prompt), for: viewModel.draftKey, notices: notices).value
+        XCTAssertEqual(viewModel.draftText, "My own words")
+        XCTAssertEqual(notices.byDraftKey[viewModel.draftKey], .replaces(prompt))
+        ThreadLinkedPromptNoticeView.replaceDraft(of: viewModel, with: prompt, notices: notices)
+        XCTAssertEqual(viewModel.draftText, "Fix it")
+        XCTAssertEqual(store.draft(for: viewModel.draftKey)?.text, "Fix it")
+    }
+
+    func testARefusedPromptSaysWhy() async {
+        let store = makeStore(), notices = ThreadLinkedPromptNotices()
+        await store.applyLinkedPrompt(.failure(PromptLinkError("Too long")), for: "k", notices: notices).value
+        XCTAssertNil(store.draft(for: "k"))
+        XCTAssertEqual(notices.byDraftKey["k"], .refused("Too long"))
+    }
+}

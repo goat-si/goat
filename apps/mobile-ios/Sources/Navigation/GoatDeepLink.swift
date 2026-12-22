@@ -495,11 +495,9 @@ extension GoatNavigator {
         case .detail(let route): return selectDetail(route)
         case .threadPrompt(let ref, let prompt):
             guard selectDetail(.thread(.existing(ref))) else { return false }
-            if case .success(let linked) = prompt {
-                (draftStore ?? .live).prefillEmptyDraft(
-                    linked.text, for: ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
-                )
-            }
+            (draftStore ?? .live).applyLinkedPrompt(
+                prompt, for: ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
+            )
             return true
         case .draft(let draft, let screen): guard selectDetail(.thread(.draft(draft))) else { return false }; return screen.map { navigate($0) } ?? true
         case .promptLink(let link): return openPromptLink(link)

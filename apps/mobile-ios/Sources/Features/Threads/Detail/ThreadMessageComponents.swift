@@ -80,7 +80,7 @@ public struct StreamingMessageTailView: View {
         // The first snapshot can already contain valid JSON inside an unfinished fence.
         if usesLiveTail || !fallbackText.isEmpty {
             let rawText = usesLiveTail ? streamingTail.text : fallbackText
-            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText)
+            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText, streaming: isStreaming)
             let blocks: [MarkdownBlock] = (usesLiveTail && sanitized == rawText)
                 ? streamingTail.renderedBlocks
                 : MarkdownBlockParser.parseCached(sanitized)

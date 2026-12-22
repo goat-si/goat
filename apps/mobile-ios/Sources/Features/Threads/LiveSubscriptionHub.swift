@@ -446,6 +446,9 @@ final class LiveSubscriptionHub: @unchecked Sendable {
 }
 
 extension LiveGoatCoreClient {
+    /// The thread list opens these again itself, attention from the last event it saw.
+    static let resumingSubscriptions: Set<String> = ["subscribe_thread_groups", "subscribe_attention"]
+
     func openLiveSubscriptionStream<Event: Sendable>(
         environmentID: String,
         subscribeType: String,
@@ -465,7 +468,7 @@ extension LiveGoatCoreClient {
             let subscribeFrame = LiveGoatCoreClientProjections.encodeJSON(frame)
             LiveSubscriptionHub.shared.register(
                 client: self, environmentID: environmentID, subID: subID, acceptedFrameTypes: acceptedFrameTypes,
-                socketID: socketID, subscribeFrame: subscribeFrame
+                socketID: socketID, subscribeFrame: Self.resumingSubscriptions.contains(subscribeType) ? nil : subscribeFrame
             ) { envID, frameType, root, rawJSON in
                 if let event = decode(envID, subID, frameType, root, rawJSON) { continuation.yield(event) }
             }

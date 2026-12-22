@@ -9,6 +9,7 @@ struct ThreadTurnNoticesView: View {
     var body: some View {
         let state = viewModel.turnControl
         let isKorean = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+        ThreadLinkedPromptNoticeView(viewModel: viewModel, isKorean: isKorean)
         ThreadWorkspaceRecoveryBanner(viewModel: viewModel)
         if let wait = viewModel.visibleProviderWait {
             let words = ThreadProviderWaitWords(wait, isKorean: isKorean)
