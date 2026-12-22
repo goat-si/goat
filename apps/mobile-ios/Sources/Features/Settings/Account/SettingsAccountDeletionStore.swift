@@ -52,6 +52,7 @@ public final class SettingsAccountDeletionStore {
     func failRequest(_ machineID: String) {
         openRequests.remove(machineID)
         progressByMachine[machineID] = nil
+        onSettled[machineID]?()
     }
 
     func complete(_ machineID: String, notice: SettingsAccountDeletedNotice) {

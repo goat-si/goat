@@ -520,6 +520,16 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         XCTAssertTrue(pages.account.pendingDeletionSteps.isEmpty)
     }
 
+    func testALostDeleteAnswerMakesTheOpenAccountPageReadTheStatusAgain() async {
+        let service = Account(status(authenticated: true))
+        let pages = pages(service)
+        await pages.account.load()
+        // The computer deleted the account, but its answer never arrived.
+        service.status = status()
+        await pages.delete.submit()
+        await waitUntilPolled("the signed-out status", timeout: .seconds(3)) { !pages.account.showsProfile }
+    }
+
     // MARK: - I-26 New thread
 
     private func navigator(_ names: [GoatRouteName]) -> GoatNavigator {
