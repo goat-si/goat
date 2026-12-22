@@ -1,6 +1,6 @@
 # Proactive main bot on by default
 
-Status: built, in final checks (Phase C). Base: `goat2` at `d5373ad510`. Work class: C4 parts (public contract, persisted
+Status: built and reviewed, waiting for the owner's UX review. Not merged. Base: `goat2` at `d5373ad510`. Work class: C4 parts (public contract, persisted
 settings migration, a new agent-writable path) inside a C3 feature.
 
 ## Outcome
@@ -165,3 +165,30 @@ address in an outside title can still become a link.
 #7041 lets bot writes go on while a Hub copy is sent and gives every copy call a time limit. The settings request uses
 the same limit. A copy to a slow machine can now take minutes, so `bot.proactive_update` answers after at most five
 seconds, says when the copy is not confirmed yet, and leaves the copy running.
+
+The merge took `replication.rs` past 1,000 lines, so the proactive part of a copy is in `auto_hub/transfer/proactive.rs`.
+
+## Proof on the merged branch
+
+| Check | Result |
+|---|---|
+| `cargo clippy --workspace --all-targets -D warnings`, `cargo fmt --check` | clean |
+| `goat2-host-bot`, all tests | 497 passed |
+| `proactive` in contracts, host-kit, host-forge and host-bot | 88 passed |
+| `auto_hub` in host-bot, `fleet_auto_hub` in host | 117 and 7 passed |
+| `goat2-host-ws --test wire_budget` (holds `wire_budget_scenarios`), `cards_answer` | 6 and 1 passed, no ceiling changed |
+| 12 other crates | 6579 passed, 4 failed, see below |
+| Web, client and contracts tests | web 9912 passed and 2 timed out, see below; client 2712; contracts 1114 |
+| Typecheck of web and `@goat/mobile`, i18n, frontend, ratchets | passed |
+| Proactive browser test, light and dark | 4 passed, three runs in a row |
+| Source lines against `goat2` | host-core -3, host 0 |
+
+- Two of the four Rust failures need a Chromium sandbox that this machine's kernel setting blocks. The browser refuses to
+  start there without our code too. The other two (`warm_status_reads_reuse_the_repository_paths`,
+  `force_stop_answers_when_the_engine_never_stops`) are in code this branch does not touch and pass alone, three of three.
+- The two web tests hit their 5-second limit while the machine was busy. They pass alone, with this branch and with
+  `goat2`'s own web code, and the unit project passes in full with six workers (9417).
+- The brief's `--filter @goat2/mobile` matches no package and exits 0. The package is `@goat/mobile`.
+
+NOT RUN: iOS compile, tests, Simulator and screenshots; Android beyond `Beta21ChannelsP0AndSettingsTest`, emulator and
+screenshots; the Electron app and a real host with a real model answer; macOS and Windows.
