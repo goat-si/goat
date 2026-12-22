@@ -372,7 +372,8 @@ fn a_deleted_artifact_does_not_come_back() {
 
 #[test]
 fn a_delete_learned_from_a_list_or_followed_by_an_empty_one_holds_too() {
-    for by_event in [true, false] {
+    // Android applies the event and then also removes the artifact itself.
+    for (by_event, by_call) in [(true, false), (true, true), (false, false)] {
         let disk = Disk::default();
         let mut store = open(&disk);
         store
@@ -382,6 +383,9 @@ fn a_delete_learned_from_a_list_or_followed_by_an_empty_one_holds_too() {
             store
                 .apply_changed_event(ENV, &event(1, 1, true), NOW)
                 .expect("delete");
+        }
+        if by_call {
+            store.remove_artifact(ENV, &id(1)).expect("remove");
         }
         store
             .apply_list_snapshot(ENV, vec![], true, NOW)

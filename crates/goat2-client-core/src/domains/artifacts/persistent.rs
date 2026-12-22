@@ -650,8 +650,11 @@ impl<K: ArtifactCacheKv> PersistentArtifactStore<K> {
         let read = self.settle(environment_id);
         let epoch = self.store.remove_artifact(environment_id, artifact_id)?;
         let sync = self.sync(environment_id);
-        sync.removed
-            .insert(artifact_id.to_owned(), (Removal::Call, None));
+        // The computer's own word stays: an empty list must not end it.
+        if !matches!(sync.removed.get(artifact_id), Some((Removal::Event, _))) {
+            sync.removed
+                .insert(artifact_id.to_owned(), (Removal::Call, None));
+        }
         sync.prune_dirty = true;
         read.and_then(|()| self.settle(environment_id))
             .inspect_err(|error| self.failed(error))?;
