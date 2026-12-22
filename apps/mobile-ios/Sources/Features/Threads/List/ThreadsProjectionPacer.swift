@@ -84,7 +84,8 @@ final class ThreadsProjectionPacer {
 
 extension ThreadsBackgroundProjectionKey {
     /// True when nothing the person controls differs, only what the machines sent. Priority holds the list adds for
-    /// rows it just showed, and the loading state of launch groups, follow live data too.
+    /// rows it just showed, and the loading state of launch groups, follow live data too. A group that leaves the failed
+    /// state was retried by the person.
     func differsOnlyInLiveData(from other: Self) -> Bool {
         pagerScope == other.pagerScope
             && isSearchPresented == other.isSearchPresented
@@ -100,6 +101,7 @@ extension ThreadsBackgroundProjectionKey {
             && expandedLaunchGroups == other.expandedLaunchGroups
             && launchGroupLimits == other.launchGroupLimits
             && routeCollapsed == other.routeCollapsed
+            && other.failedLaunchGroupParentIDs.isSubset(of: failedLaunchGroupParentIDs)
             && clockTick == other.clockTick
     }
 }
