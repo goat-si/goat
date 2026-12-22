@@ -33,17 +33,22 @@ Baseline `16bcaf115635` (`goat2`, 2026-12-22). Reported by the lanes: each branc
    helpers to `crates/goat2-client-core/src/composer_subagent/composer_file_links.rs`. The public path is unchanged.
 2. **Merge commits on the branch, one squash on `goat2`** (owner). The lane history stays readable in the pull request.
 3. **Leave `check-host` as it is** (integrator). See Open.
+4. **Fix one older test that CI exposed** (integrator). `html_preview_file_access_follows_thread_runtime_mode` made its temp
+   folder inside the checkout's `target/`, which does not exist when Cargo builds into another folder. The
+   `PR Rust tests` job for the host crates failed on `9e74eb4756` for that reason. The test now creates the folder first.
+   Observed: without `target/` it failed before the change and passes after it.
 
 ## Proofs
 
-Observed on `a4bb03400f`, Linux, unless a line says otherwise. Later commits on the branch change this entry only.
+Observed on `a4bb03400f`, Linux, unless a line says otherwise. Later commits on the branch change only this entry and the
+test in decision 4.
 
 - `cargo test` for `goat2-client-wire`, `goat2-client-core`, `goat2-client-ffi`, `goat2-contracts`, `goat2-host-forge`,
   `goat2-host-mcp-dispatch` and `goat2-host-core`: 4454 passed, 10 failed. This run began on the merge tip `8e516965f4`, just before
   `a4bb03400f`. The same 10 tests fail on the untouched baseline on the same machine.
   - 8 `cloud_auth_ffi` tests need a umask that removes group write. With `umask 022`, `goat2-client-core` and
     `goat2-client-ffi` pass on `a4bb03400f`: 1193 passed, 0 failed.
-  - 2 `headless_browser_host_tests` cannot open a tab on that machine. The cause was not confirmed.
+  - 2 `headless_browser_host_tests` cannot open a tab on that machine. The cause was not confirmed. Both pass in CI.
 - `cargo test -p goat2-host --test pr_card_state --test forge_wiring --test remote_panels`: 124 passed, 0 failed.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all -- --check` and `pnpm -r typecheck`: clean.
 - `test-kotlin-ffi.sh --fetch-kotlinc`: 647 checks, 0 failures. The contracts drift test passed.
@@ -53,6 +58,8 @@ Observed on `a4bb03400f`, Linux, unless a line says otherwise. Later commits on 
 
 ## Open
 
+- The PR Evidence check needs an iOS Simulator capture from the final head, because R0 changes scripts under
+  `apps/mobile/modules/`. The capture belongs in the pull request description.
 - The review counted 55 new exports that neither native app calls yet.
 - `build-goat-pen-rs.sh check-host` fails on macOS (reported by a macOS task). Its Swift source list leaves out
   `GoatPenFramePipeline.swift`. The baseline script has the same list, so the omission is older than this work.
