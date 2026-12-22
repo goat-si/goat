@@ -49,12 +49,16 @@ targets:
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
-      # Opt-in extension embedding: uncomment once Apple Developer Portal App IDs and provisioning
-      # profiles are provisioned for si.goat.goat2.native.{widgets,share} so main-app TestFlight
-      # archives stay unblocked until portal profiles exist.
+      # Opt-in extension embedding (Team U9ATA49N28):
+      # Uncomment once Apple Developer Portal App IDs, App Group `group.si.goat.goat2.native`,
+      # and provisioning profiles are provisioned for `si.goat.goat2.native.widgets`,
+      # `si.goat.goat2.native.share`, and `si.goat.goat2.native.watchkitapp` so main-app
+      # TestFlight `xcodebuild archive / -exportArchive` automatic signing stays unblocked.
       # - target: GOAT2NativeWidgets
       #   embed: true
       # - target: GOAT2NativeShareExtension
+      #   embed: true
+      # - target: GOAT2NativeWatchCompanion
       #   embed: true
     settings:
       base:

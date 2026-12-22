@@ -6,225 +6,6 @@ import UIKit
 import UserNotifications
 #endif
 
-// MARK: - Foreground Presence & Push Suppression (`S5-02`, RN `foregroundNotificationBehavior.ts:70`)
-
-/// Snapshot of the user's current foreground visibility and on-screen conversation, shared safely
-/// between `GoatAppRootView` (SwiftUI scene/route state) and `GoatAppDelegate` (`UNUserNotificationCenterDelegate`).
-public struct ForegroundPresenceSnapshot: Sendable, Equatable {
-    public let isAppActive: Bool
-    public let isVisible: Bool
-    public let mode: String?
-    public let activeThreadIDs: [String]
-    public let activeBotID: String?
-    public let activeEnvironmentID: String?
-
-    public init(
-        isAppActive: Bool = false,
-        isVisible: Bool = false,
-        mode: String? = nil,
-        activeThreadIDs: [String] = [],
-        activeBotID: String? = nil,
-        activeEnvironmentID: String? = nil
-    ) {
-        self.isAppActive = isAppActive
-        self.isVisible = isVisible
-        self.mode = mode
-        self.activeThreadIDs = activeThreadIDs
-        self.activeBotID = activeBotID
-        self.activeEnvironmentID = activeEnvironmentID
-    }
-
-    public func toClientPresenceState() -> ClientPresenceState {
-        let onScreenThreads = (isAppActive && isVisible) ? activeThreadIDs : []
-        return ClientPresenceState(
-            focused: isAppActive,
-            visible: isVisible,
-            mode: mode,
-            activeThreadIDs: onScreenThreads
-        )
-    }
-}
-
-/// Process-wide thread-safe store of the latest foreground presence snapshot.
-public final class ForegroundPresenceStore: @unchecked Sendable {
-    public static let shared = ForegroundPresenceStore()
-
-    private let lock = NSLock()
-    private var current = ForegroundPresenceSnapshot()
-
-    public init() {}
-
-    public var snapshot: ForegroundPresenceSnapshot {
-        lock.withLock { current }
-    }
-
-    public func update(_ next: ForegroundPresenceSnapshot) {
-        lock.withLock { current = next }
-    }
-
-    /// Updates app lifecycle activity without erasing the tracked on-screen conversation (`S1-01`).
-    /// `toClientPresenceState()` gates `activeThreadIDs` on `isAppActive && isVisible`, and
-    /// `ForegroundNotificationPolicy` gates active-conversation matching on `isVisible`, so returning
-    /// from `.inactive` (Notification Center / Control Center / Face ID) preserves the open thread/bot.
-    @discardableResult
-    public func setAppLifecycle(active: Bool, visible: Bool) -> ForegroundPresenceSnapshot {
-        lock.withLock {
-            let next = ForegroundPresenceSnapshot(
-                isAppActive: active,
-                isVisible: visible,
-                mode: current.mode,
-                activeThreadIDs: current.activeThreadIDs,
-                activeBotID: current.activeBotID,
-                activeEnvironmentID: current.activeEnvironmentID
-            )
-            current = next
-            return next
-        }
-    }
-
-    public func reset() {
-        lock.withLock { current = ForegroundPresenceSnapshot() }
-    }
-}
-
-/// Presentation outcome for an incoming notification in `willPresent`.
-public enum ForegroundNotificationDisposition: Sendable, Equatable {
-    /// Suppress banner, notification center list entry, and sound (`[]`).
-    case suppress
-    /// Show banner, notification center list entry, and sound (`[.banner, .list, .sound]`, never clobbering OS badge).
-    case showBannerAndSound
-}
-
-/// Pure Swift port of RN `foregroundNotificationBehavior.ts:59-105` (`S5-02`):
-/// - Silent dismiss pushes are always suppressed.
-/// - Genuine local Settings test notifications always show, even while the app is active.
-/// - Remote pushes spoofing the Settings test notification stay suppressed while the app is active.
-/// - While the app is active in foreground (or visibly displaying the matching thread/bot on screen),
-///   all regular alerts stay silent so banners never cover the active conversation.
-public enum ForegroundNotificationPolicy {
-    public static func isSettingsTestNotification(
-        identifier: String,
-        userInfo: [AnyHashable: Any],
-        isRemotePush: Bool
-    ) -> Bool {
-        guard !isRemotePush else { return false }
-        guard identifier == SettingsTestNotification.identifier else { return false }
-        let payload = flattenedPayload(userInfo)
-        let kind = (payload["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        return kind == SettingsTestNotification.kind
-    }
-
-    public static func notificationTargetsActiveConversation(
-        userInfo: [AnyHashable: Any],
-        presence: ForegroundPresenceSnapshot
-    ) -> Bool {
-        guard presence.isVisible else { return false }
-        let payload = flattenedPayload(userInfo)
-        let notifEnv = MultiHostBadgeCoordinator.notificationEnvironmentID(from: userInfo)
-        let rawNotifThread = firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"])
-        let notifBot = firstNonEmptyString(in: payload, keys: ["botId", "bot_id"])
-
-        var candidateThreadIDs: [String] = []
-        var candidateEnvID: String? = notifEnv
-        var candidateBotID: String? = notifBot
-
-        if let rawNotifThread {
-            candidateThreadIDs.append(rawNotifThread)
-            if candidateEnvID == nil {
-                candidateEnvID = HostScopedThreadID.environmentID(from: rawNotifThread)
-            }
-        }
-        if let link = GoatDeepLink.fromNotificationUserInfo(userInfo) {
-            switch link {
-            case .detail(.thread(.existing(let ref))):
-                candidateThreadIDs.append(ref.threadId)
-                if candidateEnvID == nil && !ref.environmentId.isEmpty {
-                    candidateEnvID = ref.environmentId
-                }
-            case .detail(.goatBot(let botID, let envID)):
-                if candidateBotID == nil { candidateBotID = botID }
-                if candidateEnvID == nil { candidateEnvID = envID }
-            default:
-                break
-            }
-        }
-
-        // Match active thread IDs (strictly checking environment ID when both sides know it).
-        for activeThread in presence.activeThreadIDs {
-            let activeRaw = HostScopedThreadID.rawThreadID(from: activeThread)
-            let activeEnv = HostScopedThreadID.environmentID(from: activeThread) ?? presence.activeEnvironmentID
-            for notifThread in candidateThreadIDs {
-                let targetRaw = HostScopedThreadID.rawThreadID(from: notifThread)
-                guard !activeRaw.isEmpty, activeRaw == targetRaw else { continue }
-                let targetEnv = HostScopedThreadID.environmentID(from: notifThread) ?? candidateEnvID
-                if let activeEnv, !activeEnv.isEmpty, let targetEnv, !targetEnv.isEmpty, activeEnv != targetEnv {
-                    continue
-                }
-                return true
-            }
-        }
-
-        // Match active bot ID when the user is viewing that bot chat on screen.
-        if let activeBot = presence.activeBotID?.trimmingCharacters(in: .whitespacesAndNewlines), !activeBot.isEmpty,
-           let targetBot = candidateBotID?.trimmingCharacters(in: .whitespacesAndNewlines), !targetBot.isEmpty,
-           activeBot == targetBot {
-            if let activeEnv = presence.activeEnvironmentID, !activeEnv.isEmpty,
-               let targetEnv = candidateEnvID, !targetEnv.isEmpty,
-               activeEnv != targetEnv {
-                return false
-            }
-            return true
-        }
-
-        return false
-    }
-
-    public static func evaluate(
-        identifier: String,
-        userInfo: [AnyHashable: Any],
-        isRemotePush: Bool,
-        presence: ForegroundPresenceSnapshot
-    ) -> ForegroundNotificationDisposition {
-        if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
-            return .suppress
-        }
-        if isSettingsTestNotification(identifier: identifier, userInfo: userInfo, isRemotePush: isRemotePush) {
-            return .showBannerAndSound
-        }
-        if presence.isAppActive {
-            return .suppress
-        }
-        if notificationTargetsActiveConversation(userInfo: userInfo, presence: presence) {
-            return .suppress
-        }
-        return .showBannerAndSound
-    }
-
-    fileprivate static func flattenedPayload(_ userInfo: [AnyHashable: Any]) -> [String: Any] {
-        var out: [String: Any] = [:]
-        for containerKey in ["data", "goat"] {
-            if let nested = userInfo[containerKey] as? [AnyHashable: Any] {
-                for (k, v) in nested {
-                    if let key = k as? String { out[key] = v }
-                }
-            }
-        }
-        for (k, v) in userInfo {
-            if let key = k as? String, key != "aps" { out[key] = v }
-        }
-        return out
-    }
-
-    fileprivate static func firstNonEmptyString(in dict: [String: Any], keys: [String]) -> String? {
-        for key in keys {
-            if let raw = (dict[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                return raw
-            }
-        }
-        return nil
-    }
-}
-
 // MARK: - Multi-Host OS Badge Guard (`S3-02`)
 
 /// Aggregates OS app-icon badge counts across all connected online hosts so a single-host
@@ -491,6 +272,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     private var cachedApnsTokenHex: String?
     nonisolated(unsafe) private var dismissObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var tempWebAlertObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var didEnterBackgroundObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var didBecomeActiveObserver: (any NSObjectProtocol)?
 
     public override init() {
         self.bootstrap = GoatAppBootstrap(
@@ -509,6 +292,12 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         if let tempWebAlertObserver {
             NotificationCenter.default.removeObserver(tempWebAlertObserver)
         }
+        if let didEnterBackgroundObserver {
+            NotificationCenter.default.removeObserver(didEnterBackgroundObserver)
+        }
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+        }
     }
 
     public func application(
@@ -524,9 +313,32 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
             visible: !inBackground
         )
         bootstrap.suspensionDriver.handleDidFinishLaunching(inBackground: inBackground)
+        BackgroundAppRefreshCoordinator.shared.registerIfAvailable(bootstrap: bootstrap)
+        // Observe UIApplication lifecycle notifications directly because UIApplicationSceneManifest
+        // skips UIApplicationDelegate didEnterBackground/didBecomeActive callbacks (C-Gate R1 #3).
+        let bundleID = bootstrap.identity.bundleIdentifier
+        let bootstrapRef = bootstrap
+        didEnterBackgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            BackgroundAppRefreshCoordinator.shared.scheduleIfAvailable(bundleIdentifier: bundleID)
+        }
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            #if canImport(UserNotifications)
+            InteractiveNotificationActionCoordinator.registerCategoriesIfAvailable()
+            #endif
+            BackgroundAppRefreshCoordinator.shared.resumePendingAttachmentUploadsIfNeeded(bootstrap: bootstrapRef)
+        }
         #if canImport(UserNotifications)
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        InteractiveNotificationActionCoordinator.registerCategoriesIfAvailable()
         dismissObserver = NotificationCenter.default.addObserver(
             forName: .goatLiveNotificationDismissed,
             object: nil,
@@ -611,6 +423,24 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         completionHandler(.noData)
     }
 
+    public func application(
+        _ application: UIApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any UIUserActivityRestoring]?) -> Void
+    ) -> Bool {
+        _ = (application, restorationHandler)
+        return Self.handleUniversalLinkUserActivity(userActivity)
+    }
+
+    /// Handles `NSUserActivityTypeBrowsingWeb` Universal Links (`U-P0-11`), buffering valid links in
+    /// `PendingNotificationDeepLinkStore` for cold-start and warm `GoatAppRootView` navigation.
+    @discardableResult
+    public static func handleUniversalLinkUserActivity(_ userActivity: NSUserActivity) -> Bool {
+        UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
+            PendingNotificationDeepLinkStore.shared.store(link)
+        }
+    }
+
     public func applicationWillResignActive(_ application: UIApplication) {
         ComposerDraftStore.live.flushIfPending()
         bootstrap.suspensionDriver.handleWillResignActive()
@@ -621,12 +451,19 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     public func applicationDidEnterBackground(_ application: UIApplication) {
         ComposerDraftStore.live.flushIfPending()
         bootstrap.suspensionDriver.handleDidEnterBackground()
+        BackgroundAppRefreshCoordinator.shared.scheduleIfAvailable(
+            bundleIdentifier: bootstrap.identity.bundleIdentifier
+        )
         let updated = ForegroundPresenceStore.shared.setAppLifecycle(active: false, visible: false)
         bootstrap.recordPendingPresence(updated.toClientPresenceState())
     }
 
     public func applicationDidBecomeActive(_ application: UIApplication) {
         bootstrap.suspensionDriver.handleDidBecomeActive()
+        #if canImport(UserNotifications)
+        InteractiveNotificationActionCoordinator.registerCategoriesIfAvailable()
+        #endif
+        BackgroundAppRefreshCoordinator.shared.resumePendingAttachmentUploadsIfNeeded(bootstrap: bootstrap)
         if let tokenHex = tokenLock.withLock({ cachedApnsTokenHex }) {
             #if DEBUG
             let apnsEnv = "sandbox"
@@ -767,10 +604,64 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let link = GoatDeepLink.fromNotificationUserInfo(response.notification.request.content.userInfo) {
+        let actionID = response.actionIdentifier
+        let userInfo = response.notification.request.content.userInfo
+        if InteractiveNotificationActionCoordinator.isInteractiveAction(actionID) {
+            let userText = (response as? UNTextInputNotificationResponse)?.userText
+            let payload = InteractiveNotificationActionCoordinator.extractPayload(from: userInfo)
+            let bootstrap = self.bootstrap
+            let notificationID = response.notification.request.identifier
+            let completionBox = SendableCompletionBox(completionHandler)
+            Task.detached(priority: .userInitiated) {
+                defer { completionBox.call() }
+                let cutover = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+                guard cutover.allowsClientStartup else {
+                    InteractiveNotificationActionCoordinator.postFailureRecoveryNotificationIfAvailable(payload: payload)
+                    return
+                }
+                let outcome = await InteractiveNotificationActionCoordinator.handleAction(
+                    actionIdentifier: actionID,
+                    userText: userText,
+                    payload: payload,
+                    client: bootstrap.coreClient
+                )
+                switch outcome {
+                case .accepted, .queuedOffline:
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notificationID])
+                case .rejected, .failed, .timedOut:
+                    InteractiveNotificationActionCoordinator.postFailureRecoveryNotificationIfAvailable(payload: payload)
+                case .ignored:
+                    break
+                }
+                await BackgroundAppRefreshCoordinator.quiesceBackgroundSQLiteIfNeeded(bootstrap: bootstrap)
+            }
+            return
+        }
+        if actionID == UNNotificationDefaultActionIdentifier,
+           let link = GoatDeepLink.fromNotificationUserInfo(userInfo)
+        {
             PendingNotificationDeepLinkStore.shared.store(link)
         }
         completionHandler()
+    }
+}
+
+private final class SendableCompletionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (() -> Void)?
+
+    init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+
+    func call() {
+        let fn = lock.withLock { () -> (() -> Void)? in
+            defer { handler = nil }
+            return handler
+        }
+        if let fn {
+            DispatchQueue.main.async { fn() }
+        }
     }
 }
 #endif

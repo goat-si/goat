@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Apple Developer Portal / ASC Capability Prerequisites (Team U9ATA49N28, App ID si.goat.goat2.native):
+  1. Push Notifications (`aps-environment`): enable Push Notifications on `si.goat.goat2.native`
+     before adding `<key>aps-environment</key><string>development</string>` here so TestFlight
+     automatic signing (`xcodebuild archive / -exportArchive`) stays unbroken.
+  2. Associated Domains (`com.apple.developer.associated-domains`): enable Associated Domains on
+     `si.goat.goat2.native` and publish `apple-app-site-association` on the web hosts before adding:
+       applinks:app.trygoat.ai
+       applinks:nightly.app.trygoat.ai
+       applinks:goat.si
+  Runtime handlers for interactive push actions and Universal Links are already wired in GoatAppDelegate.
+-->
 <plist version="1.0">
 <dict>
 	<key>com.apple.developer.applesignin</key>

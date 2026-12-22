@@ -12,7 +12,17 @@ public enum GoatDeepLink: Equatable, Sendable {
     case detail(GoatRoute)
     case draft(GoatThreadDraft, then: GoatRoute?)
     case promptLink(Result<NewThreadLink, PromptLinkError>)
+    case shareHandoff(id: String?)
     case route(GoatRoute)
+
+    /// Official GOAT 2 Universal Link (`applinks:`) hosts allowed for `https://` deep links (`U-P0-11`).
+    public static let universalLinkAllowedHosts: Set<String> = [
+        "app.trygoat.ai",
+        "nightly.app.trygoat.ai",
+        "goat.si",
+        "www.goat.si",
+        "app.goat.si",
+    ]
 
     public static func registeredSchemes(infoDictionary: [String: Any]?) -> Set<String> {
         Set(((infoDictionary?["CFBundleURLTypes"] as? [[String: Any]]) ?? []).flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })
@@ -25,7 +35,10 @@ public enum GoatDeepLink: Equatable, Sendable {
     }
 
     public static func parse(_ url: URL) -> GoatDeepLink? {
-        guard url.scheme != nil else { return nil }
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return nil }
+        if scheme == "https" || scheme == "http" {
+            return parseUniversalLink(url)
+        }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let host = components?.host ?? "", path = components?.path ?? ""
         let hasEmptyPathSegment = path.contains("//")
@@ -49,6 +62,75 @@ public enum GoatDeepLink: Equatable, Sendable {
         }
         let query = Dictionary((components?.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { first, _ in first })
         return parse(path: rawPath, query: query)
+    }
+
+    /// Parses an `https://` Universal Link strictly against `allowedHosts`, failing closed on HTTP,
+    /// untrusted hosts, embedded credentials, non-standard ports, path traversal, blocked approval routes,
+    /// and local-only `share-handoff` routes (`U-P0-11`).
+    public static func parseUniversalLink(
+        _ url: URL,
+        allowedHosts: Set<String> = universalLinkAllowedHosts
+    ) -> GoatDeepLink? {
+        let rawAbsolute = url.absoluteString
+        guard !containsControlChar(rawAbsolute),
+              !isBlockedExternalApprovalDeepLink(rawAbsolute),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              (components.port == nil || components.port == 443),
+              let host = components.host?.lowercased(),
+              !host.isEmpty,
+              allowedHosts.contains(host)
+        else {
+            return nil
+        }
+        let rawPath = components.path
+        guard !rawPath.isEmpty,
+              !rawPath.contains("//"),
+              !rawPath.contains("\\"),
+              !containsControlChar(rawPath)
+        else {
+            return nil
+        }
+        let decodedPath = rawPath.removingPercentEncoding ?? rawPath
+        let doubleDecodedPath = decodedPath.removingPercentEncoding ?? decodedPath
+        guard !containsControlChar(decodedPath), !containsControlChar(doubleDecodedPath) else {
+            return nil
+        }
+        let hasTraversal = [rawPath, decodedPath, doubleDecodedPath].contains { candidate in
+            candidate.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
+        }
+        guard !hasTraversal else { return nil }
+        for item in components.queryItems ?? [] {
+            let decodedName = item.name.removingPercentEncoding ?? item.name
+            if containsControlChar(item.name) || containsControlChar(decodedName) {
+                return nil
+            }
+            if let value = item.value {
+                let decodedValue = value.removingPercentEncoding ?? value
+                if containsControlChar(value) || containsControlChar(decodedValue) {
+                    return nil
+                }
+            }
+        }
+        let trimmedPath = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmedPath.isEmpty else { return nil }
+        let loweredPath = trimmedPath.lowercased()
+        // Local Share Extension handoff is strictly custom-scheme only, never external web Universal Links.
+        if loweredPath == "share-handoff" || loweredPath.hasPrefix("share-handoff/") {
+            return nil
+        }
+        if loweredPath == "new",
+           !Set((components.queryItems ?? []).map(\.name)).isDisjoint(with: PromptLinksResolver.promptLinkParamKeys)
+        {
+            return .promptLink(PromptLinksResolver.parseNewThreadLink(query: components.percentEncodedQuery ?? ""))
+        }
+        let query = Dictionary(
+            (components.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return parse(path: trimmedPath, query: query)
     }
 
     #if canImport(GoatClientCore)
@@ -82,6 +164,13 @@ public enum GoatDeepLink: Equatable, Sendable {
         let path = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !path.isEmpty, !isFiltered(path) else { return nil }
         let segments = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if segments.count == 1, segments[0].lowercased() == "share-handoff" {
+            if let rawID = query["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty {
+                guard let validID = IncomingShareDraftRouter.validateShareHandoffID(rawID) else { return nil }
+                return .shareHandoff(id: validID)
+            }
+            return .shareHandoff(id: nil)
+        }
         if segments.count == 1, let tab = WorkspaceTab(rawValue: segments[0].lowercased()) { return .tab(tab) }
         if segments.first?.lowercased() == "threads", segments.count >= 2, segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty { return .tab(.threads) }
         if let head = segments.first?.lowercased(), head == "bot" || head == "bots", segments.count >= 2,
@@ -376,13 +465,19 @@ extension GoatNavigator {
         case .detail(let route): return selectDetail(route)
         case .draft(let draft, let screen): guard selectDetail(.thread(.draft(draft))) else { return false }; return screen.map { navigate($0) } ?? true
         case .promptLink(let link): return openPromptLink(link)
+        case .shareHandoff(let id):
+            PendingIncomingShareHandoffStore.shared.record(handoffID: id)
+            return true
         case .route(let route): return navigate(route)
         }
     }
 
     @discardableResult
     public func open(url: URL) -> Bool {
-        guard let scheme = url.scheme, GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes), let link = GoatDeepLink.parse(url) else { return false }
+        guard let scheme = url.scheme else { return false }
+        let accepted = GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes)
+            || scheme.lowercased() == "https"
+        guard accepted, let link = GoatDeepLink.parse(url) else { return false }
         return open(link)
     }
 }
