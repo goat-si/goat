@@ -240,6 +240,10 @@ public struct GoatBotParityState: Sendable, Equatable {
     public var childApprovals: [GoatBotChildApproval] = []
     /// Messages are queued on the host and no run is reading them.
     public var isQueueHeld = false
+    /// A Stop the computer is waiting on, from any device.
+    var runStop: GoatBotStopState = .idle
+    /// The chat gathers follow-ups instead of steering or queueing them (ThreadCard.followUpMode "collect").
+    var collectsFollowUps = false
     /// The bot's model when its computer no longer offers it.
     public var unavailableModel: String?
     public var isHomeOffline = false

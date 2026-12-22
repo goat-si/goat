@@ -80,6 +80,9 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             && frames.botSettings.snapshot(for: host).canOperate(connected: true)
         state.childApprovals = childApprovals(chatID: chatID, target: target)
         state.isQueueHeld = isQueueHeld(chatID: chatID, target: target)
+        let turn = frames.botSettings.botTurns.turn(environmentID: host, threadID: chatID)
+        state.runStop = turn.stop
+        state.collectsFollowUps = turn.collectsFollowUps
         state.unavailableModel = await unavailableModel(target)
         state.canSendDrafts = frames.botSettings.snapshot(for: host).canWriteSettings(connected: true)
         return state

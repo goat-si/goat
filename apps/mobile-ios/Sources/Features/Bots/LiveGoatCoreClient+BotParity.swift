@@ -348,6 +348,20 @@ extension LiveGoatCoreClient {
 /// `goatBotAnswerQuestion`, and `goatBotDismissQuestion` reach `LiveGoatCoreClient` instead of falling
 /// back to `GoatBotClientCalls` defaults.
 extension MobileBotForwarding {
+    public func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?
+    ) async throws {
+        try await mobileLiveClient(self).goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
+    }
+    public func goatBotCanReach(botID: String, chatID: String) async -> Bool {
+        guard let live = try? await mobileLiveClient(self) else { return false }
+        return await live.goatBotCanReach(botID: botID, chatID: chatID)
+    }
+    public func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await mobileLiveClient(self).goatBotSteerQueued(botID: botID, chatID: chatID, inputID: inputID)
+    }
     public func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat {
         try await mobileLiveClient(self).goatBotReopenChat(botID: botID, chatID: chatID)
     }

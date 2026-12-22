@@ -21,6 +21,23 @@ public struct BotChatCleanViewDecision: Sendable, Equatable {
 }
 
 extension GoatBotPageProjection {
+    /// A request inside a run names its card, and the card's line can come after the request.
+    static func approvalCards(in entries: [[String: Any]]) -> [String: [String: Any]] {
+        var cards: [String: [String: Any]] = [:]
+        for entry in entries {
+            if let item = entry["item"] as? [String: Any], item["type"] as? String == "approval_request", let id = nonEmpty(item["id"]) {
+                cards[id] = item
+            }
+        }
+        return cards
+    }
+
+    static func sessionClearedRow(_ entry: [String: Any], index: Int, at date: Date) -> GoatBotChatRow {
+        let reason = entry["reason"] as? String == "bot_session_reset" ? "bot_session_reset" : "user_clear"
+        let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"]) ?? UInt64(index + 1)
+        return GoatBotChatRow(id: "session_cleared:\(reason):\(seq)", kind: .sessionCleared, text: "", createdAt: date)
+    }
+
     static let placeholderReplies: Set<String> = [
         "no_reply", "nothing_to_do", "no response", "no response.", "(no response)", "(응답 없음)", "[silent]",
     ]

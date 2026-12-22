@@ -333,7 +333,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let machineName: String
-    public let isConnected: Bool
+    public internal(set) var isConnected: Bool
     /// Open chats, first is the bot's main chat (it cannot be closed).
     public let chats: [GoatBotChat]
     /// Closed chats, the most recently closed first. Their threads are kept, so each can be reopened.

@@ -232,6 +232,8 @@ public struct GoatBotChatView: View {
                 .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
+                GoatBotStopNotice(viewModel: viewModel)
+                GoatBotQueuedTray(viewModel: viewModel)
                 GoatBotPausedQueueStrip(viewModel: viewModel)
                 GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
                     .layoutPriority(2)
@@ -254,6 +256,8 @@ public struct GoatBotChatView: View {
             GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
             if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
+            GoatBotStopNotice(viewModel: viewModel)
+            GoatBotQueuedTray(viewModel: viewModel)
             GoatBotPausedQueueStrip(viewModel: viewModel)
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }

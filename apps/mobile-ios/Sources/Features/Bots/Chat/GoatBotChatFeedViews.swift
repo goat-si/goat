@@ -518,7 +518,7 @@ struct GoatBotUserBubbleView: View {
             failedCaption(waiting: false, rejection: rejection, reason: reason)
         case .waitingForConnection:
             // Held while offline is not an error; once the chat can send again it reads as not delivered (H-36).
-            failedCaption(waiting: !viewModel.chatCanSend, rejection: nil, reason: nil)
+            failedCaption(waiting: !viewModel.isBotOnline, rejection: nil, reason: nil)
         case .read(let at) where position.showsTime:
             let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             captionText(Self.localizedReadReceiptText(at: at, clock: viewModel.clock, locale: effectiveLocale))
@@ -549,7 +549,7 @@ struct GoatBotUserBubbleView: View {
                         .foregroundStyle(palette.danger.color)
                 }
                 if rejection == nil && !waiting {
-                    captionButton("Retry", disabled: !viewModel.chatCanSend) { viewModel.retryTriggerAware(rowID: row.id) }
+                    captionButton("Retry", disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
                 if viewModel.canEdit(rowID: row.id) {
                     captionButton("Edit") { viewModel.editTriggerAware(rowID: row.id) }

@@ -39,13 +39,7 @@ enum GoatBotPageProjection {
         var activeRunID: String?
         var sawRunLifecycle = false
         var hiddenCompletedIndices: Set<Int> = []
-        // A request inside a run names its card, and the card's line can come after the request.
-        var approvalCardsByItemID: [String: [String: Any]] = [:]
-        for entry in rawEntries {
-            if let item = entry["item"] as? [String: Any], item["type"] as? String == "approval_request", let id = nonEmpty(item["id"]) {
-                approvalCardsByItemID[id] = item
-            }
-        }
+        let approvalCardsByItemID = approvalCards(in: rawEntries)
 
         func isRunAnswered(_ runID: String?) -> Bool {
             guard let runID, knownRunIDs.contains(runID), let wm = runWatermarks[runID] else { return false }
@@ -256,11 +250,8 @@ enum GoatBotPageProjection {
         }
 
         func recordOpenApproval(_ obj: [String: Any], isCheckpoint: Bool = false) {
-            let card = nonEmpty(obj["itemId"]).flatMap { approvalCardsByItemID[$0] }
-            guard let approval = parseOpenApproval(obj, isCheckpoint: isCheckpoint, canOperate: canOperate, card: card),
-                  !resolvedRequestIDs.contains(approval.requestID) else {
-                return
-            }
+            guard let approval = parseOpenApproval(obj, isCheckpoint: isCheckpoint, canOperate: canOperate, card: nonEmpty(obj["itemId"]).flatMap { approvalCardsByItemID[$0] }),
+                  !resolvedRequestIDs.contains(approval.requestID) else { return }
             if openApprovalsByID[approval.requestID] == nil { approvalOrder.append(approval.requestID) }
             openApprovalsByID[approval.requestID] = approval
         }
@@ -344,9 +335,7 @@ enum GoatBotPageProjection {
                 recordOpenApproval(entry)
                 recordOpenQuestion(entry)
             case "session.cleared":
-                let reason = entry["reason"] as? String == "bot_session_reset" ? "bot_session_reset" : "user_clear"
-                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"]) ?? UInt64(index + 1)
-                rows.append(GoatBotChatRow(id: "session_cleared:\(reason):\(seq)", kind: .sessionCleared, text: "", createdAt: resolvedDate))
+                rows.append(sessionClearedRow(entry, index: index, at: resolvedDate))
             case "request.resolved", "request_resolved":
                 if let reqID = nonEmpty(entry["requestId"]) ?? nonEmpty(entry["id"]) {
                     resolvedRequestIDs.insert(reqID)

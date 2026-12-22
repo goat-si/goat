@@ -18,6 +18,9 @@ public struct GoatBotParityStore: Sendable, Equatable {
     public internal(set) var queueFailed = false
     /// RN QUEUED_SEND_NOW_GRACE_MS: an ordinary message passes through the queue this fast.
     var queueGrace: Duration = .milliseconds(1500)
+    /// The bot has not ended its turn within this time after a Stop (ThreadRunStopCoordinator uses the same).
+    var stopGrace: Duration = .seconds(5)
+    public internal(set) var isStopUnanswered = false
 
     public internal(set) var isMovingHome = false
     public internal(set) var homeMoveError: String?
@@ -33,6 +36,7 @@ public struct GoatBotParityStore: Sendable, Equatable {
         var next = GoatBotParityStore()
         next.dismissedFailovers = dismissedFailovers
         next.queueGrace = queueGrace
+        next.stopGrace = stopGrace
         self = next
     }
 }
@@ -92,6 +96,7 @@ extension GoatBotFullViewModel {
         guard parity.live != state else { return }
         var next = parity
         let wasHeld = next.live.isQueueHeld
+        let wasOffline = next.live.isHomeOffline
         next.live = state
         next.poolPhase = next.poolPhase.reconciled(with: state.pool?.primarySet)
         let open = Set(state.childApprovals.map(\.id))
@@ -103,6 +108,10 @@ extension GoatBotFullViewModel {
         }
         if !state.isHomeOffline { next.homeMoveError = nil }
         parity = next
+        if state.isHomeOffline != wasOffline {
+            bot?.isConnected = !state.isHomeOffline
+            pumpOutbox()
+        }
         guard state.isQueueHeld != wasHeld else { return }
         taskBox.set("queueGrace", state.isQueueHeld ? Task { [weak self, grace = next.queueGrace, captured = generation] in
             try? await Task.sleep(for: grace)

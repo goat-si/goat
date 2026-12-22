@@ -331,6 +331,19 @@ extension LiveGoatCoreClient {
     }
 
     public func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await changeQueued("cancel_queued", botID: botID, chatID: chatID, inputID: inputID, denied: "Permission required to cancel a queued message.")
+    }
+
+    public func goatBotCanReach(botID: String, chatID: String) async -> Bool {
+        guard let target = try? confirmedBotTarget(botID, thread: chatID) else { return false }
+        return (try? requireAttachedSocket(for: target.transportEnvironmentID)) != nil
+    }
+
+    public func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await changeQueued("promote_to_steer", botID: botID, chatID: chatID, inputID: inputID, denied: "Permission required to steer a queued message.")
+    }
+
+    private func changeQueued(_ method: String, botID: String, chatID: String, inputID: String, denied: String) async throws {
         let trimmedInput = inputID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedInput.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Missing queued message ID.")
@@ -338,7 +351,7 @@ extension LiveGoatCoreClient {
         let target = try confirmedBotTarget(botID, thread: chatID)
         _ = try requireOperableBotSettingsEnvironment(
             target.transportEnvironmentID,
-            message: "Permission required to cancel a queued message."
+            message: denied
         )
         var params: [String: Any] = [
             "threadId": chatID,
@@ -349,7 +362,7 @@ extension LiveGoatCoreClient {
         }
         _ = try await performCanonicalRPC(
             environmentID: target.transportEnvironmentID,
-            method: "cancel_queued",
+            method: method,
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )

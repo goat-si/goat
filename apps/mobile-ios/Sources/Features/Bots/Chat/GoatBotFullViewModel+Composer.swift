@@ -180,7 +180,7 @@ extension GoatBotFullViewModel {
     }
 
     /// RN canSubmit: the chat can send and there is a draft (text or attachments).
-    public var canSubmit: Bool { chatCanSend && hasDraft }
+    public var canSubmit: Bool { chatCanCompose && hasDraft }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
@@ -202,58 +202,18 @@ extension GoatBotFullViewModel {
         chatCanSend ? !composerMenuItems.isEmpty : bot?.acceptsAttachments == true
     }
 
-    public func send() {
+    public func send() { send(followUp: nil) }
+
+    func send(followUp: ComposerFollowUpBehavior?) {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         if interceptsClear(text) {
             composerText = ""
             Task { await resetSession() }
             return
         }
-        guard canSubmit else { return }
-        enqueueMessage(text, attachments: attachments)
+        guard canSubmit, enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
         composerText = ""
         attachments = []
-    }
-
-    /// Card replies use the same delivery and retry path without consuming the composer's draft.
-    func enqueueMessage(_ text: String, attachments sent: [ComposerAttachmentItem]) {
-        guard chatCanSend, let bot, let chatID else { return }
-        nextClientKey += 1
-        let key = "local-\(UUID().uuidString)"
-        let row = GoatBotChatRow(
-            id: key, kind: .user, text: text, createdAt: now(), delivery: .sending,
-            attachments: sent.map(ThreadMessageAttachment.init(onPhone:))
-        )
-        let match = Self.matchKey(row)
-        optimisticBaselineUserCountByKey[key] = rows.filter {
-            $0.kind == .user && !$0.id.hasPrefix("local-") && Self.matchKey($0) == match
-        }.count
-        var next = rows
-        next.append(row)
-        replaceRows(next)
-        clearUnreadOnUserSend()
-        dispatch(text: text, attachments: sent, key: key, botID: bot.id, chatID: chatID)
-    }
-
-    func dispatch(text: String, attachments: [ComposerAttachmentItem], key: String, botID: String, chatID: String) {
-        let captured = generation
-        sentAttachmentsByKey[key] = attachments
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.service.send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: key)
-                guard captured == self.generation else { return }
-                if let index = self.rowIndexByID[key], self.rows[index].delivery == .sending {
-                    self.rows[index].delivery = .sent
-                    self.refreshFeedRow(at: index)
-                }
-            } catch {
-                guard captured == self.generation, let index = self.rowIndexByID[key] else { return }
-                let (rejection, reason) = Self.classifySendFailure(error)
-                self.rows[index].delivery = .failed(rejection: rejection, reason: reason)
-                self.refreshFeedRow(at: index)
-            }
-        }
     }
 
     static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
@@ -339,54 +299,6 @@ extension GoatBotFullViewModel {
             preserved.append(row)
         }
         return preserved.isEmpty ? incoming : incoming + preserved
-    }
-
-    /// RN Retry: the same message again under its key.
-    public func retry(rowID: String) {
-        guard let index = rowIndexByID[rowID], chatCanSend, let bot, let chatID else { return }
-        switch rows[index].delivery {
-        case .failed(rejection: nil, _), .waitingForConnection: break
-        default: return
-        }
-        rows[index].delivery = .sending
-        refreshFeedRow(at: index)
-        dispatch(text: rows[index].text, attachments: sentAttachmentsByKey[rowID] ?? [], key: rowID, botID: bot.id, chatID: chatID)
-    }
-
-    /// RN Edit (offered with text and no attachments): the words go back to the box and the failed copy leaves the chat.
-    public func edit(rowID: String) {
-        guard let row = rows.first(where: { $0.id == rowID }), !row.text.isEmpty,
-              (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
-        composerText = row.text
-        sentAttachmentsByKey[rowID] = nil
-        optimisticBaselineUserCountByKey[rowID] = nil
-        replaceRows(rows.filter { $0.id != rowID })
-    }
-
-    public func canEdit(rowID: String) -> Bool {
-        guard let row = rows.first(where: { $0.id == rowID }) else { return false }
-        return !row.text.isEmpty && (sentAttachmentsByKey[rowID] ?? []).isEmpty
-    }
-
-    public func discard(rowID: String) {
-        guard rowIndexByID[rowID] != nil else { return }
-        sentAttachmentsByKey[rowID] = nil
-        optimisticBaselineUserCountByKey[rowID] = nil
-        replaceRows(rows.filter { $0.id != rowID })
-    }
-
-    /// RN turn stop; the pending state holds until the host reports the turn ended.
-    public func stop() async {
-        guard showsStop, !stopPending, let bot, let chatID else { return }
-        stopPending = true
-        let captured = generation
-        do {
-            try await service.stopTurn(botID: bot.id, chatID: chatID)
-        } catch {
-            guard captured == generation else { return }
-            stopPending = false
-            if !(error is CancellationError) { banner = Self.message(for: error) }
-        }
     }
 
     // MARK: - Attachments

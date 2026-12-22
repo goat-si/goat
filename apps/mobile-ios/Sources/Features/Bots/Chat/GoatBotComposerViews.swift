@@ -105,7 +105,7 @@ struct GoatBotComposerBar: View {
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredFieldHeight)
         }
         .onChange(of: viewModel.composerFocusRequestRevision) { _, _ in
-            guard !staticLayout, viewModel.chatCanSend else { return }
+            guard !staticLayout, viewModel.chatCanCompose else { return }
             setComposerFocused(true)
         }
         .onAppear { if !staticLayout { viewModel.takeDictatedDraft() } }
@@ -131,8 +131,10 @@ struct GoatBotComposerBar: View {
         #endif
     }
 
-    private func submit() {
-        if let chatApproval { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers() }
+    private func submit() { submit(followUp: nil) }
+
+    private func submit(followUp: ComposerFollowUpBehavior?) {
+        if let chatApproval, followUp == nil { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers(followUp: followUp) }
     }
 
     /// Dictation owns the draft while it listens or writes it.
@@ -281,7 +283,7 @@ struct GoatBotComposerBar: View {
                 .lineLimit(1...6)
                 .foregroundStyle(palette.foreground.color)
                 .focused($isComposerFocused)
-                .disabled(!viewModel.chatCanSend)
+                .disabled(!viewModel.chatCanCompose)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
@@ -526,14 +528,14 @@ struct GoatBotComposerBar: View {
                     .foregroundStyle(stopStyle.stopForeground.color)
                     .frame(width: 34, height: 34)
                     .background(
-                        (viewModel.stopPending ? stopStyle.stopPendingBackground : stopStyle.stopBackground).color,
+                        (viewModel.stopState == .stopping ? stopStyle.stopPendingBackground : stopStyle.stopBackground).color,
                         in: Circle()
                     )
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
             .buttonStyle(OpaqueComposerActionButtonStyle())
-            .disabled(viewModel.stopPending)
-            .accessibilityLabel(viewModel.stopPending ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
+            .disabled(viewModel.stopState == .stopping)
+            .accessibilityLabel(viewModel.stopState == .stopping ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
         case .stopAndSendDictation:
             Button {
                 Task {
@@ -576,21 +578,9 @@ struct GoatBotComposerBar: View {
             .opacity(enabled ? 1 : 0.35)
             .accessibilityLabel(isInCall ? "Open live voice" : "Start live voice")
         case .send(let enabled):
-            Button {
-                submit()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.primaryForeground.color)
-                    .frame(width: 34, height: 34)
-                    .background(palette.primary.color, in: Circle())
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.35)
-            .accessibilityLabel("Send message")
+            GoatBotSendButton(
+                enabled: enabled, followUp: viewModel.followUp, action: submit, choose: { submit(followUp: $0) }
+            )
         }
     }
 }
-
