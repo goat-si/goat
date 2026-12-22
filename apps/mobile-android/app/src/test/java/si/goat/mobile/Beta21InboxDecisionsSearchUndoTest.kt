@@ -639,4 +639,26 @@ class Beta21InboxDecisionsSearchUndoTest {
             services.close()
         }
     }
+
+    @Test
+    fun noMatchesWhileOneMachineCouldNotBeSearchedIsAnError() = runTest(UnconfinedTestDispatcher()) {
+        val empty = CoreValueResult.Success("""{"searchThreads":{"hits":[]}}""")
+        val hit = CoreValueResult.Success("""{"searchThreads":{"hits":[{"threadId":"thr_1","title":"Fix","source":"user","snippet":"port"}]}}""")
+        var studio: CoreValueResult<String> = empty
+        var laptop: CoreValueResult<String> = CoreValueResult.Failure("Laptop is offline.", isUnavailable = true)
+        val client = Client(reply = { if (it.environmentId == "env_1") studio else laptop })
+        val services = LiveWave11FThreadServices(client)
+        try {
+            val search = requireNotNull(services.historySearch)
+            val request = HistorySearchRequest("port", HistorySearchScope.ALL, "env_1::thr_1")
+            assertEquals("Laptop is offline.", runCatching { search.search(request) }.exceptionOrNull()?.message)
+            studio = hit
+            assertEquals("Matches that were found are still shown", 1, search.search(request).hits.size)
+            studio = empty
+            laptop = empty
+            assertEquals(0, search.search(request).hits.size)
+        } finally {
+            services.close()
+        }
+    }
 }

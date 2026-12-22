@@ -360,6 +360,7 @@ internal class LiveWave11FThreadServices(
             }
             val collected = ArrayList<HistorySearchHit>()
             var anySuccess = false
+            var failure: String? = null
             var localOnly = false
             val titles = coreClient.workspace.value.threads.associate {
                 HostScopedThreadId.parse(it.id, it.environmentId).threadId to it.title
@@ -374,6 +375,7 @@ internal class LiveWave11FThreadServices(
                     }
                 }
                 val res = rpc.performLiveViewRpc(envId, "search_threads", params, "crq-${UUID.randomUUID()}")
+                if (res is CoreValueResult.Failure) failure = failure ?: res.message
                 if (res !is CoreValueResult.Success) continue
                 anySuccess = true
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: continue
@@ -409,6 +411,8 @@ internal class LiveWave11FThreadServices(
                 }
             }
             if (anySuccess) {
+                // "No matches" would be wrong while a machine could not be searched.
+                if (collected.isEmpty()) failure?.let { throw HistorySearchFailedException(it) }
                 return@HistorySearchClient HistorySearchResult(hits = collected, localOnly = localOnly)
             }
         }
