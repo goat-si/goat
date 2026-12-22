@@ -96,6 +96,7 @@ impl Machine {
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         while !proof.is_file() {
+            // discipline-allow: test-wall-clock bounds the wait for the fake child's proof, not a deadline under test
             assert!(Instant::now() < deadline, "the host never started its Pen");
             // discipline-allow: test-fixed-sleep bounded poll for the fake child's proof, never a fixed wait
             std::thread::sleep(Duration::from_millis(50));
