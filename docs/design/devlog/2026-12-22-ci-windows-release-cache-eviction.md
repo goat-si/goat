@@ -66,6 +66,7 @@ Inferred from the workflows
 - Plan audit, second attempt (gpt-6.1-terra, high): FAIL with one P1. The refresh looked at `GOAT2_WINDOWS_HOSTED_XBUILD` alone
   and would have stayed off for native Windows legs in `goat2-release.yml`. Decision 3 now covers both routes.
 - Plan audit, second round with the same reviewer: PASS, no findings.
+- Diff review of `a70403141f` with the same reviewer: PASS with two P2 findings, both listed under Open Gaps and not fixed.
 
 ## Active Branches/SHAs
 
@@ -95,6 +96,10 @@ NOT RUN: a nightly release that restores a warm cache. No release checked here r
 
 ## Open Gaps
 
+- P2 from review: the refresh reads the newest 100 dispatched `ci.yml` runs on `goat2`. A warm run older than that window is
+  not seen, which could start one extra warm run. On 2026-12-22 there were 94 such runs since 2026-12-06.
+- P2 from review: the cache policy test finds self-hosted jobs by the text of `runs-on`, so it would miss a job that takes a
+  self-hosted runner from its matrix. No workflow does that today.
 - A run that is still going when its pull request closes can save a cache after the cleanup. GitHub drops it after 7 days
   without use.
 - A pull request that changes the pnpm or Go lockfile still saves its own cache (about 600 MB for pnpm) until it closes.
