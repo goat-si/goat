@@ -35,13 +35,33 @@ failed on the unchanged app (observed).
 - **GP-05 needs one line in MainActivity.deliverLink,** which lane A8 owns. The patch went to the integrator. Without it the page still reloads
   when the person comes back, but a cancelled or failed sign-in is not reported.
 - **A sign-in result does not survive a closed app.** The state of a started sign-in is kept in memory. After a restart the page loads fresh.
+- **Connector requests stop at a computer behind another one.** The /api/connectors routes name no machine, so a request for such a computer read
+  and changed the connectors of the one in between, saved secrets included. The page now asks for a direct connection and sends nothing.
+- **A connector known only from settings shows Unknown.** The app has not heard whether it works.
 - **The return key choice** on the unreachable Keyboard page is still unreachable. The audit mentions it under ST-06, but it is a separate setting.
 
 ## Proofs
 
-Written after the final run.
+Code commit f1c611639c, OpenJDK 21. JDK 17 is not installed on this machine.
+
+- Red first: 12 regression tests failed on the unchanged app. With the relay guard switched off, the test for a computer behind another one failed.
+- Beta24SettingsConnectorsTest: 22 passed. With the neighbouring settings suites: 81 passed.
+- Full previewDebug run: Compose task 641 tests, 0 failed, 1 skipped. Unit task 3790 tests, 1 failed, 13 skipped.
+- The failure is Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc. It expects a plain space before AM, and this run produced U+202F, which newer
+  JDKs use in US times. The branch does not change that code.
+- AndroidBlindSpotCoreRobolectricTest.pairDetentSheetRendersFormAndPrimaryActionButtonInsideVisibleBounds failed in one full run of this commit
+  and passed in the next and in a small targeted run. The branch does not change that sheet. The cause was not found.
+- Native Android ratchets 0 / 0 / 0. check-discipline: 0 findings.
+- Independent review, two rounds (942b3f6dfd, then f1c611639c): PASS, no P0 or P1.
 
 ## Open
 
+- NOT RUN: any test under JDK 17.
 - NOT RUN: a device or emulator check with a real connector sign-in, a held tool call and a real computer.
+- NOT RUN: screenshots in Light and Dark. This lane opens no pull request, so the integrator's pull request needs them.
+- P2 from review: a computer whose own connection is down, while another computer lists it, counts as behind that one and loses its cached list.
+- P2 from review: an offline computer or a failed fetch can still say No connectors installed.
+- P2 from review: if a computer's connection changes during a refresh, the bot access levels can come from the computer in between.
+- P2 from review: a GitHub connector known only from settings shows Not connected.
+- Account and voice model requests use the same HTTP helper and also drop the machine name. That is older code and was not changed here.
 - iOS lane I7 has the same GP-01, GP-02 and GP-03 faults and is not part of this branch.
