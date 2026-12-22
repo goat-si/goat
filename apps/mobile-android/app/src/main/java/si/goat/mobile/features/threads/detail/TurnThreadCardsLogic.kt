@@ -9,6 +9,7 @@ import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadFeedSourceEntry
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.list.childThreadPreview
 import si.goat.mobile.features.threads.resolveThreadChildKind
 
 /** How a turn reached another thread (`packages/shared/src/turnThreadTargets.ts:104`). */
@@ -301,7 +302,7 @@ fun resolveTurnThreadCardPresentation(
     }
 
     val status = matchedSummary?.let { resolveLiveCardStatus(it, meta) }
-    val excerpt = matchedSummary?.lastMessagePreview?.trim()?.takeIf { it.isNotEmpty() }
+    val excerpt = childThreadPreview(matchedSummary?.lastMessagePreview)
     val openEnv = matchedSummary?.environmentId?.takeIf { it.isNotBlank() }
         ?: resolvedEnvId.takeIf { it.isNotBlank() }
     val openTargetId = when {

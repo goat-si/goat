@@ -319,8 +319,8 @@ internal class ThreadOperationsController(
                     call()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (error: Throwable) {
-                    CoreActionResult.Rejected("Action could not be completed (${error::class.simpleName ?: "ActionError"}).")
+                } catch (_: Throwable) {
+                    CoreActionResult.Rejected("Action could not be completed.")
                 }
                 if (result != CoreActionResult.Accepted) {
                     if (result !is CoreActionResult.QueuedOffline) onRefused()
