@@ -290,7 +290,7 @@ public enum RustRichMarkdownBridge {
     static func displayTeX(_ run: RustRichMarkdownInlineRunDTO, in richText: RustRichMarkdownTextDTO) -> String {
         let raw = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.count >= 4, raw.hasPrefix("$$"), raw.hasSuffix("$$") {
+        for (open, close) in [("$$", "$$"), ("\\[", "\\]")] where raw.count >= 4 && raw.hasPrefix(open) && raw.hasSuffix(close) {
             return raw.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let index = run.mathIndex, richText.mathRanges.indices.contains(index) else { return raw }

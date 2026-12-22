@@ -320,9 +320,12 @@ struct RustRichMarkdownProjection {
             isNested || entries.contains { $0.marker != "•" }
                 ? Self.bulletList(entries, texts: texts, id: id) : .bulletList(id: id, items: texts)
         }
-        let markers = MarkdownListColumns.widestMarkers(levels: entries.map(\.level), markers: entries.map(\.marker))
-        openListMarkers = zip(entries, markers).reduce(into: []) { open, item in
-            open = Array(open.prefix(item.0.level)) + [item.1]
+        // Only a list of the top level: the text of one in a quote or fold is not where lifted math belongs.
+        if index == 0 {
+            let markers = MarkdownListColumns.widestMarkers(levels: entries.map(\.level), markers: entries.map(\.marker))
+            openListMarkers = zip(entries, markers).reduce(into: []) { open, item in
+                open = Array(open.prefix(item.0.level)) + [item.1]
+            }
         }
         guard listNeedsPieces(index) else { return [list] }
 

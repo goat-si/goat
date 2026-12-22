@@ -336,6 +336,15 @@ final class Build24MarkdownMermaidTests: XCTestCase {
         guard case .paragraph(_, "Energy") = held[0], case .mathBlock(_, "y^2") = held[1],
               case .paragraph(_, "after") = held[2] else { return XCTFail("\(held)") }
         XCTAssertEqual(doc.inlineSpansByBlockID[7]?.contains(.inlineMath("y^2")), true)
+
+        let brackets = "\\[\nE=mc^2\n\\]"
+        let bracketed = RustRichMarkdownTextDTO(
+            text: brackets,
+            runs: [.init(kind: .displayMath, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: 0, byteStart: 0, byteEnd: brackets.utf8.count)],
+            links: [], mathRanges: [.init(displayMode: true, tex: "> E=mc^2\n>")]
+        )
+        let quote = Self.project([(nil, .blockQuote(alert: nil)), (0, .paragraph(text: bracketed))])
+        guard case .mathBlock(_, "E=mc^2")? = quote.containerChildBlocksByBlockID[7]?.first else { return XCTFail("\(quote)") }
     }
 
     func testMathTheParserLiftsOutOfAListKeepsItsIndent() {
@@ -346,11 +355,16 @@ final class Build24MarkdownMermaidTests: XCTestCase {
                 .init(parent: nil, depth: 0, kind: .listBlock(ordered: true, start: 10)),
                 .init(parent: 0, depth: 1, kind: .listItem(taskChecked: nil)),
                 .init(parent: 1, depth: 2, kind: .paragraph(text: Self.text("item"))),
+                .init(parent: 1, depth: 2, kind: .blockQuote(alert: nil)),
+                .init(parent: 3, depth: 3, kind: .listBlock(ordered: true, start: 1_000)),
+                .init(parent: 4, depth: 4, kind: .listItem(taskChecked: nil)),
+                .init(parent: 5, depth: 5, kind: .paragraph(text: Self.text("quoted"))),
             ]),
             .init(id: 2, nodes: [.init(parent: nil, depth: 0, kind: .mathBlock(tex: "x"), sourceByteStart: at("$$\n    x"), sourceByteEnd: at("\n\n$$\ny"))]),
             .init(id: 3, nodes: [.init(parent: nil, depth: 0, kind: .mathBlock(tex: "y"), sourceByteStart: at("$$\ny"), sourceByteEnd: source.utf8.count)]),
         ], sourceMarkdown: source), preserveSoftBreaks: true)
-        XCTAssertEqual(doc.contentIndentByBlockID, [2: MarkdownContentIndent(level: 0, marker: "10.")])
+        XCTAssertEqual(doc.contentIndentByBlockID[2], MarkdownContentIndent(level: 0, marker: "10."))
+        XCTAssertNil(doc.contentIndentByBlockID[3])
     }
 
     func testTextAfterAPlainNestedListStaysAfterIt() {
@@ -548,7 +562,7 @@ final class Build24MarkdownMermaidTests: XCTestCase {
             "| **A** |\n| --- |\n| b\\|c |"
         )
         XCTAssertEqual(
-            MarkdownTableClipboard.csv(headers: ["**A**"], rows: [["[b](https://e.com)"]], spans: nil), "A\nb",
+            MarkdownTableClipboard.csv(headers: ["**A**"], rows: [["[b](https://e.com)"], ["> 90%"], ["- 3.5"]], spans: nil), "A\nb\n> 90%\n- 3.5",
             "A table without parsed cells is copied as it reads too"
         )
     }

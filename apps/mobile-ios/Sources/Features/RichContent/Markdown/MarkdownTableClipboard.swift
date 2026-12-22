@@ -31,7 +31,8 @@ enum MarkdownTableClipboard {
     /// Comma-separated text as the cells read, one line per row.
     static func csv(headers: [String], rows: [[String]], spans: RustRichTableCellSpans?) -> String {
         func cell(_ source: String, _ parsed: [MarkdownInlineSpan]?) -> String {
-            let spans = MarkdownTableCellLineBreaks.normalized(parsed ?? RustRichMarkdownBridge.parseInlineSpansCached(source))
+            // A cell holds inline text only: "> 90%" is not a quote in it.
+            let spans = MarkdownTableCellLineBreaks.normalized(parsed ?? InlineMarkdownParser.parseCached(source))
             return csvCell(RustRichMarkdownBridge.flattenedText(from: spans, fallback: ""))
         }
         let header = headers.indices.map { cell(headers[$0], spans?.headerSpans[safe: $0]) }
