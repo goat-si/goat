@@ -167,7 +167,10 @@ extension RustRichMarkdownBridge {
         var inner = raw.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if let openEnd = inner.range(of: #"(?is)^<details\b[^>]*>"#, options: .regularExpression) { inner.removeSubrange(openEnd) }
         if let closeRange = inner.range(of: #"(?is)</details>\s*$"#, options: .regularExpression) { inner.removeSubrange(closeRange) }
+        // A summary after the first inner fold opens belongs to that fold.
+        let innerFold = inner.range(of: #"(?is)<details\b[^>]*>"#, options: .regularExpression)
         if let sumOpen = inner.range(of: #"(?is)<summary\b[^>]*>"#, options: .regularExpression),
+           sumOpen.lowerBound < (innerFold?.lowerBound ?? inner.endIndex),
            let sumClose = inner.range(of: #"(?is)</summary>"#, options: .regularExpression, range: sumOpen.upperBound..<inner.endIndex)
         {
             inner.removeSubrange(sumOpen.lowerBound..<sumClose.upperBound)

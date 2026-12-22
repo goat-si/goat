@@ -138,7 +138,11 @@ struct ThreadReviewDiffContent: View {
                         contextError: viewModel.contextModel.errors[file.id],
                         onExpandContext: { gap, edge in
                             Task { await viewModel.expandContext(gap, edge: edge, file: file) }
-                        }
+                        },
+                        isLoadingPatch: viewModel.isLoadingPatch(of: file),
+                        patchError: viewModel.patchError(of: file),
+                        onLoadPatch: { Task { await viewModel.loadPatch(of: file) } },
+                        savedComments: viewModel.savedComments(in: file)
                     )
                     .id(file.id)
                 }
@@ -179,6 +183,10 @@ private struct ReviewDiffFileSection: View {
     let loadingGapKey: String?
     let contextError: String?
     let onExpandContext: (ThreadReviewContextGap, ThreadReviewContextModel.Edge) -> Void
+    let isLoadingPatch: Bool
+    let patchError: String?
+    let onLoadPatch: () -> Void
+    let savedComments: ThreadReviewSavedComments.Placement
 
     @State private var collapsedHunkIDs: Set<String> = []
     @State private var copiedTargetID: String?
@@ -205,6 +213,7 @@ private struct ReviewDiffFileSection: View {
                     .fill(palette.hairlineColor)
                     .frame(height: GoatTokens.Layout.hairlineWidth)
 
+                ForEach(savedComments.fileLevel) { ReviewSavedCommentCard(comment: $0, locale: effectiveLocale) }
                 fileBody
             }
         }
@@ -311,6 +320,14 @@ private struct ReviewDiffFileSection: View {
     @ViewBuilder
     private var fileBody: some View {
         switch file.previewState {
+        case .suppressed(.notLoaded, _, _, _):
+            unreadFileBody
+        case .suppressed(.tooLarge, _, _, _):
+            missingPatchText(
+                ThreadReviewSectionL10n.tooLargeTitle(locale: effectiveLocale),
+                ThreadReviewSectionL10n.tooLargeMessage(locale: effectiveLocale)
+            )
+            .padding(14)
         case .suppressed(let reason, let title, let message, let actionLabel)
             where !(reason == .large && isLargeRevealed):
             let displayTitle: String = if isKorean {
@@ -363,6 +380,36 @@ private struct ReviewDiffFileSection: View {
         }
     }
 
+    private var unreadFileBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            missingPatchText(
+                ThreadReviewSectionL10n.notLoadedTitle(locale: effectiveLocale),
+                patchError ?? ThreadReviewSectionL10n.notLoadedMessage(locale: effectiveLocale)
+            )
+            GoatSecondaryButton(
+                isLoadingPatch
+                    ? ThreadReviewSectionL10n.loadingDiff(locale: effectiveLocale)
+                    : ThreadReviewSectionL10n.loadDiff(locale: effectiveLocale),
+                action: onLoadPatch
+            )
+            .disabled(isLoadingPatch)
+            .padding(.top, 2)
+        }
+        .padding(14)
+    }
+
+    private func missingPatchText(_ title: String, _ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(GoatTokens.Typography.sectionTitle)
+                .foregroundStyle(palette.foreground.color)
+            Text(message)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func rowsStack(wrapped: Bool) -> some View {
         let fontSize = max(GoatTypography.minimumPointSize, codeFontSize)
         let groups = hunkGroups
@@ -393,6 +440,9 @@ private struct ReviewDiffFileSection: View {
                             wrapped: wrapped,
                             fontSize: fontSize
                         )
+                        ForEach(savedComments.byLineIndex[entry.lineIndex] ?? []) {
+                            ReviewSavedCommentCard(comment: $0, locale: effectiveLocale, fillsScrollView: !wrapped)
+                        }
                     }
                 }
             }

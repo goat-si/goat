@@ -7,6 +7,7 @@ public enum ThreadRowAction: Hashable, Sendable {
     case archive
     case unsnooze
     case snooze(until: Date)
+    case snoozeFor(minutes: Int)
     case customSnooze
     case stop
     case markRead
@@ -31,6 +32,29 @@ public enum ThreadRowAction: Hashable, Sendable {
     case moveToTopLevel
     case setGroupMembership(groupID: String, included: Bool)
     case newGroupWithThread
+}
+
+extension ThreadRowAction {
+    /// When this action wakes the thread, if it snoozes it.
+    func snoozeUntil(now: Date) -> Date? {
+        switch self {
+        case .snooze(let until): return until
+        case .snoozeFor(let minutes): return now.addingTimeInterval(Double(minutes) * 60)
+        default: return nil
+        }
+    }
+}
+
+extension ThreadRowMenuEntry {
+    /// A duration shows no clock time: it counts from the pick, and the menu may have been built well before that.
+    static func snoozeChoices(_ presets: [ThreadListSnoozePreset]) -> [ThreadRowMenuEntry] {
+        presets.map { preset in
+            ThreadRowMenuEntry(
+                preset.label, preset.minutes.map { .snoozeFor(minutes: $0) } ?? .snooze(until: preset.until),
+                subtitle: preset.minutes == nil ? preset.whenLabel : nil
+            )
+        }
+    }
 }
 
 /// One long-press menu row; `children` makes it a submenu (Snooze, Auto-settle behavior).
@@ -269,8 +293,7 @@ public enum ThreadRowActionResolver {
     }
 
     static func snoozeEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
-        ctx.presets.map { ThreadRowMenuEntry($0.label, .snooze(until: $0.until), subtitle: $0.whenLabel) }
-            + [ThreadRowMenuEntry("Custom…", .customSnooze)]
+        ThreadRowMenuEntry.snoozeChoices(ctx.presets) + [ThreadRowMenuEntry("Custom…", .customSnooze)]
     }
 
     private static func arrangement(_ ctx: ThreadRowActionContext, includeMoves: Bool) -> [ThreadRowMenuEntry] {

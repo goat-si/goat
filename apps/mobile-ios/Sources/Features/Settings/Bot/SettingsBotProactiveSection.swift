@@ -54,8 +54,8 @@ struct SettingsBotProactiveSection: View {
                 }
                 // A tap in the field must not run Save (pass-10 P10T2-10).
                 .buttonStyle(.settingsRowAction)
-                Button("Briefing days · \(settings.morningBriefingWeekdays.count == 7 ? "Every day" : "Weekdays (Mon to Fri)")") {
-                    Task { await model.update { $0.morningBriefingWeekdays = $0.morningBriefingWeekdays.count == 7 ? [1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6] } }
+                SettingsBotBriefingDaysRow(days: settings.morningBriefingWeekdays) { day in
+                    Task { await model.update { $0.morningBriefingWeekdays = SettingsBotBriefingDays.toggling(day, in: $0.morningBriefingWeekdays) } }
                 }.disabled(inactive)
             }
             Section("Proactive sources") {

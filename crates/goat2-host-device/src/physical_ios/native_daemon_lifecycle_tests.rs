@@ -37,6 +37,7 @@ fn physical_ios_launch_rejected_error_mappings_and_http_contract() {
         super::super::native_backend_uds::uds_error(Some(goat2_phone::UdsError {
             code: "launch_rejected".to_owned(),
             message: "RAW_INTERNAL_DETAIL".to_owned(),
+            dispatched: None,
         })),
         PhysicalIosError::LaunchRejected
     );
@@ -77,6 +78,7 @@ fn policy_denied_does_not_collapse_to_blocked_bundle_unless_code_is_blocked_bund
             uds_error(Some(goat2_phone::UdsError {
                 code: code.to_owned(),
                 message: "opt-in denylist".to_owned(),
+                dispatched: None,
             })),
             PhysicalIosError::BlockedBundle,
             "uds_error({code})"
@@ -136,6 +138,7 @@ fn policy_denied_does_not_collapse_to_blocked_bundle_unless_code_is_blocked_bund
         let mapped_uds = uds_error(Some(goat2_phone::UdsError {
             code: code.to_owned(),
             message: "exact reason".to_owned(),
+            dispatched: None,
         }));
         assert_ne!(
             mapped_uds,

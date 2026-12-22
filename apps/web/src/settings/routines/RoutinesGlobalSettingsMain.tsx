@@ -15,6 +15,7 @@ import {
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
 import { getRoutinesCopy } from "./copy.ts";
+import { PublicWebhookAddressCard } from "./PublicWebhookAddressCard.tsx";
 import {
   CREATABLE_SCHEDULE_TYPES,
   loadRoutinesGlobalSettings,
@@ -384,6 +385,8 @@ export function RoutinesGlobalSettingsMain({
             </div>
           </form>
         </section>
+
+        <PublicWebhookAddressCard />
 
         <section
           data-routines-host-status={hostStatus}

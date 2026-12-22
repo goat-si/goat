@@ -455,6 +455,8 @@ public enum PrMergeMethod: String, CaseIterable, Identifiable, Sendable, Equatab
     case squash = "Squash"
     case merge = "Merge"
     case rebase = "Rebase"
+    /// Adds the commits as they are. Lowercased this is the host's name for it.
+    case fastForward = "Fast-forward"
 
     public var id: String { rawValue }
 }

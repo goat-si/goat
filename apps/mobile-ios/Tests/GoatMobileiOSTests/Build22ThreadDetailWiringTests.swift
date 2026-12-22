@@ -598,7 +598,8 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
 
         XCTAssertEqual(ThreadContextUsageL10n.fork(busy: false, locale: Self.en), "Fork with checkpoint summary")
         XCTAssertEqual(ThreadContextUsageL10n.fork(busy: false, locale: Self.ko), "체크포인트 요약으로 분기")
-        XCTAssertTrue(try ComposerSourceScan.detailSource("ThreadComposerBarView.swift").contains("ThreadContextUsageMeterView("))
+        // The CEO took the usage and fork row off the composer (2026-12-22). The state and the fork call stay.
+        XCTAssertFalse(try ComposerSourceScan.detailSource("ThreadComposerBarView.swift").contains("ThreadContextUsageMeterView("))
     }
 
     // MARK: - I-21 Live browser float

@@ -320,6 +320,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.hubStandbyMachines !== undefined) this.settings = { ...this.settings, hubStandbyMachines: frame.hubStandbyMachines };
         if (frame.defaultExecutionMachine !== undefined) this.settings = { ...this.settings, defaultExecutionMachine: frame.defaultExecutionMachine };
         if (frame.promptSuggestions !== undefined) this.settings = { ...this.settings, promptSuggestions: frame.promptSuggestions };
+        if (frame.publicWebhookBaseUrl !== undefined) {
+          const { publicWebhookBaseUrl: _previous, ...rest } = this.settings;
+          this.settings = frame.publicWebhookBaseUrl === "" ? rest : { ...rest, publicWebhookBaseUrl: frame.publicWebhookBaseUrl };
+        }
         if (frame.lanConnections !== undefined) {
           // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).
           const { directMode: _cleared, ...rest } = this.settings;

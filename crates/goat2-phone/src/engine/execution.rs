@@ -211,6 +211,15 @@ impl CommandEngine {
             PhoneCommand::FillSecret { handle, .. } => Some(handle.clone()),
             _ => None,
         };
+        if let PhoneCommand::OpenApp { bundle_id } = &command
+            && !crate::guards::is_exact_bundle_id(bundle_id)
+        {
+            return refused(
+                active_snapshot,
+                "invalid_argument",
+                json!({ "method": method, "reason": crate::guards::BUNDLE_ID_REQUIRED }),
+            );
+        }
         let policy_fg = match &command {
             PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.clone()),
             _ => last_obs.as_ref().and_then(|o| o.foreground_bundle.clone()),

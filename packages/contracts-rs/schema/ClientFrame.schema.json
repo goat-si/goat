@@ -12027,6 +12027,11 @@
           "maxItems": 128,
           "type": "array"
         },
+        "publicWebhookBaseUrl": {
+          "description": "Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null\nand an address that is not canonical are invalid. A person's setting: this frame is the only way to\nchange it.",
+          "maxLength": 2048,
+          "type": "string"
+        },
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
           "description": "Replace the pull request watch policy; absent leaves it unchanged."

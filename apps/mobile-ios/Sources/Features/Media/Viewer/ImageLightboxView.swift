@@ -395,8 +395,7 @@ private struct LightboxPageMediaView: View {
 
         Group {
             if let currentImage {
-                currentImage.swiftUIImage
-                    .resizable()
+                GoatAnimatedImageView(image: currentImage, isPlaying: isCurrent)
                     .scaledToFit()
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isImage)

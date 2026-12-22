@@ -494,6 +494,9 @@ final class Build16ComposerOutboxHistoryRustTests: XCTestCase {
 
         // P1-2: replaceFailedOutboxMessage refreshes outboxScopeByEntryID so retryOutboxMessage uses NEW clientRequestID & payload.
         let scoped = HostScopedThreadID.format(environmentID: Self.hostEnvID, threadID: "thr-replace")
+        // Queued offline, because a message queued while connected is sent at once and could land after the retry below.
+        let socketID = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: Self.hostEnvID) }
+        XCTAssertNotNil(socketID)
         let queued = try await client.queueOutboxMessage(threadID: scoped, text: "stale text", attachments: [])
         bridge.outboxEntries = bridge.outboxEntries.map { rec in
             guard rec.entryID == queued.id else { return rec }
@@ -512,6 +515,7 @@ final class Build16ComposerOutboxHistoryRustTests: XCTestCase {
         bridge.rpcResponder = { method, _ in
             method == "send_input" ? (true, #"{"inputId":"inp-fresh-99"}"#, nil) : (true, "{}", nil)
         }
+        client.lock.withLock { client.socketIDByEnv[Self.hostEnvID] = socketID }
         let retried = try await client.retryOutboxMessage(entryID: queued.id)
         XCTAssertEqual(retried.body, "fresh text")
         let sendRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "send_input" }))

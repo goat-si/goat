@@ -430,6 +430,13 @@
           "maxItems": 128,
           "type": "array"
         },
+        "publicWebhookBaseUrl": {
+          "description": "The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses\n([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
           "default": {

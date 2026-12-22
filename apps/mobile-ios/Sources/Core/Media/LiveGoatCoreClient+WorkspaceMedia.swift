@@ -5,13 +5,21 @@ import Foundation
 /// matching RN `createGoat2AssetUrl` (`packages/client-runtime/src/goat2/mediaMethods.ts:320-368`)
 /// and `crates/goat2-host-ws/src/files/ws.rs:264-315`.
 extension LiveGoatCoreClient {
-    private static let workspaceMediaCacheDirectoryName = "goat-workspace-media"
     private static let workspaceMediaCacheMaxFiles = 64
-    private static let workspaceMediaCacheMaxTotalBytes: UInt64 = 100 * 1024 * 1024
+    private static let workspaceMediaCacheMaxTotalBytes: Int64 = 100 * 1024 * 1024
 
     public var canLoadWorkspaceMedia: Bool { true }
 
     public func loadWorkspaceMedia(threadID: String, path: String) async throws -> URL {
+        try await loadWorkspaceMedia(target: { try self.resolveSentMediaTarget(scopedOrRawThreadID: threadID) }, path: path)
+    }
+
+    /// Deletes every downloaded workspace image and file. The next view downloads it again.
+    func clearWorkspaceMediaCache(storage: GoatClientCacheStorage = .live) {
+        storage.removeFiles(in: .workspaceMedia)
+    }
+
+    func loadWorkspaceMedia(target resolveTarget: () throws -> LiveSentMediaTarget, path: String) async throws -> URL {
         try Task.checkCancellation()
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty,
@@ -19,7 +27,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Invalid workspace media path.")
         }
 
-        let target = try resolveSentMediaTarget(scopedOrRawThreadID: threadID)
+        let target = try resolveTarget()
         let env = target.transportEnvironmentID
         let rawThreadID = target.rawThreadID
         let (machine, socket) = try lock.withLock { () throws -> (PersistedPairedMachineRecord, String) in
@@ -67,6 +75,19 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Host returned an invalid workspace media target.")
         }
 
+        // The host names the file's current revision, so a copy kept under that revision is current.
+        let revision = Self.nonEmptyTrimmedMedia(asset["fileRevision"] as? String)
+        let cacheURL = try Self.workspaceMediaCacheURL(
+            environmentID: env,
+            cacheKey: [target.threadEnvironmentID, rawThreadID, trimmedPath, revision ?? ""].joined(separator: "\u{0000}"),
+            originalPath: trimmedPath,
+            assetPath: assetPath
+        )
+        if revision != nil, let size = try? cacheURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+            GoatCacheFiles.touch(cacheURL)
+            return cacheURL
+        }
+
         let data = try await fetchPinnedPenHttpBytes(
             environmentID: env,
             machine: machine,
@@ -77,12 +98,7 @@ extension LiveGoatCoreClient {
             canAccess: { canReadWorkspaceMedia(environmentID: env) }
         )
 
-        return try Self.writeCachedWorkspaceMedia(
-            data: data,
-            cacheKey: "\(env)\u{0000}\(target.threadEnvironmentID)\u{0000}\(rawThreadID)\u{0000}\(trimmedPath)",
-            originalPath: trimmedPath,
-            assetPath: assetPath
-        )
+        return try Self.writeWorkspaceMedia(data, to: cacheURL)
     }
 
     private func canReadWorkspaceMedia(environmentID: String) -> Bool {
@@ -165,66 +181,42 @@ extension LiveGoatCoreClient {
         throw GoatCoreError.rpcFailure(message: "Workspace context is unavailable for '\(path)'.")
     }
 
+    /// Keeps a file that no thread names, such as a note attachment (`LiveGoatCoreClient+Notes`), beside the machine folders.
     static func writeCachedWorkspaceMedia(
         data: Data,
         cacheKey: String,
         originalPath: String,
         assetPath: String
     ) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(workspaceMediaCacheDirectoryName, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let digest = SHA256.hash(data: Data(cacheKey.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        let ext = sanitizedMediaExtension(primary: originalPath, fallback: assetPath)
-        let fileURL = dir.appendingPathComponent("\(digest).\(ext)")
-        try data.write(to: fileURL, options: .atomic)
-        pruneWorkspaceMediaCache(in: dir, keeping: fileURL.lastPathComponent)
-        return fileURL
+        try writeWorkspaceMedia(data, to: workspaceMediaCacheURL(
+            environmentID: nil, cacheKey: cacheKey, originalPath: originalPath, assetPath: assetPath
+        ))
     }
 
-    private static func pruneWorkspaceMediaCache(in directory: URL, keeping keptFileName: String) {
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
+    private static func workspaceMediaCacheURL(
+        environmentID: String?,
+        cacheKey: String,
+        originalPath: String,
+        assetPath: String
+    ) throws -> URL {
+        let storage = GoatClientCacheStorage.live
+        guard let directory = environmentID.map({ storage.machineDirectory(for: .workspaceMedia, environmentID: $0) })
+            ?? storage.directory(for: .workspaceMedia) else {
+            throw CocoaError(.fileNoSuchFile)
         }
-        struct Entry {
-            let url: URL
-            let modifiedAt: Date
-            let size: UInt64
+        let digest = SHA256.hash(data: Data(cacheKey.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("\(digest).\(sanitizedMediaExtension(primary: originalPath, fallback: assetPath))")
+    }
+
+    private static func writeWorkspaceMedia(_ data: Data, to fileURL: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: .atomic)
+        if let directory = GoatClientCacheStorage.live.directory(for: .workspaceMedia) {
+            GoatCacheFiles.prune(
+                directory, maxFiles: workspaceMediaCacheMaxFiles, maxBytes: workspaceMediaCacheMaxTotalBytes, keeping: fileURL
+            )
         }
-        var entries: [Entry] = []
-        var totalBytes: UInt64 = 0
-        for url in urls {
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
-                  values.isRegularFile == true else {
-                continue
-            }
-            let size = UInt64(max(0, values.fileSize ?? 0))
-            totalBytes += size
-            entries.append(Entry(url: url, modifiedAt: values.contentModificationDate ?? .distantPast, size: size))
-        }
-        guard entries.count > workspaceMediaCacheMaxFiles || totalBytes > workspaceMediaCacheMaxTotalBytes else {
-            return
-        }
-        let sortedOldestFirst = entries.sorted { $0.modifiedAt < $1.modifiedAt }
-        var remainingCount = entries.count
-        var remainingBytes = totalBytes
-        for entry in sortedOldestFirst {
-            guard remainingCount > workspaceMediaCacheMaxFiles || remainingBytes > workspaceMediaCacheMaxTotalBytes else {
-                break
-            }
-            if entry.url.lastPathComponent == keptFileName { continue }
-            try? fm.removeItem(at: entry.url)
-            remainingCount -= 1
-            remainingBytes = remainingBytes >= entry.size ? (remainingBytes - entry.size) : 0
-        }
+        return fileURL
     }
 
     private static func sanitizedMediaExtension(primary: String, fallback: String) -> String {

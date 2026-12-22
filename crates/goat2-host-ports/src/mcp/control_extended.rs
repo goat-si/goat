@@ -467,7 +467,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 62] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -966,6 +966,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
         allowed_values: None,
         reason: Some(
             "Secondary CLI proxy settings are person-only via the local Fleet/Settings UI.",
+        ),
+    },
+    SettingSchemaSpec {
+        key: "publicWebhookBaseUrl",
+        value_type: "string|null",
+        description: "Public https address senders use to reach this host's webhooks.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person chooses the public address webhook senders are given for this machine.",
         ),
     },
     SettingSchemaSpec {

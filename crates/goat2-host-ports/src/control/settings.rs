@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 40] = [
+pub const PERSON_ONLY_KEYS: [&str; 41] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -171,6 +171,7 @@ pub const PERSON_ONLY_KEYS: [&str; 40] = [
     "lanConnections",
     "directMode",
     "penImpl",
+    "publicWebhookBaseUrl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -198,7 +199,7 @@ pub const PERSON_ONLY_KEYS: [&str; 40] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 61] = [
+pub const ALL_KNOWN_KEYS: [&str; 62] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -237,6 +238,7 @@ pub const ALL_KNOWN_KEYS: [&str; 61] = [
     "lanConnections",
     "directMode",
     "penImpl",
+    "publicWebhookBaseUrl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -272,7 +274,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 61] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -458,6 +460,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 61] = [
         value_type: "enum",
         agent_writable: false,
         description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+    },
+    SettingDescriptor {
+        key: "publicWebhookBaseUrl",
+        value_type: "string|null",
+        agent_writable: false,
+        description: "Public https address senders use to reach this host's webhooks, shown in webhook addresses; empty clears it.",
     },
     SettingDescriptor {
         key: "automaticRuntimeUpdates",
@@ -680,6 +688,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "penImpl" => {
             "A person chooses which Pen implementation carries this machine's connections."
         }
+        "publicWebhookBaseUrl" => {
+            "A person chooses the public address webhook senders are given for this machine."
+        }
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
             "Automatic update policy is person-only."
         }
@@ -753,6 +764,18 @@ pub fn validate_read_keys(keys: &[String]) -> Result<(), Box<SurfaceError>> {
         )));
     }
     Ok(())
+}
+
+/// The frame value of publicWebhookBaseUrl: null or an empty string clears it, an address must be canonical.
+fn parse_public_webhook_base_url(key: &str, value: &Value) -> Result<String, Box<SurfaceError>> {
+    let raw = match value {
+        Value::Null => "",
+        Value::String(raw) => raw.as_str(),
+        _ => return Err(invalid_value_error(key)),
+    };
+    goat2_contracts::public_webhook_base_url::clean(raw)
+        .map(Option::unwrap_or_default)
+        .map_err(|_| invalid_value_error(key))
 }
 
 pub fn invalid_value_error(key: &str) -> Box<SurfaceError> {
@@ -1341,6 +1364,7 @@ pub fn build_update_frame(
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
+        public_webhook_base_url: None,
         direct_mode: None,
         pen_impl: None,
         automatic_runtime_updates: None,
@@ -1411,6 +1435,7 @@ pub fn text_generation_update_frame(
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
+        public_webhook_base_url: None,
         direct_mode: None,
         pen_impl: None,
         automatic_runtime_updates: None,
@@ -1591,6 +1616,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_bool_value(key, value)?;
             Ok(())
         }
+        "publicWebhookBaseUrl" => {
+            parse_public_webhook_base_url(key, value)?;
+            Ok(())
+        }
         "cliProxyEndpoint" => match value {
             Value::Null => Ok(()),
             Value::String(s) if s.trim().len() <= 256 && !s.chars().any(char::is_control) => Ok(()),
@@ -1759,6 +1788,7 @@ pub fn build_human_update_frame(
     let mut hub_standby_replication = None;
     let mut hub_standby_machines = None;
     let mut lan_connections = None;
+    let mut public_webhook_base_url = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
     let mut computer_use_enabled = None;
@@ -1840,6 +1870,9 @@ pub fn build_human_update_frame(
             }
             "hubStandbyMachines" => {
                 hub_standby_machines = Some(parse_standby_machines(key, value)?);
+            }
+            "publicWebhookBaseUrl" => {
+                public_webhook_base_url = Some(parse_public_webhook_base_url(key, value)?);
             }
             "lanConnections" => {
                 lan_connections = Some(parse_bool_value(key, value)?);
@@ -2032,6 +2065,7 @@ pub fn build_human_update_frame(
         hub_standby_replication,
         hub_standby_machines,
         lan_connections,
+        public_webhook_base_url,
         direct_mode,
         pen_impl,
         automatic_runtime_updates,
@@ -2250,7 +2284,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
                 "false" | "off" | "0" => Value::Bool(false),
                 _ => return Err(invalid_value_error(key)),
             },
-            "cliProxyEndpoint" => {
+            "cliProxyEndpoint" | "publicWebhookBaseUrl" => {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
                     Value::Null

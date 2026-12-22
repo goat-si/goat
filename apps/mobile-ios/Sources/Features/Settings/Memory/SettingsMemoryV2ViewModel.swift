@@ -43,6 +43,16 @@ public final class SettingsMemoryV2ViewModel {
     public private(set) var undoBusy: Bool = false
     public var forgetTarget: SettingsMemoryV2FileItem?
     public var resetBotTarget: String?
+    public var fileEditor: SettingsMemoryFileEditorModel?
+
+    public func canEdit(_ file: SettingsMemoryV2FileItem) -> Bool {
+        online && actions.onReadFileText != nil && actions.onSaveFileText != nil && SettingsMemoryFileLimits.isEditable(file)
+    }
+
+    public func beginEditing(_ file: SettingsMemoryV2FileItem) {
+        guard canEdit(file), let load = actions.onReadFileText, let save = actions.onSaveFileText else { return }
+        fileEditor = SettingsMemoryFileEditorModel(path: file.path, load: load, save: save)
+    }
     public var notice: String?
 
     // History state
@@ -282,14 +292,17 @@ public final class SettingsMemoryV2ViewModel {
         SettingsMemoryV2Helpers.groupHistoryRunsByDay(snapshot?.historyRuns ?? [], filter: historyFilter)
     }
 
-    public var authorizedProviders: Set<String> { Set(dreamConsent?.authorized ?? []) }
+    public var authorizedProviders: Set<String> {
+        guard let list = dreamConsent?.authorized else { return [] }
+        return Set(consentRows.map(\.instanceID).filter { SettingsMemoryDreamConsentRules.isAllowed(list, provider: $0) })
+    }
 
     public var consentRows: [SettingsMemoryV2DreamProviderItem] {
         guard let dreamConsent else { return [] }
         let providers = dreamConsent.providers ?? []
-        let authorized = Set(dreamConsent.authorized)
-        let known = providers.filter { $0.canAuthorize || authorized.contains($0.instanceID) }
-        let orphaned = dreamConsent.authorized
+        let named = SettingsMemoryDreamConsentRules.namedProviders(dreamConsent.authorized)
+        let known = providers.filter { $0.canAuthorize || named.contains($0.instanceID) }
+        let orphaned = named
             .filter { id in !providers.contains(where: { $0.instanceID == id }) }
             .map { SettingsMemoryV2DreamProviderItem(instanceID: $0, name: $0, canAuthorize: false) }
         return known + orphaned

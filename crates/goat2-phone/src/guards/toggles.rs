@@ -22,6 +22,9 @@ pub const ALLOW_FLAG_SECURE_ARG: &str = "--allow-flag-secure";
 const ALLOWED_BY_HOST_SIGNALS: &[&str] =
     &["flagSecureAllowedByHost", "flag_secure_allowed_by_host"];
 
+/// Top-level keys that name a `FLAG_SECURE` window.
+const FLAG_SECURE_WINDOW_KEYS: &[&str] = &["flagSecureWindow", "flag_secure_window"];
+
 /// Banners that mean an Android window carries `FLAG_SECURE` (or the black frame it causes).
 const FLAG_SECURE_BANNERS: &[&str] = &[
     "flag_secure_window",
@@ -38,6 +41,8 @@ const FLAG_SECURE_SIGNALS: &[&str] = &[
     "s1WindowManagerFlagSecure",
     "s1DexWindowSecure",
     "s4BlackFrameWhileDisplayOn",
+    "flagSecureWindow",
+    "flag_secure_window",
 ];
 
 /// Raised `curtainSignals` entries that only summarize the others.
@@ -112,7 +117,9 @@ impl PhoneGuardToggles {
 
     /// Applies the curtain choice to one sidecar RPC result: with the curtain off, a confirmed
     /// receipt (or bare observation) whose only security finding is Android `FLAG_SECURE` reads
-    /// as an unsecured screen. Refused receipts and contradictory top-level fields are left alone.
+    /// as an unsecured screen. A `FLAG_SECURE` window is also named at the top level
+    /// (`flagSecureWindow`, `flagSecureAllowedByHost`), even when the sidecar relaxed the reply
+    /// itself. Refused receipts and contradictory top-level fields are left alone.
     pub fn relax_sidecar_result(&self, result: Option<&mut Value>) {
         if self.secure_screen_curtain() {
             return;
@@ -137,12 +144,79 @@ fn relax_receipt(receipt: &mut Value) {
         return;
     }
     relax_flag_secure(receipt);
+    promote_flag_secure_facts(receipt);
     if top_level_blocks(receipt) {
         return;
     }
     if let Some(detail) = receipt.get_mut("detail") {
         relax_flag_secure(detail);
+        promote_flag_secure_facts(detail);
     }
+}
+
+/// Names a `FLAG_SECURE` window the host allows at the top level of an Android observation, so a
+/// reader can tell why the picture is missing. These are facts only: the enforcement fields
+/// (`secureScreenDetected`, `privacyCurtainActive`) are never touched here.
+fn promote_flag_secure_facts(detail: &mut Value) {
+    let Some(obj) = detail.as_object_mut() else {
+        return;
+    };
+    if !is_android(obj) || !reports_flag_secure(obj) {
+        return;
+    }
+    obj.insert("flagSecureWindow".to_owned(), Value::Bool(true));
+    obj.insert("flagSecureAllowedByHost".to_owned(), Value::Bool(true));
+}
+
+fn is_android(obj: &Map<String, Value>) -> bool {
+    obj.get("platform")
+        .and_then(Value::as_str)
+        .is_some_and(|p| p.to_ascii_lowercase().contains("android"))
+}
+
+/// Whether the banners, the `curtainSignals` or the top level report a `FLAG_SECURE` window.
+fn reports_flag_secure(obj: &Map<String, Value>) -> bool {
+    let raised = |keys: &[&str]| keys.iter().any(|k| obj.get(*k) == Some(&Value::Bool(true)));
+    let window_denied = FLAG_SECURE_WINDOW_KEYS
+        .iter()
+        .any(|k| obj.get(*k) == Some(&Value::Bool(false)));
+    raised(FLAG_SECURE_WINDOW_KEYS)
+        // Alone, the host's permission does not outweigh an explicit "no such window".
+        || (raised(ALLOWED_BY_HOST_SIGNALS) && !window_denied)
+        || obj
+            .get("banners")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|b| b.as_str().is_some_and(is_flag_secure_banner))
+            })
+        || obj
+            .get("curtainSignals")
+            .and_then(Value::as_object)
+            .is_some_and(|signals| signals_report_flag_secure(signals, window_denied))
+}
+
+/// `window_denied` is the top level's explicit "no such window": the host's permission alone does not
+/// outweigh it.
+fn signals_report_flag_secure(map: &Map<String, Value>, window_denied: bool) -> bool {
+    map.iter().any(|(key, value)| match value {
+        Value::Bool(true) => {
+            FLAG_SECURE_SIGNALS.contains(&key.as_str())
+                || (!window_denied && ALLOWED_BY_HOST_SIGNALS.contains(&key.as_str()))
+        }
+        Value::Object(inner) => signals_report_flag_secure(inner, window_denied),
+        Value::Array(items) if key == "fired" => items
+            .iter()
+            .any(|i| i.as_str().is_some_and(is_flag_secure_fired)),
+        _ => false,
+    })
+}
+
+fn is_flag_secure_fired(label: &str) -> bool {
+    FLAG_SECURE_FIRED
+        .iter()
+        .any(|f| label.eq_ignore_ascii_case(f))
 }
 
 /// True when any object in `value` carries an [ALLOWED_BY_HOST_SIGNALS] key that is not
@@ -181,7 +255,8 @@ fn top_level_blocks(receipt: &Value) -> bool {
 /// Rewrites one observation-shaped detail in place when its only security finding is Android
 /// `FLAG_SECURE`: `secureScreenDetected` and `privacyCurtainActive` become false, the
 /// `FLAG_SECURE` banners and signals are dropped, and `flagSecureWindow: true` says why the
-/// picture may be black. Returns whether it changed anything.
+/// picture may be black. A reply the sidecar already relaxed gets the same cleanup, so a leftover
+/// `FLAG_SECURE` banner or signal cannot hold a wait. Returns whether it found such a window.
 ///
 /// It changes nothing unless the detail names an Android platform, reports `locked: false`, has
 /// no password field, secure element, masked region or transient curtain, carries positive
@@ -191,17 +266,20 @@ pub fn relax_flag_secure(detail: &mut Value) -> bool {
     let Some(obj) = detail.as_object_mut() else {
         return false;
     };
-    let android = obj
-        .get("platform")
-        .and_then(Value::as_str)
-        .is_some_and(|p| p.to_ascii_lowercase().contains("android"));
     let (Some(secure), Some(curtain)) = (
         flag(obj, "secureScreenDetected"),
         flag(obj, "privacyCurtainActive"),
     ) else {
         return false;
     };
-    if !android || !(secure || curtain) || obj.get("locked") != Some(&Value::Bool(false)) {
+    // Already relaxed by the sidecar: both flags explicitly false. Absent ones stay unknown.
+    let pre_relaxed = ["secureScreenDetected", "privacyCurtainActive"]
+        .iter()
+        .all(|k| obj.get(*k) == Some(&Value::Bool(false)));
+    if !is_android(obj)
+        || !(secure || curtain || pre_relaxed)
+        || obj.get("locked") != Some(&Value::Bool(false))
+    {
         return false;
     }
     let other_findings = [
@@ -317,11 +395,10 @@ fn scan_signals(map: &Map<String, Value>) -> Option<bool> {
                 }
             }
             Value::Array(items) if key == "fired" => {
-                if !items.iter().all(|i| {
-                    i.as_str().is_some_and(|s| {
-                        FLAG_SECURE_FIRED.iter().any(|f| s.eq_ignore_ascii_case(f))
-                    })
-                }) {
+                if !items
+                    .iter()
+                    .all(|i| i.as_str().is_some_and(is_flag_secure_fired))
+                {
                     return None;
                 }
                 evidence |= !items.is_empty();

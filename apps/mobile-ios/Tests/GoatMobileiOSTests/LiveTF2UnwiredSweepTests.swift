@@ -382,7 +382,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveSettingsHubNodesServiceParsesRealFleetAndSendsClosedSchemas() async throws {
+    func testLiveSettingsHubNodesServiceParsesRealFleetAndRefusesDesktopOnlyActions() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
@@ -412,33 +412,36 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         XCTAssertTrue(afterDelta.nodes.contains(where: { $0.id == "node-linux-box" && $0.label == "Linux Box" }))
         XCTAssertFalse(afterDelta.nodes.contains(where: { $0.id == "node-mac-studio" }))
 
-        // Verify exact P0-5 wire schemas on all hub actions.
-        try await hubService.checkNode(hubID: envID, nodeID: "node-mac-mini")
-        try await hubService.setChildOptIn(hubID: envID, nodeID: "node-mac-mini", enabled: true)
-        try await hubService.removeNode(hubID: envID, nodeID: "node-mac-mini")
+        // The host's phone policy keeps hub administration on desktop: each action refuses here and sends nothing.
+        let rpcsBefore = bridge.recordedRPCs.count
+        let hubEnvID = envID
+        func assertDesktopOnly(_ expected: String, _ action: () async throws -> Void) async {
+            do {
+                try await action()
+                XCTFail("Expected refusal: \(expected)")
+            } catch {
+                XCTAssertEqual(error as? GoatCoreError, .rpcFailure(message: expected))
+            }
+        }
+        await assertDesktopOnly("Checking hub devices is only available from GOAT on desktop or web.") {
+            try await hubService.checkNode(hubID: hubEnvID, nodeID: "node-mac-mini")
+        }
+        await assertDesktopOnly("Enabling or disabling hub devices is only available from GOAT on desktop or web.") {
+            try await hubService.setChildOptIn(hubID: hubEnvID, nodeID: "node-mac-mini", enabled: true)
+        }
+        await assertDesktopOnly("Removing hub devices is only available from GOAT on desktop or web.") {
+            try await hubService.removeNode(hubID: hubEnvID, nodeID: "node-mac-mini")
+        }
+        await assertDesktopOnly("Hub proxy routing settings can only be changed from GOAT on desktop or web.") {
+            try await hubService.setConnectProxy(hubID: hubEnvID, enabled: true)
+        }
+        XCTAssertEqual(bridge.recordedRPCs.count, rpcsBefore, "Desktop-only hub actions must not reach the wire")
+
+        // Dismissing an import notice is allowed from a phone and sends an empty payload.
         try await hubService.dismissNotice(hubID: envID, noticeID: "offer-1")
-        try await hubService.setConnectProxy(hubID: envID, enabled: true)
-
-        let retryCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "retry_machine" })
-        let retryParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(retryCall.paramsJSON))
-        let retryMachine = try XCTUnwrap(retryParams["machine"] as? [String: Any])
-        XCTAssertEqual(retryMachine["nodeId"] as? String, "node-mac-mini")
-        XCTAssertEqual(retryMachine["name"] as? String, "Mac mini")
-
-        let forgetCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "forget_machine" })
-        let forgetParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(forgetCall.paramsJSON))
-        XCTAssertEqual(forgetParams["nodeId"] as? String, "node-mac-mini")
-        XCTAssertNil(forgetParams["machine"])
-
         let dismissCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "dismiss_dev_import_offer" })
         let dismissParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(dismissCall.paramsJSON))
         XCTAssertTrue(dismissParams.isEmpty)
-
-        let routingCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "fleet_routing" })
-        let routingParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(routingCall.paramsJSON))
-        let routingReq = try XCTUnwrap(routingParams["request"] as? [String: Any])
-        XCTAssertEqual(routingReq["kind"] as? String, "routingSettings")
-        XCTAssertEqual(routingReq["cliProxyEnabled"] as? Bool, true)
     }
 
     // MARK: - 3. Files (`FilesScope`), Terminal Streaming, Script Runner, Disconnect Cleanup & `start_thread`
@@ -653,19 +656,36 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         XCTAssertEqual(handoffParams["branch"] as? String, "wt/1")
         XCTAssertEqual(handoffParams["baseRef"] as? String, "goat2")
 
-        // P0-7: `parsePullRequestReference` always includes `host` and rejects invalid/non-positive PRs.
-        _ = try await gated.linkThreadPullRequest(thread: ref, reference: "goat-si/goat#7000")
-        let linkCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "link_thread_pull_request" })
-        let linkParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(linkCall.paramsJSON))
-        let linkedRef = try XCTUnwrap(linkParams["pullRequest"] as? [String: Any])
-        XCTAssertEqual(linkedRef["host"] as? String, "github.com")
-        XCTAssertEqual(linkedRef["number"] as? Int, 7000)
+        // The host's phone policy keeps pull request linking on desktop, so the phone refuses and sends nothing.
         do {
-            _ = try await gated.linkThreadPullRequest(thread: ref, reference: "not-a-pr")
-            XCTFail("Expected invalid PR reference rejection")
+            _ = try await gated.linkThreadPullRequest(thread: ref, reference: "goat-si/goat#7000")
+            XCTFail("Linking a pull request from a phone must be refused")
         } catch {
-            // Expected
+            XCTAssertEqual(
+                error as? GoatCoreError,
+                .rpcFailure(message: "Linking pull requests is only available from GOAT on desktop or web.")
+            )
         }
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "link_thread_pull_request" })
+
+        // Watching a pull request is allowed from a phone. Its reference always names a host, and an invalid one is
+        // refused before anything is sent.
+        _ = try await gated.setThreadPullRequestWatch(thread: ref, url: "goat-si/goat#7000", watching: true)
+        let watchCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "watch_thread_pull_request" })
+        let watchParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(watchCall.paramsJSON))
+        let watchedRef = try XCTUnwrap(watchParams["pullRequest"] as? [String: Any])
+        XCTAssertEqual(watchedRef["host"] as? String, "github.com")
+        XCTAssertEqual(watchedRef["repository"] as? String, "goat-si/goat")
+        XCTAssertEqual(watchedRef["number"] as? Int, 7000)
+        for invalid in ["not-a-pr", "goat-si/goat#0"] {
+            do {
+                _ = try await gated.setThreadPullRequestWatch(thread: ref, url: invalid, watching: true)
+                XCTFail("Expected rejection of \(invalid)")
+            } catch {
+                XCTAssertEqual(error as? GoatCoreError, .rpcFailure(message: "Enter a valid pull request URL or number."))
+            }
+        }
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "watch_thread_pull_request" }.count, 1)
 
         // P0-7 & P1-3: Nested `vcs_diff`/`vcs_patch` parsing + `ComposerDraftStore.live` persistence.
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: threadID)

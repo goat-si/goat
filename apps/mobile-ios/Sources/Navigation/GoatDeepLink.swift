@@ -11,6 +11,8 @@ public enum GoatDeepLink: Equatable, Sendable {
     case settingsPage(GoatRoute)
     case detail(GoatRoute)
     case draft(GoatThreadDraft, then: GoatRoute?)
+    /// A thread link's `?prompt=`: the thread to open and the text for its composer, or why the text was dropped.
+    case threadPrompt(GoatThreadRef, Result<LinkedPrompt, PromptLinkError>)
     case promptLink(Result<NewThreadLink, PromptLinkError>)
     case shareHandoff(id: String?)
     case route(GoatRoute)
@@ -39,6 +41,10 @@ public enum GoatDeepLink: Equatable, Sendable {
         if scheme == "https" || scheme == "http" {
             return parseUniversalLink(url)
         }
+        return carryingThreadPrompt(url, parse: parseAppSchemeLink)
+    }
+
+    private static func parseAppSchemeLink(_ url: URL) -> GoatDeepLink? {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let host = components?.host ?? "", path = components?.path ?? ""
         let hasEmptyPathSegment = path.contains("//")
@@ -71,6 +77,28 @@ public enum GoatDeepLink: Equatable, Sendable {
         _ url: URL,
         allowedHosts: Set<String> = universalLinkAllowedHosts
     ) -> GoatDeepLink? {
+        carryingThreadPrompt(url) { parseUniversalLinkWithoutThreadPrompt($0, allowedHosts: allowedHosts) }
+    }
+
+    /// A thread link's `?prompt=` is free text that may hold encoded newlines, so it leaves the URL before the strict
+    /// link checks run and is bounded and cleaned on its own, as Rust `links/prompt.rs` and RN `useThreadPromptLink` do.
+    private static func carryingThreadPrompt(_ url: URL, parse: (URL) -> GoatDeepLink?) -> GoatDeepLink? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let query = components.percentEncodedQuery else { return parse(url) }
+        let pairs = query.split(separator: "&", omittingEmptySubsequences: false)
+        let kept = pairs.filter { !SearchParams(String($0)).contains("prompt") }
+        guard kept.count < pairs.count else { return parse(url) }
+        components.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+        guard let bare = components.url, let link = parse(bare),
+              case .detail(.thread(.existing(let ref))) = link else { return parse(url) }
+        switch PromptLinksResolver.parseThreadLinkPrompt(query: query) {
+        case .success(nil): return link
+        case .success(let prompt?): return .threadPrompt(ref, .success(prompt))
+        case .failure(let error): return .threadPrompt(ref, .failure(error))
+        }
+    }
+
+    private static func parseUniversalLinkWithoutThreadPrompt(_ url: URL, allowedHosts: Set<String>) -> GoatDeepLink? {
         let rawAbsolute = url.absoluteString
         guard !containsControlChar(rawAbsolute),
               !isBlockedExternalApprovalDeepLink(rawAbsolute),
@@ -455,14 +483,22 @@ public enum GoatDeepLink: Equatable, Sendable {
 }
 
 extension GoatNavigator {
+    /// A thread link's `prompt` fills the opened thread's empty composer draft and is never sent. A draft the person
+    /// already typed stays.
     @discardableResult
-    public func open(_ link: GoatDeepLink) -> Bool {
+    public func open(_ link: GoatDeepLink, draftStore: ComposerDraftStore? = nil) -> Bool {
         if deliverPairingLink(link) { return true }
         switch link {
         case .tab(let tab): presentations = []; showTab(tab, force: true); path = []; return true
         case .settingsTab: presentations = []; return showSettingsTab(force: true)
         case .settingsPage(let page): return openSettings(page)
         case .detail(let route): return selectDetail(route)
+        case .threadPrompt(let ref, let prompt):
+            guard selectDetail(.thread(.existing(ref))) else { return false }
+            (draftStore ?? .live).applyLinkedPrompt(
+                prompt, for: ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
+            )
+            return true
         case .draft(let draft, let screen): guard selectDetail(.thread(.draft(draft))) else { return false }; return screen.map { navigate($0) } ?? true
         case .promptLink(let link): return openPromptLink(link)
         case .shareHandoff(let id):
@@ -473,11 +509,11 @@ extension GoatNavigator {
     }
 
     @discardableResult
-    public func open(url: URL) -> Bool {
+    public func open(url: URL, draftStore: ComposerDraftStore? = nil) -> Bool {
         guard let scheme = url.scheme else { return false }
         let accepted = GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes)
             || scheme.lowercased() == "https"
         guard accepted, let link = GoatDeepLink.parse(url) else { return false }
-        return open(link)
+        return open(link, draftStore: draftStore)
     }
 }

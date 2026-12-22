@@ -135,6 +135,17 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "crate::PenImplChoice")]
                 pen_impl: Option<crate::PenImplChoice>,
+                /// Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
+                /// and an address that is not canonical are invalid. A person's setting: this frame is the only way to
+                /// change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::public_webhook_base_url::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String", length(max = 2048))]
+                public_webhook_base_url: Option<String>,
                 /// Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(
