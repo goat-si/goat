@@ -100,6 +100,7 @@ internal fun SettingsGoatBotScreen(
                     AutomationInsetSection(title = stringResource(R.string.settings_suite_profile)) {
                         AutomationValueRow(
                             label = botName,
+                            labelIsName = true,
                             value = when {
                                 !homeConnected -> stringResource(R.string.settings_suite_offline)
                                 !prefs.canEditProfile -> "Permission required"

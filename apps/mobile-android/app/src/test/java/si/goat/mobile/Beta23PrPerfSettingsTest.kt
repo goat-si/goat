@@ -73,7 +73,9 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.SettingsAppCaches
 import si.goat.mobile.features.settings.SettingsArchivedThread
+import si.goat.mobile.features.settings.SettingsEnvironmentCache
 import si.goat.mobile.features.settings.SettingsHostSection
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
 import si.goat.mobile.features.settings.SettingsPartialSnapshot
@@ -490,18 +492,25 @@ class Beta23PrPerfSettingsTest {
         val rows = listOf(
             SettingsControl.Action(id = "thread", label = "Remove README", labelIsName = true),
             SettingsControl.Action(id = "button", label = "Remove README"),
-            SettingsControl.Info(id = "decision.1", label = "Settings", value = "Open", labelIsName = true),
+            SettingsControl.Info(id = "decision.1", label = "Settings", value = "Open", subtitle = "Remove the old key\nOpen · Worker", labelIsName = true, quoted = "Remove the old key"),
         )
         onScreen({ GoatNativeTheme(darkTheme = false) { Column { rows.forEach { SettingsControlRowBridge(it, null, vm, SettingsActions({ true }, {}, {})) } } } }) { screen ->
             val shown = screen.texts()
             assertEquals("Only the thread keeps its name: $shown", 1, shown.count { it == "Remove README" })
             assertTrue("$shown", "Settings" in shown && "Offen" in shown)
+            assertTrue("$shown", shown.any { it.startsWith("Remove the old key\nOffen · ") })
         }
         val snapshot = runBlocking { (PreviewGoatCoreClient().settingsSuite.loadSnapshot() as M4CResult.Success).value }
-            .copy(archived = listOf(SettingsArchivedThread("t1", "Remove README", "Mac Studio", 1L)))
+            .copy(
+                archived = listOf(SettingsArchivedThread("t1", "Remove README", "Mac Studio", 1L)),
+                caches = listOf("mac" to "Remove Mac", SettingsAppCaches.SHARED_ID to SettingsAppCaches.SHARED_LABEL).map { (id, label) -> SettingsEnvironmentCache(id, label, 5L) },
+            )
         val archived = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loaded(snapshot)).page(SettingsRoute.ARCHIVED_THREADS)
             ?.sections.orEmpty().flatMap { it.controls }.filterIsInstance<SettingsControl.Action>()
         assertTrue(archived.isNotEmpty() && archived.all { it.labelIsName })
+        val storage = SettingsSuiteUiState(loadState = SettingsSuiteLoadState.Loaded(snapshot)).page(SettingsRoute.CLIENT_STORAGE)
+            ?.sections.orEmpty().flatMap { it.controls }.filterIsInstance<SettingsControl.Action>().associate { it.label to it.labelIsName }
+        assertEquals(true to false, storage["Remove Mac"] to storage[SettingsAppCaches.SHARED_LABEL])
     }
 
     @Test

@@ -71,6 +71,8 @@ sealed interface SettingsControl {
         val value: String,
         val subtitle: String? = null,
         val labelIsName: Boolean = false,
+        /** The first part of [subtitle] when an agent or a person wrote it, so it is never translated. */
+        val quoted: String? = null,
     ) : SettingsControl
 
     data class Navigate(

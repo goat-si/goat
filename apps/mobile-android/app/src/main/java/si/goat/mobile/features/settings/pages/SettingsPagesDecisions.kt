@@ -81,6 +81,7 @@ internal fun decisions(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): Set
                         value = SettingsDecisionsModel.statusLabel(item.state),
                         subtitle = SettingsDecisionsModel.rowSubtitle(item),
                         labelIsName = true,
+                        quoted = item.context?.takeIf { it.isNotBlank() },
                     )
                 }
                 add(section(*rows.toTypedArray(), title = target.label))
