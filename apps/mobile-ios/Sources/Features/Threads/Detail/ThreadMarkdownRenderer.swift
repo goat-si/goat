@@ -49,6 +49,10 @@ public struct ThreadMarkdownRendererView: View {
     private let trailingFenceOpen: Bool
     /// False joins a paragraph's single line breaks with a space (RN FileMarkdownPreview); the feed keeps them.
     private var preserveSoftBreaks = true
+    /// What the message has left for GenUI cards here: all of it, or for the body of a fold what came before it left.
+    private var genUiBudget = GenUiBudget.message
+    /// The body of a fold whose reply is still streaming into it.
+    private var isStreamingFold = false
 
     public init(markdown: String) {
         self.markdown = markdown
@@ -113,6 +117,14 @@ public struct ThreadMarkdownRendererView: View {
         self.trailingFenceOpen = parsedDocument.trailingFenceOpen
     }
 
+    /// The body of a fold, which shares its message's GenUI budget.
+    fileprivate func insideFold(budget: GenUiBudget, isStreaming: Bool) -> Self {
+        var view = self
+        view.genUiBudget = budget
+        view.isStreamingFold = isStreaming
+        return view
+    }
+
     public var body: some View {
         let rustDoc: RustRichMarkdownParsedDocument? = precomputedDocument
             ?? (precomputedBlocks == nil
@@ -123,8 +135,10 @@ public struct ThreadMarkdownRendererView: View {
         let lastBlockID = blocks.last?.id
         // One GenUI budget for the message, in document order (RN assistantMarkdownGenUi.ts). A settled message is final
         // even when its last fence never closed (RN isFinal = closed || !streaming).
-        let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
-            : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
+        let foldBlocks = rustDoc?.detailsChildBlocksByBlockID ?? [:]
+        let isStreamingFence = (isStreamingFold || precomputedBlocks != nil) && lastFenceOpen
+        let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks, foldBlocks: foldBlocks) ? nil
+            : GenUiBlockPlan(blocks: blocks, lastBlockOpen: isStreamingFence, budget: genUiBudget, foldBlocks: foldBlocks)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
         let segments = ThreadMarkdownRendererSegments.splittingStandaloneVideos(
             ThreadMarkdownProseGroupBuilder.group(blocks: blocks)
@@ -193,7 +207,7 @@ public struct ThreadMarkdownRendererView: View {
                                 tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
                                 detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
                                 blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
-                                trailingFenceOpen: false
+                                trailingFenceOpen: isStreamingFence && id == lastBlockID
                             )
                         }
                         MarkdownDetailsFoldView(
@@ -201,6 +215,8 @@ public struct ThreadMarkdownRendererView: View {
                             summarySpans: rustDoc?.inlineSpansByBlockID[id],
                             bodyMarkdown: body,
                             childDocument: childDocument,
+                            genUiBudget: genUiPlan?.foldBudgets[id] ?? genUiBudget,
+                            isStreaming: isStreamingFence && id == lastBlockID,
                             initiallyOpen: initiallyOpen,
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
@@ -421,6 +437,8 @@ private struct MarkdownDetailsFoldView: View {
     let summarySpans: [MarkdownInlineSpan]?
     let bodyMarkdown: String
     let childDocument: RustRichMarkdownParsedDocument?
+    let genUiBudget: GenUiBudget
+    let isStreaming: Bool
     let insideBorderedSurface: Bool
     let onOpenThreadReference: ((String) -> Void)?
     @State private var isExpanded: Bool
@@ -430,6 +448,8 @@ private struct MarkdownDetailsFoldView: View {
         summarySpans: [MarkdownInlineSpan]? = nil,
         bodyMarkdown: String,
         childDocument: RustRichMarkdownParsedDocument? = nil,
+        genUiBudget: GenUiBudget,
+        isStreaming: Bool,
         initiallyOpen: Bool,
         insideBorderedSurface: Bool,
         onOpenThreadReference: ((String) -> Void)?
@@ -438,6 +458,8 @@ private struct MarkdownDetailsFoldView: View {
         self.summarySpans = summarySpans
         self.bodyMarkdown = bodyMarkdown
         self.childDocument = childDocument
+        self.genUiBudget = genUiBudget
+        self.isStreaming = isStreaming
         self.insideBorderedSurface = insideBorderedSurface
         self.onOpenThreadReference = onOpenThreadReference
         _isExpanded = State(initialValue: initiallyOpen)
@@ -478,6 +500,7 @@ private struct MarkdownDetailsFoldView: View {
                         insideBorderedSurface: true,
                         onOpenThreadReference: onOpenThreadReference
                     )
+                    .insideFold(budget: genUiBudget, isStreaming: isStreaming)
                 } else if !bodyMarkdown.isEmpty {
                     Divider().overlay(palette.hairlineColor)
                     ThreadMarkdownRendererView(
@@ -486,6 +509,7 @@ private struct MarkdownDetailsFoldView: View {
                         insideBorderedSurface: true,
                         onOpenThreadReference: onOpenThreadReference
                     )
+                    .insideFold(budget: genUiBudget, isStreaming: isStreaming)
                 }
             }
         }
