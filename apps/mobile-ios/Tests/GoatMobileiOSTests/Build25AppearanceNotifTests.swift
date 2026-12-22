@@ -129,7 +129,8 @@ final class Build25AppearanceNotifTests: XCTestCase {
     // MARK: - AS-05
 
     func testKeepAndUndoAnswerTheAgentThemeUnderReview() async throws {
-        for (button, kind) in [("Keep", "keep"), ("Undo", "revert")] {
+        // Where the banner draws Undo and Keep in a 393 point wide window, from the top left.
+        for (point, kind) in [(CGPoint(x: 339, y: 46), "keep"), (CGPoint(x: 270, y: 46), "revert")] {
             let (client, bridge, envID) = await Self.connectedClient()
             bridge.rpcResponder = { method, _ in
                 method == "read_appearance" ? (true, Self.theme(canvas: "#c01090"), nil) : (true, "{}", nil)
@@ -137,15 +138,15 @@ final class Build25AppearanceNotifTests: XCTestCase {
             let window = Self.window(GoatAppRootView(client: client, identity: .preview))
             defer { window.close() }
             await waitUntilPolled("the first read") { bridge.recordedRPCs.contains { $0.method == "read_appearance" } }
-            XCTAssertNil(Self.button(button, in: window), "nothing is under review yet")
+            XCTAssertFalse(Self.showsReview(window), "nothing is under review yet")
 
             let deadline = Date.now.addingTimeInterval(15).ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
             bridge.emitInboundFrame(environmentID: envID, socketID: "sock-1", rawJSON: Self.theme(
                 canvas: "#0a7a20", type: "appearance_updated",
                 review: #","themeReview":{"generation":7,"snapshotId":"s1","expiresAt":"\#(deadline)","applied":{"themeId":"agent-look"}}"#
             ))
-            await waitUntilPolled("the \(button) button") { Self.button(button, in: window) != nil }
-            _ = Self.button(button, in: window)?.accessibilityPerformPress()
+            await waitUntilPolled("the banner") { Self.showsReview(window) }
+            try Self.click(point, in: window)
             await waitUntilPolled("the \(kind) answer") { bridge.recordedRPCs.contains { $0.method == "update_appearance" } }
 
             let call = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "update_appearance" })
@@ -154,20 +155,168 @@ final class Build25AppearanceNotifTests: XCTestCase {
             let action = try XCTUnwrap(params["themeAction"] as? [String: Any])
             XCTAssertEqual(action["kind"] as? String, kind)
             XCTAssertEqual(action["generation"] as? Int, 7)
-            await waitUntilPolled("the banner leaving") { Self.button(button, in: window) == nil }
+            await waitUntilPolled("the banner leaving") { !Self.showsReview(window) }
         }
     }
 
-    private static func button(_ label: String, in window: NSWindow) -> (any NSAccessibilityProtocol)? {
-        func find(_ element: Any, depth: Int) -> (any NSAccessibilityProtocol)? {
-            guard depth < 60, let node = element as? any NSAccessibilityProtocol else { return nil }
-            if node.accessibilityRole() == .button, node.accessibilityLabel() == label || node.accessibilityTitle() == label { return node }
-            for child in node.accessibilityChildren() ?? [] {
-                if let match = find(child, depth: depth + 1) { return match }
-            }
-            return nil
+    /// The Keep button is neutral ink, so it stands out from the green the whole window is drawn in.
+    private static func showsReview(_ window: NSWindow) -> Bool {
+        guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.layoutSubtreeIfNeeded()
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = Double(bitmap.pixelsWide) / view.bounds.width
+        guard let color = bitmap.colorAt(x: Int(318 * scale), y: Int(46 * scale))?.usingColorSpace(.sRGB) else { return false }
+        let channels = [color.redComponent, color.greenComponent, color.blueComponent]
+        return (channels.max() ?? 0) - (channels.min() ?? 0) < 0.1
+    }
+
+    private static func click(_ point: CGPoint, in window: NSWindow) throws {
+        let height = try XCTUnwrap(window.contentView).bounds.height
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: point.x, y: height - point.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
         }
-        return window.contentView.flatMap { find($0, depth: 0) }
+    }
+
+    // MARK: - AP-08
+
+    func testANewInstallIsAskedOnceAfterTheFirstConnection() async throws {
+        let suite = "b25-i1-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let system = FakeNotifications(permission: .undetermined)
+        let (client, _, _) = await Self.connectedClient()
+
+        let first = Self.window(GoatAppRootView(
+            client: client, identity: .preview, firstNotificationPrompt: FirstNotificationPrompt(notifications: system, defaults: defaults)
+        ))
+        await waitUntilPolled("the permission request") { system.requests == 1 }
+        first.close()
+
+        // The next launch: even if the system still has no answer, the app does not ask by itself again.
+        system.permission = .undetermined
+        await FirstNotificationPrompt(notifications: system, defaults: defaults).askOnce()
+        XCTAssertEqual(system.requests, 1)
+    }
+
+    func testThePromptLeavesAnAnsweredPermissionAlone() async throws {
+        let suite = "b25-i1-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for permission in [SettingsNotificationPermission.enabled, .disabled] {
+            let system = FakeNotifications(permission: permission)
+            await FirstNotificationPrompt(notifications: system, defaults: defaults).askOnce()
+            XCTAssertEqual(system.requests, 0)
+        }
+    }
+
+    // MARK: - Host look rules
+
+    private static func following(_ json: String, retry: [Duration] = [.zero]) async -> HostThemeStore {
+        let store = HostThemeStore(retryDelays: retry)
+        await store.follow(.init(machineID: "mac", isConnected: true, follows: true)) { _ in json }
+        return store
+    }
+
+    func testSyncSwitchAndThePhonesOwnThemeDecideWhatIsDrawn() async {
+        let custom = await Self.following(Self.theme(canvas: "#c01090"))
+        var document = SettingsPreferenceDocument()
+        document.themeId = "grove"
+        XCTAssertEqual(custom.palette(for: .dark, document: document)?.screen, GoatHexColor(hex: 0xC01090))
+        document.syncHostTheme = false
+        XCTAssertNil(custom.palette(for: .dark, document: document), "sync off shows the phone's own theme")
+
+        let builtIn = await Self.following(#"{"appearance":{"themeMode":"dark","themeId":"ocean"}}"#)
+        document = SettingsPreferenceDocument()
+        XCTAssertEqual(builtIn.palette(for: .light, document: document), GoatThemePaletteID.ocean.lightPalette)
+        document.themeId = "goat-code"
+        XCTAssertNil(builtIn.palette(for: .light, document: document), "a theme picked on the phone stays, the stock one too")
+    }
+
+    func testACustomThemeAppliesOnlyForAnAppearanceItHasColorsFor() throws {
+        let json = ##"{"appearance":{"themeMode":"system","themeId":"a","environmentTheme":{"id":"a","label":"A","appearance":"dark","colors":{"canvas":"#101820"}}}}"##
+        let look = try XCTUnwrap(HostLook(json: json))
+        XCTAssertNil(look.light)
+        XCTAssertEqual(look.dark?.screen, GoatHexColor(hex: 0x101820))
+        let unselected = try XCTUnwrap(HostLook(json: json.replacingOccurrences(of: #""themeId":"a""#, with: #""themeId":"iris""#)))
+        XCTAssertNil(unselected.dark)
+    }
+
+    func testAReadThatWasOvertakenByAChangeIsDropped() async {
+        let store = HostThemeStore(retryDelays: [.zero])
+        await store.follow(.init(machineID: "mac", isConnected: true, follows: true)) { _ in
+            store.ingest(HostAppearanceUpdatedEvent(
+                environmentID: "mac", themeID: nil, themeMode: nil, rawJSON: Self.theme(canvas: "#0a7a20", type: "appearance_updated")
+            ))
+            return Self.theme(canvas: "#c01090")
+        }
+        XCTAssertEqual(store.palette(for: .dark, document: SettingsPreferenceDocument())?.screen, GoatHexColor(hex: 0x0A7A20))
+    }
+
+    private static func review(expiresAt: Date, generation: Int = 3) -> String {
+        let stamp = expiresAt.ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
+        return #","themeReview":{"generation":\#(generation),"snapshotId":"s","expiresAt":"\#(stamp)","applied":{"themeId":"agent-look"}}"#
+    }
+
+    func testReviewCountsDownAndSurvivesAClockThatDisagrees() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func seconds(_ offset: TimeInterval) throws -> Int {
+            let look = try XCTUnwrap(HostLook(json: Self.theme(canvas: "#c01090", review: Self.review(expiresAt: now + offset)), receivedAt: now))
+            XCTAssertEqual(look.review?.themeName, "Agent look")
+            return try XCTUnwrap(look.review).secondsLeft(at: now)
+        }
+        XCTAssertEqual(try seconds(9), 9)
+        XCTAssertEqual(try seconds(-120), 15, "a phone clock that runs ahead still shows the banner")
+        XCTAssertEqual(try seconds(300), 15)
+        let look = try XCTUnwrap(HostLook(json: Self.theme(canvas: "#c01090", review: Self.review(expiresAt: now + 9)), receivedAt: now))
+        XCTAssertEqual(look.review?.secondsLeft(at: now + 10), 0)
+    }
+
+    func testARefusedAnswerKeepsTheReviewAndALostConnectionDropsIt() async {
+        let store = await Self.following(Self.theme(canvas: "#c01090", review: Self.review(expiresAt: .now + 12)))
+        await store.answer(keep: true) { _, _, _ in throw GoatCoreError.rpcFailure(message: "No permission") }
+        XCTAssertEqual(store.answerError, "No permission")
+        XCTAssertEqual(store.review?.generation, 3)
+        XCTAssertFalse(store.isAnswering)
+
+        await store.follow(.init(machineID: "mac", isConnected: false, follows: true)) { _ in nil }
+        XCTAssertNil(store.review)
+        XCTAssertNotNil(store.palette(for: .dark, document: SettingsPreferenceDocument()), "the last look stays while the computer is away")
+    }
+
+    func testAPhoneWithoutSettingsWriteCannotAnswer() async {
+        let (client, bridge, envID) = await Self.connectedClient(scopes: ["orchestration:read"])
+        do {
+            _ = try await client.answerHostThemeReview(environmentID: envID, generation: 1, keep: true)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "update_appearance" })
+        }
+    }
+
+    func testThemeColorsStayReadableAndUnsafeValuesAreRefused() {
+        let black = GoatHexColor(red: 0, green: 0, blue: 0)
+        XCTAssertEqual(HostThemeColors.color("#fff", over: black), GoatHexColor(hex: 0xFFFFFF))
+        XCTAssertEqual(HostThemeColors.color("#ffffff80", over: black), GoatHexColor(hex: 0x808080))
+        XCTAssertEqual(HostThemeColors.color("rgb(255 0 0 / 50%)", over: black), GoatHexColor(hex: 0x800000))
+        XCTAssertEqual(HostThemeColors.color("hsl(120, 100%, 25%)", over: black), GoatHexColor(hex: 0x008000))
+        XCTAssertEqual(HostThemeColors.color("oklch(1 0 0)", over: black), GoatHexColor(hex: 0xFFFFFF))
+        XCTAssertEqual(HostThemeColors.color("oklch(62.8% 0.2577 29.23)", over: black)?.red, 255)
+        for bad in ["", "red", "var(--x)", "rgb(var(--x) 0 0)", "#12345", "url(x)", "rgb(1,2)", "calc(1 2 3)", "rgb(nan 0 0)", "rgb(1e999 0 0)"] {
+            XCTAssertNil(HostThemeColors.color(bad, over: black), bad)
+        }
+        for isDark in [true, false] {
+            let palette = HostThemeColors.palette(
+                roles: ["canvas": "#808080", "surface": "#808080", "surfaceRaised": "#808080", "border": "#808080", "text": "#818181", "error": "#7f7f7f"],
+                isDark: isDark
+            )
+            for ink in [palette.foreground, palette.foregroundMuted, palette.danger, palette.primary, palette.focus, palette.iconMuted] {
+                XCTAssertGreaterThanOrEqual(ink.contrastRatio(against: palette.card), 4.5)
+            }
+            XCTAssertGreaterThanOrEqual(palette.primaryForeground.contrastRatio(against: palette.primary), 4.5)
+        }
     }
 
     private static func window(_ root: some View) -> NSWindow {

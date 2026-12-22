@@ -443,6 +443,8 @@ public struct GoatAppRootView: View {
     private let memoryPressureHandler: GoatMemoryPressureHandler?
     private let haptics: GoatHaptics
     private let syncsGlobalHapticsPreference: Bool
+    private let firstNotificationPrompt: FirstNotificationPrompt?
+    @State private var hostThemes = HostThemeStore()
 
     private var workspaceViewModel: WorkspaceViewModel {
         container.workspaceViewModel
@@ -484,9 +486,11 @@ public struct GoatAppRootView: View {
         memoryPressureHandler: GoatMemoryPressureHandler? = nil,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
         haptics: GoatHaptics? = nil,
-        incomingShareViewModel: IncomingShareInboxViewModel? = nil
+        incomingShareViewModel: IncomingShareInboxViewModel? = nil,
+        firstNotificationPrompt: FirstNotificationPrompt? = nil
     ) {
         self.draftStore = draftStore
+        self.firstNotificationPrompt = firstNotificationPrompt
         self.memoryPressureHandler = memoryPressureHandler
         self.haptics = haptics ?? .shared
         self.syncsGlobalHapticsPreference = (haptics == nil)
@@ -506,11 +510,14 @@ public struct GoatAppRootView: View {
         // Settings > Appearance & Language (device preferences): color scheme, theme per appearance, and locale.
         let appearance = SettingsPreferences.app.document.appearance
         let resolvedScheme = appearance.colorScheme ?? systemColorScheme
-        let palette = GoatColorPalette.resolved(theme: appearance.theme(for: resolvedScheme), for: resolvedScheme)
+        // The computer's colors are laid over the phone's own choice, which stays as it was saved.
+        let palette = hostThemes.palette(for: resolvedScheme, document: SettingsPreferences.app.document)
+            ?? GoatColorPalette.resolved(theme: appearance.theme(for: resolvedScheme), for: resolvedScheme)
         let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
         let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
             .liveVoiceOverlayMount(store: .shared, navigator: workspaceViewModel.navigator)
+            .overlay(alignment: .top) { hostThemeReview }
             .environment(\.goatPalette, palette)
             .environment(\.locale, activeLocale)
             .modifier(GoatRootHapticsModifier(
@@ -524,6 +531,16 @@ public struct GoatAppRootView: View {
             .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)
             .refusedOfflineApprovalAlert { _ = workspaceViewModel.navigator.open(.detail(.thread(.existing($0)))) }
+            .task(id: hostThemeFocus) {
+                let client = workspaceViewModel.client
+                await hostThemes.follow(hostThemeFocus) { try await mobileLiveClient(client).readHostAppearanceJSON(environmentID: $0) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .goatLiveAppearanceDidChange)) { notification in
+                if let event = notification.userInfo?["event"] as? HostAppearanceUpdatedEvent { hostThemes.ingest(event) }
+            }
+            .onChange(of: mayAskForNotifications, initial: true) { _, mayAsk in
+                if mayAsk { Task { await (firstNotificationPrompt ?? .app).askOnce() } }
+            }
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
                 if phase == .active {
@@ -644,6 +661,38 @@ public struct GoatAppRootView: View {
             }
             // Note: `.goatLiveThreadDidChange` is observed exclusively by `ThreadScreenFocusEffects` on the
             // mounted `ThreadDetailView`, avoiding duplicate 2x delta dispatch to `ThreadDetailViewModel`.
+    }
+
+    private var hostThemeFocus: HostThemeStore.Focus {
+        let machine = workspaceViewModel.activeMachine
+        return HostThemeStore.Focus(
+            machineID: machine?.id,
+            isConnected: machine?.status == .online || machine?.status == .degraded,
+            follows: SettingsPreferences.app.document.resolvedSyncHostTheme && scenePhase != .background
+        )
+    }
+
+    /// A paired computer is connected, the app is in front, and bot alerts on this device are on.
+    private var mayAskForNotifications: Bool {
+        scenePhase == .active && SettingsPreferences.app.isHydrated
+            && SettingsPreferences.app.document.resolvedGoatBotLocalAlerts
+            && workspaceViewModel.client is any LiveReconnectLifecycleClient
+            && workspaceViewModel.machines.contains { $0.status == .online }
+    }
+
+    @ViewBuilder
+    private var hostThemeReview: some View {
+        if SettingsPreferences.app.document.resolvedSyncHostTheme, let review = hostThemes.review {
+            HostThemeReviewBanner(review: review, isAnswering: hostThemes.isAnswering, error: hostThemes.answerError) { keep in
+                let client = workspaceViewModel.client
+                Task {
+                    await hostThemes.answer(keep: keep) { machineID, generation, keep in
+                        try await mobileLiveClient(client).answerHostThemeReview(environmentID: machineID, generation: generation, keep: keep)
+                    }
+                }
+            }
+            .id(review.generation)
+        }
     }
 
     private func reportPresence(for phase: ScenePhase) {
