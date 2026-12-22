@@ -82,7 +82,8 @@ internal fun ThreadComposerPasteHost(
             Box(
                 modifier = Modifier.onPreviewKeyEvent { event ->
                     val isPaste = event.key == Key.Paste || (event.isCtrlPressed && event.key == Key.V)
-                    isPaste && event.type == KeyEventType.KeyDown && clipboard.hasImage() && pasteFromClipboard()
+                    isPaste && event.type == KeyEventType.KeyDown && clipboard.hasImage() && pasteFromClipboard() &&
+                        !clipboard.hasText() // Text copied with the image still goes to the field.
                 },
             ) { content() }
         }
@@ -94,6 +95,8 @@ private class ComposerImageClipboard(context: Context) {
 
     /** Reads the description only, so opening the menu does not trigger the system's clipboard access notice. */
     fun hasImage(): Boolean = manager?.primaryClipDescription?.hasMimeType("image/*") == true
+
+    fun hasText(): Boolean = manager?.primaryClipDescription?.hasMimeType("text/*") == true
 
     fun imageUris(): List<Uri> = extractClipboardImageUris(runCatching { manager?.primaryClip }.getOrNull())
 }
@@ -140,7 +143,10 @@ private class ImagePasteTextToolbar(
     ) {
         val paste: (() -> Unit)? = if (hasImage()) {
             {
-                if (pasteImage()) platform.hide() else onPasteRequested?.invoke()
+                // Compose only offers its own Paste when the clipboard has text, so text beside the image is kept.
+                pasteImage()
+                onPasteRequested?.invoke()
+                platform.hide()
             }
         } else {
             onPasteRequested

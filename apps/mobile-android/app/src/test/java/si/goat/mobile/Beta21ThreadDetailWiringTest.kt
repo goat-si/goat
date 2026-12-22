@@ -256,6 +256,11 @@ class Beta21ThreadDetailWiringTest {
         assertNull("A clear empties the context", cleared?.reading?.usage)
         assertEquals(5L, cleared?.oldestSeq)
         val stale = ThreadContextUsageReading(atMs = 1L, usage = usage("""{"usedTokens":90,"maxTokens":100}"""))
+        fun at(raw: String) = parseStoredUsagePage("""{"lines":[{"seq":1,"type":"session.cleared","at":"$raw"}]}""")?.reading?.atMs
+        assertEquals(1_766_361_600_000L, at("2025-12-22T00:00:00Z"))
+        assertEquals(1_766_361_600_120L, at("2025-12-22T00:00:00.12Z"))
+        assertEquals(1_766_361_600_123L, at("2025-12-22T00:00:00.123456789Z"))
+        assertNull(at("yesterday"))
         assertNull("A clear also beats an older live value", newerReading(stale, cleared?.reading)?.usage)
     }
 
@@ -340,12 +345,29 @@ class Beta21ThreadDetailWiringTest {
         val drafts = ThreadDraftStore(persistence = null)
         mountedThread(drafts = drafts) {
             openKeyboard(EditorInfo())
-            pressCtrlV()
+            pressKey(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
             waitUntil { drafts.get(threadKey).attachments.isNotEmpty() }
             val attached = drafts.get(threadKey).attachments.single()
             assertEquals("pasted-image.png", attached.name)
             val copy = File(requireNotNull(Uri.parse(attached.uriString).path))
             assertEquals("The draft owns a private copy", pngBytes.size.toLong(), copy.length())
+        }
+    }
+
+    @Test
+    fun a19_pasteKeyKeepsTheTextThatCameWithAnImage() {
+        val uri = Uri.parse("content://browser/copied-with-text")
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { ByteArrayInputStream(pngBytes) }
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(
+            ClipData(ClipDescription("clip", arrayOf("image/png", "text/plain")), ClipData.Item("caption", null, uri)),
+        )
+        val drafts = ThreadDraftStore(persistence = null)
+        mountedThread(drafts = drafts) {
+            openKeyboard(EditorInfo())
+            pressKey(KeyEvent.KEYCODE_PASTE)
+            waitUntil { drafts.get(threadKey).attachments.isNotEmpty() }
+            assertEquals("caption", drafts.get(threadKey).draftText)
         }
     }
 
@@ -377,7 +399,9 @@ class Beta21ThreadDetailWiringTest {
 
         override suspend fun performLiveViewRpc(
             environmentId: String?, method: String, params: JSONObject, clientRequestId: String?,
-        ): CoreValueResult<String> = if (method == "read_page") {
+        ): CoreValueResult<String> = if (method == "read_page" && !params.has("before")) {
+            CoreValueResult.Failure("missing field before", errorCode = "invalid_request") // Required by ClientFrame::ReadPage.
+        } else if (method == "read_page") {
             CoreValueResult.Success(
                 """{"hasMore":false,"lines":[{"seq":3,"type":"run.finished","at":"2026-12-22T09:00:00Z",
                    "tokenUsage":{"usedTokens":160000,"maxTokens":200000}}]}""",
@@ -480,7 +504,7 @@ class Beta21ThreadDetailWiringTest {
             val deadline = System.nanoTime() + 5_000_000_000L
             while (!condition()) {
                 check(System.nanoTime() < deadline) { "Condition not met in 5 s" }
-                Thread.sleep(10)
+                Thread.sleep(10) // discipline-allow: test-fixed-sleep bounded poll that lets the IO copy finish
                 idle()
             }
         }
@@ -520,10 +544,10 @@ class Beta21ThreadDetailWiringTest {
             idle()
         }
 
-        fun pressCtrlV() {
+        fun pressKey(keyCode: Int, metaState: Int = 0) {
             val now = android.os.SystemClock.uptimeMillis()
             for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                (root as View).dispatchKeyEvent(KeyEvent(now, now, action, KeyEvent.KEYCODE_V, 0, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON))
+                (root as View).dispatchKeyEvent(KeyEvent(now, now, action, keyCode, 0, metaState))
             }
             idle()
         }

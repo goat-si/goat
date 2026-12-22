@@ -14,8 +14,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import java.time.Instant
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -119,10 +120,10 @@ internal class ThreadContextUsageSource(
         if (scoped.threadId.isBlank()) return
         val (transportEnv, machine) =
             DeferredWorkPageHelper.resolveTransportAndMachine(coreClient, scoped.environmentId.ifBlank { null })
-        var before: Long? = null
+        // The host requires a bound: the largest one asks for the newest page.
+        var before = MAX_SAFE_WIRE_INTEGER
         repeat(MAX_PAGES) {
-            val params = JSONObject().put("threadId", scoped.threadId).put("limit", PAGE_LIMIT)
-            before?.let { params.put("before", it) }
+            val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", PAGE_LIMIT)
             machine?.let { params.put("machine", it) }
             val result = rpc.performLiveViewRpc(transportEnv, "read_page", params, null)
             if (result !is CoreValueResult.Success) return
@@ -132,7 +133,7 @@ internal class ThreadContextUsageSource(
                 return
             }
             val oldest = page.oldestSeq
-            if (!page.hasMore || oldest == null || oldest <= 1L || oldest == before) return
+            if (!page.hasMore || oldest == null || oldest <= 1L || oldest >= before) return
             before = oldest
         }
     }
@@ -177,7 +178,15 @@ internal fun parseStoredUsagePage(rawJson: String): StoredUsagePage? {
     return StoredUsagePage(reading, oldestSeq, page.optBoolean("hasMore", root.optBoolean("hasMore", false)))
 }
 
-private fun parseInstantMs(raw: String): Long? = runCatching { Instant.parse(raw.trim()).toEpochMilli() }.getOrNull()
+private val HOST_TIMESTAMP = Regex("""(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z""")
+
+/** Host log times are UTC. java.time is missing on Android 7 (API 24 and 25), which the app still supports. */
+private fun parseInstantMs(raw: String): Long? {
+    val match = HOST_TIMESTAMP.matchEntire(raw.trim()) ?: return null
+    val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    val seconds = runCatching { format.parse(match.groupValues[1]) }.getOrNull() ?: return null
+    return seconds.time + match.groupValues[2].padEnd(3, '0').take(3).toLong()
+}
 
 internal object ThreadContextUsageCopy {
     fun meter(ko: Boolean = ComposerCopy.isKorean()): String = if (ko) "컨텍스트 사용량" else "Context usage"
