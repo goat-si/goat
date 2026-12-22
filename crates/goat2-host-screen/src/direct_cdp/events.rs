@@ -281,17 +281,19 @@ pub(super) fn handle_with_target(
         // The tab's console, exceptions and requests for logs (ops_logs.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if let Some(tab) = log_tab_of_session(browser, session, method, params) {
-                let from_child = browser.with_tab(&tab, |t| {
-                    let child = session.filter(|s| *s != t.session_id);
-                    t.logs.record_from(child, method, params);
-                    child.is_some()
-                });
+                let child = browser
+                    .with_tab(&tab, |t| {
+                        let child = session.filter(|s| *s != t.session_id);
+                        t.logs.record_from(child, method, params);
+                        child
+                    })
+                    .flatten();
                 if matches!(
                     method,
                     "Runtime.consoleAPICalled" | "Runtime.exceptionThrown"
                 ) {
-                    if from_child == Some(true) {
-                        super::oopif::sweep_after_child_log(browser, &tab);
+                    if let Some(child) = child {
+                        super::oopif::sweep_after_child_log(browser, &tab, child);
                     } else {
                         super::ops_logs::sweep_after_log(browser, &tab);
                     }

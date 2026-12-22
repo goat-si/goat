@@ -35,7 +35,8 @@ agent may read. Everything is in `crates/goat2-host-screen/src` unless a path sa
 - **Child logs** (`direct_cdp/oopif_logs.rs`) are matched to the frame that wrote them through its script context. A line
   is kept only from the session's root frame or a frame of the same real origin below it, with no fenced or unknown frame
   above, and shown only when the values of that session were read, so they can be masked. Worker lines are not kept.
-  The background read of those values runs one at a time and starts again at once for lines logged meanwhile.
+  A kept line starts a background read of its own session only, one at a time per session and without a pause, so
+  neither a busy frame elsewhere nor a burst of lines delays the masking.
 - **Leases.** An agent lease lasts for its op and 30 s after it, or until the turn ends. A person always takes a tab from
   an agent. A Chrome tab that one thread drives is refused to another with `presence_lease_conflict`, for ops as well as
   claims. A tab a person holds is refused with `user_in_control` even after their lease ran out, checked again under the
@@ -54,6 +55,10 @@ into a document that replaced the observed one, and unthrottled reads after chil
 The second round, on `b80915c8dd`, confirmed those fixes and found one new P1: a 250 ms pause between those reads let a frame
 log and clear a password before it was known. The pause is gone. A stale document record after lost events, which kept a
 frame refused, is fixed too.
+
+The third round, on `0219bf5390`, confirmed that fix (0 of 60 passwords unmasked through a real host) and found one more P1 in
+the same read: it asked every child frame for its frame tree first, so one busy or hung frame delayed the masking for all.
+Each session is now read on its own.
 
 ## Proof
 

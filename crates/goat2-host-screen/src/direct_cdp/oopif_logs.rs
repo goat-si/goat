@@ -2,7 +2,10 @@
 //! that mask those lines.
 
 use super::super::browser::{Browser, State};
-use super::super::{ops, tab::TabHandle};
+use super::super::{
+    ops,
+    tab::{FrameScope, TabHandle},
+};
 use super::{
     FrameMap, MAX_FRAME_DEPTH, TREE_BUDGET, frame_secrets, inherits_parent, is_fenced_frame_url,
 };
@@ -13,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// How long one background sweep of child frames may take.
+/// How long one background read of a child session may take.
 const CHILD_SWEEP_BUDGET: Duration = Duration::from_secs(2);
 
 /// Reads the sensitive values of every admitted child frame into the tab's seen secrets and answers
@@ -45,43 +48,65 @@ pub(crate) async fn sweep_secrets(handle: &TabHandle) -> HashSet<String> {
     sessions
 }
 
-/// Sweeps child frames in the background after one of them logged something, so a value it logs and
-/// clears afterwards is still masked. One sweep runs at a time and lines logged meanwhile share the
-/// next one, which starts without a pause: a page can clear a field within milliseconds. The tab's own
-/// sweep (ops_logs.rs) never waits for this one.
-pub(crate) fn sweep_after_child_log(browser: &Arc<Browser>, tab_id: &str) {
+/// Reads the field values of one child session in the background after a line of it was kept
+/// ([child_log_tab] just found its frames open), so a value it logs and clears afterwards is still
+/// masked. A page can clear a field within milliseconds, so this asks no other session anything (one
+/// busy frame would delay the masking of all) and never pauses. One read runs per session at a time,
+/// and lines logged meanwhile share the next one.
+pub(crate) fn sweep_after_child_log(browser: &Arc<Browser>, tab_id: &str, session: &str) {
     let start = browser
         .with_tab(tab_id, |t| {
-            let (running, again) = &mut t.oopif.sweep;
-            if *running {
+            if let Some(again) = t.oopif.sweeps.get_mut(session) {
                 *again = true;
                 return None;
             }
-            *running = true;
-            Some((t.session_id.clone(), t.external_tab_id))
+            let root = t
+                .frame_sessions
+                .iter()
+                .find_map(|(frame, child)| (child == session).then(|| frame.clone()))?;
+            t.oopif.sweeps.insert(session.to_owned(), false);
+            Some((root, t.session_id.clone(), t.external_tab_id))
         })
         .flatten();
-    let Some((session_id, external_tab_id)) = start else {
+    let Some((root, tab_session, external_tab_id)) = start else {
         return;
     };
     let browser = browser.clone();
-    let tab_id = tab_id.to_owned();
+    let (tab_id, session) = (tab_id.to_owned(), session.to_owned());
     tokio::spawn(async move {
         loop {
             let handle = TabHandle {
                 browser: browser.clone(),
                 tab_id: tab_id.clone(),
-                session_id: session_id.clone(),
+                session_id: tab_session.clone(),
                 external_tab_id,
                 request_id: String::new(),
                 deadline: Instant::now() + CHILD_SWEEP_BUDGET,
                 frame: None,
             };
-            sweep_secrets(&handle).await;
+            let loader_id = {
+                let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                let reported = state.frames.loader.get(&root);
+                reported
+                    .filter(|(by, _)| *by == session)
+                    .map_or_else(String::new, |(_, loader)| loader.clone())
+            };
+            let on = handle.scoped(FrameScope {
+                frame_id: root.clone(),
+                session_id: session.clone(),
+                loader_id,
+            });
+            if let Ok(Some(values)) =
+                tokio::time::timeout(CHILD_SWEEP_BUDGET, frame_secrets(&on)).await
+            {
+                handle.with_tab(|t| ops::remember_secrets(t, &values));
+            }
             let again = browser.with_tab(&tab_id, |t| {
-                let (running, again) = &mut t.oopif.sweep;
-                *running = std::mem::take(again);
-                *running
+                let again = t.oopif.sweeps.get_mut(&session).is_some_and(std::mem::take);
+                if !again {
+                    t.oopif.sweeps.remove(&session);
+                }
+                again
             });
             if again != Some(true) {
                 break;

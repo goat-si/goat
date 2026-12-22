@@ -107,8 +107,9 @@ pub(crate) struct OopifFrames {
     /// Slot numbers are never reused on a tab, so an old element id cannot name a newer element.
     next_slot: u64,
     slots: HashMap<u64, Slot>,
-    /// A background sweep runs (sweep_after_child_log), and whether another was asked for meanwhile.
-    pub(super) sweep: (bool, bool),
+    /// Child sessions a background read runs for (sweep_after_child_log), and whether another read was
+    /// asked for meanwhile.
+    pub(super) sweeps: HashMap<String, bool>,
 }
 
 impl OopifFrames {

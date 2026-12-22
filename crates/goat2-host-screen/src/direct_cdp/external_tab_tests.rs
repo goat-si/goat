@@ -24,6 +24,8 @@ const TAB: &str = "chrome:work:7";
 struct ScriptedTransport {
     calls: Mutex<Vec<(CdpTarget, String)>>,
     probe: Mutex<Value>,
+    /// A session whose frame never answers.
+    hung: Mutex<Option<String>>,
 }
 
 impl ScriptedTransport {
@@ -46,6 +48,10 @@ impl CdpTransport for ScriptedTransport {
             .lock()
             .expect("calls")
             .push((target.clone(), method.to_owned()));
+        let hung = self.hung.lock().expect("hung").clone();
+        if hung.is_some() && target.session_id == hung {
+            std::future::pending::<()>().await;
+        }
         Ok(match method {
             "Page.getFrameTree" => {
                 json!({"frameTree": {"frame": {"id": "REAL-MAIN", "url": "https://shop.test/"}}})
@@ -107,6 +113,7 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
     let transport = Arc::new(ScriptedTransport {
         calls: Mutex::default(),
         probe: Mutex::new(background_probe()),
+        hung: Mutex::default(),
     });
     let (_events, rx) = mpsc::unbounded_channel();
     let browser = Browser::from_external_transport(
@@ -684,40 +691,56 @@ async fn a_frame_scope_ends_with_its_document() {
     assert!(open());
 }
 
+/// A page can log a password and clear it within milliseconds.
 #[tokio::test]
-async fn child_lines_share_one_sweep_and_the_next_one_starts_at_once() {
+async fn a_child_line_has_its_own_session_read_at_once_whatever_other_frames_do() {
     let (transport, browser, _) = external_tab().await;
     browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
-    attach_child(&browser, "S", "F", "https://widget.test/embed");
-    context(&browser, "S", 1, "F", "https://widget.test");
-    let swept = || transport.sent("Page.getFrameTree");
-    let log = || {
+    for (session, frame) in [("S", "F"), ("S-hung", "F-hung")] {
+        attach_child(&browser, session, frame, "https://widget.test/embed");
+        context(&browser, session, 1, frame, "https://widget.test");
+    }
+    let log = |session: &str| {
         handle_transport_event(
             &browser,
             child_event(
-                "S",
+                session,
                 "Runtime.consoleAPICalled",
                 json!({"type": "log", "executionContextId": 1, "args": []}),
             ),
         );
     };
-    // The clock stands still while the test only yields, so a sweep that waits never comes.
+    // The clock stands still while the test only yields, so a read that waits never comes.
     tokio::time::pause();
     let settle = async || {
         for _ in 0..2000 {
             tokio::task::yield_now().await;
         }
-        browser.with_tab(TAB, |t| t.oopif.sweep.0)
     };
     settle().await;
-    let before = swept();
-    // Lines that arrive before the sweep could run share it and one more. Each reads two trees.
+    *transport.hung.lock().expect("hung") = Some("S-hung".into());
+    let reads = |session: &str| {
+        let calls = transport.calls.lock().expect("calls");
+        calls
+            .iter()
+            .filter(|(target, method)| {
+                method == "Page.createIsolatedWorld"
+                    && target.session_id.as_deref() == Some(session)
+            })
+            .count()
+    };
+    log("S-hung");
+    settle().await;
+    assert_eq!((reads("S-hung"), reads("S")), (1, 0));
+    // Lines that arrive before the read could run share it and one more.
+    let asked = transport.sent("Page.getFrameTree");
     for _ in 0..50 {
-        log();
+        log("S");
     }
-    assert_eq!(settle().await, Some(false));
-    assert_eq!(swept(), before + 4);
-    log();
-    assert_eq!(settle().await, Some(false));
-    assert_eq!(swept(), before + 6);
+    settle().await;
+    assert_eq!((reads("S-hung"), reads("S")), (1, 2));
+    log("S");
+    settle().await;
+    assert_eq!((reads("S-hung"), reads("S")), (1, 3));
+    assert_eq!(transport.sent("Page.getFrameTree"), asked);
 }
