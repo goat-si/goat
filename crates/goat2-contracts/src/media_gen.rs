@@ -263,7 +263,7 @@ pub struct MediaGenerationResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub quality: Option<String>,
-    /// Output file format (`png`, `jpeg`, `webp`) the request asked for, when the model offers one.
+    /// Actual file format of the output, read from its bytes (`png`, `jpeg`, `webp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub output_format: Option<String>,
@@ -321,7 +321,7 @@ pub struct MediaLibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub quality: Option<String>,
-    /// Output file format the request asked for, when known.
+    /// Actual file format of the output, read from its bytes, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub output_format: Option<String>,

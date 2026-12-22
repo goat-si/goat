@@ -121,7 +121,7 @@
       "$ref": "#/$defs/MediaLibraryOrigin"
     },
     "outputFormat": {
-      "description": "Output file format the request asked for, when known.",
+      "description": "Actual file format of the output, read from its bytes, when known.",
       "type": [
         "string",
         "null"

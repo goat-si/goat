@@ -64,7 +64,7 @@
         },
         "outputFormat": {
           "type": "string",
-          "enum": ["png", "webp", "jpeg", "svg"],
+          "enum": ["png", "webp", "jpeg"],
           "description": "Optional output format: png (default), jpeg or webp. jpeg with transparentBackground is refused."
         },
         "outputPath": {
@@ -168,7 +168,7 @@
         },
         "outputFormat": {
           "type": "string",
-          "enum": ["png", "webp", "jpeg", "svg"],
+          "enum": ["png", "webp", "jpeg"],
           "description": "Optional output format: png (default), jpeg or webp. jpeg with transparentBackground is refused."
         },
         "outputPath": {
