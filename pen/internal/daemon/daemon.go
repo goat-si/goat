@@ -1190,7 +1190,7 @@ func (d *Daemon) relayStates() []RelayState {
 // uplinkState is "up" when any uplink is up, else the best state among them.
 func (d *Daemon) uplinkState() string {
 	d.upMu.Lock()
-	halted, slots := d.halted, d.slots
+	halted, slots := d.halted, slices.Clone(d.slots)
 	d.upMu.Unlock()
 	if halted != "" {
 		return halted

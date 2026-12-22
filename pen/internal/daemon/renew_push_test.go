@@ -627,3 +627,23 @@ func TestALossDuringTheHandoverWaitEndsItBeforeTheOldUplinkRedials(t *testing.T)
 		t.Fatalf("b's uplink is %s after the renewal, want up", got)
 	}
 }
+
+// A renewal swaps a slot in place while others read the node's uplink state. Only the race detector sees a reader that
+// walks the shared list.
+func TestTheUplinkStateIsReadFromItsOwnCopyOfTheSlots(t *testing.T) {
+	a, b := &uplinkSlot{state: "connecting"}, &uplinkSlot{state: "connecting"}
+	d := &Daemon{slots: []*uplinkSlot{a}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			d.uplinkState()
+		}
+	}()
+	for i := range 1000 {
+		d.upMu.Lock()
+		d.slots[0] = []*uplinkSlot{a, b}[i%2]
+		d.upMu.Unlock()
+	}
+	<-done
+}
