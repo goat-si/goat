@@ -50,8 +50,13 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         _ = try await client.loadWorkspaceSnapshot()
         var sockets: [String: String] = [:]
         for machine in machines {
-            guard let socket = bridge.openedSockets.first(where: { $0.nodeID == machine.node })?.socketID else { continue }
+            // The app dials one machine first. The others are attached here the way a later dial reports them.
+            let socket = bridge.openedSockets.first { $0.nodeID == machine.node }?.socketID ?? "sock-\(machine.env)"
             sockets[machine.env] = socket
+            bridge.triggerWake(with: NativeChangeBatch(
+                changes: [.socketStateChanged(environmentID: machine.env, socketID: socket, state: "connected", detail: nil)], hasMore: false
+            ))
+            await client.waitForDrainIdle()
             bridge.emitInboundFrame(environmentID: machine.env, socketID: socket, rawJSON: Self.json([
                 "type": "phone_hello", "environmentId": machine.env, "nodeId": machine.node, "label": machine.env,
                 "platform": "darwin", "scopes": ["orchestration:read", "orchestration:operate"],
@@ -448,7 +453,7 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         await vm.refreshContextUsage()
         XCTAssertNil(vm.contextUsageState.usage, "No usage reported yet")
 
-        host.bridge.emitInboundFrame(environmentID: "env-2", socketID: host.sockets["env-2"] ?? "",
+        host.bridge.emitInboundFrame(environmentID: "env-2", socketID: host.sockets["env-2"] ?? "sock-env-2",
                                      rawJSON: Self.usageFrame(190_000, at: "2026-12-22T01:00:00Z"))
         await vm.refreshContextUsage()
         XCTAssertNil(vm.contextUsageState.usage, "The same thread id on another machine is another thread")

@@ -135,7 +135,13 @@ public enum ThreadHeaderItem: Sendable, Equatable, Hashable, Identifiable {
 
 /// Pure rules for the thread header (RN `ThreadHeader.tsx`, `ThreadGitControls.tsx`, `useThreadHeaderOptions.tsx`).
 public enum ThreadHeaderLogic {
-    public static func phoneAllowed(_ kinds: Set<ThreadChromeActionKind>) -> Set<ThreadChromeActionKind> { kinds }
+    /// Actions the host refuses from a phone (LocalUiOnly in phone_policy.rs:792). Undo sends the same frame.
+    public static let phoneRefusedActions: Set<ThreadChromeActionKind> = [.revertCheckpoint, .undoCheckpointRevert]
+
+    /// The wired actions a phone may offer. The live header passes only these to the entry builders below.
+    public static func phoneAllowed(_ kinds: Set<ThreadChromeActionKind>) -> Set<ThreadChromeActionKind> {
+        kinds.subtracting(phoneRefusedActions)
+    }
 
     /// The nav-bar items in RN `unstable_headerRightItems` array order (trailing-to-leading in UIKit
     /// `rightBarButtonItems`); `ThreadHeaderToolbar.visualTrailingItems(from:)` reverses this for
