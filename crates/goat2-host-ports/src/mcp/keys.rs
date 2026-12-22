@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -149,6 +149,8 @@ pub fn open_handle_explained(data_dir: Option<PathBuf>) -> (KeysHandle, Option<S
 }
 
 pub struct KeyStore {
+    /// Declared before `_pins`, and fields drop in that order: SQLite closes, and empties or
+    /// removes its -wal and -shm, while the folder and the database are still pinned.
     db: Mutex<Connection>,
     /// Random per file: arguments are kept as sha256(salt, arguments).
     salt: Vec<u8>,
@@ -163,9 +165,26 @@ pub struct KeyStore {
     /// Tests: fail the n-th with_db call from now (0 = never).
     #[cfg(any(test, feature = "test-support"))]
     pub fail_with_db: std::sync::atomic::AtomicUsize,
-    /// Windows: the pinned data dir, folder and database (see the windows module).
+    /// Windows: the pinned data dir, folder and database (see the windows module); after `db`.
     #[cfg(windows)]
     _pins: windows::Pins,
+}
+
+/// A clean stop leaves an empty log, so the next start has no outcomes to read back from it, also
+/// when another connection keeps SQLite's own close from doing it. Best effort and never waiting:
+/// a log that is in use stays, and the next open reads it.
+impl Drop for KeyStore {
+    fn drop(&mut self) {
+        let db = match self.db.try_lock() {
+            Ok(db) => db,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        // Without this the checkpoint would wait up to SQLITE_BUSY_TIMEOUT_MS for a reader.
+        if db.busy_timeout(Duration::ZERO).is_ok() {
+            let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |_| Ok(()));
+        }
+    }
 }
 
 fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
@@ -261,6 +280,9 @@ impl KeyStore {
                 PRIMARY KEY (thread_id, path, client_request_id)
              );",
         )?;
+        // SQLite has made its side files by now: exact before anything else can go wrong.
+        #[cfg(windows)]
+        windows::secure_new_side_files(data_dir, &path).map_err(not_private)?;
         for domain in domains {
             db.execute_batch(domain.schema())?;
         }
@@ -283,8 +305,7 @@ impl KeyStore {
             }
         };
         // SQLite gives -wal and -shm the main file's mode; set them too in case they predate it.
-        // (Windows: they inherit the pinned folder's one entry; leftovers were secured before
-        // the open.)
+        // (Windows: leftovers were secured before the open, new ones right after it.)
         #[cfg(not(windows))]
         {
             private_file(&path).map_err(not_private)?;
@@ -717,7 +738,9 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// Fail closed (R2): an existing store is used only when its folder reads back as this host
 /// made it (the exact descriptor), its database is there, and the database and SQLite side files
 /// (-wal, -shm, -journal: a leftover one holds pages SQLite reads or replays on open) are
-/// owner-only. Anything else (permissions changed by a backup/restore or by hand, a junction, a
+/// owner-only: they name no other account, and are made exact before SQLite opens them. A file
+/// another program holds open (a sharing or lock violation) is not recorded and is tried again on
+/// the next keyed call. Anything else (permissions changed by a backup/restore or by hand, a junction, a
 /// folder without its database) is never renamed, reset or reused: the store is unavailable,
 /// keyed calls are refused (no clientRequestId runs twice), and the reason is reported (the
 /// host logs it once in its diagnostics) with the only way out: a person resets the store on

@@ -1,5 +1,5 @@
 use super::{DIR, FILE};
-use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict, WrongObject, is_transient_lock};
 use std::path::{Path, PathBuf};
 
 /// SQLite's side files next to the database.
@@ -56,6 +56,18 @@ fn record_refusal(data_dir: &Path) -> String {
     }
 }
 
+/// Another program holds a store file right now. That says nothing about who may read it, so it
+/// is no refusal: nothing is recorded, and the next keyed call or start opens the store again.
+fn in_use(err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::ResourceBusy,
+        format!(
+            "another program is using the key store ({err}), so this keyed MCP call is refused. \
+                 GOAT opens the store again on the next one"
+        ),
+    )
+}
+
 pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
     // The data dir itself must be a real folder: a junction's target is not what is checked.
     let data = Pinned::open_readonly(data_dir, Kind::Dir)?;
@@ -93,6 +105,7 @@ pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
     }
     match open_checked(&dir) {
         Ok(Ok((folder, db))) => Ok(Pins(vec![data, folder, db])),
+        Err(err) if is_transient_lock(&err) => Err(in_use(err)),
         // Every refusal of a store that was already there is recorded (or says it could
         // not be): a non-exact result, and any error opening or checking it (READ_CONTROL
         // or FILE_READ_DATA denied, an unreadable side file, ...), whose reason it names.
@@ -107,27 +120,130 @@ pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
     }
 }
 
-/// Open and check the store folder, then secure its database and side files before
-/// SQLite opens anything; `Ok(Err(why))` when it is not exactly owner-only.
+/// Open and check the store folder, its database and its side files, then make the files exact
+/// before SQLite opens anything; `Ok(Err(why))` when one of them is not owner-only (nothing is
+/// changed then).
 fn open_checked(dir: &Path) -> std::io::Result<Result<(Pinned, Pinned), String>> {
     // A junction, symlink or file in place of the folder is refused. Only read: the folder
     // is never changed here.
     let folder = Pinned::open_readonly(dir, Kind::Dir)?;
-    if let Err(why) = check(&folder, dir)? {
-        return Ok(Err(why));
+    if folder.verdict()? != Verdict::Exact {
+        log_acl(&folder, dir);
+        return Ok(Err(format!(
+            "the key store's permissions are not owner-only (the folder {} is not private \
+                 to this user)",
+            dir.display()
+        )));
     }
     let path = dir.join(FILE);
-    let db = Pinned::open(&path, Kind::File)?;
-    db.make_exact()?;
-    // Secured before SQLite opens anything; not held (SQLite deletes them), and inside the
-    // pinned owner-only folder nobody else can replace them.
+    if !exists(&path)? {
+        return Ok(Err(format!(
+            "the key store is incomplete (the folder {} has no database)",
+            dir.display()
+        )));
+    }
+    let _checked_db = match check_file(&path)? {
+        Ok(pinned) => pinned,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mut sides = Vec::new();
     for suffix in SIDE_FILES {
         let file = side(&path, suffix);
-        if exists(&file)? {
-            Pinned::open(&file, Kind::File)?.make_exact()?;
+        match check_file(&file) {
+            Ok(Ok(pinned)) => sides.push((file, pinned)),
+            Ok(Err(why)) => return Ok(Err(why)),
+            // Not there (or SQLite in another process just removed it).
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
     }
+    // The checking pins are still held, so each path still names the file that was checked.
+    let db = Pinned::open(&path, Kind::File)?;
+    db.make_exact()?;
+    for (file, _checked) in &sides {
+        Pinned::open(file, Kind::File)?.make_exact()?;
+    }
+    // Only the folder and the database stay pinned: SQLite has to delete its side files, and
+    // inside the pinned owner-only folder nobody else can replace them.
     Ok(Ok((folder, db)))
+}
+
+/// Pin one store file and check that it is this user's alone: exact, the one entry inherited
+/// from the folder, or another shape that names nobody else; `Ok(Err(why))` when it is not.
+fn check_file(file: &Path) -> std::io::Result<Result<Pinned, String>> {
+    let pinned = match Pinned::open_readonly(file, Kind::File) {
+        Ok(pinned) => pinned,
+        Err(err) if WrongObject::is(&err) => {
+            return Ok(Err(format!(
+                "the key store is not owner-only ({} is a junction, symlink or folder)",
+                file.display()
+            )));
+        }
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(file = %file.display(), %err, "a key store file could not be opened");
+            }
+            return Err(err);
+        }
+    };
+    if pinned.verdict()? == Verdict::Other && !pinned.is_strictly_owner_only_file()? {
+        log_acl(&pinned, file);
+        return Ok(Err(format!(
+            "the key store's permissions are not owner-only ({} is not private to this \
+                 user)",
+            file.display()
+        )));
+    }
+    Ok(Ok(pinned))
+}
+
+/// The entries behind a refusal, for the log (account SIDs and access bits, no file content).
+fn log_acl(pinned: &Pinned, path: &Path) {
+    let acl = pinned
+        .describe_acl()
+        .unwrap_or_else(|err| format!("unreadable ({err})"));
+    tracing::warn!(path = %path.display(), %acl, "the key store is not owner-only");
+}
+
+/// Make the side files SQLite has just created exact, owner included: an elevated process's new
+/// files belong to Administrators, and one left behind by a crash would be refused at the next
+/// start. A file that lets anyone else in is not SQLite's: the store is refused, and that is
+/// recorded like every other refusal of its permissions.
+pub(super) fn secure_new_side_files(data_dir: &Path, path: &Path) -> std::io::Result<()> {
+    for suffix in SIDE_FILES {
+        let file = side(path, suffix);
+        match secure_new_side_file(&file) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(refused(
+                    format!(
+                        "the key store's permissions are not owner-only ({} is not private to \
+                             this user)",
+                        file.display()
+                    ),
+                    &record_refusal(data_dir),
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            // It keeps the one entry inherited from the pinned folder.
+            Err(err) if is_transient_lock(&err) => {
+                tracing::warn!(file = %file.display(), %err, "a new key store file keeps its inherited permissions");
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// False when the file is not this user's alone; it is not changed then.
+fn secure_new_side_file(file: &Path) -> std::io::Result<bool> {
+    let pinned = Pinned::open(file, Kind::File)?;
+    if !pinned.is_new_owner_only_file()? {
+        log_acl(&pinned, file);
+        return Ok(false);
+    }
+    pinned.make_exact()?;
+    Ok(true)
 }
 
 /// Make the store whole under a staging name, then give it its name (a rename never
@@ -160,47 +276,6 @@ fn set_aside_store(data_dir: &Path) -> std::io::Result<Option<PathBuf>> {
         }
     }
     Ok(None)
-}
-
-/// The folder reads back as this host made it, its database is there, and every database
-/// or side file is owner-only (exact, or the one entry inherited from the folder);
-/// `Ok(Err(why))` when it is not.
-fn check(folder: &Pinned, dir: &Path) -> std::io::Result<Result<(), String>> {
-    if folder.verdict()? != Verdict::Exact {
-        return Ok(Err(format!(
-            "the key store's permissions are not owner-only (the folder {} is not private \
-                 to this user)",
-            dir.display()
-        )));
-    }
-    let path = dir.join(FILE);
-    if !exists(&path)? {
-        return Ok(Err(format!(
-            "the key store is incomplete (the folder {} has no database)",
-            dir.display()
-        )));
-    }
-    let files =
-        std::iter::once(path.clone()).chain(SIDE_FILES.iter().map(|suffix| side(&path, suffix)));
-    for file in files {
-        if !exists(&file)? {
-            continue;
-        }
-        let Ok(pinned) = Pinned::open_readonly(&file, Kind::File) else {
-            return Ok(Err(format!(
-                "the key store is not owner-only ({} is a junction, symlink or folder)",
-                file.display()
-            )));
-        };
-        if pinned.verdict()? == Verdict::Other {
-            return Ok(Err(format!(
-                "the key store's permissions are not owner-only ({} is not private to this \
-                     user)",
-                file.display()
-            )));
-        }
-    }
-    Ok(Ok(()))
 }
 
 /// After SQLite's open: the pathnames still name the pinned folder and file.
