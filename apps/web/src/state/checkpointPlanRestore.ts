@@ -1,7 +1,8 @@
 // Checkpoint restore with a dry-run preview, an exact-plan apply and redo (part 2-02 §3.1-3.2). The rollback dialog
-// previews with checkpoint_restore dryRun on a host that serves it (host_status checkpointRestorePlan) for a thread
-// on this machine; confirm applies exactly the previewed plan (expectedPlanHash); the inline strip's Undo and Redo
-// both call checkpoint_redo with the latest redoId. Other threads keep the revert_checkpoint flow.
+// previews with checkpoint_restore dryRun on a host that serves it (host_status checkpointRestorePlan, or
+// remoteConversationBranching for a thread on another machine); confirm applies exactly the previewed plan
+// (expectedPlanHash); the inline strip's Undo and Redo both call checkpoint_redo with the latest redoId. Other threads
+// keep the revert_checkpoint flow.
 import type { CheckpointRestoreAnswer, CheckpointRestorePlan, CheckpointRestoreRefusal } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { webT } from "../i18n/index.ts";
@@ -21,9 +22,11 @@ export function checkpointIdForTurn(turn: number): string {
 
 /** Whether this thread's rollback previews and applies through checkpoint_restore. */
 export function checkpointPlanSupported(client: HostClient | null | undefined, threadId: string): boolean {
-  if (!client || client.checkpointRestorePlan?.() !== true) return false;
+  const here = client?.checkpointRestorePlan?.() === true;
+  const elsewhere = client?.remoteConversationBranching?.() === true;
+  if (!client || (!here && !elsewhere)) return false;
   const card = client.getSnapshot().state.cards[threadId];
-  return card !== undefined && !card.machine;
+  return card !== undefined && (card.machine ? elsewhere : here);
 }
 
 export type CheckpointPreview =

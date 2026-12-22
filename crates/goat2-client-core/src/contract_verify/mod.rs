@@ -469,13 +469,25 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
             ok(&["settings:write"])
         }
         "rewind_branch" => {
-            if non_null(obj, "restoreCheckpointTurn") {
+            if !non_null(obj, "restoreCheckpointTurn") {
+                ok(&["orchestration:operate"])
+            } else if non_null(obj, "expectedPlanHash") {
+                ok(&["orchestration:operate", "filesystem:write"])
+            } else {
+                fail(
+                    "missing_plan_hash",
+                    "rewind_branch with restoreCheckpointTurn needs expectedPlanHash",
+                )
+            }
+        }
+        "checkpoint_restore" => {
+            if obj.get("dryRun").and_then(Value::as_bool) == Some(true) {
+                ok(&["orchestration:operate", "filesystem:read"])
+            } else {
                 fail(
                     "local_ui_only",
-                    "rewind_branch with restoreCheckpointTurn is LocalUiOnly",
+                    "checkpoint_restore is LocalUiOnly unless it is a dry run",
                 )
-            } else {
-                ok(&["orchestration:operate"])
             }
         }
         "codex_hooks" => {

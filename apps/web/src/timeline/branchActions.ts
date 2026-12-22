@@ -15,6 +15,7 @@ import {
 } from "../state/checkpointRollback.ts";
 import { applyCheckpointPlan, checkpointPlanSupported } from "../state/checkpointPlanRestore.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";
+import { useRemoteBranching } from "./remoteCheckpointControls.ts";
 import type { RewindEditOutcome, RewindEditParams, TimelineBranchContextValue } from "./threadContext.ts";
 
 export interface RewindBranchDialogRequest {
@@ -58,6 +59,10 @@ export function resolveRewindCheckpointTurn(input: {
   return match ? match.turn : null;
 }
 
+/** Request keys of rewinds whose answer was lost. The same edit sent again names the same request, so a rewind that did
+ * run answers again instead of making a second version. Never evicted: a forgotten key could rewind twice. */
+const unsettledRewindKeys = new Map<string, string>();
+
 export async function executeSwitchBranch(input: {
   readonly client: HostClient;
   readonly threadId: string;
@@ -91,14 +96,19 @@ export async function executeRewindBranch(input: {
   readonly completedRunCount?: number | undefined;
 }): Promise<RewindBranchOutcome> {
   const { client, threadId, targetRunId, newText, restoreCheckpointTurn, expectedPlanHash, completedRunCount } = input;
+  const body = {
+    threadId,
+    targetRunId,
+    ...(newText !== undefined ? { newText } : {}),
+    ...(restoreCheckpointTurn !== undefined ? { restoreCheckpointTurn } : {}),
+    ...(expectedPlanHash !== undefined ? { expectedPlanHash } : {}),
+  };
+  const edit = JSON.stringify(body);
+  const requestKey = unsettledRewindKeys.get(edit) ?? crypto.randomUUID();
+  unsettledRewindKeys.set(edit, requestKey);
   try {
-    const result = await client.rewindBranch({
-      threadId,
-      targetRunId,
-      ...(newText !== undefined ? { newText } : {}),
-      ...(restoreCheckpointTurn !== undefined ? { restoreCheckpointTurn } : {}),
-      ...(expectedPlanHash !== undefined ? { expectedPlanHash } : {}),
-    });
+    const result = await client.rewindBranch(body, requestKey);
+    if (result.ok || result.error?.reason !== "unknown_outcome") unsettledRewindKeys.delete(edit);
     if (!result.ok) {
       toastManager.add({
         type: "error",
@@ -158,6 +168,8 @@ export function useTimelineBranchController(input: {
   readonly client: HostClient | null;
   readonly threadId: string;
   readonly isRemoteThread: boolean;
+  /** The remote thread's card has arrived, names its machine and is not a bot chat. */
+  readonly remoteMachineKnown: boolean;
   readonly stopped: boolean;
   readonly isWorking: boolean;
   readonly isRevertingCheckpoint?: boolean | undefined;
@@ -175,6 +187,7 @@ export function useTimelineBranchController(input: {
     client,
     threadId,
     isRemoteThread,
+    remoteMachineKnown,
     stopped,
     isWorking,
     isRevertingCheckpoint = false,
@@ -198,7 +211,8 @@ export function useTimelineBranchController(input: {
     () => client?.conversationBranching?.() === true,
     () => false,
   );
-  const enabled = !stopped && !isRemoteThread && branchingSupported;
+  const remoteBranchingSupported = useRemoteBranching(client, isRemoteThread, remoteMachineKnown);
+  const enabled = !stopped && (isRemoteThread ? remoteBranchingSupported : branchingSupported);
   const resolveLocalRunId = (projectedRunId: string) => resolveLocalBranchRunId(threadId, projectedRunId, composedRuns);
 
   const canPairFiles = supportsConversationRollback && checkpointPlanSupported(client, threadId);

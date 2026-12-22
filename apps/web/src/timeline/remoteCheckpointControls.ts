@@ -18,6 +18,7 @@ export interface RemoteCheckpointClient {
   readonly hasRemotePanelsCapability?: () => boolean;
   readonly remoteThreadCommands?: () => boolean | null;
   readonly remoteSideChatFork?: () => boolean | null;
+  readonly remoteConversationBranching?: () => boolean | null;
 }
 
 const LOCAL: RemoteCheckpointControls = { rollback: true, worktreeFork: true };
@@ -63,4 +64,16 @@ export function useRemoteCheckpointControls(
   );
   if (!remote || bits === 3) return LOCAL;
   return bits === 1 ? ROLLBACK_ONLY : bits === 2 ? WORKTREE_FORK_ONLY : NONE;
+}
+
+/**
+ * Whether Edit and the version switcher work on a remote thread: this host forwards them to the thread's machine
+ * (host status remoteConversationBranching, read again on every host status, so a late status shows them at once).
+ */
+export function useRemoteBranching(client: RemoteCheckpointClient | null, remote: boolean, machineKnown: boolean): boolean {
+  return useSyncExternalStore(
+    remote && client !== null ? subscriber(client) : noSubscribe,
+    () => remote && machineKnown && client?.remoteConversationBranching?.() === true,
+    () => false,
+  );
 }
