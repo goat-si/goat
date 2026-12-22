@@ -121,3 +121,64 @@ smaller findings (host flags, machine states, focus request not tied to a machin
 ### Out of scope
 
 Who may sign in remotely, the "no provider yet" text for another machine, native mobile apps, and the host.
+
+### Diff review
+
+Same reviewer, read-only, on `04d5e02255`: no P0 or P1, and all five plan findings closed. Two findings were fixed in
+`ad1302ae0f` because the task asked for them directly:
+
+- The browser test for the reset to this machine left Settings with Back, which restored the earlier place, so it proved
+  nothing. It now leaves with Settings' own button. With the reset removed it fails ("remote" instead of "local").
+- Two Spanish strings said "from" the machine instead of "on" it.
+
+The other P2 and P3 findings are listed under Open Gaps.
+
+## Active Branches/SHAs
+
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| `feat/model-picker-compact-signin-jump` | this lane | web model picker, provider navigation, tests, docs | see the pull request |
+
+## Verification Proofs
+
+On `ad1302ae0f`, Linux, Chrome 157:
+
+- Web typecheck, `check:i18n` (9 languages, 0 missing, 0 hard-coded), `check:frontend`, `lint:oxlint` and `check:ratchets` passed.
+- `e2e/model-picker-signin-jump.spec.ts`: 7 passed. It covers light and dark, the jump with the remote Sign in button focused, the
+  sign-in then sent to that machine, the reset to this machine, an offline machine, an older host here, and a long name.
+
+On `04d5e02255`, whose product code differs only in the two Spanish strings:
+
+- `check:parity` passed with 0 findings. The entry bundle check passed.
+- Browser tests that render the picker: 8 files, 33 tests passed.
+- Unit tests for providers, settings, app, threads, agents, bot home, i18n, composer, pop-out, onboarding and host: 3907 passed and 6
+  failed out of 3914, 1 skipped. One failure was a test without a Settings opener, fixed in `ad1302ae0f`. Five were 5 second
+  timeouts on a loaded machine. All three files passed when run again on their own (30 tests).
+
+Failing before the change: 17 of the first 20 new unit tests.
+
+Older Playwright specs, run on the base commit and on `ad1302ae0f` on the same machine: `providers`, `no-provider-picker`,
+`bot-remote-model`, `composer-machine-picker` and `settings-machine-scope`. The base has 27 failures. This branch has 25, and every
+one of them also fails on the base: 24 in `providers.spec.ts` and one in `composer-machine-picker.spec.ts`. Two assertions in
+`providers.spec.ts` were updated for the new sentence. The first of those tests stops earlier, on the base too, so that
+updated assertion has not been seen passing.
+
+- NOT RUN: hosted CI, the full `ci:web` job, the packaged desktop app, a real second machine, a real provider sign-in, a real
+  pop-out window (covered by unit tests), macOS and Windows.
+- NOT RUN: the phase tracking command of the loop skill. It is not installed on this machine, so the phases were followed and
+  recorded here by hand.
+- The machine check reported missing Rust build tools (kache, OpenSSL headers). No Rust was built. The disk check passed.
+
+## Open Gaps
+
+- P2: no test renders `RemoteBotsScope` and `RemoteProvidersScope` themselves and checks that they pass their machine. The
+  context they fill is tested directly.
+- P3: closing the picker and the New bot dialog while a local sign-in is still starting opens Settings anyway and keeps the
+  dismissed draft. The late jump is older than this change.
+- P3: a sentence that explains why a machine can't be opened may take three lines. Two would cut the older host sentence in
+  longer languages.
+- P3: focus falling back to the heading, focus after a local jump, and the cut in a long name have no assertion of their own.
+- P3: the tooltip of a dimmed model leaves out the machine when its reference has no name, although the strip finds the name.
+- Search results still show the header badge for a signed-out provider, because no strip shows there.
+- Another machine's "no AI provider yet" text still has no button.
+- `providers.spec.ts` needs its own repair. Most of it fails on the base commit.
