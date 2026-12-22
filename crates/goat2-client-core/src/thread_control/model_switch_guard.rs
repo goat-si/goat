@@ -142,9 +142,11 @@ struct PendingEntry {
     started_at_ms: i64,
     confirmed_at_ms: Option<i64>,
     min_confirm_seq: Option<u64>,
-    /// Newest host seq known when the switch began.
-    pre_write_seq: Option<u64>,
+    /// Newest host seq known to be from before the write landed.
+    stale_through_seq: Option<u64>,
     failed: bool,
+    /// The host has published this target.
+    seen: bool,
 }
 
 impl PendingEntry {
@@ -174,9 +176,9 @@ impl PendingEntry {
             .is_some_and(|baseline| baseline.matches(&self.target))
     }
 
-    /// True when seq is from after this switch began.
-    fn is_after_begin(&self, seq: Option<u64>) -> bool {
-        seq.is_some_and(|seq| self.pre_write_seq.is_none_or(|before| seq > before))
+    /// True when a host config with this seq can already include the write.
+    fn is_after_write(&self, seq: Option<u64>) -> bool {
+        seq.is_some_and(|seq| self.stale_through_seq.is_none_or(|stale| seq > stale))
     }
 }
 
@@ -252,25 +254,41 @@ impl ThreadSwitchSlot {
         self.confirmed_seq = self.confirmed_seq.max(seq);
     }
 
-    /// A -> B -> A: until a snapshot from after the last switch arrives, a card of A can be the
-    /// state from before B, and B can still be published.
-    fn needs_newer_echo(&self, pending: &PendingEntry) -> bool {
-        pending.returns_to_baseline() && self.replaced.iter().any(|r| !r.failed)
-    }
-
     /// True when host proves that the pending switch landed.
-    fn is_echo(&self, pending: &PendingEntry, host: &ComposerConfig, seq: Option<u64>) -> bool {
+    ///
+    /// A target that was already shown or requested before (A -> B -> A, A -> B -> C -> B) can come
+    /// from a late card. The seq does not tell, because every log line raises it. So each other
+    /// target requested in between must have failed or been published first, and host must be the
+    /// newest config (is_latest).
+    fn is_echo(&self, pending: &PendingEntry, host: &ComposerConfig, is_latest: bool) -> bool {
         if !host.matches(&pending.target) {
             return false;
         }
-        if pending.returns_to_baseline() {
-            return !self.needs_newer_echo(pending) || pending.is_after_begin(seq);
-        }
+        let returns_to_baseline = pending.returns_to_baseline();
         // A card that leaves out the changed mode matches the baseline too and proves nothing.
-        !pending
-            .baseline
-            .as_ref()
-            .is_some_and(|baseline| host.matches(baseline))
+        if !returns_to_baseline
+            && pending
+                .baseline
+                .as_ref()
+                .is_some_and(|baseline| host.matches(baseline))
+        {
+            return false;
+        }
+        let same_target = |r: &PendingEntry| r.target.matches(&pending.target);
+        let first_request = if returns_to_baseline {
+            Some(0)
+        } else {
+            self.replaced
+                .iter()
+                .position(|r| !r.failed && same_target(r))
+        };
+        let mut between = self
+            .replaced
+            .iter()
+            .skip(first_request.unwrap_or(self.replaced.len()))
+            .filter(|r| !r.failed && !same_target(r))
+            .peekable();
+        between.peek().is_none() || (is_latest && between.all(|r| r.seen))
     }
 
     fn reconcile_result(
@@ -400,7 +418,7 @@ impl ModelSwitchGuard {
             }
             Some(_) => ModelSwitchKind::CrossProvider,
         };
-        let pre_write_seq = [
+        let newest_known_seq = [
             baseline_seq,
             slot.latest_host_seq,
             slot.confirmed_seq,
@@ -421,9 +439,10 @@ impl ModelSwitchGuard {
             in_flight_host: None,
             started_at_ms: now_ms,
             confirmed_at_ms: None,
-            min_confirm_seq: pre_write_seq,
-            pre_write_seq,
+            min_confirm_seq: newest_known_seq,
+            stale_through_seq: newest_known_seq,
             failed: false,
+            seen: false,
         });
         if let Some(previous) = previous {
             if slot.replaced.len() >= MAX_REMEMBERED_SWITCH_TARGETS {
@@ -467,7 +486,7 @@ impl ModelSwitchGuard {
         let already_echoed = is_current
             && slot.pending.as_ref().is_some_and(|p| {
                 host.as_ref()
-                    .is_some_and(|host| slot.is_echo(p, host, host_seq))
+                    .is_some_and(|host| slot.is_echo(p, host, true))
                     && confirmed_seq.is_none_or(|min| host_seq.is_some_and(|seq| seq >= min))
             });
         let outcome = if already_echoed {
@@ -491,7 +510,8 @@ impl ModelSwitchGuard {
                 // Unless the host config is known to be newer than this write, it predates it.
                 let host_is_newer =
                     confirmed_seq.is_some_and(|seq| host_seq.is_some_and(|host| host >= seq));
-                if is_current && !host_is_newer {
+                if !host_is_newer {
+                    entry.stale_through_seq = entry.stale_through_seq.max(host_seq);
                     entry.in_flight_host = host.filter(|host| !host.matches(&entry.target));
                 }
             }
@@ -640,8 +660,12 @@ impl ModelSwitchGuard {
             );
         }
 
+        for replaced in &mut slot.replaced {
+            replaced.seen |= snapshot.matches(&replaced.target);
+        }
+
         // 2. Snapshot matches pending target (and is not stale-seq) -> host echoed our switch.
-        if slot.is_echo(&pending, &reported, snapshot_seq) {
+        if slot.is_echo(&pending, &reported, is_latest) {
             let echoed = reported.with_modes_from(Some(&pending.target));
             if is_latest {
                 slot.latest_host_snapshot = Some(echoed.clone());
@@ -684,7 +708,7 @@ impl ModelSwitchGuard {
 
         // 6. Unknown config. With no baseline, a snapshot from before the write becomes it.
         let in_flight = pending.phase == PendingSwitchPhase::InFlight;
-        let predates_write = snapshot_seq.is_some() && !pending.is_after_begin(snapshot_seq);
+        let predates_write = snapshot_seq.is_some() && !pending.is_after_write(snapshot_seq);
         if pending.baseline.is_none()
             && (in_flight || predates_write)
             && let Some(pending) = slot.pending.as_mut()
@@ -739,7 +763,7 @@ impl ModelSwitchGuard {
             .or_else(|| pending.baseline.clone());
         let keeps_target = pending.phase == PendingSwitchPhase::AwaitingEcho
             && host.as_ref().is_none_or(|host| match host_seq {
-                Some(_) => !pending.is_after_begin(host_seq),
+                Some(_) => !pending.is_after_write(host_seq),
                 None => pending.is_pre_commit(host),
             });
         let settled = if keeps_target {
@@ -747,6 +771,8 @@ impl ModelSwitchGuard {
         } else {
             host.unwrap_or(pending.target)
         };
+        // Later switches start from, and fail back to, the config that was settled here.
+        slot.latest_host_snapshot = Some(settled.clone());
         slot.settle(settled, host_seq);
         slot.reconcile_result(key, ModelSwitchReconcileAction::ExpiredAdoptSnapshot, false)
             .map(Some)

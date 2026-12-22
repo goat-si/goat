@@ -376,3 +376,98 @@ fn guard_expiry_keeps_a_confirmed_target_the_host_never_contradicted() {
     let expired = guard.expire_switch("t", i64::MAX).unwrap().expect("ended");
     assert!(expired.effective_selection_json.contains("gpt-a"));
 }
+
+#[test]
+fn guard_does_not_take_an_unrelated_card_as_the_echo_of_a_repeated_target() {
+    // Any log line raises the card seq, so a newer card of A can still be from before B.
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    guard.begin_switch("t", "r2", A, None, Some(10), 2).unwrap();
+    assert_eq!(
+        action(&mut guard, A, Some(11), 3),
+        ModelSwitchReconcileAction::HoldPendingStaleBaseline
+    );
+    let confirmed = guard.confirm_switch("t", "r2", None, 4).unwrap();
+    assert_eq!(confirmed.outcome, SwitchConfirmOutcome::AwaitingHostEcho);
+    assert_eq!(
+        action(&mut guard, B, Some(13), 5),
+        ModelSwitchReconcileAction::HoldPendingSupersededTarget
+    );
+    // Out of order: older than the card of B.
+    assert_eq!(
+        action(&mut guard, A, Some(12), 6),
+        ModelSwitchReconcileAction::HoldPendingStaleBaseline
+    );
+    assert_eq!(
+        action(&mut guard, A, Some(14), 7),
+        ModelSwitchReconcileAction::ConfirmedBySnapshot
+    );
+
+    // A -> B -> C -> B: the card of the first B does not end the last one.
+    let mut guard = seeded(A);
+    for (id, target) in [("r1", B), ("r2", C), ("r3", B)] {
+        guard
+            .begin_switch("t", id, target, None, Some(10), 1)
+            .unwrap();
+    }
+    for (snapshot, seq) in [(B, 11), (C, 12)] {
+        assert_eq!(
+            action(&mut guard, snapshot, Some(seq), 2),
+            ModelSwitchReconcileAction::HoldPendingSupersededTarget
+        );
+        assert!(effective_model(&guard).contains("opus-b"));
+    }
+    assert_eq!(
+        action(&mut guard, B, Some(13), 3),
+        ModelSwitchReconcileAction::ConfirmedBySnapshot
+    );
+}
+
+#[test]
+fn guard_accepts_the_baseline_again_once_the_replaced_switch_failed() {
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    guard.begin_switch("t", "r2", A, None, Some(10), 2).unwrap();
+    guard.fail_switch("t", "r1", None).unwrap();
+    assert_eq!(
+        action(&mut guard, A, Some(10), 3),
+        ModelSwitchReconcileAction::ConfirmedBySnapshot
+    );
+}
+
+#[test]
+fn guard_expiry_ignores_cards_from_before_the_confirm() {
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    action(&mut guard, A, Some(12), 2);
+    guard.confirm_switch("t", "r1", None, 3).unwrap();
+    let expired = guard.expire_switch("t", i64::MAX).unwrap().expect("ended");
+    assert!(expired.effective_selection_json.contains("opus-b"));
+
+    // The kept target is the state a later failure returns to.
+    guard.begin_switch("t", "r2", C, None, None, 4).unwrap();
+    let failed = guard.fail_switch("t", "r2", None).unwrap();
+    assert!(
+        failed
+            .effective_selection_json
+            .is_some_and(|selection| selection.contains("opus-b"))
+    );
+
+    // The same holds for a replaced switch that is restored after the newer one failed.
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    guard.begin_switch("t", "r2", C, None, Some(10), 2).unwrap();
+    action(&mut guard, A, Some(12), 3);
+    guard.confirm_switch("t", "r1", None, 4).unwrap();
+    guard.fail_switch("t", "r2", None).unwrap();
+    let expired = guard.expire_switch("t", i64::MAX).unwrap().expect("ended");
+    assert!(expired.effective_selection_json.contains("opus-b"));
+
+    // A card from after the confirm still wins.
+    let mut guard = seeded(A);
+    guard.begin_switch("t", "r1", B, None, Some(10), 1).unwrap();
+    guard.confirm_switch("t", "r1", None, 2).unwrap();
+    action(&mut guard, A, Some(12), 3);
+    let expired = guard.expire_switch("t", i64::MAX).unwrap().expect("ended");
+    assert!(expired.effective_selection_json.contains("gpt-a"));
+}
