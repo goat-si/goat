@@ -47,6 +47,7 @@ pub(crate) struct Coordinator {
     // Only startup can recover a marker left by an older process.
     join_started: std::sync::OnceLock<()>,
     pub(crate) wake: tokio::sync::Notify,
+    standby: transfer::Standby,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]

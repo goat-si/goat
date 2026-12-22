@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use super::archive::channels::{Binding, references};
 use super::{Result, json, node};
 use crate::api::WsHost as _;
+use crate::bot::HostBots as _;
 use crate::core::{
     Host, WeakHost,
     actor::{Msg, NewInput},
@@ -80,7 +81,7 @@ fn view(host: &Host) -> Result<View> {
         // The owner sends a reply only once it is sealed here, so its peer relies on that check. An
         // owner that keeps no standby copy has nothing to wait for.
         let unsealed_ok = h.owner != me
-            || h.grant.is_none() && !host.watch_settings().borrow().hub_standby_replication;
+            || h.grant.is_none() && host.bot_services().auto_hub.standby.none_kept(host);
         Some(View {
             me,
             roster: h.roster.clone(),

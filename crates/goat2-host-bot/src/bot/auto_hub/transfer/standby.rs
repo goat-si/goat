@@ -3,6 +3,7 @@
 //! verified copy exists, so no other machine can take the Hub over until a person moves it.
 use super::*;
 use crate::api::WsHost as _;
+use crate::bot::HostBots as _;
 
 /// How long a move whose copy keeps failing may hold bot writes before it is called off.
 const MOVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -11,18 +12,74 @@ const MOVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// A requested move whose copy is pending: its operation, when it was first seen, and since when
 /// its copy has been failing.
-#[derive(Default)]
-pub(super) struct Moving(Option<(String, tokio::time::Instant, Option<tokio::time::Instant>)>);
+type Moving = (String, tokio::time::Instant, Option<tokio::time::Instant>);
+
+/// What the coordinator remembers between its passes.
+#[derive(Debug, Default)]
+pub(in crate::bot::auto_hub) struct Standby {
+    moving: Mutex<Option<Moving>>,
+    /// Copies are on, but no machine the person chose answered at the last pass.
+    silent: std::sync::atomic::AtomicBool,
+}
+
+impl Standby {
+    /// This owner keeps no copy now, so an acknowledgment has none to wait for.
+    pub(in crate::bot::auto_hub) fn none_kept(&self, host: &Host) -> bool {
+        !enabled(host) || self.silent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn memory(host: &Host) -> &Standby {
+    &host.bot_services().auto_hub.standby
+}
 
 fn enabled(host: &Host) -> bool {
     host.watch_settings().borrow().hub_standby_replication
 }
 
-/// The person chose who may hold a copy and none of them is online. Only a leader hears its peers.
+/// The chosen machines other than the owner. None while GOAT chooses.
+fn chosen(host: &Host, v: &View) -> Option<Vec<String>> {
+    let mut ids = host.watch_settings().borrow().hub_standby_machines.clone();
+    if ids.is_empty() {
+        return None;
+    }
+    ids.retain(|id| id != &v.hub.owner);
+    Some(ids)
+}
+
+/// The person chose who may hold a copy and none of them is reachable. A leader hears its peers. A
+/// machine that is only taking the last entries still counts, so a write does not drop its copy.
 fn nobody_chosen(host: &Host, v: &View) -> bool {
-    let settings = host.watch_settings();
-    let chosen = &settings.borrow().hub_standby_machines;
-    v.me == v.leader && !chosen.is_empty() && !chosen.iter().any(|id| v.online.contains(id))
+    if v.me == v.leader {
+        return chosen(host, v).is_some_and(|ids| !ids.iter().any(|id| v.heard.contains(id)));
+    }
+    memory(host)
+        .silent
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Note at each pass whether any chosen machine answers. An owner that does not lead asks them.
+pub(super) async fn look(host: &Host, v: &View) {
+    if v.me != v.hub.owner {
+        return;
+    }
+    let silent = match chosen(host, v).filter(|_| enabled(host)) {
+        None => false,
+        Some(_) if v.me == v.leader => nobody_chosen(host, v),
+        Some(ids) => {
+            let budget =
+                std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
+            let asked = ids.iter().map(|id| async move {
+                tokio::time::timeout(budget, call(host, v, id, Request::Probe {}))
+                    .await
+                    .is_ok_and(|reply| reply.is_ok())
+            });
+            !futures_util::future::join_all(asked).await.contains(&true)
+        }
+    };
+    memory(host)
+        .silent
+        .store(silent, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// No background copy may start, so no write or timer waits for one. A move the person asked for
@@ -106,25 +163,27 @@ pub(super) async fn request(host: &Host, v: &View) -> Outcome<()> {
 /// A requested move copies on demand, so its target can turn out to be full or gone. Call the move
 /// off instead of holding this machine's bots until that target returns.
 pub(super) async fn give_up(host: &Host, v: &View, failed: bool) -> Outcome<()> {
-    let g = gates(host)?;
     let pending = v
         .hub
         .transfer
         .as_ref()
         .filter(|t| t.pin && v.me == v.leader && v.hub.dirty.is_some());
     let expired = {
-        let mut moving = g.moving.lock().map_err(|_| "Hub admission interrupted")?;
+        let mut moving = memory(host)
+            .moving
+            .lock()
+            .map_err(|_| "Hub admission interrupted")?;
         let Some(t) = pending else {
-            moving.0 = None;
+            *moving = None;
             return Ok(());
         };
         let now = tokio::time::Instant::now();
-        let (began, failing) = match moving.0.take() {
+        let (began, failing) = match moving.take() {
             Some((op, began, failing)) if op == t.operation => (began, failing),
             _ => (now, None),
         };
         let failing = failed.then(|| failing.unwrap_or(now));
-        moving.0 = Some((t.operation.clone(), began, failing));
+        *moving = Some((t.operation.clone(), began, failing));
         failing.is_some_and(|since| now.duration_since(since) >= MOVE_PATIENCE)
             || (v.me != v.hub.owner && now.duration_since(began) >= MOVE_LIMIT)
     };

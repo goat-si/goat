@@ -30,6 +30,7 @@ pub(super) use adoption::{Adoption, grant, seal, verify_grant};
 use migration::*;
 pub(super) use migration::{adopt, cancel, switch};
 use replication::*;
+pub(super) use standby::Standby;
 use store::{CHUNK, Store, hash};
 pub(super) use wire::receive;
 use wire::*;
@@ -78,6 +79,8 @@ struct View {
     members: BTreeSet<String>,
     voters: BTreeSet<String>,
     online: BTreeSet<String>,
+    /// Heard within an election, even while it still takes the last entries. Only a leader hears.
+    heard: BTreeSet<String>,
     fence: Option<u64>,
 }
 
@@ -143,17 +146,18 @@ impl View {
             .filter(|m| m.voter)
             .map(|m| m.machine.clone())
             .collect();
-        let online = status
-            .members
-            .iter()
-            .filter(|m| {
-                m.caught_up == Some(true)
-                    && m.last_heard_ms
-                        .is_some_and(|ms| ms <= status.timings.election_max_ms)
+        let live = || {
+            status.members.iter().filter(|m| {
+                m.last_heard_ms
+                    .is_some_and(|ms| ms <= status.timings.election_max_ms)
                     && members.contains(&m.machine)
             })
+        };
+        let online = live()
+            .filter(|m| m.caught_up == Some(true))
             .map(|m| m.machine.clone())
             .collect();
+        let heard = live().map(|m| m.machine.clone()).collect();
         Ok(Self {
             node,
             me,
@@ -164,6 +168,7 @@ impl View {
             members,
             voters,
             online,
+            heard,
             fence,
         })
     }
@@ -239,8 +244,6 @@ struct Gates {
     /// A failed background replication waits while the Hub, its leader and its online members
     /// stay as they were; any change retries at once.
     background: retry::Backoff<(HubState, String, u64, BTreeSet<String>)>,
-    /// The requested move whose copy is failing, and since when (standby.rs).
-    moving: Mutex<standby::Moving>,
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
@@ -512,6 +515,7 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
 
 pub(super) async fn tick(host: &Host) -> Outcome<()> {
     let mut v = View::read(host).await?;
+    standby::look(host, &v).await;
     if standby::paused(host, &v) {
         return standby::idle(host, &v).await;
     }
