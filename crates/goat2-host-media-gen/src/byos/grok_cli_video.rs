@@ -81,6 +81,9 @@ pub static GROK_CLI_VIDEO_PROFILE: ModelProfile = ModelProfile {
     durations_seconds: GROK_VIDEO_DURATIONS,
     max_two_frame_duration_seconds: None,
     r2v_max_resolution: Some("720p"),
+    qualities: &[],
+    output_formats: &[],
+    output_sizes: &[],
 };
 
 /// Wire capability record for the `grok` CLI BYOS video model.

@@ -24,7 +24,8 @@ quality?: string,
  */
 outputFormat?: string,
 /**
- * True when a transparent background was requested for the item.
+ * Set when a transparent background was requested: true when the output has alpha, false when
+ * it came back opaque. Absent when none was requested.
  */
 transparentBackground?: boolean, mimeType: string, sizeBytes: number, sha256: string,
 /**

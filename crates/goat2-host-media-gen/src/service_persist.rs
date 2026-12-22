@@ -4,6 +4,17 @@ use crate::inputs::sha256_hex;
 use goat2_contracts::{CompactMediaGenRef, MediaLibraryItem, MediaLibraryOrigin};
 use std::collections::BTreeMap;
 
+/// Generation options recorded on the result and the library item.
+#[derive(Debug, Clone, Default)]
+pub(super) struct OutputOptions {
+    /// Output tier or pixel size sent to the provider.
+    pub resolution: Option<String>,
+    /// Rendering effort sent to the provider.
+    pub quality: Option<String>,
+    /// Output format sent to a provider that offers a format choice.
+    pub output_format: Option<String>,
+}
+
 fn format_utc_timestamp(milliseconds: u64) -> String {
     let seconds = (milliseconds / 1000).min(i64::MAX as u64) as i64;
     let z = seconds / 86400 + 719468;
@@ -37,6 +48,7 @@ impl MediaGenService {
         model: &str,
         prompt: &str,
         aspect_ratio: Option<String>,
+        options: OutputOptions,
         reference_count: u32,
         keyframe_count: u32,
         transparent_background: Option<bool>,
@@ -147,10 +159,10 @@ impl MediaGenService {
             height,
             duration_ms: output.duration_ms,
             has_audio: output.has_audio,
-            resolution: None,
-            quality: None,
-            output_format: None,
-            transparent_background: None,
+            resolution: options.resolution.clone(),
+            quality: options.quality.clone(),
+            output_format: options.output_format.clone(),
+            transparent_background,
             mime_type: mime_type.to_owned(),
             size_bytes,
             sha256: sha256.clone(),
@@ -207,9 +219,9 @@ impl MediaGenService {
             keyframe_count,
             has_audio: output.has_audio,
             transparent_background,
-            resolution: None,
-            quality: None,
-            output_format: None,
+            resolution: options.resolution,
+            quality: options.quality,
+            output_format: options.output_format,
             media_gen,
             library_item_id,
         })

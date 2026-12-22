@@ -325,7 +325,8 @@ pub struct MediaLibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub output_format: Option<String>,
-    /// True when a transparent background was requested for the item.
+    /// Set when a transparent background was requested: true when the output has alpha, false when
+    /// it came back opaque. Absent when none was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transparent_background: Option<bool>,
