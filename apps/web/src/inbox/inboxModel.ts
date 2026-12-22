@@ -16,6 +16,7 @@ import {
   type Goat2OpenRequest,
 } from "../dock/requests.ts";
 import {
+  hasAuthoritativeHostRequestId,
   hostInboxItemForDecision,
   hostInboxItemForPending,
   hostInboxMachineForThread,
@@ -166,6 +167,24 @@ export function resolveInboxItemMeta(
     hostItem,
     truncated: hostItem?.truncated === true,
   };
+}
+
+/**
+ * The thread's own open request behind an inbox item. Another machine's ask is listed as a summary without a request
+ * id, so its question, resend, sign-in, secret or handoff is the thread's open request of the same kind, the one with
+ * the same summary first.
+ */
+export function liveRequestForItem(
+  item: DecisionItem,
+  meta: InboxItemMeta,
+  open: ReadonlyArray<Goat2OpenRequest>,
+): Goat2OpenRequest | null {
+  const own = open.find((r) => r.requestId === meta.requestId);
+  if (own) return own;
+  const { hostItem } = meta;
+  if (item.kind !== "user_input" || hostItem === undefined || hasAuthoritativeHostRequestId(hostItem)) return null;
+  const sameKind = open.filter((r) => r.kind === hostItem.kind);
+  return sameKind.find((r) => r.summary.trim() === hostItem.title.trim()) ?? sameKind[0] ?? null;
 }
 
 export function cardRowCategory(

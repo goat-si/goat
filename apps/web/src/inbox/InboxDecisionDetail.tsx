@@ -33,6 +33,7 @@ import {
   decisionAge,
   extractDecisionView,
   itemKindLabel,
+  liveRequestForItem,
   nextSelectionAfterResolve,
   resolveInboxItemMeta,
   resolveInboxSubmission,
@@ -147,9 +148,9 @@ function SelectedItemDetail({
 
   const sourceThread = source.threads[meta.threadId];
   const liveOpen =
-    live.derived.openRequests.find((r) => r.requestId === meta.requestId) ??
-    sourceThread?.open.find((r) => r.requestId === meta.requestId) ??
-    null;
+    liveRequestForItem(item, meta, live.derived.openRequests) ??
+    liveRequestForItem(item, meta, sourceThread?.open ?? []);
+  const requestId = liveOpen?.requestId ?? meta.requestId;
 
   const effectiveDock =
     live.openDock ??
@@ -207,7 +208,7 @@ function SelectedItemDetail({
     setError(null);
     const result = await resolveInboxSubmission({
       threadId: meta.threadId,
-      requestId: requestIdOverride ?? decisionView?.requestId ?? meta.requestId,
+      requestId: requestIdOverride ?? decisionView?.requestId ?? requestId,
       machine: meta.machine,
       body,
       hostClient,
@@ -363,8 +364,10 @@ function SelectedItemDetail({
             />
           ) : item.kind === "user_input" ? (
             <QuestionCardBody
-              key={item.id}
+              // A choice belongs to one request: another machine's item keeps its id when its thread asks again.
+              key={item.id + "\0" + requestId}
               item={item}
+              requestId={requestId}
               threadId={meta.threadId}
               machine={meta.machine}
               cwd={threadCwd}
