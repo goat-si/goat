@@ -342,6 +342,7 @@ class Beta21BotsWiringTest {
     private fun awaitAttachment() {
         repeat(80) {
             if (viewModel.uiState.value.attachments.isEmpty()) {
+                // discipline-allow: test-fixed-sleep bounded poll that pumps the main looper while the IO dispatcher copies the image
                 Thread.sleep(25)
                 idle(2)
             }
