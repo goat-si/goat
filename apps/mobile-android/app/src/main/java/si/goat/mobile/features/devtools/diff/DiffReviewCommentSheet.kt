@@ -84,6 +84,7 @@ import java.io.File
 import java.io.InputStream
 import java.util.UUID
 import si.goat.mobile.R
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -293,7 +294,7 @@ object ReviewCommentPasteLogic {
     }
 
     fun persistTempImage(context: Context, filename: String, bytes: ByteArray): String? = runCatching {
-        val dir = File(context.cacheDir, "review-pasted").apply { mkdirs() }
+        val dir = File(context.cacheDir, ReviewPastedImageCache.FOLDER).apply { mkdirs() }
         val file = File(dir, "${UUID.randomUUID()}-$filename")
         file.writeBytes(bytes)
         Uri.fromFile(file).toString()
@@ -302,7 +303,11 @@ object ReviewCommentPasteLogic {
 
 /** The images of the comment being written, with the ways to add one: the clipboard and the photo picker. */
 @Stable
-internal class ReviewCommentImages(private val context: Context, private val scope: CoroutineScope) {
+internal class ReviewCommentImages(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val queuedPayloads: () -> List<String>?,
+) {
     var attachments by mutableStateOf<List<ReviewCommentImageAttachment>>(emptyList())
         private set
     var errorMessage by mutableStateOf<String?>(null)
@@ -358,6 +363,7 @@ internal class ReviewCommentImages(private val context: Context, private val sco
             turn.withLock {
                 val existing = attachments
                 val (result, unread) = withContext(Dispatchers.IO) {
+                    ReviewPastedImageCache.prune(context.cacheDir, existing.mapNotNull { it.uriString }, queuedPayloads)
                     val (payloads, unread) = read()
                     val result = if (payloads.isEmpty() && unread != null) {
                         ReviewCommentPasteResult(existing)
@@ -377,10 +383,12 @@ internal class ReviewCommentImages(private val context: Context, private val sco
 }
 
 @Composable
-internal fun rememberReviewCommentImages(): ReviewCommentImages {
+internal fun rememberReviewCommentImages(coreClient: GoatCoreClient): ReviewCommentImages {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val images = remember(context, scope) { ReviewCommentImages(context, scope) }
+    val images = remember(context, scope, coreClient) {
+        ReviewCommentImages(context, scope) { ReviewPastedImageCache.queuedPayloads(coreClient) }
+    }
     val launcher = rememberLauncherForActivityResult(DynamicPickVisualMediaContract, images::addPicked)
     SideEffect {
         images.launchPicker = { room ->

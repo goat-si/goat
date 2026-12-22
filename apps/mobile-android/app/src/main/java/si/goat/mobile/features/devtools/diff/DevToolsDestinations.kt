@@ -178,7 +178,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val context = LocalContext.current
         val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
-        val images = rememberReviewCommentImages()
+        val images = rememberReviewCommentImages(coreClient)
         Column(
             modifier = Modifier
                 .fillMaxSize()

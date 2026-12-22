@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.prs.thread.LinkedPullRequestRow
 import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
 import si.goat.mobile.features.prs.ui.rememberRetained
@@ -161,6 +162,7 @@ class GitOverviewController(
             try {
                 when (val result = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = refresh)) {
                     is CoreValueResult.Success -> if (gen == loadGeneration) {
+                        actionStore.noteFolder(ref, result.value.cwd)
                         _uiState.update { it.copy(status = result.value, isRefreshing = false, loadError = null) }
                     }
                     is CoreValueResult.Failure -> if (gen == loadGeneration) {
@@ -565,7 +567,9 @@ fun GitOverviewDestination(
                 }
             }
 
-            if (!status?.worktreePath.isNullOrBlank()) {
+            if (coreClient is LiveViewHostRpc) {
+                GitWorktreesSection(route.ref, coreClient, statusRevision)
+            } else if (!status?.worktreePath.isNullOrBlank()) {
                 GitOverviewSectionCard(title = stringResource(R.string.a8_git_worktree)) {
                     SelectionContainer {
                         Text(
