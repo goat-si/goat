@@ -64,8 +64,9 @@ public final class ThreadsGroupsAndAttentionStore {
         attentionEvents.count
     }
 
+    /// The cursor of a subscribed machine. One that dropped keeps its cursor for its next subscription.
     public func lastAttentionSequence(for environmentID: String) -> UInt64? {
-        attentionReducersByEnv[environmentID]?.lastSequence
+        attentionServedByEnvironment[environmentID] == nil ? nil : attentionReducersByEnv[environmentID]?.lastSequence
     }
 
     public func syncSubscriptions(
@@ -101,16 +102,17 @@ public final class ThreadsGroupsAndAttentionStore {
 
         // A reconnect opens a new socket and the host forgets the old one's subscriptions, which leaves their streams
         // silent. The machine may never read as offline in between.
-        if let sockets = client as? any ThreadListSocketClient {
+        let routing = client as? any ThreadListRoutingClient
+        if let routing {
             for envID in targetSet {
-                let socketID = sockets.liveSocketID(environmentID: envID)
-                if let previous = socketIDByEnv[envID], let socketID, previous != socketID { stop(environmentID: envID) }
-                if let socketID { socketIDByEnv[envID] = socketID }
+                guard let socketID = routing.liveSocketID(environmentID: envID) else { continue }
+                if let previous = socketIDByEnv[envID], previous != socketID { stop(environmentID: envID) }
+                socketIDByEnv[envID] = socketID
             }
         }
 
         // Start new environments. A refusal stands until the next connection.
-        for envID in targetSet.sorted() {
+        for envID in targetSet.sorted() where routing == nil || routing?.liveSocketID(environmentID: envID) != nil {
             if groupTasksByEnv[envID] == nil && groupsRefusalByEnvironment[envID] == nil {
                 startThreadGroupsSubscription(rpcs: rpcs, environmentID: envID)
             }
@@ -198,7 +200,11 @@ public final class ThreadsGroupsAndAttentionStore {
             attentionReducersByEnv[environmentID] = ThreadAttentionCursorReducer(afterSequence: afterSeq)
         }
         let stream = rpcs.subscribeAttention(environmentID: environmentID, afterSequence: afterSeq)
-        if attentionServedByEnvironment[environmentID] != true { attentionServedByEnvironment[environmentID] = true }
+        if attentionServedByEnvironment[environmentID] != true {
+            attentionServedByEnvironment[environmentID] = true
+            // The host sends nothing when nothing is new, so what this machine sent before it dropped comes back here.
+            rebuildAttentionEvents()
+        }
         attentionTasksByEnv[environmentID] = Task { @MainActor [weak self] in
             loop: for await event in stream {
                 guard let self, !Task.isCancelled, self.attentionTaskGenerationByEnv[environmentID] == generation else { break loop }
@@ -257,16 +263,22 @@ public final class ThreadsGroupsAndAttentionStore {
         return candidates.first { subscribedEnvironmentIDs.contains($0) && groupsSupportedByEnvironment[$0] == true }
     }
 
-    /// The machine whose groups can hold the thread: its own, or for a relayed thread the first that keeps groups.
-    func groupEnvironmentID(for row: ThreadListRowModel) -> String? {
-        creationEnvironmentID(selected: row.lifecycle.isRemote ? nil : row.thread.machineID)
+    private static func route(of thread: ThreadSummary, client: any GoatCoreClientProtocol) -> ThreadGroupRoute {
+        (client as? any ThreadListRoutingClient)?.groupRoute(threadID: thread.id)
+            ?? ThreadGroupRoute(environmentID: thread.machineID, nodeID: nil)
     }
 
-    func groupOptions(for row: ThreadListRowModel) -> [ThreadRowGroupOption] {
-        guard let environmentID = groupEnvironmentID(for: row) else { return [] }
+    /// The computer whose groups can hold the thread: the one it runs on, or for a relayed thread the one it comes through.
+    func groupEnvironmentID(for thread: ThreadSummary, client: any GoatCoreClientProtocol) -> String? {
+        creationEnvironmentID(selected: Self.route(of: thread, client: client).environmentID)
+    }
+
+    func groupOptions(for thread: ThreadSummary, client: any GoatCoreClientProtocol) -> [ThreadRowGroupOption] {
+        guard let environmentID = groupEnvironmentID(for: thread, client: client) else { return [] }
+        let nodeID = Self.route(of: thread, client: client).nodeID
         return (groupsByEnvironment[environmentID] ?? []).map { group in
             ThreadRowGroupOption(groupID: group.groupID, title: group.displayTitle(locale: GoatL10n.activeLocale),
-                                 isMember: group.member(for: row.thread) != nil)
+                                 isMember: group.member(for: thread, nodeID: nodeID) != nil)
         }
     }
 
@@ -279,14 +291,17 @@ public final class ThreadsGroupsAndAttentionStore {
     }
 
     func createGroup(title: String, with thread: ThreadSummary?, environmentID: String, client: any GoatCoreClientProtocol) async {
-        let projectID = thread.flatMap { $0.machineID == environmentID && !$0.projectID.isEmpty ? $0.projectID : nil }
+        let projectID = thread.flatMap { thread in
+            Self.route(of: thread, client: client).nodeID == nil && !thread.projectID.isEmpty ? thread.projectID : nil
+        }
         guard let created = await createManualGroup(title: title, projectID: projectID, threads: thread.map { [$0] } ?? [],
                                                     environmentID: environmentID, client: client), let thread else { return }
         await leaveOtherGroups(thread, keeping: created.groupID, client: client)
     }
 
     private func leaveOtherGroups(_ thread: ThreadSummary, keeping groupID: String, client: any GoatCoreClientProtocol) async {
-        for group in allGroups where group.groupID != groupID && group.isManualPersonGroup && group.member(for: thread) != nil {
+        let nodeID = Self.route(of: thread, client: client).nodeID
+        for group in allGroups where group.groupID != groupID && group.isManualPersonGroup && group.member(for: thread, nodeID: nodeID) != nil {
             await setThreadMembership(thread: thread, in: group, included: false, client: client)
         }
     }
@@ -324,7 +339,7 @@ public final class ThreadsGroupsAndAttentionStore {
         defer { isMutatingGroup = false }
         let members = threads.map { thread in
             ThreadGroupMemberInputRecord(
-                machineID: Self.wireMachineID(for: thread, in: environmentID),
+                machineID: Self.wireMachineID(for: thread, in: environmentID, client: client),
                 threadID: HostScopedThreadID.rawThreadID(from: thread.id),
                 role: .member
             )
@@ -403,9 +418,9 @@ public final class ThreadsGroupsAndAttentionStore {
         groupErrorMessage = nil
         defer { isMutatingGroup = false }
         let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
-        let machine = Self.wireMachineID(for: thread, in: group.environmentID)
+        let machine = Self.wireMachineID(for: thread, in: group.environmentID, client: client)
         let addMembers = included ? [ThreadGroupMemberInputRecord(machineID: machine, threadID: rawID, role: .member)] : []
-        let removeMembers = included ? [] : [ThreadGroupMemberRefRecord(machineID: group.member(for: thread)?.machineID ?? machine, threadID: rawID)]
+        let removeMembers = included ? [] : [ThreadGroupMemberRefRecord(machineID: group.member(for: thread, nodeID: machine)?.machineID ?? machine, threadID: rawID)]
         do {
             let updated = try await rpcs.updateThreadGroup(
                 environmentID: group.environmentID,
@@ -457,9 +472,11 @@ public final class ThreadsGroupsAndAttentionStore {
     }
 
     /// The host stores a member's machine ID as sent. Its own threads go without one, so it fills in the ID the other
-    /// clients know; the phone's environment ID is only this phone's name for it.
-    private static func wireMachineID(for thread: ThreadSummary, in environmentID: String?) -> String? {
-        thread.machineID.isEmpty || thread.machineID == environmentID ? nil : thread.machineID
+    /// clients know, and another machine's go under that machine's node ID.
+    private static func wireMachineID(for thread: ThreadSummary, in environmentID: String?, client: any GoatCoreClientProtocol) -> String? {
+        let route = route(of: thread, client: client)
+        guard let environmentID, route.environmentID != environmentID else { return route.nodeID }
+        return thread.machineID.isEmpty ? nil : thread.machineID
     }
 
     private func upsertLocalGroup(_ group: ThreadGroupRecord) {
@@ -476,13 +493,14 @@ public final class ThreadsGroupsAndAttentionStore {
     }
 
     private func rebuildAttentionEvents() {
-        attentionEvents = attentionReducersByEnv
+        let events = attentionReducersByEnv
             .filter { attentionServedByEnvironment[$0.key] != nil }
             .flatMap(\.value.events)
             .sorted { lhs, rhs in
                 if lhs.occurredAt != rhs.occurredAt { return lhs.occurredAt > rhs.occurredAt }
                 return lhs.sequence > rhs.sequence
             }
+        if attentionEvents != events { attentionEvents = events }
     }
 }
 

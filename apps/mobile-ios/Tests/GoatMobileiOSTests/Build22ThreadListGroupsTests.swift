@@ -15,6 +15,9 @@ import UIKit
 final class Build22ThreadListGroupsTests: XCTestCase {
     nonisolated static let envID = "env-b22-hub"
     nonisolated static let nodeID = "node-b22-hub"
+    /// A second paired computer, connected only where a test asks for it.
+    nonisolated static let secondEnvID = "env-a22-second"
+    nonisolated static let secondNodeID = "node-a22-second"
     private typealias F = ThreadListFixtures
 
     // MARK: Support
@@ -33,31 +36,37 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         }
     }
 
-    func makeConnectedClient() async throws -> (client: LiveGoatCoreClient, fake: FakeNativeClientBridge, socketID: String, box: OrchestrationBox) {
+    func makeConnectedClient(
+        second: Bool = false
+    ) async throws -> (client: LiveGoatCoreClient, fake: FakeNativeClientBridge, socketID: String, box: OrchestrationBox) {
         let fake = FakeNativeClientBridge()
+        let machines = [(Self.envID, Self.nodeID, "Studio Hub")] + (second ? [(Self.secondEnvID, Self.secondNodeID, "Second Mac")] : [])
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([
+        store.savePairedMachines(machines.enumerated().map { index, machine in
             PersistedPairedMachineRecord(
-                environmentID: Self.envID, nodeID: Self.nodeID, displayName: "Studio Hub",
-                remoteNoisePubB64: Data(repeating: 0x55, count: 32).base64EncodedString(),
+                environmentID: machine.0, nodeID: machine.1, displayName: machine.2,
+                remoteNoisePubB64: Data(repeating: UInt8(0x55 + index), count: 32).base64EncodedString(),
                 relays: ["wss://relay.goat.si"], direct: [], hostAddress: "wss://relay.goat.si",
                 routeKindRaw: ConnectionRouteKind.penRelay.rawValue
-            ),
-        ])
+            )
+        })
         let client = LiveGoatCoreClient(bridge: fake, identity: .preview, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
-        let socketID = fake.openedSockets.first(where: { $0.nodeID == Self.nodeID })?.socketID ?? "sock-\(Self.envID)"
-        fake.triggerWake(with: NativeChangeBatch(
-            changes: [.socketStateChanged(environmentID: Self.envID, socketID: socketID, state: "connected", detail: nil)],
-            hasMore: false
-        ))
-        await client.waitForDrainIdle()
-        fake.emitInboundFrame(environmentID: Self.envID, socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-            "type": "phone_hello",
-            "host": ["id": Self.nodeID, "name": "Studio Hub"],
-            "scopes": ["orchestration:read", "orchestration:operate", "diagnostics:read", "settings:write"],
-        ]))
-        await client.waitForDrainIdle()
+        for (environmentID, nodeID, name) in machines {
+            let socketID = Self.socketID(fake, nodeID: nodeID, environmentID: environmentID)
+            fake.triggerWake(with: NativeChangeBatch(
+                changes: [.socketStateChanged(environmentID: environmentID, socketID: socketID, state: "connected", detail: nil)],
+                hasMore: false
+            ))
+            await client.waitForDrainIdle()
+            fake.emitInboundFrame(environmentID: environmentID, socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello",
+                "host": ["id": nodeID, "name": name],
+                "scopes": ["orchestration:read", "orchestration:operate", "diagnostics:read", "settings:write"],
+            ]))
+            await client.waitForDrainIdle()
+        }
+        let socketID = Self.socketID(fake, nodeID: Self.nodeID, environmentID: Self.envID)
         let box = OrchestrationBox()
         fake.rpcResponder = { method, paramsJSON in
             let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
@@ -71,6 +80,10 @@ final class Build22ThreadListGroupsTests: XCTestCase {
             ]]), nil)
         }
         return (client, fake, socketID, box)
+    }
+
+    static func socketID(_ fake: FakeNativeClientBridge, nodeID: String, environmentID: String) -> String {
+        fake.openedSockets.first(where: { $0.nodeID == nodeID })?.socketID ?? "sock-\(environmentID)"
     }
 
     static func sentFrames(_ fake: FakeNativeClientBridge, type: String) -> [[String: Any]] {
@@ -268,6 +281,24 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertEqual(shown.map(\.eventID), ["unseen", "live-new", "ask"])
     }
 
+    /// A machine filter or a later page leaves threads out of the drawn list. Their state still decides the strip.
+    func testTheStripReadsThreadsTheListLeavesOut() {
+        func thread(_ id: String, _ status: ThreadListStatus) -> ThreadSummary {
+            ThreadSummary(id: "mac-studio::\(id)", title: id, projectName: "", machineName: "mac-studio", previewText: "",
+                          runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: status)
+        }
+        let workspace = [thread("waiting", .approval), thread("answered", .ready), thread("signed-in", .ready), thread("sign-in", .request)]
+        let listed = [thread("page", .ready), thread("answered", .approval)]
+        let known = ThreadsGroupsMountHostView.known(workspace: workspace, listed: listed)
+        XCTAssertEqual(known.map(\.title), ["waiting", "answered", "signed-in", "sign-in", "page"], "the live thread wins over the drawn one")
+        let events = [
+            event("w", thread: "waiting", seq: 4, .approval), event("a", thread: "answered", seq: 3, .question),
+            event("d", thread: "signed-in", seq: 2, .signIn), event("s", thread: "sign-in", seq: 1, .signIn),
+        ]
+        let shown = ThreadAttentionProjection.visible(events: events, replayedIDs: Set(events.map(\.id)), threads: known)
+        XCTAssertEqual(shown.map(\.eventID), ["w", "s"])
+    }
+
     func testDismissingAnEventClearsTheOlderOnesOfItsThread() async throws {
         let (client, fake, socketID, _) = try await makeConnectedClient()
         let store = ThreadsGroupsAndAttentionStore(startedAt: Date(timeIntervalSince1970: 0))
@@ -283,6 +314,27 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertTrue(store.replayedAttentionEventIDs.isEmpty, "events after the store started are news")
         store.dismissAttention(through: try XCTUnwrap(store.attentionEvents.first { $0.eventID == "a2" }))
         XCTAssertEqual(store.attentionEvents.map(\.eventID), ["b1"])
+        store.stopAll()
+    }
+
+    /// An open approval from before a short disconnect must come back with the machine: the host has nothing new to send.
+    func testEventsReturnWithTheirMachineAndOldHistoryIsMarkedReplayed() async throws {
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let store = ThreadsGroupsAndAttentionStore(startedAt: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-22T01:00:00Z")))
+        store.syncSubscriptions(client: client, environmentIDs: [Self.envID])
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_attention").first?["subId"] as? String)
+        let events: [[String: Any]] = [("old", 1, "2026-12-22T00:59:59Z"), ("new", 2, "2026-12-22T01:00:01Z")].map { id, seq, at in
+            ["botId": "b", "botName": "GOAT", "threadId": "thr-\(id)", "eventId": id, "sequence": seq, "kind": "approval", "generation": 1, "occurredAt": at]
+        }
+        emit(fake, socketID, ["type": "attention", "subId": subID, "events": events])
+        let received = await waitFor { store.attentionEvents.count == 2 }
+        XCTAssertTrue(received)
+        XCTAssertEqual(store.replayedAttentionEventIDs, ["\(Self.envID)::old"])
+        store.syncSubscriptions(client: client, environmentIDs: [])
+        XCTAssertTrue(store.attentionEvents.isEmpty)
+        store.syncSubscriptions(client: client, environmentIDs: [Self.envID])
+        XCTAssertEqual(store.attentionEvents.map(\.eventID), ["new", "old"])
+        XCTAssertEqual(LiveGoatCoreClientProjections.uint64Value(Self.sentFrames(fake, type: "subscribe_attention").last?["afterSequence"]), 2)
         store.stopAll()
     }
 
@@ -349,18 +401,52 @@ final class Build22ThreadListGroupsTests: XCTestCase {
             wire("mine", by: "person", holds: true), wire("batch", by: "thr-agent", holds: true), wire("next", by: "person", holds: false),
         ])
         let direct = row(summary("thr-1", machine: Self.envID))
-        XCTAssertEqual(store.groupOptions(for: direct).filter(\.isMember).map(\.groupID).sorted(), ["batch", "mine"])
+        XCTAssertEqual(store.groupOptions(for: direct.thread, client: client).filter(\.isMember).map(\.groupID).sorted(), ["batch", "mine"])
         await viewModel.perform(.setGroupMembership(groupID: "next", included: true), on: direct, client: client,
                                 destinations: ThreadsTabDestinations(openMachines: {}), refresh: {})
         let updates = box.inputs(op: "update_group")
         XCTAssertEqual(updates.map { $0["groupId"] as? String }, ["next", "mine"])
         XCTAssertNil((updates.first?["addMembers"] as? [[String: Any]])?.first?["machineId"])
         XCTAssertEqual((updates.last?["removeMembers"] as? [[String: Any]])?.first?["machineId"] as? String, Self.nodeID)
+        store.stopAll()
+    }
 
-        let relayed = row(summary("thr-9", machine: "node-peer"), ThreadListLifecycle(remoteMachineName: "Peer"))
-        XCTAssertEqual(store.groupEnvironmentID(for: relayed), Self.envID, "a relayed thread uses the computer it comes through")
-        await store.move(relayed.thread, intoGroup: "next", client: client)
-        XCTAssertEqual((box.inputs(op: "update_group").last?["addMembers"] as? [[String: Any]])?.first?["machineId"] as? String, "node-peer")
+    /// The hub that relays a thread keeps its groups and knows its machine by node ID, even when the phone is paired
+    /// with that machine too and lists it under an environment ID of its own.
+    func testARelayedThreadUsesItsHubsGroupsAndItsMachinesNodeID() async throws {
+        let (client, fake, socketID, box) = try await makeConnectedClient(second: true)
+        let store = F.viewModel().groupsAndAttention
+        let secondSocket = Self.socketID(fake, nodeID: Self.secondNodeID, environmentID: Self.secondEnvID)
+        client.frames.catalog.recordLocalNodeID(Self.secondNodeID, forTransport: Self.secondEnvID) // as its host_status does
+        emit(fake, socketID, ["type": "cards_changed", "cards": [
+            ["id": "thr-paired", "title": "Paired", "status": "idle", "machine": ["nodeId": Self.secondNodeID, "name": "Second Mac"]],
+            ["id": "thr-peer", "title": "Peer", "status": "idle", "machine": ["nodeId": "node-peer", "name": "Peer"]],
+        ]])
+        await client.waitForDrainIdle()
+        store.syncSubscriptions(client: client, environmentIDs: [Self.envID, Self.secondEnvID, "node-peer"])
+        let groups: [[String: Any]] = [["groupId": "hub", "title": "Hub", "ownerMachine": Self.nodeID, "createdBy": "person", "members": []]]
+        for frame in fake.rawFramesSent.compactMap({ LiveGoatCoreClientProjections.parseJSONObject($0.text) })
+        where frame["type"] as? String == "subscribe_thread_groups" {
+            for (environmentID, socket, held) in [(Self.envID, socketID, groups), (Self.secondEnvID, secondSocket, [])] {
+                fake.emitInboundFrame(environmentID: environmentID, socketID: socket, rawJSON: LiveGoatCoreClientProjections.encodeJSON(
+                    ["type": "thread_groups", "subId": frame["subId"] as? String ?? "", "groups": held]))
+            }
+        }
+        let answered = await waitFor {
+            store.groupsSupportedByEnvironment[Self.envID] == true && store.groupsSupportedByEnvironment[Self.secondEnvID] == true
+        }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(store.creationEnvironmentID(selected: nil), Self.secondEnvID, "sorted first, and the wrong computer for these threads")
+        for (rawID, machineID, nodeID) in [("thr-paired", Self.secondEnvID, Self.secondNodeID), ("thr-peer", "node-peer", "node-peer")] {
+            let thread = summary(rawID, machine: machineID)
+            XCTAssertEqual(store.groupEnvironmentID(for: thread, client: client), Self.envID)
+            XCTAssertEqual(store.groupOptions(for: thread, client: client).map(\.groupID), ["hub"])
+            await store.move(thread, intoGroup: "hub", client: client)
+            let added = (box.inputs(op: "update_group").last?["addMembers"] as? [[String: Any]])?.first
+            XCTAssertEqual(added?["threadId"] as? String, rawID)
+            XCTAssertEqual(added?["machineId"] as? String, nodeID)
+        }
+        XCTAssertEqual(Self.sentFrames(fake, type: "subscribe_attention").count, 2, "a relayed machine has no socket to subscribe on")
         store.stopAll()
     }
 
@@ -452,7 +538,7 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertEqual(written.map(\.orderKey), [spread[0], spread[2], spread[3]])
     }
 
-    func testDragsAcrossMachinesSendOneReorderEachAndPlanFromKeysJustWritten() async throws {
+    func testEachDragSendsOneReorderAndPlanFromKeysJustWritten() async throws {
         let (client, fake, socketID, box) = try await makeConnectedClient()
         emit(fake, socketID, ["type": "cards_changed", "cards": [("p1", "bm"), ("p2", "cm"), ("p3", "dm")].map { id, key in
             ["id": id, "title": id, "status": "idle", "pinnedAt": "2026-12-20T09:00:00Z", "pinOrderKey": key, "updatedAt": "2026-12-20T09:00:00Z"]

@@ -53,8 +53,11 @@ extension LiveGoatCoreClient: ThreadArrangementClient {
                 "The pinned threads changed. Try again.", "고정된 스레드가 바뀌었습니다. 다시 시도하세요."
             ))
         }
-        for assignment in assignments {
-            let target = try resolveThreadListTarget(for: assignment.threadID, remoteCapability: \.remoteMoreThreadCommands)
+        // Every target first: a machine that cannot take its key must not leave the list half rewritten.
+        let writes = try assignments.map { assignment in
+            (assignment, try resolveThreadListTarget(for: assignment.threadID, remoteCapability: \.remoteMoreThreadCommands))
+        }
+        for (assignment, target) in writes {
             var params: [String: Any] = ["threadId": target.rawThreadID, "orderKey": assignment.orderKey]
             if let machine = target.remoteMachineWire { params["machine"] = machine }
             _ = try await performCanonicalRPC(

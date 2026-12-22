@@ -130,12 +130,14 @@ public struct ThreadGroupRecord: Identifiable, Sendable, Equatable {
 }
 
 extension ThreadGroupRecord {
-    /// The member entry for a thread, whichever ID the host keeps for its own machine.
-    func member(for thread: ThreadSummary) -> ThreadGroupMemberRecord? {
+    /// The member entry for a thread. `nodeID` is its machine's when that is not the group's own computer.
+    func member(for thread: ThreadSummary, nodeID: String? = nil) -> ThreadGroupMemberRecord? {
         let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
         return members.first { member in
-            member.threadID == rawID && (member.machineID == thread.machineID
-                || (thread.machineID == environmentID && (member.machineID == ownerMachine || member.machineID == "local")))
+            guard member.threadID == rawID else { return false }
+            if let nodeID { return member.machineID == nodeID }
+            return member.machineID == thread.machineID
+                || (thread.machineID == environmentID && (member.machineID == ownerMachine || member.machineID == "local"))
         }
     }
 }
@@ -244,7 +246,7 @@ public enum ThreadGroupResolution {
             byMachineAndRaw[thread.machineID, default: [:]][raw] = thread
             if byRawFallback[raw] == nil {
                 byRawFallback[raw] = thread
-            } else {
+            } else if byRawFallback[raw]?.id != thread.id {
                 ambiguousRawIDs.insert(raw)
             }
         }

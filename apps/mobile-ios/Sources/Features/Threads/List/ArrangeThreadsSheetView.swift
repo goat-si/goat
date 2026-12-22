@@ -10,6 +10,8 @@ final class ArrangeThreadsModel {
     /// Keys this sheet wrote that the host may not have reported yet, so a second drag plans from them.
     private(set) var writtenKeys: [String: String] = [:]
     private(set) var isBusy = false
+    /// The state of every listed thread. The tab reads it only for the rows its filters show.
+    private(set) var lifecycle: ThreadListLifecycleSnapshot?
     var errorMessage: String?
 
     /// The pinned threads of every machine in one list, as the thread list orders them. Threads relayed from another
@@ -19,6 +21,17 @@ final class ArrangeThreadsModel {
         guard let pendingOrder, Set(pendingOrder) == Set(live.map(\.id)) else { return live }
         let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return pendingOrder.compactMap { byID[$0] }
+    }
+
+    func loadLifecycle(threads: [ThreadSummary], client: any GoatCoreClientProtocol, fallback: ThreadListLifecycleSnapshot) async {
+        guard let list = ThreadListClientResolver.resolve(client) else { return lifecycle = fallback }
+        do {
+            lifecycle = try await list.loadThreadListLifecycle(threadIDs: threads.map(\.id))
+        } catch is CancellationError {
+            return
+        } catch {
+            if lifecycle == nil { lifecycle = fallback }
+        }
     }
 
     static func canMove(_ thread: ThreadSummary, lifecycle: ThreadListLifecycleSnapshot) -> Bool {
@@ -61,7 +74,7 @@ final class ArrangeThreadsModel {
         } catch {
             pendingOrder = nil
             writtenKeys = [:]
-            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: "Try again.")
+            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
         }
         await refresh()
     }
@@ -73,9 +86,11 @@ final class ArrangeThreadsModel {
         defer { isBusy = false }
         do {
             _ = try await client.setThreadPinned(threadID: thread.id, isPinned: isPinned)
+            pendingOrder = nil
+            writtenKeys = [:]
             await refresh()
         } catch {
-            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: "Try again.")
+            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
         }
     }
 
@@ -100,9 +115,10 @@ struct ArrangeThreadsSheetView: View {
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let threads = workspace.threads
-        let pinned = model.pinned(threads: threads, lifecycle: viewModel.lifecycle, now: viewModel.now())
+        let lifecycle = model.lifecycle ?? .empty
+        let pinned = model.lifecycle == nil ? [] : model.pinned(threads: threads, lifecycle: lifecycle, now: viewModel.now())
         let showsMachine = Set(threads.map(\.machineID)).count > 1
-        let others = ArrangeThreadsModel.unpinned(threads: threads, lifecycle: viewModel.lifecycle, now: viewModel.now())
+        let others = model.lifecycle == nil ? [] : ArrangeThreadsModel.unpinned(threads: threads, lifecycle: lifecycle, now: viewModel.now())
         VStack(spacing: 0) {
             ThreadOrganizeSheetHeader(
                 title: ThreadOrganizeCopy.text("Arrange threads", "스레드 정렬", language),
@@ -111,7 +127,7 @@ struct ArrangeThreadsSheetView: View {
             )
             List {
                 Section(header: header(ThreadOrganizeCopy.text("Pinned", "고정됨", language))) {
-                    if pinned.isEmpty {
+                    if pinned.isEmpty && model.lifecycle != nil {
                         Text(ThreadOrganizeCopy.text("Pin a thread to arrange it here.", "스레드를 고정하면 여기에서 정렬할 수 있습니다.", language))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -121,7 +137,7 @@ struct ArrangeThreadsSheetView: View {
                     }
                     ForEach(pinned) { thread in
                         pinnedRow(thread, in: pinned, showsMachine: showsMachine, language)
-                            .moveDisabled(model.isBusy || !ArrangeThreadsModel.canMove(thread, lifecycle: viewModel.lifecycle))
+                            .moveDisabled(model.isBusy || !ArrangeThreadsModel.canMove(thread, lifecycle: lifecycle))
                     }
                     .onMove { source, destination in move(pinned, from: source, to: destination) }
                 }
@@ -140,6 +156,9 @@ struct ArrangeThreadsSheetView: View {
             #endif
         }
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
+        .task(id: threads.map { "\($0.id)|\($0.isPinned)" }.sorted()) {
+            await model.loadLifecycle(threads: threads, client: workspace.client, fallback: viewModel.lifecycle)
+        }
         .onChange(of: threads.filter(\.isPinned).map(\.id)) { _, _ in model.hostOrderChanged() }
         .alert(ThreadOrganizeCopy.text("Could not arrange threads", "스레드를 정렬할 수 없습니다", language), isPresented: Binding(
             get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } }
@@ -162,7 +181,7 @@ struct ArrangeThreadsSheetView: View {
     @ViewBuilder
     private func pinnedRow(_ thread: ThreadSummary, in shown: [ThreadSummary], showsMachine: Bool, _ language: Locale) -> some View {
         let index = shown.firstIndex { $0.id == thread.id } ?? 0
-        let canMove = ArrangeThreadsModel.canMove(thread, lifecycle: viewModel.lifecycle)
+        let canMove = ArrangeThreadsModel.canMove(thread, lifecycle: model.lifecycle ?? .empty)
         row(thread, pinned: true, showsMachine: showsMachine, language)
             .accessibilityActions {
                 if canMove && index > 0 {

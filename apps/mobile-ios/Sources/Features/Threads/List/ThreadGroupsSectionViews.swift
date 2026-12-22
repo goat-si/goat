@@ -97,12 +97,13 @@ public struct ThreadGroupsSectionListView: View {
                             Image(systemName: "ellipsis")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.foregroundMuted.color)
-                                .padding(6)
+                                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel(isKo ? "그룹 옵션" : "Group options")
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 4)
 
                     if !isCollapsed {
                         if section.threads.isEmpty {
@@ -196,12 +197,13 @@ public struct ThreadLiveAttentionStripView: View {
                             Image(systemName: "xmark")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
+                                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isKo ? "알림 닫기" : "Dismiss attention")
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.leading, 12)
                     .background(palette.card.color)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }

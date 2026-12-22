@@ -88,7 +88,7 @@ extension ThreadsViewModel {
                 await groupsAndAttention.setThreadMembership(thread: thread, in: group, included: false, client: client)
             }
         case .newGroupWithThread:
-            guard let environmentID = groupsAndAttention.groupEnvironmentID(for: row) else { return }
+            guard let environmentID = groupsAndAttention.groupEnvironmentID(for: thread, client: client) else { return }
             groupsAndAttention.promptForNewGroup(environmentID: environmentID, thread: thread)
         case .archive:
             // RN `useThreadListActions.ts:192-198`: block archiving a working thread before sending RPC.

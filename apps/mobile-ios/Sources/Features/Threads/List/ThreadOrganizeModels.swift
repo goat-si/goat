@@ -6,6 +6,7 @@ enum ThreadOrganizeCopy {
         GoatL10n.isKoreanLocale(locale) ? korean : english
     }
 
+    static var tryAgain: String { text("Try again.", "다시 시도하세요.") }
     static func moveUnder(_ locale: Locale) -> String { text("Move under thread…", "다른 스레드 아래로 이동…", locale) }
     static func moveToTopLevel(_ locale: Locale) -> String { text("Move to top level", "최상위로 이동", locale) }
     static func moveFailed(_ locale: Locale) -> String { text("Could not move thread", "스레드를 이동할 수 없습니다", locale) }
@@ -120,9 +121,9 @@ enum ThreadAttentionProjection {
             guard let thread = threadByID[event.scopedThreadID] else { return !isReplayed }
             guard !thread.isArchived else { return false }
             switch event.kind {
-            case .question, .approval: return thread.status == .approval || thread.status == .input || thread.status == .request
+            case .question, .approval, .signIn: return thread.status == .approval || thread.status == .input || thread.status == .request
             case .finished, .failed: return !isReplayed && thread.unreadCount > 0
-            case .signIn, .unknown: return !isReplayed
+            case .unknown: return !isReplayed
             }
         }
     }

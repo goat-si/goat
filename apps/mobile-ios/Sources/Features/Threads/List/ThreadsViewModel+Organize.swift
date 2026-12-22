@@ -19,8 +19,8 @@ extension ThreadsViewModel {
         context.canSetParent = client is any GoatThreadQueueBackfillClientProtocol && !thread.isPinned
             && ThreadParentRules.isParentRow(thread)
         context.hasDisplayParent = ThreadParentRules.hasDisplayParent(thread)
-        context.groups = store.groupOptions(for: row)
-        context.canCreateGroup = store.groupEnvironmentID(for: row) != nil
+        context.groups = store.groupOptions(for: thread, client: client)
+        context.canCreateGroup = store.groupEnvironmentID(for: thread, client: client) != nil
         return context
     }
 
@@ -52,7 +52,7 @@ extension ThreadsViewModel {
             try await start(row.thread, branch)
         } catch {
             alert = ThreadsAlert(title: ThreadOrganizeCopy.branchFailed(GoatL10n.activeLocale),
-                                 message: GoatCoreError.userFacingMessage(for: error, fallback: "Try again."))
+                                 message: GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain))
         }
     }
 }

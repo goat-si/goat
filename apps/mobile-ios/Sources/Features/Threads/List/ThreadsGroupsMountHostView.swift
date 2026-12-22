@@ -7,14 +7,28 @@ struct ThreadsGroupsMountHostView: View {
     let workspace: WorkspaceViewModel
     let threads: [ThreadSummary]
     let onOpenThread: (ThreadSummary) -> Void
+    @Environment(\.workspaceTabActive) private var isTabActive
+
+    /// A hidden tab keeps its frozen list.
+    private var knownThreads: [ThreadSummary] {
+        isTabActive ? Self.known(workspace: workspace.threads, listed: threads) : threads
+    }
+
+    /// Every thread the phone knows. The list the tab draws leaves out other machines, later pages and folded bot work,
+    /// and an event or a member on one of those still needs its thread's state.
+    static func known(workspace: [ThreadSummary], listed: [ThreadSummary]) -> [ThreadSummary] {
+        var seen = Set<String>()
+        return (workspace + listed).filter { seen.insert($0.id).inserted }
+    }
 
     var body: some View {
         let store = viewModel.groupsAndAttention
+        let known = knownThreads
         let searching = viewModel.isSearchPresented && !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let events = searching ? [] : ThreadAttentionProjection.visible(
-            events: store.attentionEvents, replayedIDs: store.replayedAttentionEventIDs, threads: threads
+            events: store.attentionEvents, replayedIDs: store.replayedAttentionEventIDs, threads: known
         )
-        let sections = searching ? [] : viewModel.resolvedThreadGroupSections(threads: threads)
+        let sections = searching ? [] : viewModel.resolvedThreadGroupSections(threads: known)
         let createIn = searching ? nil : store.creationEnvironmentID(selected: viewModel.selectedMachineID)
         if !events.isEmpty || !sections.isEmpty || createIn != nil {
             VStack(alignment: .leading, spacing: 0) {
@@ -38,7 +52,7 @@ struct ThreadsGroupsMountHostView: View {
 
     private func open(_ event: ThreadAttentionEventRecord) {
         viewModel.groupsAndAttention.dismissAttention(through: event)
-        if let match = threads.first(where: { $0.id == event.scopedThreadID }) {
+        if let match = knownThreads.first(where: { $0.id == event.scopedThreadID }) {
             onOpenThread(match)
         } else {
             _ = workspace.navigator.navigate(
