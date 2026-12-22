@@ -130,3 +130,22 @@ tests that assumed the old markup.
   model row), row 18 (custom W×H), row 19 (cost estimate), row 20 (moderation).
 - The frame keeps its responsive-sidebar rules; at 390px the sidebar toggle opens the frame's overlay, which now holds
   the studio's options too.
+
+## Round 2 (review of PR3 screenshots, lane H behaviour commit)
+
+- Merged lane H's 5729f171de into PR2 (2c0c8dfca9) and PR2 into PR3 (merges only, no rebase of open PRs).
+- Real host check: `goat2-host` built from that head, started with a scratch data dir, scratch home and a free port,
+  `GET /api/media-gen/capabilities` read once. OpenAI: shapes 1:1, 3:2, 2:3 with documented sizes, quality
+  auto/low/medium/high, formats png/jpeg/webp. Gemini: tiers 1K/2K/4K, no sizes or formats. xAI Image 2.0: tiers 1k/2k,
+  quality auto/low/medium. Codex: seven approximate targets. Empty lists are left out of the JSON. PR2's rules on that
+  JSON: GPT 3:2 → `1536 × 1024` (it sends the size with the shape), Codex 3:2 → about `1536 × 1024`, Gemini → the model
+  decides at the 1K default. The screenshot fixture now copies these rows.
+- PR2 fix (bc5a47bf21): a model switch carried a model's default (Gemini 1K, PNG) into the draft as if chosen, so the
+  next switch named a change nobody made. Now only options the person chose are carried.
+- PR3 fixes (ec91418927): the Options chip is pinned before the scrolling chip row; the Size popover is
+  `box-sizing: border-box` and stays inside the bar; the chip row fades on the side with more chips and an opened
+  chip scrolls fully into view; opening the model list no longer leaves the sidebar scrolled (focus without scroll, the
+  sidebar's scroll position restored on close); the mode segments drop their icons together when a label (German
+  Bearbeiten) does not fit.
+- Ratchets at the merged head: `rust-file-lines-over-1000` 135/134 from lane H's `crates/goat2-host-media-gen/src/service.rs`
+  (999 → 1008 lines). Reported to lane H on the board. Every other ratchet passes, including this layer's.
