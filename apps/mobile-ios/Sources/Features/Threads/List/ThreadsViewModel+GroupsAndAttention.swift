@@ -160,10 +160,12 @@ public final class ThreadsGroupsAndAttentionStore {
         groupTasksByEnv[environmentID]?.cancel()
         let stream = rpcs.subscribeThreadGroups(environmentID: environmentID)
         groupTasksByEnv[environmentID] = Task { @MainActor [weak self] in
+            var isAnswered = false
             loop: for await event in stream {
                 guard let self, !Task.isCancelled, self.groupTaskGenerationByEnv[environmentID] == generation else { break loop }
                 switch event {
                 case .snapshot(let env, _, let incoming, let cursor, _, _):
+                    isAnswered = true
                     let existing = self.groupsByEnvironment[env] ?? []
                     self.groupsByEnvironment[env] = ThreadGroupResolution.applyFrame(
                         existing: existing,
@@ -174,12 +176,14 @@ public final class ThreadsGroupsAndAttentionStore {
                     self.groupsLiveByEnvironment[env] = true
                     self.groupsRefusalByEnvironment.removeValue(forKey: env)
                 case .refused(let env, _, let code, let message):
+                    // A failed read of another screen on the same socket arrives here too, because its error names no
+                    // subscription. So a refusal never ends the stream, and one after a snapshot is not ours.
+                    if isAnswered { continue }
                     self.groupsLiveByEnvironment[env] = false
                     if code == "not_available" || code == "unknown_frame" {
                         self.groupsSupportedByEnvironment[env] = false
                     }
                     self.groupsRefusalByEnvironment[env] = message.isEmpty ? code : message
-                    break loop
                 }
             }
             if let self, self.groupTaskGenerationByEnv[environmentID] == generation {
@@ -207,10 +211,12 @@ public final class ThreadsGroupsAndAttentionStore {
             rebuildAttentionEvents()
         }
         attentionTasksByEnv[environmentID] = Task { @MainActor [weak self] in
+            var isAnswered = false
             loop: for await event in stream {
                 guard let self, !Task.isCancelled, self.attentionTaskGenerationByEnv[environmentID] == generation else { break loop }
                 switch event {
                 case .batch(let env, _, let incoming, let gap, _):
+                    isAnswered = true
                     var reducer = self.attentionReducersByEnv[env] ?? ThreadAttentionCursorReducer()
                     let isReplay = reducer.isReplaying
                     let fresh = reducer.apply(incoming: incoming, gap: gap)
@@ -222,8 +228,7 @@ public final class ThreadsGroupsAndAttentionStore {
                     self.attentionServedByEnvironment[env] = true
                     self.rebuildAttentionEvents()
                 case .refused(let env, _, _, _):
-                    self.attentionServedByEnvironment[env] = false
-                    break loop
+                    if !isAnswered { self.attentionServedByEnvironment[env] = false }
                 }
             }
             if let self, self.attentionTaskGenerationByEnv[environmentID] == generation {

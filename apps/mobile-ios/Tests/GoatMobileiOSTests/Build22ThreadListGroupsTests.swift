@@ -195,6 +195,10 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertTrue(viewModel.resolvedThreadGroupSections(threads: [summary("a")]).isEmpty)
         XCTAssertEqual(viewModel.perfProjectOptionsComputeCount, 0, "a redraw without groups works out no projects")
         try await answerGroups(store, fake, socketID)
+        emit(fake, socketID, ["type": "error", "reqId": "other-read", "code": "not_available", "message": "no diff"])
+        for _ in 0..<50 { await Task.yield() }
+        try await answerGroups(store, fake, socketID)
+        XCTAssertTrue(store.hasLiveGroups, "another read's error carries no subId and ends nothing")
         XCTAssertTrue(store.allGroups.isEmpty)
         let environmentID = try XCTUnwrap(store.creationEnvironmentID(selected: nil))
         store.promptForNewGroup(environmentID: environmentID, thread: nil)
@@ -215,12 +219,8 @@ final class Build22ThreadListGroupsTests: XCTestCase {
             let subID = try XCTUnwrap(Self.sentFrames(fake, type: type).first?["subId"] as? String)
             emit(fake, socketID, ["type": "error", "subId": subID, "code": "not_available", "message": "no"])
         }
-        let refused = await waitFor {
-            store.groupsSupportedByEnvironment[Self.envID] == false && store.attentionServedByEnvironment[Self.envID] == false
-        }
-        XCTAssertTrue(refused)
-        XCTAssertNil(store.creationEnvironmentID(selected: nil))
-        for _ in 0..<20 { await Task.yield() }
+        let refused = await waitFor { store.groupsSupportedByEnvironment[Self.envID] == false && store.attentionServedByEnvironment[Self.envID] == false }
+        XCTAssertTrue(refused && store.creationEnvironmentID(selected: nil) == nil)
         viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
         XCTAssertEqual(Self.sentFrames(fake, type: "subscribe_thread_groups").count, 1)
         XCTAssertEqual(Self.sentFrames(fake, type: "subscribe_attention").count, 1)
@@ -330,6 +330,7 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         let events: [[String: Any]] = [("old", 1, "2026-12-22T00:59:59Z"), ("new", 2, "2026-12-22T01:00:01Z")].map { id, seq, at in
             ["botId": "b", "botName": "GOAT", "threadId": "thr-\(id)", "eventId": id, "sequence": seq, "kind": "approval", "generation": 1, "occurredAt": at]
         }
+        emit(fake, socketID, ["type": "error", "reqId": "other-read", "code": "not_available", "message": "no diff"])
         emit(fake, socketID, ["type": "attention", "subId": subID, "events": events])
         let received = await waitFor { store.attentionEvents.count == 2 }
         XCTAssertTrue(received)
@@ -439,9 +440,7 @@ final class Build22ThreadListGroupsTests: XCTestCase {
                     ["type": "thread_groups", "subId": frame["subId"] as? String ?? "", "groups": held]))
             }
         }
-        let answered = await waitFor {
-            store.groupsSupportedByEnvironment[Self.envID] == true && store.groupsSupportedByEnvironment[Self.secondEnvID] == true
-        }
+        let answered = await waitFor { [Self.envID, Self.secondEnvID].allSatisfy { store.groupsSupportedByEnvironment[$0] == true } }
         XCTAssertTrue(answered)
         XCTAssertEqual(store.creationEnvironmentID(selected: nil), Self.secondEnvID, "sorted first, and the wrong computer for these threads")
         for (rawID, machineID, nodeID) in [("thr-paired", Self.secondEnvID, Self.secondNodeID), ("thr-peer", "node-peer", "node-peer")] {
@@ -472,7 +471,7 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         let ids = [(Self.envID, "a", "web"), (Self.secondEnvID, "b", "web"), (Self.envID, "c", "docs")]
         let group = ThreadGroupRecord(groupID: "g", environmentID: Self.envID, ownerMachine: Self.nodeID,
                                       members: ids.map { ThreadGroupMemberRecord(machineID: $0.0, threadID: $0.1) })
-        let threads = ids.map { summary($0.1, machine: $0.0, projectID: $0.2, status: .approval) }
+        let threads = ids.map { summary($0.1, machine: $0.0, projectID: $0.2, status: $0.1 == "c" ? .request : .approval) }
         func section(machine: String? = nil, project: String? = nil) -> ResolvedThreadGroupSection? {
             ThreadGroupResolution.resolveSections(groups: [group], threads: threads, machineFilter: machine, projectFilter: project).first
         }
@@ -621,7 +620,8 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         let first = try XCTUnwrap(reorders.first?["orderKey"] as? String), second = try XCTUnwrap(reorders.last?["orderKey"] as? String)
         XCTAssertTrue(first < second && second < "bm", "the second drag lands after the key the first one wrote")
         let cached = "env-asleep::p9" // drawn from the last launch, so the phone has no key for it
-        let ids = threads.map(\.id).sorted()
+        let ids = threads.map(\.id).sorted(), asleep = ThreadSummary(id: cached, title: "p9", projectName: "", machineName: "", previewText: "", runState: .idle, unreadCount: 0, isPinned: true)
+        XCTAssertEqual(ArrangeThreadsModel.cachedPins(threads + [asleep], client: client), [cached])
         let written = try await client.arrangePinnedThread(threadID: ids[2], orderedThreadIDs: [ids[0], cached, ids[2], ids[1]], knownKeys: [:])
         XCTAssertEqual(Array(written.keys), [ids[2]], "a computer that has sent nothing does not block the others")
         let gone = try? await client.arrangePinnedThread(threadID: ids[2], orderedThreadIDs: ["\(Self.envID)::gone", ids[2]], knownKeys: [:])

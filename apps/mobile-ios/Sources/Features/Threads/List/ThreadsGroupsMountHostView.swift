@@ -166,7 +166,7 @@ private struct ThreadGroupPrompts: ViewModifier {
             .alert(text("Thread groups", "스레드 그룹"), isPresented: Binding(
                 get: { store.groupErrorMessage != nil }, set: { if !$0 { store.groupErrorMessage = nil } }
             )) {
-                Button("OK", role: .cancel) {}
+                Button(text("OK", "확인"), role: .cancel) {}
             } message: {
                 Text(store.groupErrorMessage ?? "")
             }

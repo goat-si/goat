@@ -355,13 +355,14 @@ public struct ThreadsTabView: View {
                 }
         } else {
             // RN keeps the row above an empty sidebar list too (ThreadNavigationSidebar.tsx:840, 854).
-            VStack(spacing: 0) {
+            let empty = VStack(spacing: 0) {
                 if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
                     DecisionInboxRow(workspace: workspace)
                 }
                 ThreadsGroupsMountHostView(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, onOpenThread: { open($0) })
                 emptyState
             }
+            ViewThatFits(in: .vertical) { empty; ScrollView { empty } }
         }
     }
 

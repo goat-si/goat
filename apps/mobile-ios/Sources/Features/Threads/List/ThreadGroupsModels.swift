@@ -277,7 +277,7 @@ public enum ThreadGroupResolution {
                         if card.status == .working || card.status == .waiting || card.runState == .running {
                             working += 1
                         }
-                        if card.status == .approval || card.status == .input {
+                        if card.status == .approval || card.status == .input || card.status == .request {
                             attention += 1
                         }
                     }

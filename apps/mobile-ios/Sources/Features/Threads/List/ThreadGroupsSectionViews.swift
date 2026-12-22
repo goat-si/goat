@@ -11,7 +11,9 @@ public struct ThreadGroupsSectionListView: View {
     let onCreateGroup: (() -> Void)?
     let onRenameGroup: (ThreadGroupRecord) -> Void
     let onDeleteGroup: (ThreadGroupRecord) -> Void
-    @State private var collapsedGroupIDs: Set<String> = []
+    /// Folded groups stay folded, as web keeps them (\`sections.ts:55-91\`).
+    @AppStorage("goat.threadGroups.collapsedIDs") private var collapsedIDList = ""
+    private var collapsedGroupIDs: Set<String> { Set(collapsedIDList.split(separator: ",").map(String.init)) }
 
     public init(
         sections: [ResolvedThreadGroupSection],
@@ -55,11 +57,7 @@ public struct ThreadGroupsSectionListView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Button {
-                            if isCollapsed {
-                                collapsedGroupIDs.remove(section.id)
-                            } else {
-                                collapsedGroupIDs.insert(section.id)
-                            }
+                            collapsedIDList = collapsedGroupIDs.symmetricDifference([section.id]).sorted().joined(separator: ",")
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
@@ -85,6 +83,7 @@ public struct ThreadGroupsSectionListView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isCollapsed ? (isKo ? "접힘" : "Collapsed") : (isKo ? "펼쳐짐" : "Expanded"))
                         Spacer()
                         Menu {
                             Button(isKo ? "그룹 이름 변경" : "Rename group") {
@@ -123,7 +122,7 @@ public struct ThreadGroupsSectionListView: View {
                                             .foregroundStyle(palette.foreground.color)
                                             .lineLimit(1)
                                         Spacer()
-                                        if thread.status == .approval || thread.status == .input {
+                                        if thread.status == .approval || thread.status == .input || thread.status == .request {
                                             Text(isKo ? "확인 필요" : "Needs you")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(palette.warning.color)

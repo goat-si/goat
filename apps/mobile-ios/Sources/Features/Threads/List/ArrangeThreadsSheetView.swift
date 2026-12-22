@@ -43,6 +43,13 @@ final class ArrangeThreadsModel {
         }
     }
 
+    /// Pinned rows drawn from the last launch, whose computer has sent nothing yet. They have no key, so nothing can be
+    /// placed against them.
+    static func cachedPins(_ threads: [ThreadSummary], client: any GoatCoreClientProtocol) -> Set<String> {
+        guard let routing = client as? any ThreadListRoutingClient else { return [] }
+        return Set(threads.filter { $0.isPinned && routing.groupRoute(threadID: $0.id) == nil }.map(\.id))
+    }
+
     static func canMove(_ thread: ThreadSummary, lifecycle: ThreadListLifecycleSnapshot) -> Bool {
         lifecycle.calls.contains(.move) && lifecycle.capabilities(forMachine: thread.machineID).contains(.pinReorder)
             && lifecycle.lifecycle(for: thread.id).canOperate
@@ -125,7 +132,9 @@ struct ArrangeThreadsSheetView: View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let threads = workspace.threads
         let lifecycle = model.lifecycle ?? .empty
-        let pinned = model.lifecycle == nil ? [] : model.pinned(threads: threads, lifecycle: lifecycle, now: viewModel.now())
+        let cachedIDs = ArrangeThreadsModel.cachedPins(threads, client: workspace.client)
+        let pinned = model.lifecycle == nil ? [] : model.pinned(threads: threads.filter { !cachedIDs.contains($0.id) }, lifecycle: lifecycle, now: viewModel.now())
+        let cached = threads.filter { cachedIDs.contains($0.id) && !$0.isArchived && !$0.isHiddenLineageChild && $0.botSession != true }
         let showsMachine = Set(threads.map(\.machineID)).count > 1
         let others = model.lifecycle == nil ? [] : ArrangeThreadsModel.unpinned(threads: threads, lifecycle: lifecycle, now: viewModel.now())
         VStack(spacing: 0) {
@@ -136,7 +145,7 @@ struct ArrangeThreadsSheetView: View {
             )
             List {
                 Section(header: header(ThreadOrganizeCopy.text("Pinned", "고정됨", language))) {
-                    if pinned.isEmpty && model.lifecycle != nil {
+                    if pinned.isEmpty && cached.isEmpty && model.lifecycle != nil {
                         Text(ThreadOrganizeCopy.text("Pin a thread to arrange it here.", "스레드를 고정하면 여기에서 정렬할 수 있습니다.", language))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -149,6 +158,7 @@ struct ArrangeThreadsSheetView: View {
                             .moveDisabled(model.isBusy || !ArrangeThreadsModel.canMove(thread, lifecycle: lifecycle))
                     }
                     .onMove { source, destination in move(pinned, from: source, to: destination) }
+                    ForEach(cached) { row($0, pinned: true, showsMachine: showsMachine, language).moveDisabled(true) }
                 }
                 if !others.isEmpty {
                     Section(header: header(ThreadOrganizeCopy.text("Not pinned", "고정 안 됨", language))) {
@@ -176,7 +186,7 @@ struct ArrangeThreadsSheetView: View {
         .alert(ThreadOrganizeCopy.text("Could not arrange threads", "스레드를 정렬할 수 없습니다", language), isPresented: Binding(
             get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } }
         )) {
-            Button("OK", role: .cancel) {}
+            Button(ThreadOrganizeCopy.text("OK", "확인", language), role: .cancel) {}
         } message: {
             Text(model.errorMessage ?? "")
         }
