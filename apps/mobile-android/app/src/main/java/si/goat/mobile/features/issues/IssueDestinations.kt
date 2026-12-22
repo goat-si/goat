@@ -109,9 +109,16 @@ internal fun repositoryFromKey(key: String?): Pair<String, String>? {
  * the thread's own, so a worktree thread of the same project does not do.
  */
 internal fun issueThreadFor(threads: List<ThreadSummary>, project: NewTaskProject): ThreadSummary? {
-    val onMachine = threads.filter { it.environmentId == project.environmentId }
+    val onMachine = threads.filter { it.environmentId == project.environmentId && !it.isArchived }
     return onMachine.firstOrNull { it.threadCwd == project.workspaceRoot }
         ?: onMachine.firstOrNull { it.threadCwd.isNullOrBlank() && it.workspaceRoot == project.workspaceRoot }
+}
+
+/** [asked], spelled as in the new issue's own address: the host compares names case-sensitively, a grouping key does not. */
+internal fun createdRepository(issueUrl: String, asked: Pair<String, String>): Pair<String, String> {
+    val path = issueUrl.substringAfter("://", "").substringBefore("/issues/", "").removeSuffix("/-")
+    val spelled = path.substringAfter('/', "")
+    return if (spelled.equals(asked.second, ignoreCase = true)) asked.first to spelled else asked
 }
 
 @Composable
@@ -231,8 +238,9 @@ private fun IssueCreateRouteScreen(route: GoatRoute.IssueCreate, coreClient: Goa
         onCreated = { created, repository ->
             if (navigator.topRoute == route) {
                 if (created.number > 0) {
+                    val (host, name) = createdRepository(created.url, repository)
                     navigator.replace(
-                        GoatRoute.IssueDetail(project.environmentId, project.id, repository.first, repository.second, created.number),
+                        GoatRoute.IssueDetail(project.environmentId, project.id, host, name, created.number),
                     )
                 } else {
                     navigator.goBack()

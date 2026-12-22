@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
@@ -259,6 +260,7 @@ internal class GitLiveSubscriptionController(
 
     private data class BindingKey(val environmentId: String, val cwd: String, val threadId: String?, val status: Boolean)
 
+    private val instance = instances.incrementAndGet()
     private var activeKey: BindingKey? = null
     private var activeRpc: LiveViewHostRpc? = null
     private val activeSubs = mutableListOf<ActiveSub>()
@@ -293,7 +295,8 @@ internal class GitLiveSubscriptionController(
         stop()
 
         val hash = cleanCwd.hashCode().toUInt().toString(16)
-        val scopeHost = machineKey.ifBlank { cleanEnv }
+        // Two Git sheets can watch one folder; each needs its own scope, or one would end the other's watch.
+        val scopeSuffix = "${machineKey.ifBlank { cleanEnv }}:$hash:$instance"
         fun baseParams() = JSONObject().put("cwd", cleanCwd).apply {
             cleanThread?.let { put("threadId", it) }
             machineRef?.let { put("machine", JSONObject(it.toString())) }
@@ -303,13 +306,13 @@ internal class GitLiveSubscriptionController(
                 ?.let { ActiveSub(cleanEnv, scopeId, it) }
                 ?.also(activeSubs::add)
 
-        subscribe("vcs-branch:$scopeHost:$hash", TOPIC_SUBSCRIBE_VCS_BRANCH, baseParams())
+        subscribe("vcs-branch:$scopeSuffix", TOPIC_SUBSCRIBE_VCS_BRANCH, baseParams())
         workspaceSub = subscribe(
-            "workspace:$scopeHost:$hash", TOPIC_SUBSCRIBE_WORKSPACE, baseParams().put("directories", JSONArray().put("")),
+            "workspace:$scopeSuffix", TOPIC_SUBSCRIBE_WORKSPACE, baseParams().put("directories", JSONArray().put("")),
         )
         if (includeStatus) {
             statusSub = subscribe(
-                "vcs-status:$scopeHost:$hash", TOPIC_SUBSCRIBE_VCS_STATUS,
+                "vcs-status:$scopeSuffix", TOPIC_SUBSCRIBE_VCS_STATUS,
                 baseParams().put("includePr", true).put("includeBranchChanges", true),
             )
         }
@@ -329,6 +332,7 @@ internal class GitLiveSubscriptionController(
     }
 
     companion object {
+        private val instances = AtomicLong()
         const val TOPIC_SUBSCRIBE_VCS_BRANCH = "subscribe_vcs_branch"
         const val TOPIC_SUBSCRIBE_WORKSPACE = "subscribe_workspace"
         const val TOPIC_SUBSCRIBE_VCS_STATUS = "subscribe_vcs_status"

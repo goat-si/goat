@@ -40,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
@@ -208,8 +210,9 @@ private fun LazyListScope.homeRows(
 }
 
 /** One of several choices; a row with its own onClick would show the arrow of a row that opens a page. */
-private fun Modifier.choice(selected: Boolean, enabled: Boolean, onSelect: () -> Unit): Modifier =
+private fun Modifier.choice(label: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit): Modifier =
     selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
+        .semantics { contentDescription = label }
 
 private fun otherBases(state: PullRequestForgeUiState, pr: PullRequestDetail): List<String> =
     state.baseBranches.filter { it != pr.baseBranch && it != pr.headBranch }.distinct()
@@ -226,7 +229,7 @@ private fun LazyListScope.baseRows(state: PullRequestForgeUiState, pr: PullReque
         PullRequestCardRow(
             title = branch,
             icon = Icons.AutoMirrored.Rounded.CallSplit,
-            modifier = Modifier.choice(selected = false, enabled = !state.isSaving) { holder.requestBase(branch) },
+            modifier = Modifier.choice(branch, selected = false, enabled = !state.isSaving) { holder.requestBase(branch) },
         )
     }
 }
@@ -238,17 +241,21 @@ private fun LazyListScope.assigneeRows(state: PullRequestForgeUiState, locale: L
             icon = if (person.isAssigned) Icons.Rounded.Check else Icons.Rounded.Person,
             detail = person.name,
             value = if (person.isAssigned) PullRequestForgeStrings.assigned(locale) else null,
-            modifier = Modifier.toggleable(person.isAssigned, enabled = !state.isSaving, role = Role.Checkbox) { holder.toggleAssignee(person) },
+            modifier = Modifier
+                .toggleable(person.isAssigned, enabled = !state.isSaving, role = Role.Checkbox) { holder.toggleAssignee(person) }
+                .semantics { contentDescription = person.login },
         )
     }
 
 private fun LazyListScope.milestoneRows(state: PullRequestForgeUiState, locale: Locale, holder: PullRequestForgeStateHolder) {
+    // A search or a partial list can leave the current milestone out.
+    val noneSet = state.query.isBlank() && !state.isTruncated && state.milestones.none { it.isCurrent }
     if (state.milestones.isNotEmpty()) {
         item(key = "no-milestone") {
             PullRequestCardRow(
                 title = PullRequestForgeStrings.clearMilestone(locale),
                 icon = Icons.Rounded.Flag,
-                modifier = Modifier.choice(state.milestones.none { it.isCurrent }, !state.isSaving) { holder.selectMilestone(null) },
+                modifier = Modifier.choice(PullRequestForgeStrings.clearMilestone(locale), noneSet, !state.isSaving) { holder.selectMilestone(null) },
             )
         }
     }
@@ -258,7 +265,7 @@ private fun LazyListScope.milestoneRows(state: PullRequestForgeUiState, locale: 
             icon = if (milestone.isCurrent) Icons.Rounded.Check else Icons.Rounded.Flag,
             detail = milestone.description,
             value = if (milestone.isCurrent) PullRequestForgeStrings.current(locale) else milestone.dueOn?.substringBefore('T'),
-            modifier = Modifier.choice(milestone.isCurrent, !state.isSaving) { holder.selectMilestone(milestone.number) },
+            modifier = Modifier.choice(milestone.title, milestone.isCurrent, !state.isSaving) { holder.selectMilestone(milestone.number) },
         )
     }
 }

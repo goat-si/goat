@@ -159,7 +159,7 @@ class Beta21IssuesGitPrWiringTest {
             if (params.getJSONObject("input").getString("kind") == "capabilities") {
                 """{"issueWrite":{"kind":"capabilities","accountId":"acc","create":true}}"""
             } else {
-                """{"issueWrite":{"kind":"created","number":1,"url":"https://github.com/goat-si/fresh/issues/1"}}"""
+                """{"issueWrite":{"kind":"created","number":1,"url":"https://github.com/Goat-Si/Fresh/issues/1"}}"""
             }
         }
         val nav = navigator()
@@ -168,7 +168,7 @@ class Beta21IssuesGitPrWiringTest {
         mount(nav, { nav.registry.Content(route) }) {
             type("Title", "First")
             click("Create issue")
-            assertEquals("${texts()}", GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "goat-si/fresh", 1), nav.topRoute)
+            assertEquals("${texts()}", GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "Goat-Si/Fresh", 1), nav.topRoute)
             assertEquals("goat-si/fresh", sent("issue_write").last().getJSONObject("issue").getString("repository"))
         }
     }
@@ -181,6 +181,7 @@ class Beta21IssuesGitPrWiringTest {
         val inFolder = worktree.copy(id = "node-2::main", threadCwd = CWD)
         assertEquals(inFolder, issueThreadFor(listOf(worktree, unknown, inFolder), project))
         assertEquals(unknown, issueThreadFor(listOf(worktree, unknown), project))
+        assertEquals(unknown, issueThreadFor(listOf(inFolder.copy(isArchived = true), unknown), project))
         assertNull("the host refuses the project folder for a worktree thread", issueThreadFor(listOf(worktree), project))
     }
 
@@ -441,7 +442,7 @@ class Beta21IssuesGitPrWiringTest {
             settle()
             assertNotNull(find("feat/one"))
             // A reconnect replays the topic under a new id, and the host counts revisions from the start again.
-            val scope = "vcs-status:$ENV:" + CWD.hashCode().toUInt().toString(16)
+            val scope = bridge.sentSubscriptions.last { it.topic == "subscribe_vcs_status" }.scopeId
             assertNotNull(live.runtime.rpcCoordinator.subscriptionIdForScope(ENV, scope))
             live.runtime.rpcCoordinator.bindSubscriptionId(ENV, scope, "sub-after-reconnect")
             vcsStatus("sub-after-reconnect", revision = 1, refName = "feat/two")
@@ -457,6 +458,19 @@ class Beta21IssuesGitPrWiringTest {
         assertEquals(ENV to THREAD, decodeGitSubscriptionThread(ENV, THREAD))
         val detached = GitStatusParser.parse(JSONObject(gitStatus(refName = null)).getJSONObject("gitStatus"))
         assertNull(detached.refName)
+    }
+
+    @Test
+    fun a14_twoSheetsOnOneFolderKeepTheirOwnSubscriptions() {
+        answer("git_status") { gitStatus(refName = "main") }
+        val topic = "subscribe_vcs_branch"
+        mount(navigator(), { GitOverviewDestination(GoatRoute.GitOverview(ref), client) }) {
+            val overview = liveSubId(topic)
+            mount(navigator(), { GitBranchesDestination(GoatRoute.GitBranches(ref), client) }) {
+                assertTrue("$overview is shared", liveSubId(topic) != overview)
+            }
+            assertTrue("closing Branches leaves the overview's watch", overview !in bridge.unsubscribedIds)
+        }
     }
 
     // A-16 -----------------------------------------------------------------------------------------------------------

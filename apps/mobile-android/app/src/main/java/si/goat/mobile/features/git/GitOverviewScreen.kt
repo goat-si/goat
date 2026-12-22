@@ -302,7 +302,7 @@ fun GitOverviewDestination(
     val behindCount = status?.behindCount ?: 0
 
     // A folder without a repository has no branch to name, detached or not.
-    val plainFolderName = if (isRepo) null else status?.cwd?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { null }
+    val plainFolderName = if (isRepo) null else status?.cwd?.split('/', '\\')?.lastOrNull { it.isNotBlank() }
     val currentBranchLabel =
         plainFolderName ?: status?.refName ?: status?.threadBranch ?: stringResource(R.string.a8_git_detached_head)
     val currentStatusSummary = gitStatusSummary(status).resolve()
