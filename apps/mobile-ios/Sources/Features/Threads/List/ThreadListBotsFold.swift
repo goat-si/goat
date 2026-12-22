@@ -20,6 +20,21 @@ public enum ThreadListBotsFold {
             : "Expands the coding threads bots are running."
     }
 
+    /// Every thread by ID and by machine and raw ID. Built once for all the rows of an open fold.
+    struct ThreadIndex {
+        fileprivate var byID: [String: ThreadSummary] = [:]
+        fileprivate var byMachineRaw: [String: ThreadSummary] = [:]
+
+        init(_ threads: [ThreadSummary]) {
+            byID.reserveCapacity(threads.count)
+            byMachineRaw.reserveCapacity(threads.count)
+            for item in threads {
+                byID[item.id] = item
+                byMachineRaw["\(item.machineID)\u{0000}\(ThreadGoatBotVisibility.rawThreadID(item.id))"] = item
+            }
+        }
+    }
+
     /// Resolves the dispatching bot for a folded bot coding thread by walking its launch / parent
     /// lineage against `allThreads` and matching `bots` (`threadListBotsFoldRows.ts:69-99`).
     public static func dispatchingBot(
@@ -27,14 +42,11 @@ public enum ThreadListBotsFold {
         allThreads: [ThreadSummary],
         bots: [BotRosterItem]
     ) -> BotRosterItem? {
+        bots.isEmpty ? nil : dispatchingBot(for: thread, index: ThreadIndex(allThreads), bots: bots)
+    }
+
+    static func dispatchingBot(for thread: ThreadSummary, index: ThreadIndex, bots: [BotRosterItem]) -> BotRosterItem? {
         guard !bots.isEmpty else { return nil }
-        var byID: [String: ThreadSummary] = [:]
-        var byMachineRaw: [String: ThreadSummary] = [:]
-        for item in allThreads {
-            byID[item.id] = item
-            let raw = ThreadGoatBotVisibility.rawThreadID(item.id)
-            byMachineRaw["\(item.machineID)\u{0000}\(raw)"] = item
-        }
 
         var seen = Set<String>()
         var queue: [(machineID: String, threadID: String)] = [(thread.machineID, thread.id)]
@@ -55,7 +67,7 @@ public enum ThreadListBotsFold {
                 return matched
             }
 
-            let current = byID[candidateID] ?? byMachineRaw[visitKey] ?? (cursor == 1 ? thread : nil)
+            let current = index.byID[candidateID] ?? index.byMachineRaw[visitKey] ?? (cursor == 1 ? thread : nil)
             guard let current else { continue }
             if let origin = current.launchOrigin, !origin.threadID.isEmpty {
                 queue.append((origin.environmentID ?? current.machineID, origin.threadID))
@@ -225,15 +237,16 @@ struct ThreadListBotsFoldView: View {
             .accessibilityIdentifier("threads-bots-fold-header")
 
             if isExpanded {
+                let index = ThreadListBotsFold.ThreadIndex(bots.isEmpty ? [] : allThreads)
                 ForEach(running, id: \.id) { thread in
-                    botCodingRow(thread)
+                    botCodingRow(thread, index: index)
                 }
             }
         }
     }
 
-    private func botCodingRow(_ thread: ThreadSummary) -> some View {
-        let bot = ThreadListBotsFold.dispatchingBot(for: thread, allThreads: allThreads, bots: bots)
+    private func botCodingRow(_ thread: ThreadSummary, index: ThreadListBotsFold.ThreadIndex) -> some View {
+        let bot = ThreadListBotsFold.dispatchingBot(for: thread, index: index, bots: bots)
         let botName = bot?.name ?? "GOAT"
         let trimmedTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmedTitle.isEmpty
