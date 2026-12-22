@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -31,13 +32,18 @@ import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.LiveGoatCoreClientCardRestart
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
+import si.goat.mobile.features.bots.chat.GoatBotDelivery
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.devtools.diff.resolveThreadReviewArgs
 import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.threads.detail.ThreadDraftEntry
@@ -145,6 +151,38 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
             {"inputId":"inp_mine","text":"Then deploy","mode":"followup","source":{"kind":"user"},"createdBy":"user"}]}""",
         ))
         assertEquals(listOf("inp_mine"), LiveGoatBotOutbox.waiting(key, null).map { it.id })
+    }
+
+    @Test
+    fun aBotMessageNobodyConfirmedOffersRetryInsteadOfWaitingForever() {
+        fun shown(error: String?) = mutableListOf<GoatBotEntry>().also { entries ->
+            LiveGoatBotOutbox.project(entries, listOf(OutboxMessageItem("outbox-1", key, "Hi", status = OutboxStatus.QUEUED, errorReason = error)), 1L)
+        }.filterIsInstance<GoatBotEntry.User>().single().delivery
+        assertEquals(GoatBotDelivery.FAILED, shown("socket reconnected before delivery ack"))
+        assertEquals("A machine that is only busy is asked again", GoatBotDelivery.QUEUED, shown("rate limited"))
+    }
+
+    @Test
+    fun clearedListsLoadAgainAndOnlyTheirOwnEndSavesACursor() {
+        val steps = mutableListOf<String>()
+        val open = mutableMapOf("env-a" to "sub-old", "env-b" to "sub-b")
+        val restart = LiveGoatCoreClientCardRestart(
+            knownEnvironments = { listOf("env-a", "env-b", "") }, forgetCursor = { steps += "forget $it" },
+            resubscribe = { steps += "subscribe $it"; if (it == "env-a") open[it] = "sub-new" },
+            currentSubscription = open::get, restarted = { steps += "restarted $it" },
+        )
+        fun end(env: String, sub: String, more: String = "") = restart.accepts(env, """{"type":"cards_caught_up","subId":"$sub"$more,"cursor":{"seq":9}}""")
+        assertTrue("Nothing changes before a clear", end("env-a", "sub-old") && steps.isEmpty())
+        restart.afterCacheClear()
+        assertEquals("Every computer, not only the cleared one", listOf("forget env-a", "subscribe env-a", "forget env-b", "subscribe env-b"), steps)
+        steps.clear()
+        assertFalse("The old list ends late: its cursor would skip the cleared cards", end("env-a", "sub-old"))
+        assertTrue(restart.accepts("env-a", """{"type":"card_changed","subId":"sub-new","card":{}}"""))
+        assertTrue("A computer behind it ended, not the list", end("env-a", "sub-new", ""","machine":{"nodeId":"n"}"""))
+        assertTrue(steps.isEmpty())
+        assertTrue(end("env-a", "sub-new"))
+        assertTrue(end("env-a", "sub-new"))
+        assertEquals("Once", listOf("restarted env-a"), steps)
     }
 
     @Test

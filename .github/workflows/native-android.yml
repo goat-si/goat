@@ -92,7 +92,8 @@ jobs:
     # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
     if: ${{ github.event_name != 'pull_request' || (!(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Beta .21 took 21 minutes; the terminal's native library now builds here too.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: apps/mobile-android

@@ -6,4 +6,7 @@ import si.goat.mobile.features.settings.ThreadBaselineCache
 internal object DirectThreadBaselineCacheUniFfi {
     @Suppress("UNUSED_PARAMETER")
     fun open(bridge: NativeClientBridge): ThreadBaselineCache? = null
+
+    @Suppress("UNUSED_PARAMETER")
+    fun cardSyncRestarted(bridge: NativeClientBridge, environmentId: String) = Unit
 }

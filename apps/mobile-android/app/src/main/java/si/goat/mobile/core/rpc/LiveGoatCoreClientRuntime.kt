@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectThreadBaselineCacheUniFfi
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -156,6 +157,15 @@ internal class LiveGoatCoreClientRuntime(
         performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs,
     )
 
+    /** Restarts the card lists once "Clear caches" removed the saved ones. */
+    internal val cardRestart = LiveGoatCoreClientCardRestart(
+        knownEnvironments = { workspaceFlow.value.hosts.map { it.id } + allHostsProvider().map { it.environmentId } + attachedSockets.keys },
+        forgetCursor = { frames.cardsStore.forgetCursor(it) },
+        resubscribe = { refreshCardsAndBotsInPlace(it) },
+        currentSubscription = { rpcCoordinator.subscriptionIdForScope(it, "ws:cards:$it") },
+        restarted = { DirectThreadBaselineCacheUniFfi.cardSyncRestarted(bridge, it) },
+    )
+
     init {
         outboxSync.onDeliveryRound = LiveOutboxRetryTimer(this)::arm
         frames.onCardsCursorUpdated = { envId, cursorJson ->
@@ -170,6 +180,7 @@ internal class LiveGoatCoreClientRuntime(
                 val rawJson = rpcCoordinator.withScreenSubscriptionId(wireJson)
                 lastInboundFrameMsByEnv[envId] = clockMs()
                 linkCheck.onInboundText(rawJson)
+                if (!cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
                 if (frameType != null) remoteThreads.onFrame(envId, frameType, rawJson)
                 if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {

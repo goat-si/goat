@@ -181,20 +181,31 @@ class Beta22SettingsFleetPairingTest {
 
     @Test
     fun cacheSizesAreMeasuredAndClearingOneComputerKeepsTheOthers() {
-        val saved = linkedMapOf("env-a:t1" to 100L, """["env-a","t2"]""" to 20L, "env-b:t1" to 7L, "env-ab:t1" to 3L)
+        val saved = linkedMapOf("env-a" to 120L, "env-b" to 7L, "env-gone" to 3L)
+        var broken = false
         val baselines = object : ThreadBaselineCache {
             override fun sizes() = saved.toMap()
-            override fun remove(scopes: List<String>) { scopes.forEach(saved::remove) }
+            override fun clear(environmentId: String?) {
+                if (environmentId == null) saved.clear() else saved.remove(environmentId)
+                check(!broken) { "disk" }
+            }
         }
         val media = object : SettingsAppCaches.Media {
             override fun sizeBytes() = 50L
-            override fun clearAll() = error("Clearing one computer must keep the shared media, which has its own row")
+            override fun clearAll() = check(saved.isEmpty()) { "Clearing one computer must keep the shared media, which has its own row" }
         }
-        val caches = SettingsAppCaches({ null }, { baselines }, media)
+        var restarts = 0
+        val caches = SettingsAppCaches({ null }, { baselines }, media, onSavedCleared = { restarts++ })
         assertEquals(SettingsCacheSizes(mapOf("env-a" to 120L, "env-b" to 7L), 50L), caches.measure(listOf("env-a", "env-b")))
         caches.clearEnvironment("env-a")
-        assertEquals(setOf("env-b:t1", "env-ab:t1"), saved.keys)
+        assertEquals(setOf("env-b", "env-gone"), saved.keys)
         assertEquals(0L, caches.measure(listOf("env-a")).byEnvironment["env-a"])
+        assertEquals("The lists load again", 1, restarts)
+        caches.clearAll()
+        assertTrue("Also a computer that was removed since", saved.isEmpty())
+        broken = true
+        assertTrue(runCatching { caches.clearEnvironment("env-b") }.isFailure)
+        assertEquals("Part of the copies may be gone after an error", 3, restarts)
     }
 
     @Test

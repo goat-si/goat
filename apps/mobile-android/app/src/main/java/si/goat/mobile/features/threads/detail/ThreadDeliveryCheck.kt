@@ -15,8 +15,10 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 private val UNCONFIRMED_DELIVERY = Regex("before (delivery )?ack|after max delivery attempts exhausted", RegexOption.IGNORE_CASE)
 
 /** Nobody knows whether the message arrived. These are all the reasons `outbox_delivery/dispatch.rs` and `snapshot.rs` write for that. */
-internal fun isDeliveryUnconfirmed(item: OutboxMessageItem): Boolean =
-    item.errorReason?.let(UNCONFIRMED_DELIVERY::containsMatchIn) == true
+internal fun isDeliveryUnconfirmed(item: OutboxMessageItem): Boolean = isDeliveryUnconfirmed(item.errorReason)
+
+/** [error] is the outbox's text for a send that got no answer. The core does not send such a message again by itself. */
+internal fun isDeliveryUnconfirmed(error: String?): Boolean = error?.let(UNCONFIRMED_DELIVERY::containsMatchIn) == true
 
 /** Request ids of the inputs hosts accepted. A message whose id is here arrived, whatever happened to the answer. */
 internal object AcceptedRequestIds {

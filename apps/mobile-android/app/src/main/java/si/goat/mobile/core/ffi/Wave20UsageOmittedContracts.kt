@@ -218,11 +218,21 @@ data class RustToolOutputLink(
     val name: String,
 )
 
+/** Where the bytes of a work item's image come from. */
+enum class RustToolOutputImageSource { ATTACHMENT, INLINE_BASE64, VIEWED_FILE }
+
+/** Whether an image can be asked for now, or its tool or the item's output has to finish first. */
+enum class RustToolOutputImageState { LOADABLE, PENDING_TOOL, PENDING_FETCH }
+
 data class RustToolOutputImage(
     val index: Int,
     val attachmentId: String?,
     val mimeType: String,
     val base64Data: String?,
+    val source: RustToolOutputImageSource = if (attachmentId != null) RustToolOutputImageSource.ATTACHMENT else RustToolOutputImageSource.INLINE_BASE64,
+    val state: RustToolOutputImageState = RustToolOutputImageState.LOADABLE,
+    /** Set for [RustToolOutputImageSource.VIEWED_FILE]: the file on the computer that the agent looked at. */
+    val viewedImagePath: String? = null,
 )
 
 data class RustParsedTurnItemSummary(

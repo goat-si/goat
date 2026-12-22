@@ -119,7 +119,7 @@ internal class LiveGoatCoreClientFrames(
     )
     val threadModels = LiveThreadModels(usageAndCatalog, threadFlows, clockMs, ::remoteCardWireNodeId)
 
-    private val cardsStore = LiveGoatCoreClientCardsStore(
+    internal val cardsStore = LiveGoatCoreClientCardsStore(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
         onFleetUpdated, { onCardsCaughtUp }, { onCardsCursorUpdated }, ::localNodeIdToEnvironmentIdSnapshot,
         clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly,

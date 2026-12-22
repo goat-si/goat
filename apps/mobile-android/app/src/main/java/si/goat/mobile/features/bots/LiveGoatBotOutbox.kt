@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
@@ -116,10 +117,10 @@ internal object LiveGoatBotOutbox {
         drain(runtime, runtime.resolveTransportAndMachine(environmentId).first ?: environmentId)
     }
 
-    /** Waiting messages, without those a failed earlier message of their thread holds back. */
+    /** Waiting messages, without those that an earlier message of their thread holds back: one that failed, or one nobody confirmed. */
     private fun sendable(runtime: LiveGoatCoreClientRuntime, environmentId: String): Set<String> =
         runtime.bridge.listOutboxEntries(environmentId).groupBy { it.threadId }.values
-            .filter { it.first().status != OutboxStatus.FAILED }
+            .filter { it.first().status != OutboxStatus.FAILED && !isDeliveryUnconfirmed(it.first().lastError) }
             .flatMapTo(HashSet()) { thread -> thread.map { it.entryId }.filter { it.startsWith(ENTRY_PREFIX) } }
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */
@@ -133,10 +134,11 @@ internal object LiveGoatBotOutbox {
     fun project(entries: MutableList<GoatBotEntry>, waiting: List<OutboxMessageItem>, nowMs: Long) {
         if (firstSeenMs.size > MAX_KNOWN_TIMES) firstSeenMs.clear()
         for (item in waiting) {
-            val delivery = when (item.status) {
-                OutboxStatus.QUEUED -> GoatBotDelivery.QUEUED
-                OutboxStatus.SENDING -> GoatBotDelivery.SENDING
-                OutboxStatus.FAILED -> GoatBotDelivery.FAILED
+            val delivery = when {
+                item.status == OutboxStatus.SENDING -> GoatBotDelivery.SENDING
+                // Nobody confirmed it, so it waits for the person: Retry sends it under its own request id, which the host knows.
+                item.status == OutboxStatus.FAILED || isDeliveryUnconfirmed(item) -> GoatBotDelivery.FAILED
+                else -> GoatBotDelivery.QUEUED
             }
             val at = entries.indexOfFirst { it is GoatBotEntry.User && it.id == item.id }
             if (at >= 0) {
