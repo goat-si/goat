@@ -71,13 +71,31 @@ On the code of 7960e81cd1 (later commits change only this entry):
 - Ratchets 0 / 0, discipline 0 findings.
 - Independent review, second round: no P0, P1 or P2.
 
-NOT RUN: anything that needs the Rust client framework (`GoatClientCore`), which was not present. Code
-inside `#if canImport(GoatClientCore)` was not compiled.
-NOT RUN: live hosts, paired-device QA, pull request screenshots, TestFlight.
+On fb34ae6940 (merge of goat2 49053c179e with the Wave 21-R Rust rules, version 1.0.0 build 22):
+
+- Rust client framework rebuilt once: `check-macos` passed, device and simulator slices export 2,756
+  functions each. All `#if canImport(GoatClientCore)` code compiled for the first time with no source
+  change.
+- With the framework also linked on macOS (local package edit, not committed): the strict build passed,
+  and the Build 22 suites ran 419 tests, 1 skipped, 0 failures, with one test left out (next point).
+- testLiveUsageLosesToANewerRunOrAClear crashes on a Mac with the macOS 27.2 beta 26B5091g. The SDK
+  expects `Date >=` in Foundation on every 27.2 system and that beta does not have it. Build 21 already
+  calls the same function. An iOS 27.2 beta without it could crash the same way (not tested).
+- One test fixture kept an unowned reference that a late request could outlive. It is weak now.
+- Release simulator app, signed with the team's Keychain group, app group and Apple sign-in: paired to
+  an isolated seeded host. The thread list and a thread drew in Light and Dark, Bots in Light, with no
+  crash.
+- A simulator paired to 21 machines, updated in place: pairings kept, 60 s idle Threads CPU 12.9%
+  average and 23.9% peak, the busiest thread opened with content, Bot Home showed 5 rows and Show more.
+
+NOT RUN: closing the keyboard by tap or drag on the paired simulator. Phone Use refuses touches while
+the keyboard is up (`screen_not_readable`). The child wake card and table line breaks were not looked at
+live. Unit tests cover all three.
 
 ## Open Gaps
 
-1. Compile and test with the rebuilt framework.
+1. The linked pull request badge takes taps near the middle of a thread row, so such a tap opens the
+   pull request sheet and not the thread.
 2. React Native keeps an unfinished Claude task list after a newer run starts, and this banner hides
    it. The feed does not say which provider wrote a list, so no production code passes
    `keepsListAcrossRuns`.
