@@ -60,6 +60,13 @@ pub fn evaluate_workflow_asks(
                 ..policy.clone()
             };
             match evaluate_filesystem_access(&policy, &ask.path, ask.access) {
+                // It resolves elsewhere since [resolve_workflow_asks]: not what the person sees.
+                Ok(ApprovalDecision::Ask { requested_path, .. }) if requested_path != ask.path => {
+                    Ok(ApprovalDecision::Deny {
+                        path: ask.path.clone(),
+                        reason: "the path now resolves somewhere else".to_owned(),
+                    })
+                }
                 Ok(decision) => Ok(decision),
                 // The policy refuses the rule itself: no approval may open this path.
                 Err(SandboxError::InvalidPath {

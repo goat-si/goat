@@ -223,6 +223,13 @@ fn asked_paths_ports_and_scratch_reach_the_policy() {
     assert_eq!(asks[0].path, base.join("data"));
     let mut decisions = evaluate_workflow_asks(&ws, false, &asks).unwrap();
     assert!(matches!(decisions[0], FilesystemAccessDecision::Ask { .. }));
+    // A path that became a link after it was resolved is not what the person saw.
+    let swapped = [ask("link", FilesystemAskAccess::Read, true)];
+    let late = evaluate_workflow_asks(&ws, false, &swapped).unwrap();
+    assert!(
+        matches!(late[0], FilesystemAccessDecision::Deny { .. }),
+        "{late:?}"
+    );
     let in_workspace = [ask("ws", FilesystemAskAccess::Write, true)];
     let decide = |write| {
         evaluate_workflow_asks(&ws, write, &in_workspace)
