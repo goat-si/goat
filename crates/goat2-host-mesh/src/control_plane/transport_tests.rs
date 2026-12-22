@@ -336,7 +336,7 @@ async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
         script.next().send(Ok(Box::pin(near))).ok().unwrap();
         let server = tokio::spawn(answer_as_voter(far, lineage.clone()));
         assert!(matches!(call.await.unwrap(), Ok(RaftResponse::Reply(_))));
-        server
+        server.abort_handle()
     };
     let server = connect().await;
     server.abort();
