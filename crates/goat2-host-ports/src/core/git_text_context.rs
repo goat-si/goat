@@ -25,7 +25,8 @@ use super::instructions_framing::{MessageSender, with_message_sender_note};
 
 /// The readiness behind `HostStatus.gitTextGeneration` and `EngineGitTextGenerator::available`.
 pub fn providers_ready(providers: &Providers, settings: &SettingsStore) -> bool {
-    providers.current().is_some() && text_generation_route(providers, settings).is_some()
+    providers.with_current(|list| list.is_some())
+        && text_generation_route(providers, settings).is_some()
 }
 
 /// The background model this host runs now for git/PR text generation.
@@ -34,11 +35,20 @@ pub fn text_generation_route(
     settings: &SettingsStore,
 ) -> Option<ModelSelection> {
     let saved = settings.get().text_generation_model_selection;
-    let startable = |id: &str| providers.factory_for_start(id).is_ok();
-    match providers.current() {
-        Some(list) => resolve_text_generation_route(&saved, &list, startable),
-        None => startable(saved.instance_id.as_str()).then_some(saved),
-    }
+    let can_start = |id: &str| providers.factory_for_start(id).is_ok();
+    let listed: Option<Vec<String>> = providers.with_current(|list| {
+        let ids = list?.iter().map(|entry| entry.instance_id.to_string());
+        Some(ids.collect())
+    });
+    let Some(mut startable) = listed else {
+        return can_start(saved.instance_id.as_str()).then_some(saved);
+    };
+    // Asked with the list released (see [Providers::with_current]). An instance listed since then
+    // counts as not startable until the next call.
+    startable.retain(|id| can_start(id));
+    providers.with_current(|list| {
+        resolve_text_generation_route(&saved, list?, |id| startable.iter().any(|s| s == id))
+    })
 }
 
 /// Executes a schema-validated background text-generation request for git/PR actions.
