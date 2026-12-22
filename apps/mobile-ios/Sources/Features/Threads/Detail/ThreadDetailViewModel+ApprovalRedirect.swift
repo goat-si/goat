@@ -34,6 +34,9 @@ extension ThreadDetailViewModel {
         isSending = true
         defer { isSending = false }
 
+        // "yes" or "no" alone is the answer itself, not feedback.
+        if let answered = await answerOpenApproval(draft: draft, attachments: attachments) { return answered }
+
         if let first, first.canRespond, first.supportsFeedback,
            let responder = client as? any ThreadApprovalFeedbackClient {
             let feedback = draft.trimmingCharacters(in: .whitespacesAndNewlines)

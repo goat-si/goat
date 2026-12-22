@@ -419,12 +419,15 @@ enum ThreadApprovalPresentation {
                 ThreadApprovalOption(decision: .accept, label: "Check again"), ThreadApprovalOption(decision: .cancel, label: "Not now"),
             ])
         }
+        // A request for one app also takes "Always allow this session", and its text says so (cua_approvals.rs:436-475). The
+        // other computer use cards and a code cell's single call do not.
+        let grantsApp = isCua && !approval.singleCallOnly && matches(#"always\s+allow\s+this\s+session"#)
         if appName.hasPrefix("Computer use") || isCua {
             let target = appName.hasPrefix("Computer use:")
                 ? appName.dropFirst("Computer use:".count).trimmingCharacters(in: .whitespaces)
                 : appName
             return Resolved(badge: "Computer use approval", title: target.isEmpty ? "Computer use" : target,
-                            symbol: "desktopcomputer", fallbackOptions: singleCallOptions)
+                            symbol: "desktopcomputer", fallbackOptions: grantsApp ? defaultOptions : singleCallOptions)
         }
         return Resolved(badge: "Approval needed", title: appName, symbol: "exclamationmark.shield",
                         fallbackOptions: matches(singleCall) ? singleCallOptions : defaultOptions)
