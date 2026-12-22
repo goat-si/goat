@@ -6,11 +6,16 @@ use super::*;
 /// The catalog within the deadline: `None` when it passed; an error when Codex refused or
 /// answered unreadably (v1 propagates it to the failure path; only the deadline makes the
 /// catalog absent).
+pub(super) struct ListedCatalog {
+    pub(super) models: Vec<ServerProviderModel>,
+    pub(super) hidden_slugs: std::collections::HashSet<String>,
+}
+
 pub(super) async fn deadline_models(
     conn: &Connection,
     deadline: Instant,
     redact: &Redactor,
-) -> Result<Option<Vec<ServerProviderModel>>, String> {
+) -> Result<Option<ListedCatalog>, String> {
     match timeout_at(deadline, all_models(conn, redact)).await {
         Ok(result) => result.map(Some),
         Err(_) => Ok(None),
@@ -82,35 +87,31 @@ pub(super) struct AvailabilityNuxShape {
     message: String,
 }
 
+/// Non-empty string wrapper for forward-compatible extensible Codex enums: rejects non-strings
+/// and empty strings, while allowing unknown future values without breaking `model/list`.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct NonEmptyEnumToken;
+
+impl TryFrom<String> for NonEmptyEnumToken {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.trim().is_empty() {
+            Err("an empty enum token")
+        } else {
+            Ok(NonEmptyEnumToken)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[allow(dead_code)]
 pub(super) struct AccessProgramsShape {
-    cyber: Vec<CyberAccessProgramShape>,
+    cyber: Vec<NonEmptyEnumToken>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum CyberAccessProgramShape {
-    Standard,
-    DaybreakBlue,
-    DaybreakRed,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum InputModalityShape {
-    Text,
-    Image,
-    Audio,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum MultiAgentVersionShape {
-    Disabled,
-    V1,
-    V2,
-}
+type InputModalityShape = NonEmptyEnumToken;
+type MultiAgentVersionShape = NonEmptyEnumToken;
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -137,7 +138,7 @@ pub(super) struct UpgradeInfoShape {
 pub(super) async fn all_models(
     conn: &Connection,
     redact: &Redactor,
-) -> Result<Vec<ServerProviderModel>, String> {
+) -> Result<ListedCatalog, String> {
     read_catalog(conn, redact, None).await
 }
 
@@ -173,10 +174,10 @@ pub(crate) async fn model_turn_capabilities(
         return (true, None);
     }
     let unknown = (!check_persistence, None);
-    let Ok(models) = read_catalog(conn, redact, Some(deadline)).await else {
+    let Ok(catalog) = read_catalog(conn, redact, Some(deadline)).await else {
         return unknown;
     };
-    let mut matching = models.iter().filter(|m| m.slug == slug);
+    let mut matching = catalog.models.iter().filter(|m| m.slug == slug);
     let Some(model) = matching.next() else {
         return unknown;
     };
@@ -208,8 +209,9 @@ async fn read_catalog(
     conn: &Connection,
     redact: &Redactor,
     deadline: Option<Instant>,
-) -> Result<Vec<ServerProviderModel>, String> {
+) -> Result<ListedCatalog, String> {
     let mut models = Vec::new();
+    let mut hidden_slugs = std::collections::HashSet::new();
     let mut cursor: Option<String> = None;
     const MAX_SESSION_PAGES: usize = 32;
     let mut seen = std::collections::HashSet::new();
@@ -239,11 +241,14 @@ async fn read_catalog(
             }
             decodes_as::<ModelShape>(entry)
                 .map_err(|e| format!("model/list answered an unreadable model: {e}"))?;
+            let is_hidden = entry.get("hidden").and_then(Value::as_bool) == Some(true);
             let entry = redact.value(entry.clone());
-            models.push(
-                model_from_codex(&entry)
-                    .ok_or_else(|| "model/list answered an unreadable model".to_string())?,
-            );
+            let parsed = model_from_codex(&entry)
+                .ok_or_else(|| "model/list answered an unreadable model".to_string())?;
+            if is_hidden {
+                hidden_slugs.insert(parsed.slug.clone());
+            }
+            models.push(parsed);
         }
         cursor = match page.get("nextCursor") {
             None | Some(Value::Null) => None,
@@ -251,7 +256,10 @@ async fn read_catalog(
             Some(_) => return Err("model/list answered an unreadable nextCursor".into()),
         };
         if cursor.is_none() {
-            return Ok(models);
+            return Ok(ListedCatalog {
+                models,
+                hidden_slugs,
+            });
         }
     }
 }
@@ -265,7 +273,7 @@ pub(super) async fn chatgpt_models(
     spawned_at_ms: i64,
     deadline: Instant,
     redact: &Redactor,
-) -> Result<Option<Vec<ServerProviderModel>>, String> {
+) -> Result<Option<ListedCatalog>, String> {
     let Some(models) = deadline_models(conn, deadline, redact).await? else {
         return Ok(None);
     };
@@ -502,7 +510,12 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
     let programs: Vec<&str> = model
         .pointer("/availableAccessPrograms/cyber")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|p| matches!(*p, "standard" | "daybreakBlue" | "daybreakRed"))
+                .collect()
+        })
         .unwrap_or_default();
     if !programs.is_empty() {
         let has_standard = programs.contains(&"standard");
@@ -540,21 +553,25 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         .map(|items| {
             let mut image = None;
             let mut audio = None;
+            let mut video = None;
+            let mut pdf = None;
             for item in items.iter().filter_map(Value::as_str) {
                 match item.to_ascii_lowercase().as_str() {
                     "image" => image = Some(true),
                     "audio" => audio = Some(true),
+                    "video" => video = Some(true),
+                    "pdf" => pdf = Some(true),
                     _ => {}
                 }
             }
             goat2_contracts::ModelInputModalities {
                 image,
                 audio,
-                video: None,
-                pdf: None,
+                video,
+                pdf,
             }
         })
-        .filter(|m| m.image.is_some() || m.audio.is_some());
+        .filter(|m| m.image.is_some() || m.audio.is_some() || m.video.is_some() || m.pdf.is_some());
     let context_window_tokens = model
         .get("contextWindow")
         .or_else(|| model.get("contextWindowTokens"))
@@ -567,7 +584,20 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
     let supports_multi_agent = model
         .get("multiAgentVersion")
         .and_then(Value::as_str)
-        .map(|v| !v.eq_ignore_ascii_case("disabled"));
+        .and_then(|v| {
+            let lower = v.trim().to_ascii_lowercase();
+            if lower == "disabled" {
+                Some(false)
+            } else if let Some(num) = lower.strip_prefix('v')
+                && !num.is_empty()
+                && num.bytes().all(|b| b.is_ascii_digit())
+                && num.parse::<u32>().is_ok_and(|n| n >= 1)
+            {
+                Some(true)
+            } else {
+                None
+            }
+        });
     let supports_reasoning = (!efforts.is_empty() || persistent).then_some(true);
     let supports_fast_mode = tiers
         .iter()
@@ -624,21 +654,7 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
     })
 }
 
-/// v1 `applyPreferredCodexDefaultModel`.
-pub(super) fn preferred_default(mut models: Vec<ServerProviderModel>) -> Vec<ServerProviderModel> {
-    let preferred = PREFERRED_DEFAULT_MODELS.iter().find_map(|family| {
-        models
-            .iter()
-            .find(|m| !m.is_custom && model_family(&m.slug) == *family)
-            .map(|m| m.slug.clone())
-    });
-    if let Some(slug) = preferred {
-        for model in &mut models {
-            model.is_default = (model.slug == slug).then_some(true);
-        }
-    }
-    models
-}
+// `preferred_default` and `apply_dynamic_legacy` live in `model_selection.rs`.
 
 pub(super) fn map_descriptors(
     models: Vec<ServerProviderModel>,

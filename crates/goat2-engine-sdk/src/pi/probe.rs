@@ -479,8 +479,12 @@ fn inventory_probe(
         },
         auth,
         models,
-        catalog_freshness: None,
-        catalog_fetched_at: None,
+        catalog_freshness: Some(if authenticated {
+            goat2_contracts::CatalogFreshness::Live
+        } else {
+            goat2_contracts::CatalogFreshness::CuratedFallback
+        }),
+        catalog_fetched_at: authenticated.then(|| checked_at.clone()),
         checked_at,
         // v1 provider-pi/src/server/status.ts:691, with the login command for each profile.
         message: (!authenticated).then(|| {

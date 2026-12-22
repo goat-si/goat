@@ -113,12 +113,15 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
     host.close().await;
     match catalog.ok().and_then(|value| models(&value)) {
         Some(models) => {
-            result.status = if models.is_empty() {
+            let live = !models.is_empty();
+            result.status = if live {
+                ServerProviderState::Ready
+            } else {
                 result.message = Some("Muse returned no models".into());
                 ServerProviderState::Warning
-            } else {
-                ServerProviderState::Ready
             };
+            result.catalog_freshness = live.then_some(goat2_contracts::CatalogFreshness::Live);
+            result.catalog_fetched_at = live.then(|| result.checked_at.clone());
             result.models = models;
         }
         None => result.message = Some("Muse SDK could not read the model catalog".into()),

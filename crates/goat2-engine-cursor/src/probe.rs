@@ -193,6 +193,7 @@ impl Outcome {
     }
 
     fn into_result(self, checked_at: String) -> ProviderProbeResult {
+        let live = !self.models.is_empty();
         ProviderProbeResult {
             installed: self.installed,
             version: self.version,
@@ -202,8 +203,8 @@ impl Outcome {
             status: self.status,
             auth: self.auth,
             models: self.models,
-            catalog_freshness: None,
-            catalog_fetched_at: None,
+            catalog_freshness: live.then_some(goat2_contracts::CatalogFreshness::Live),
+            catalog_fetched_at: live.then(|| checked_at.clone()),
             slash_commands: None,
             skills: None,
             checked_at,

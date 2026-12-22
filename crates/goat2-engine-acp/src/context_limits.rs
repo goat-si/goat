@@ -33,6 +33,9 @@ pub struct ContextLimits {
 const KNOWN: &[(&str, u64, Option<u64>)] = &[
     ("gemini-4-hydrogen", 1_048_576, None),
     ("gemini-4-neon", 524_288, None),
+    ("claude-opus-5-6", 1_000_000, Some(256_000)),
+    ("claude-sonnet-5-6", 1_000_000, Some(256_000)),
+    ("claude-fable-5-2", 1_000_000, Some(256_000)),
     ("claude-opus-5-5", 1_000_000, Some(256_000)),
 ];
 
@@ -93,6 +96,9 @@ mod tests {
             ("gemini-4-hydrogen-high", 1_048_576, None),
             ("gemini-4-neon", 524_288, None),
             ("Gemini-4-Neon-low", 524_288, None),
+            ("claude-opus-5-6", 1_000_000, Some(256_000)),
+            ("claude-sonnet-5-6", 1_000_000, Some(256_000)),
+            ("claude-fable-5-2", 1_000_000, Some(256_000)),
             ("claude-opus-5-5", 1_000_000, Some(256_000)),
             ("claude-opus-5-5-thinking", 1_000_000, Some(256_000)),
         ] {

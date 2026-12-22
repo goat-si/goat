@@ -459,7 +459,16 @@ impl Snapshot {
         auth: ServerProviderAuth,
         message: Option<String>,
         models: Option<Vec<ServerProviderModel>>,
+        live_catalog: bool,
     ) -> ProviderProbeResult {
+        let models = models.unwrap_or_else(|| self.models.clone());
+        let catalog_freshness = if models.is_empty() {
+            None
+        } else if live_catalog {
+            Some(goat2_contracts::CatalogFreshness::Live)
+        } else {
+            Some(goat2_contracts::CatalogFreshness::CuratedFallback)
+        };
         ProviderProbeResult {
             slash_commands: None,
             skills: None,
@@ -478,9 +487,9 @@ impl Snapshot {
                 ServerProviderState::Disabled
             },
             auth,
-            models: models.unwrap_or_else(|| self.models.clone()),
-            catalog_freshness: None,
-            catalog_fetched_at: None,
+            models,
+            catalog_freshness,
+            catalog_fetched_at: live_catalog.then(|| self.checked_at.clone()),
             checked_at: self.checked_at.clone(),
             message,
         }
@@ -526,6 +535,7 @@ pub async fn check_grok_provider_status(
             unknown(),
             Some("Grok is disabled in GOAT settings.".into()),
             None,
+            false,
         );
     }
     let Some(spawn_cwd) = safe_process_cwd() else {
@@ -537,6 +547,7 @@ pub async fn check_grok_provider_status(
             unknown(),
             Some("The GOAT server process cannot access its working directory.".into()),
             None,
+            false,
         );
     };
     let command = match effective_command(factory, config, &spawn_cwd) {
@@ -550,6 +561,7 @@ pub async fn check_grok_provider_status(
                 unknown(),
                 Some(format!("Failed to execute Grok CLI health check: {error}")),
                 None,
+                false,
             );
         }
     };
@@ -599,6 +611,7 @@ pub async fn check_grok_provider_status(
                     .unwrap_or_else(|| "Failed to execute Grok CLI health check.".into())
                 }),
                 None,
+                false,
             );
         }
         Ok(None) => {
@@ -610,6 +623,7 @@ pub async fn check_grok_provider_status(
                 unknown(),
                 Some("Grok CLI is installed but timed out while running `grok --version`.".into()),
                 None,
+                false,
             );
         }
         Ok(Some(output)) => output,
@@ -627,6 +641,7 @@ pub async fn check_grok_provider_status(
                     .unwrap_or_else(|| "Grok CLI is installed but failed to run.".into()),
             ),
             None,
+            false,
         );
     }
 
@@ -751,6 +766,7 @@ pub async fn check_grok_provider_status(
     } else {
         acp_models
     };
+    let live_catalog = !discovered.is_empty();
     let models = if discovered.is_empty() {
         fallback
     } else {
@@ -776,6 +792,7 @@ pub async fn check_grok_provider_status(
                     .into(),
             ),
             Some(models),
+            live_catalog,
         );
     }
     let final_message = match (incomplete.map(str::to_owned), drift_note) {
@@ -796,6 +813,7 @@ pub async fn check_grok_provider_status(
         auth,
         final_message,
         Some(models),
+        live_catalog,
     )
 }
 

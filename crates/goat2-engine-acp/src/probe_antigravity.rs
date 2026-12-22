@@ -981,7 +981,7 @@ fn check_provider(
     let known_version = runtime.version.clone();
     if options.refresh_models {
         start_catalog(factory, config, &runtime.executable, Claim::Refresh);
-    } else if factory.flavor().observed_account().is_none() {
+    } else if !options.skip_heavy_spawn && factory.flavor().observed_account().is_none() {
         start_catalog(factory, config, &runtime.executable, Claim::Due);
     }
     let inventory = factory

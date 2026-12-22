@@ -17,6 +17,8 @@ pub(super) struct Snapshot {
     pub(super) non_openai_route: bool,
     /// None when the catalog did not arrive within the discovery deadline.
     pub(super) models: Option<Vec<ServerProviderModel>>,
+    /// Model slugs that Codex marked `hidden: true` in `model/list`.
+    pub(super) hidden_models: std::collections::HashSet<String>,
     pub(super) skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
     pub(super) skills_failed: bool,
     /// `config/read` `config` (no cwd); None when unread.

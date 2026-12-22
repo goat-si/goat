@@ -566,12 +566,16 @@ async fn a_malformed_nested_model_field_fails_the_catalog() {
         ),
         ("null serviceTiers", with(json!({"serviceTiers": null}))),
         (
-            "unknown cyber program",
-            with(json!({"availableAccessPrograms": {"cyber": ["standard", "daybreakGreen"]}})),
+            "empty cyber program",
+            with(json!({"availableAccessPrograms": {"cyber": ["standard", ""]}})),
         ),
         (
-            "unknown modality",
-            with(json!({"inputModalities": ["text", "video"]})),
+            "non-string modality",
+            with(json!({"inputModalities": ["text", 123]})),
+        ),
+        (
+            "empty multiAgentVersion",
+            with(json!({"multiAgentVersion": ""})),
         ),
         (
             "numeric defaultServiceTier",
@@ -622,10 +626,13 @@ async fn a_malformed_nested_model_field_fails_the_catalog() {
         let message = p.message.unwrap();
         assert!(message.contains("unreadable model"), "{name}: {message}");
     }
-    // Unknown fields and the nullable or defaulted ones stay accepted.
+    // Unknown fields, forward-compatible extensible enum tokens, and nullable/defaulted ones
+    // stay accepted without treating unknown strings as supported capabilities.
     let fine = with(
-        json!({"someFutureField": {"x": 1}, "upgrade": null, "availableAccessPrograms": null,
-        "serviceTiers": [{"id": "priority", "name": "Fast", "description": ""}], "inputModalities": ["text", "image", "audio"]}),
+        json!({"someFutureField": {"x": 1}, "upgrade": null, "availableAccessPrograms": {"cyber": ["standard", "daybreakGreen"]},
+        "serviceTiers": [{"id": "priority", "name": "Fast", "description": ""}],
+        "inputModalities": ["text", "image", "audio", "video", "pdf", "futureModality"],
+        "multiAgentVersion": "futureUnknown"}),
     );
     let p = factory(api_key_catalog(json!({"data": [fine]})))
         .probe()
@@ -633,6 +640,16 @@ async fn a_malformed_nested_model_field_fails_the_catalog() {
         .unwrap();
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
     assert_eq!(p.models.len(), 1);
+    let caps = p.models[0].capabilities.as_ref().unwrap();
+    assert_eq!(caps.supports_multi_agent, None);
+    let modalities = caps.input_modalities.as_ref().unwrap();
+    assert_eq!(modalities.video, Some(true));
+    assert_eq!(modalities.pdf, Some(true));
+    if let Some(ProviderOptionDescriptor::Select { options, .. }) =
+        select(&p.models[0], "cyberAccessProgram")
+    {
+        assert!(!options.iter().any(|o| o.id == "daybreakGreen"));
+    }
 }
 
 #[cfg(unix)]

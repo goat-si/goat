@@ -151,6 +151,9 @@ pub struct ProbeOptions {
     /// [ProbeOptions::with_refresh_models] and kept by clones, so the probes of one refresh
     /// (the host clones one value into each) carry the same one and a later refresh another.
     refresh: u64,
+    /// When `true` (and `refresh_models` is `false`), heavy-bundle drivers such as Antigravity
+    /// must not auto-spawn a disposable catalog session on background/periodic probes.
+    pub skip_heavy_spawn: bool,
 }
 
 impl ProbeOptions {
@@ -164,6 +167,12 @@ impl ProbeOptions {
         } else {
             0
         };
+        self
+    }
+
+    /// These options with [ProbeOptions::skip_heavy_spawn] set.
+    pub fn with_skip_heavy_spawn(mut self, skip_heavy_spawn: bool) -> Self {
+        self.skip_heavy_spawn = skip_heavy_spawn;
         self
     }
 

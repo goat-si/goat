@@ -47,9 +47,6 @@ const CATALOG_REFRESH_POLL: Duration = Duration::from_millis(100);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_VERSION_STDOUT_BYTES: u64 = 64 * 1024;
 
-/// v1 `PREFERRED_DEFAULT_CODEX_MODELS`: the first present in model/list is the default.
-const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"];
-
 pub(crate) fn parse_skills_list(
     value: &Value,
     cwd: &str,
@@ -234,25 +231,6 @@ fn sanitize_skill_paths(
             .map(|value| redactor.apply(&value));
     }
     Ok(())
-}
-
-fn codex_commands(_managed: bool) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
-    use goat2_contracts::ServerProviderSlashCommand as Command;
-    // Feedback still requires native dispatch.
-    vec![
-        Command {
-            name: "compact".into(),
-            description: Some("Summarize the conversation and reduce context usage".into()),
-            input: None,
-        },
-        Command {
-            name: "goal".into(),
-            description: Some("Set a goal Codex keeps working toward until it is done".into()),
-            input: Some(goat2_contracts::ServerProviderSlashCommandInput {
-                hint: "Objective, or pause, resume, clear".into(),
-            }),
-        },
-    ]
 }
 
 /// Probe the Codex this factory would start.
@@ -714,6 +692,7 @@ fn command_missing(error: &std::io::Error, binary_path: Option<&str>, cwd: &Path
 }
 
 mod account;
+mod model_selection;
 mod models;
 mod version;
 mod wire;
@@ -724,14 +703,12 @@ use account::{
 };
 #[cfg(test)]
 use account::{custom_endpoint, hostname, origin, parse_url};
+use model_selection::{apply_dynamic_legacy, codex_commands, preferred_default};
 pub(crate) use models::{
     CODEX_AUDIO_MIME_TYPES, CODEX_MAX_AUDIO_ATTACHMENT_BYTES, CODEX_MAX_INLINE_AUDIO_URL_BYTES,
     model_turn_capabilities, supports_audio_input,
 };
-use models::{
-    chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models,
-    preferred_default,
-};
+use models::{chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models};
 pub use models::{format_model_name, model_from_codex};
 pub(crate) use version::cli_version;
 pub use version::version_from_cli_output;
@@ -810,6 +787,7 @@ async fn discover(
             effective_base_url,
             non_openai_route,
             models: Some(Vec::new()),
+            hidden_models: std::collections::HashSet::new(),
             skills,
             skills_failed,
             config: None,
@@ -870,12 +848,17 @@ async fn discover(
         model_list,
         machine_skills(conn, cwd, discovery_deadline, redact),
     );
+    let (models, hidden_models) = match models? {
+        Some(listed) => (Some(listed.models), listed.hidden_slugs),
+        None => (None, std::collections::HashSet::new()),
+    };
     Ok(Snapshot {
         version,
         account,
         effective_base_url,
         non_openai_route,
-        models: models?,
+        models,
+        hidden_models,
         skills,
         skills_failed,
         config,
@@ -934,7 +917,8 @@ fn from_snapshot(
     let config = snapshot.config.as_ref();
     auth.endpoint = codex_endpoint(config, effective);
     let models = snapshot.models.as_ref().map(|models| {
-        let models = preferred_default(models.clone());
+        let models = preferred_default(models.clone(), &snapshot.hidden_models);
+        let models = apply_dynamic_legacy(models, &snapshot.hidden_models);
         let models = configured_service_tier(
             models,
             config
@@ -973,9 +957,15 @@ fn from_snapshot(
         binary_path,
         status,
         auth,
-        models: models.unwrap_or_default(),
-        catalog_freshness: None,
-        catalog_fetched_at: None,
+        models: models.clone().unwrap_or_default(),
+        catalog_freshness: models
+            .as_ref()
+            .filter(|m| !m.is_empty())
+            .map(|_| goat2_contracts::CatalogFreshness::Live),
+        catalog_fetched_at: models
+            .as_ref()
+            .filter(|m| !m.is_empty())
+            .map(|_| checked_at.clone()),
         checked_at,
         message,
     }
