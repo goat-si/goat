@@ -4,7 +4,7 @@
 // plain sentence first with the provider's own (redacted) words behind Details.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaPendingJob } from "@goat2/client";
 import { MediaGallery, type MediaGalleryActions } from "./MediaGallery.tsx";
 
@@ -49,6 +49,10 @@ async function render(pending: MediaPendingJob[]) {
   await act(async () => {
     root?.render(createElement(MediaGallery, { items: [], pending, actions, picking: false, newestId: null, onReachEnd: noop }));
   });
+  // The running and failed cards load apart from the gallery (MediaPendingTile.tsx).
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
 }
 
 describe("Media Studio gallery, generations in flight", () => {
@@ -76,7 +80,13 @@ describe("Media Studio gallery, generations in flight", () => {
     expect(text?.textContent).toBe("The provider had a problem. Try again in a moment.");
     const detail = container?.querySelector("[data-media-failed-detail]");
     expect(detail?.querySelector("summary")?.textContent).toBe("Details");
-    expect(detail?.textContent).toContain("returned 502");
+    // Closed, it holds no provider text at all; opened, the redacted text shows once the redaction rules load.
+    expect(detail?.textContent).toBe("Details");
+    await act(async () => {
+      (detail as HTMLDetailsElement).open = true;
+      detail?.dispatchEvent(new Event("toggle"));
+    });
+    await vi.waitFor(() => expect(detail?.textContent).toContain("returned 502"));
     expect(detail?.textContent).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123456789");
   });
 

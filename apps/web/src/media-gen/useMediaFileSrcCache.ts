@@ -8,14 +8,16 @@ import type { MediaLibraryItem } from "@goat2/client";
 import {
   HOSTED_ASSET_MAX_BYTES,
   isHostedWeb,
-  loadHostedAssetBlob,
   onClearHostedAssetBlobs,
-  onEvictHostedAssetBlob,
   onHostedHttpReady,
+} from "../hosted/hostedHttp.ts";
+import {
+  loadHostedAssetBlob,
+  onEvictHostedAssetBlob,
   peekHostedAssetBlob,
   retainHostedAssetBlob,
   type HostedBlobResult,
-} from "../hosted/hostedHttp.ts";
+} from "../hosted/hostedBlobCache.ts";
 import { downloadMediaItem } from "./api.ts";
 
 export type MediaVariant = "thumb" | "full";

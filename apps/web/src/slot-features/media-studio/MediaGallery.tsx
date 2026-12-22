@@ -1,22 +1,18 @@
 // Media Studio gallery: every library item edge to edge in balanced, aspect-preserving columns. Actions show on hover or
-// focus only; generations in flight lead the grid as skeletons in their requested shape, with elapsed time and Cancel.
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+// focus only; generations in flight lead the grid as skeletons in their requested shape (MediaPendingTile.tsx).
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { observeResize } from "../../uiHelpersEntry.ts";
 import { useStableCallback } from "../../lib/useLatest.ts";
-import { visibleInterval } from "../../lib/visibleInterval.ts";
 import {
   balanceMasonryColumns,
-  classifyMediaGenerationError,
   mediaAspect,
   type MediaLibraryItem,
   type MediaPendingJob,
 } from "@goat2/client";
-import { redactDiagnosticText } from "@goat2/secret-redaction";
-import { useWebT } from "../../i18n/index.ts";
-import { useMediaCapabilities } from "../../media-gen/capabilitiesStore.ts";
+import { toastManager } from "../../components/ui/toast";
+import { useWebT, webT } from "../../i18n/index.ts";
 import {
   AlertSmallIcon,
-  CloseSmallIcon,
   DownloadIcon,
   EditPencilIcon,
   GalleryIcon,
@@ -27,19 +23,11 @@ import {
   TrashIcon,
 } from "../../media-gen/icons.tsx";
 import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
-import {
-  formatMediaModelDisplayName,
-  mediaErrorKindMessage,
-  mediaQualityLabel,
-  sanitizeMediaErrorMessage,
-} from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   downloadMediaItemFile,
   exceedsHostedMediaLimit,
   formatMediaLengthLabel,
-  formatMediaResolutionText,
-  formatMediaSecondsLabel,
   isHostedMediaWeb,
   useMediaItemFile,
 } from "../../media-gen/useMediaFileSrc.ts";
@@ -74,6 +62,36 @@ const SKELETON_COLS = [["4 / 5", "1 / 1"], ["3 / 2", "1 / 1"], ["16 / 9", "2 / 3
 // opening Providers panel) never replay entrance stagger or flash settled tiles back to loading.
 const seenTileIds = new Set<string>();
 const decodedMediaSrcs = new Set<string>();
+
+// Running and failed cards load apart from the gallery (MediaPendingTile.tsx): they appear only after Generate.
+type PendingTileComponent = typeof import("./MediaPendingTile.tsx").MediaPendingTile;
+let loadedPendingTile: PendingTileComponent | null = null;
+let pendingTileLoad: Promise<PendingTileComponent> | null = null;
+const pendingTileListeners = new Set<() => void>();
+function subscribePendingTile(listener: () => void): () => void {
+  pendingTileListeners.add(listener);
+  return () => {
+    pendingTileListeners.delete(listener);
+  };
+}
+/** Starts loading the running and failed cards (prompt focus, a listed job); a failed chunk load says so once. */
+export function preloadMediaPendingTile(): void {
+  if (loadedPendingTile !== null || pendingTileLoad !== null) return;
+  pendingTileLoad = import("./MediaPendingTile.tsx").then(
+    (m) => {
+      loadedPendingTile = m.MediaPendingTile;
+      for (const listener of [...pendingTileListeners]) listener();
+      return m.MediaPendingTile;
+    },
+    (error: unknown) => {
+      // The next preload tries again.
+      pendingTileLoad = null;
+      toastManager.add({ type: "error", title: webT("app.chunkLoadFailed") });
+      throw error;
+    },
+  );
+  pendingTileLoad.catch(() => undefined);
+}
 
 function rememberBounded(set: Set<string>, value: string): void {
   if (set.size > 2000) set.clear();
@@ -153,6 +171,9 @@ export function MediaGallery({
   ];
   const laid = balanceMasonryColumns(cells, columns, cellAspect);
   const running = pending.filter((job) => job.status === "running").length;
+  const PendingTile = useSyncExternalStore(subscribePendingTile, () => loadedPendingTile, () => null);
+  // Like lazy(): a listed job starts loading its card (usually already here, preloaded on prompt focus).
+  if (pending.length > 0 && PendingTile === null) preloadMediaPendingTile();
   const rootStyle = {
     paddingBottom: dock.extra > 0 ? dock.extra : undefined,
     "--ms-dock-clearance": dock.clearance > 0 ? `${dock.clearance}px` : undefined,
@@ -170,7 +191,17 @@ export function MediaGallery({
           <div className="ms-col" key={i}>
             {column.map((cell) =>
               cell.kind === "job" ? (
-                <PendingTile key={cell.job.id} job={cell.job} actions={actions} />
+                PendingTile ? (
+                  <PendingTile
+                    key={cell.job.id}
+                    job={cell.job}
+                    actions={actions}
+                    firstSeen={!seenTileIds.has(cell.job.id)}
+                    onSeen={() => rememberBounded(seenTileIds, cell.job.id)}
+                  />
+                ) : (
+                  <PendingPlaceholder key={cell.job.id} job={cell.job} />
+                )
               ) : (
                 <MediaTile
                   key={cell.item.id}
@@ -387,104 +418,21 @@ function MediaTile({
   );
 }
 
-function useElapsedSeconds(startedAtMs: number, running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  // ratchet-allow react-effect-hooks -- a running generation's elapsed-time label ticks once a second.
-  useEffect(() => {
-    if (!running) return;
-    // Ticks only while the page shows, and catches up at once when it shows again.
-    return visibleInterval(() => setNow(Date.now()), 1000);
-  }, [running]);
-  return Math.max(0, Math.floor((now - startedAtMs) / 1000));
-}
-
-function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly actions: MediaGalleryActions }) {
+/** A job's card while MediaPendingTile.tsx loads: the same box and loading surface, no text yet. */
+function PendingPlaceholder({ job }: { readonly job: MediaPendingJob }) {
   const t = useWebT();
-  const [shouldEnter] = useState(() => !seenTileIds.has(job.id));
-  const running = job.status === "running";
-  const seconds = useElapsedSeconds(job.startedAtMs, running);
-  const elapsed = formatMediaSecondsLabel(seconds, t);
-  const caps = useMediaCapabilities();
   const aspect = String(mediaAspect(job.aspectRatio));
-  // One quiet line of what was asked for: model, shape, resolution, quality.
-  const args = job.request.args as { readonly provider?: string; readonly model?: string; readonly resolution?: string | null; readonly quality?: string | null };
-  const modelName = formatMediaModelDisplayName(args.provider, args.model, caps.data);
-  const quality = args.quality ? mediaQualityLabel(args.quality, t) : null;
-  const resolution = args.resolution ? formatMediaResolutionText(args.resolution, t) : null;
-  const optionsLine = [modelName, job.aspectRatio, resolution, quality].filter((part) => typeof part === "string" && part !== "").join(" · ");
-  // A failed job says its cause in one plain sentence first; the provider's own words wait behind Details.
-  const errorKind = running ? null : (job.errorKind ?? classifyMediaGenerationError(job.error));
-  const failedSentence = running
-    ? ""
-    : errorKind
-      ? mediaErrorKindMessage(errorKind, t)
-      : sanitizeMediaErrorMessage(job.error, t("mediaGen.card.failed"), t);
-  const rawDetail = running || !job.error ? "" : redactDiagnosticText(job.error.trim());
-  const technicalDetail = rawDetail && rawDetail !== failedSentence ? (rawDetail.length > 400 ? rawDetail.slice(0, 397) + "…" : rawDetail) : "";
-
   return (
     <div
-      ref={(node) => {
-        if (node) rememberBounded(seenTileIds, job.id);
-      }}
       className="ms-tile-pending"
       data-media-pending={job.id}
-      data-ms-enter={shouldEnter ? "" : undefined}
-      data-failed={running ? undefined : ""}
+      data-media-pending-placeholder=""
       role="status"
-      aria-label={running ? t("mediaGen.pending.running") : t("mediaGen.pending.failed")}
+      aria-label={job.status === "running" ? t("mediaGen.pending.running") : t("mediaGen.pending.failed")}
       style={{ aspectRatio: aspect }}
     >
-      {running ? (
-        <div className="ms-pending-bg" aria-hidden="true">
-          <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: aspect }} />
-        </div>
-      ) : null}
-      <div className="ms-tile-actions" data-corner="top">
-        {running ? (
-          <HintButton type="button" className="ms-chip-btn" data-media-action="cancel" aria-label={t("mediaGen.pending.cancel")} hint={t("mediaGen.pending.cancel")} onClick={() => actions.onCancel(job.id)}>
-            <CloseSmallIcon className="size-3.5" />
-          </HintButton>
-        ) : (
-          <>
-            <button type="button" className="ms-chip-btn" data-media-action="retry" onClick={() => actions.onRetry(job.id)}>
-              <RerollIcon className="size-3.5" />
-              <span className="ms-chip-label">{t("mediaGen.action.retry")}</span>
-            </button>
-            <HintButton type="button" className="ms-chip-btn" data-media-action="dismiss" aria-label={t("mediaGen.pending.dismiss")} hint={t("mediaGen.pending.dismiss")} onClick={() => actions.onDismiss(job.id)}>
-              <CloseSmallIcon className="size-3.5" />
-            </HintButton>
-          </>
-        )}
-      </div>
-      <div className="ms-pending-meta">
-        {running ? (
-          <div className="ms-pending-head">
-            <span className="ms-pending-status">{t("mediaGen.pending.running")}</span>
-            <span className="ms-pending-time" data-media-elapsed="">{elapsed}</span>
-          </div>
-        ) : (
-          <span className="ms-notice" style={{ color: "var(--fg-primary)" }}>
-            <AlertSmallIcon className="size-3.5" />
-            {t("mediaGen.pending.failed")}
-          </span>
-        )}
-        {running ? (
-          <>
-            <span className="ms-pending-prompt">{job.prompt}</span>
-            {optionsLine ? <span className="ms-pending-options" data-media-pending-options="">{optionsLine}</span> : null}
-          </>
-        ) : (
-          <>
-            <span className="ms-failed-text" data-media-failed-kind={errorKind ?? undefined}>{failedSentence}</span>
-            {technicalDetail ? (
-              <details className="ms-failed-details" data-media-failed-detail="">
-                <summary>{t("mediaGen.pending.details")}</summary>
-                <span>{technicalDetail}</span>
-              </details>
-            ) : null}
-          </>
-        )}
+      <div className="ms-pending-bg" aria-hidden="true">
+        <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: aspect }} />
       </div>
     </div>
   );

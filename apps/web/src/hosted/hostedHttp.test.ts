@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Regression tests for the hosted blob cache in hostedHttp.ts: path and cacheKey dedupe, MIME and size refusal, the
-// 4-slot fetch queue with abortable subscribers and priority, clear during a fetch, pins and the keyed byte budget.
+// Regression tests for the hosted blob cache (hostedBlobCache.ts, reached through hostedHttp.ts): path and cacheKey
+// dedupe, MIME and size refusal, the 4-slot fetch queue with abortable subscribers and priority, clear during a fetch,
+// pins and the keyed byte budget.
 //
 // The slot counter, the wait queue and the pins are module state that clearHostedAssetBlobs() does not reset, so every
 // test imports a fresh copy of the module; afterEach still unregisters the source and clears the cache.
 
-type HostedHttpModule = typeof import("./hostedHttp.ts");
+type HostedHttpModule = typeof import("./hostedHttp.ts") & typeof import("./hostedBlobCache.ts");
 
 const MIB = 1024 * 1024;
 /** Under the 64 MiB per-asset cap; 7 of them (420 MiB) exceed the 384 MiB keyed byte budget. */
@@ -115,7 +116,8 @@ function fillSlots(host: FakeHost): string[] {
 
 beforeEach(async () => {
   vi.resetModules();
-  hosted = await import("./hostedHttp.ts");
+  // The cache module registers its clear with this fresh copy of hostedHttp.ts when it loads.
+  hosted = { ...(await import("./hostedHttp.ts")), ...(await import("./hostedBlobCache.ts")) };
   objectUrlSeq = 0;
   createdUrls = [];
   revokedUrls = [];
@@ -158,6 +160,17 @@ describe("hosted blob cache: loading", () => {
     expect(host.count(path)).toBe(1);
     expect(createdUrls).toHaveLength(1);
     expect(host.primaryFetch).not.toHaveBeenCalled();
+  });
+
+  it("returns nothing and fetches nothing for a path whose session cleared while the cache module loaded", async () => {
+    const host = createFakeHost();
+    installHost(host);
+    const path = "/api/assets/thread-1/old-host.png";
+    const pending = hosted.fetchHostedAssetBlobUrl(path);
+    // A host change or sign-out before the request reached the cache.
+    hosted.clearHostedAssetBlobs();
+    expect(await pending).toBeNull();
+    expect(host.count(path)).toBe(0);
   });
 
   it("refuses an active MIME type (text/html) without minting a blob URL", async () => {

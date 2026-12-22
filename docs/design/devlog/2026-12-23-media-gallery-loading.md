@@ -155,3 +155,32 @@ PR2 (`goat2_media_opts_2_client`) is merged into this branch, so the inspector r
 - N9 (PR4 part): media lengths and elapsed times read through the locale (`mediaGen.studio.seconds`, shared with PR3: "4초", "4s",
   "4 s"); a minute or more stays m:ss. The too-large sentence ends in 해요체. The error sentences, 제공자, 모양 and the
   picker strings are PR3's (lane U).
+
+## Bundle budgets after merging PR3 8e20eac2c2 (2026-12-23)
+
+`node apps/web/scripts/check-entry-bundle.mjs` after merging PR3 failed on two budgets: the `goat.media-studio` chunk
+(25,307 / 23,000 B gzip) and the "threads with a terminal drawer" first frame (2,960,546 / 2,960,000 B gzip). PR3 alone
+measured 22,533 B and 2,959,338 B. The limits stay as they are; code that is not needed when the page opens moved out:
+
+- `apps/web/src/hosted/hostedBlobCache.ts` (new): the blob cache (fetch queue, MIME allowlist, 64 MiB cap, LRU, keyed byte
+  budget, pins, eviction listeners) left `hostedHttp.ts`, which is in the web entry. `hostedHttp.ts` keeps the source,
+  the clear and ready signals, `HOSTED_ASSET_MAX_BYTES` and the async `fetchHostedAssetBlobUrl`, which loads the cache
+  module on first use and returns nothing if a clear happened while it loaded. `setHostedHttpSource` starts loading the
+  module when the hosted web registers its transport, so the first avatar or chat image does not wait for it; the
+  desktop and the local web never load it. Chat assets, avatars, the MIME allowlist, the 64 MiB cap and the clear on host
+  change and sign-out behave as before (`hostedHttp.test.ts`, `botAvatarApi.test.tsx`, `HostedSettingsParity.test.tsx`).
+- The lightbox and its details panel load on the first pointer or focus on the stage (or an open) instead of with the
+  studio (`MediaStudioMode.tsx`); a failed chunk load closes the open and shows the app's chunk-load toast, as the mask
+  painter does.
+- Running and failed job cards moved to `apps/web/src/slot-features/media-studio/MediaPendingTile.tsx`, preloaded on the
+  same stage pointer or focus (typing a prompt) and whenever a job is listed; until it is here a job shows a same-shape
+  placeholder. The failed card's redaction rules (`@goat2/secret-redaction`) load only when Details opens, and nothing
+  shows unredacted meanwhile.
+
+| Budget (gzip) | PR3 8e20eac2c2 | PR4 before the split | PR4 now | Limit |
+|---|---|---|---|---|
+| `goat.media-studio` chunk | 22,533 | 25,307 | 22,928 | 23,000 |
+| Web entry | 1,396,092 | 1,397,281 | 1,395,791 | 1,428,000 |
+| First frame, threads with a terminal drawer | 2,959,338 | 2,960,546 | 2,959,116 | 2,960,000 |
+
+The studio chunk has 72 B left under its limit.

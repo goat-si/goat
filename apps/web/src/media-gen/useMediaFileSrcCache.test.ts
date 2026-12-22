@@ -5,7 +5,7 @@
 // hostedHttp.ts keeps its fetch slots, queue and pins in module state, so every test imports fresh copies of both modules.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type HostedHttpModule = typeof import("../hosted/hostedHttp.ts");
+type HostedHttpModule = typeof import("../hosted/hostedHttp.ts") & typeof import("../hosted/hostedBlobCache.ts");
 type CacheModule = typeof import("./useMediaFileSrcCache.ts");
 
 const MIB = 1024 * 1024;
@@ -47,7 +47,7 @@ async function readySrc(key: string, not?: string): Promise<string> {
 
 beforeEach(async () => {
   vi.resetModules();
-  hosted = await import("../hosted/hostedHttp.ts");
+  hosted = { ...(await import("../hosted/hostedHttp.ts")), ...(await import("../hosted/hostedBlobCache.ts")) };
   cache = await import("./useMediaFileSrcCache.ts");
   objectUrlSeq = 0;
   revokedUrls = [];

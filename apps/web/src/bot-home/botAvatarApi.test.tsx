@@ -67,15 +67,15 @@ describe("Hosted web & remote machine custom bot avatars", () => {
         />,
       );
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+    // The blob cache is its own module (hosted/hostedBlobCache.ts), loaded once the hosted source registers.
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(host.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
+        "blob:https://nightly.app.trygoat.ai/avatar-1",
+      );
     });
-
-    expect(host.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
-      "blob:https://nightly.app.trygoat.ai/avatar-1",
-    );
     expect(fetched).toContain(`http://goat2.pen${VALID_AVATAR}?machine=remote-mac`);
 
     // Simulate real Pen disconnect (teardownActiveDial nulls http BEFORE calling clearHostedAssetBlobs).
@@ -93,13 +93,15 @@ describe("Hosted web & remote machine custom bot avatars", () => {
     await act(async () => {
       transportOpen = true;
       notifyHostedHttpReady();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
     });
-    expect(host.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
-      "blob:https://nightly.app.trygoat.ai/avatar-2",
-    );
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(host.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
+        "blob:https://nightly.app.trygoat.ai/avatar-2",
+      );
+    });
 
     act(() => root.unmount());
     host.remove();
