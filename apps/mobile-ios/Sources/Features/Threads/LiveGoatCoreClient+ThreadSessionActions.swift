@@ -115,7 +115,12 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
                 throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
             }
             let preservedPaths = Self.localOutboxAttachmentPaths(for: entryID)
-            if (persistedRecord?.attachmentPathCount ?? 0) > 0, preservedPaths.isEmpty {
+            // Uploaded files are named in the message, so only files that still have to be uploaded need their path.
+            let queuedFiles = (tracked?.payloadJSON ?? persistedRecord?.payloadJSON)
+                .flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["attachments"]
+            let uploaded = LiveGoatCoreClientProjections.decodeOutboxAttachments(queuedFiles)
+            let allUploaded = !uploaded.isEmpty && uploaded.allSatisfy { $0.localURI.isEmpty }
+            if (persistedRecord?.attachmentPathCount ?? 0) > 0, preservedPaths.isEmpty, !allUploaded {
                 throw GoatCoreError.rpcFailure(
                     message: "Queued messages with attachments cannot be edited after restart. Cancel and resend instead."
                 )
@@ -128,11 +133,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             if let machine = target.remoteMachineWire { updatedPayload["machine"] = machine }
             let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
             let scopeID = tracked?.threadID ?? persistedRecord?.scopeID ?? wireThreadID
-            let previousRequestID = persistedRecord?.clientRequestID ?? tracked?.clientRequestID ?? ""
-            try await confirmEditable(
-                threadID: threadID, entryID: entryID, environmentID: envID,
-                clientRequestID: previousRequestID, writtenAtMs: persistedRecord?.createdAtMs ?? 0
-            )
+            try await confirmEditable(threadID: threadID, entryID: entryID, environmentID: envID)
             // The outbox refuses the request ID of a message it has tried to send, so the edit is a new request.
             let clientRequestID = UUID().uuidString
             guard try bridge.cancelOutbox(entryID: entryID) else {

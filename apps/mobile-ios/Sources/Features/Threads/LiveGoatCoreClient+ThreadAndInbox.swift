@@ -332,7 +332,8 @@ extension LiveGoatCoreClient {
 
         var resolvedMessageID = clientRequestID
         if isConnected {
-            LiveDirectSendLedger.shared.note(clientRequestID)
+            LiveDirectSendLedger.shared.begin(clientRequestID)
+            defer { LiveDirectSendLedger.shared.end(clientRequestID) }
             do {
                 let rpcJSON = try await performCanonicalRPC(
                     environmentID: envID,

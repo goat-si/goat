@@ -110,9 +110,16 @@ extension ThreadDetailViewModel {
             sendErrorMessage = "Queued message text cannot be empty."
             return false
         }
+        guard inFlightOutboxIDs.insert(entry.id).inserted else {
+            sendErrorMessage = LiveGoatCoreClient.beingSent.localizedDescription
+            return false
+        }
         isSavingQueuedEdit = true
         sendErrorMessage = nil
-        defer { isSavingQueuedEdit = false }
+        defer {
+            isSavingQueuedEdit = false
+            inFlightOutboxIDs.remove(entry.id)
+        }
         do {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
@@ -369,7 +376,8 @@ extension ThreadDetailViewModel {
         defer { inFlightOutboxIDs.remove(id) }
 
         let attachmentsSnapshot = outboxEntries.first(where: { $0.id == id })?.attachments ?? []
-        Self.readyLiveClient(client)?.noteDirectSend(entryID: id)
+        let endDirectSend = Self.readyLiveClient(client)?.beginDirectSend(entryID: id)
+        defer { endDirectSend?() }
 
         do {
             let sent = try await client.retryOutboxMessage(entryID: id)
@@ -407,6 +415,7 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
+            reopenPlan(answeredBy: id)
             if editingQueuedEntry?.id == id {
                 cancelEditingQueuedMessage()
             }
