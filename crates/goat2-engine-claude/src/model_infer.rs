@@ -190,96 +190,112 @@ fn effort_rank(level: &str) -> Option<usize> {
     CANONICAL_EFFORT_ORDER.iter().position(|l| *l == level)
 }
 
-/// Build `ModelCapabilities` for an unlisted live-reported model strictly from the fields Claude
-/// Code advertised in `initialize` (plus explicit `[1m]` suffix when present).
+/// Whether an unlisted first-party Claude model belongs to the native 1M / adaptive-effort
+/// generation (Opus/Sonnet >= 5.5, Fable >= 5.0, or any non-Haiku Claude >= 6.0).
+fn inherits_native_1m_generation(canonical_slug: &str) -> bool {
+    let Some(parsed) = parse_claude_slug(canonical_slug) else {
+        return false;
+    };
+    match parsed.family {
+        ClaudeFamily::Opus | ClaudeFamily::Sonnet => parsed.version_key() >= (5, 5),
+        ClaudeFamily::Fable => parsed.major >= 5,
+        ClaudeFamily::Haiku => false,
+    }
+}
+
+/// Build `ModelCapabilities` for an unlisted live-reported model, preferring live fields reported
+/// by Claude Code in `initialize` and falling back to previous-generation defaults (1M native
+/// context and adaptive effort ladder) for newer Claude 5.5+/6+ models until the next catalog sync.
 pub(crate) fn build_reported_model_capabilities(
     canonical_slug: &str,
     info: &ReportedClaudeModel,
 ) -> ModelCapabilities {
     let is_claude = is_claude_family_slug(canonical_slug);
+    let inherits_1m_gen = inherits_native_1m_generation(canonical_slug);
     let mut descriptors = Vec::new();
     let mut supports_reasoning = None;
 
+    let mut reported_levels: Vec<String> = Vec::new();
     if info.supports_effort && !info.supported_effort_levels.is_empty() {
-        let mut levels: Vec<String> = Vec::new();
         for level in &info.supported_effort_levels {
             let trimmed = level.trim();
             if trimmed.is_empty() || trimmed == "default" {
                 continue;
             }
-            if !levels.iter().any(|existing| existing == trimmed) {
-                levels.push(trimmed.to_owned());
+            if !reported_levels.iter().any(|existing| existing == trimmed) {
+                reported_levels.push(trimmed.to_owned());
             }
         }
-        if !levels.is_empty() {
-            if is_claude {
-                if levels.iter().all(|l| effort_rank(l).is_some()) {
-                    levels.sort_by_key(|l| effort_rank(l));
-                }
-                let default_level = if levels.iter().any(|l| l == "medium") {
-                    "medium"
-                } else if levels.iter().any(|l| l == "high") {
-                    "high"
-                } else {
-                    levels[0].as_str()
-                };
-                let mut options: Vec<ProviderOptionChoice> = levels
-                    .iter()
-                    .map(|level| ProviderOptionChoice {
-                        id: level.clone(),
-                        label: effort_label(level).to_owned(),
-                        description: None,
-                        is_default: (level == default_level).then_some(true),
-                    })
-                    .collect();
-                let mut prompt_injected = None;
-                if info.supports_adaptive_thinking == Some(true) {
-                    options.push(ProviderOptionChoice {
-                        id: "ultrathink".to_owned(),
-                        label: "Ultrathink".to_owned(),
-                        description: None,
-                        is_default: None,
-                    });
-                    prompt_injected = Some(vec!["ultrathink".to_owned()]);
-                }
-                descriptors.push(ProviderOptionDescriptor::Select {
-                    id: "effort".to_owned(),
-                    label: "Reasoning".to_owned(),
-                    description: None,
-                    options,
-                    current_value: None,
-                    prompt_injected_values: prompt_injected,
-                    role: None,
-                });
-                supports_reasoning = Some(true);
-            } else {
-                // Non-Claude custom / gateway model: preserve v1 Default + reported levels shape.
-                let mut options = Vec::with_capacity(levels.len() + 1);
-                options.push(ProviderOptionChoice {
-                    id: "default".to_owned(),
-                    label: "Default".to_owned(),
-                    description: None,
-                    is_default: Some(true),
-                });
-                for level in &levels {
-                    options.push(ProviderOptionChoice {
-                        id: level.clone(),
-                        label: effort_label(level).to_owned(),
-                        description: None,
-                        is_default: None,
-                    });
-                }
-                descriptors.push(ProviderOptionDescriptor::Select {
-                    id: "effort".to_owned(),
-                    label: "Reasoning".to_owned(),
-                    description: None,
-                    options,
-                    current_value: None,
-                    prompt_injected_values: None,
-                    role: None,
-                });
-                supports_reasoning = Some(true);
+    }
+
+    if !reported_levels.is_empty() {
+        if is_claude {
+            if reported_levels.iter().all(|l| effort_rank(l).is_some()) {
+                reported_levels.sort_by_key(|l| effort_rank(l));
             }
+            let default_level = if reported_levels.iter().any(|l| l == "medium") {
+                "medium"
+            } else if reported_levels.iter().any(|l| l == "high") {
+                "high"
+            } else {
+                reported_levels[0].as_str()
+            };
+            let mut options: Vec<ProviderOptionChoice> = reported_levels
+                .iter()
+                .map(|level| ProviderOptionChoice {
+                    id: level.clone(),
+                    label: effort_label(level).to_owned(),
+                    description: None,
+                    is_default: (level == default_level).then_some(true),
+                })
+                .collect();
+            let mut prompt_injected = None;
+            if info.supports_adaptive_thinking == Some(true) {
+                options.push(ProviderOptionChoice {
+                    id: "ultrathink".to_owned(),
+                    label: "Ultrathink".to_owned(),
+                    description: None,
+                    is_default: None,
+                });
+                prompt_injected = Some(vec!["ultrathink".to_owned()]);
+            }
+            descriptors.push(ProviderOptionDescriptor::Select {
+                id: "effort".to_owned(),
+                label: "Reasoning".to_owned(),
+                description: None,
+                options,
+                current_value: None,
+                prompt_injected_values: prompt_injected,
+                role: None,
+            });
+            supports_reasoning = Some(true);
+        } else {
+            // Non-Claude custom / gateway model: preserve v1 Default + reported levels shape.
+            let mut options = Vec::with_capacity(reported_levels.len() + 1);
+            options.push(ProviderOptionChoice {
+                id: "default".to_owned(),
+                label: "Default".to_owned(),
+                description: None,
+                is_default: Some(true),
+            });
+            for level in &reported_levels {
+                options.push(ProviderOptionChoice {
+                    id: level.clone(),
+                    label: effort_label(level).to_owned(),
+                    description: None,
+                    is_default: None,
+                });
+            }
+            descriptors.push(ProviderOptionDescriptor::Select {
+                id: "effort".to_owned(),
+                label: "Reasoning".to_owned(),
+                description: None,
+                options,
+                current_value: None,
+                prompt_injected_values: None,
+                role: None,
+            });
+            supports_reasoning = Some(true);
         }
     } else if is_claude && info.supports_thinking_off == Some(true) {
         descriptors.push(ProviderOptionDescriptor::Boolean {
@@ -287,6 +303,40 @@ pub(crate) fn build_reported_model_capabilities(
             label: "Thinking".to_owned(),
             description: None,
             current_value: Some(true),
+        });
+        supports_reasoning = Some(true);
+    } else if inherits_1m_gen {
+        // Day-0 fallback when CLI omits effort metadata on a newer Opus/Sonnet/Fable generation:
+        // inherit the previous generation's adaptive effort ladder.
+        let mut options: Vec<ProviderOptionChoice> = CANONICAL_EFFORT_ORDER
+            .iter()
+            .map(|level| ProviderOptionChoice {
+                id: (*level).to_owned(),
+                label: effort_label(level).to_owned(),
+                description: None,
+                is_default: (*level == "medium").then_some(true),
+            })
+            .collect();
+        let adaptive = info.supports_adaptive_thinking != Some(false);
+        let prompt_injected = if adaptive {
+            options.push(ProviderOptionChoice {
+                id: "ultrathink".to_owned(),
+                label: "Ultrathink".to_owned(),
+                description: None,
+                is_default: None,
+            });
+            Some(vec!["ultrathink".to_owned()])
+        } else {
+            None
+        };
+        descriptors.push(ProviderOptionDescriptor::Select {
+            id: "effort".to_owned(),
+            label: "Reasoning".to_owned(),
+            description: None,
+            options,
+            current_value: None,
+            prompt_injected_values: prompt_injected,
+            role: None,
         });
         supports_reasoning = Some(true);
     }
@@ -306,6 +356,15 @@ pub(crate) fn build_reported_model_capabilities(
             .resolved_model
             .as_deref()
             .is_some_and(has_explicit_1m_suffix);
+    let context_window_tokens = if explicit_1m || inherits_1m_gen {
+        Some(1_000_000)
+    } else if parse_claude_slug(canonical_slug)
+        .is_some_and(|p| p.family == ClaudeFamily::Haiku && p.version_key() >= (5, 5))
+    {
+        Some(200_000)
+    } else {
+        None
+    };
 
     let input_modalities = is_claude.then_some(ModelInputModalities {
         image: Some(true),
@@ -316,10 +375,12 @@ pub(crate) fn build_reported_model_capabilities(
 
     ModelCapabilities {
         option_descriptors: Some(descriptors),
-        context_window_tokens: explicit_1m.then_some(1_000_000),
+        context_window_tokens,
         input_modalities,
         supports_reasoning,
-        supports_adaptive_thinking: info.supports_adaptive_thinking,
+        supports_adaptive_thinking: info
+            .supports_adaptive_thinking
+            .or_else(|| inherits_1m_gen.then_some(true)),
         supports_fast_mode,
         ..Default::default()
     }

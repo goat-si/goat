@@ -39,8 +39,76 @@ const KNOWN: &[(&str, u64, Option<u64>)] = &[
     ("claude-opus-5-5", 1_000_000, Some(256_000)),
 ];
 
-/// The documented limits of `model` (an ACP model id, any case); default (unknown) for any
-/// other model.
+/// Parse a leading `<major>` or `<major>(-|.)<minor>` version at a token boundary.
+fn parse_leading_version(rest: &str) -> Option<(u32, u32, &str)> {
+    let major_end = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if major_end == 0 {
+        return None;
+    }
+    let major: u32 = rest[..major_end].parse().ok()?;
+    let after_major = &rest[major_end..];
+    let Some(sep) = after_major.as_bytes().first().copied() else {
+        return Some((major, 0, ""));
+    };
+    if matches!(sep, b'-' | b'.') {
+        let tail = &after_major[1..];
+        let minor_end = tail.bytes().take_while(u8::is_ascii_digit).count();
+        // Exclude 8-digit YYYYMMDD date stamps from being parsed as minor versions.
+        if (1..=3).contains(&minor_end) {
+            let after_minor = &tail[minor_end..];
+            if after_minor.is_empty() || after_minor.starts_with(['-', '@', '[', ':']) {
+                let minor: u32 = tail[..minor_end].parse().ok()?;
+                return Some((major, minor, after_minor));
+            }
+        }
+    }
+    if after_major.starts_with(['-', '@', '[', ':']) {
+        return Some((major, 0, after_major));
+    }
+    None
+}
+
+/// Day-0 previous-generation fallback for newer frontier releases not yet in [KNOWN] (owner
+/// directive 2026-12-22). Agent-reported `usage_update.size` still always wins in [apply].
+fn fallback_frontier_limits(id: &str) -> Option<ContextLimits> {
+    if let Some(rest) = id.strip_prefix("claude-") {
+        let (family, ver_rest) = rest.split_once('-')?;
+        let (major, minor, _) = parse_leading_version(ver_rest)?;
+        let inherits_1m = match family {
+            "opus" | "sonnet" => (major, minor) >= (5, 5),
+            "fable" => major >= 5,
+            _ => false,
+        };
+        if inherits_1m {
+            return Some(ContextLimits {
+                max_tokens: Some(1_000_000),
+                auto_compact_threshold: Some(256_000),
+            });
+        }
+    }
+    if let Some(rest) = id.strip_prefix("gemini-")
+        && let Some((major, _, after)) = parse_leading_version(rest)
+        && major >= 4
+        && let Some(tier_rest) = after.strip_prefix('-')
+    {
+        for (tier, max) in [("hydrogen", 1_048_576), ("neon", 524_288)] {
+            if tier_rest == tier
+                || tier_rest
+                    .strip_prefix(tier)
+                    .is_some_and(|r| r.starts_with(['-', '@', '[', ':']))
+            {
+                return Some(ContextLimits {
+                    max_tokens: Some(max),
+                    auto_compact_threshold: None,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The documented limits of `model` (an ACP model id, any case), falling back to the previous
+/// generation for strictly newer frontier releases; default (unknown) for any other model.
 pub fn model_limits(model: &str) -> ContextLimits {
     let id = model.trim().to_ascii_lowercase();
     KNOWN
@@ -55,6 +123,7 @@ pub fn model_limits(model: &str) -> ContextLimits {
             max_tokens: Some(*max),
             auto_compact_threshold: *compact,
         })
+        .or_else(|| fallback_frontier_limits(&id))
         .unwrap_or_default()
 }
 
@@ -101,6 +170,12 @@ mod tests {
             ("claude-fable-5-2", 1_000_000, Some(256_000)),
             ("claude-opus-5-5", 1_000_000, Some(256_000)),
             ("claude-opus-5-5-thinking", 1_000_000, Some(256_000)),
+            // Strictly newer frontier versions inherit previous-generation context limits.
+            ("claude-opus-6-0", 1_000_000, Some(256_000)),
+            ("claude-sonnet-6-0", 1_000_000, Some(256_000)),
+            ("claude-fable-5-3", 1_000_000, Some(256_000)),
+            ("gemini-5-hydrogen", 1_048_576, None),
+            ("gemini-5-neon-high", 524_288, None),
         ] {
             assert_eq!(
                 model_limits(model),

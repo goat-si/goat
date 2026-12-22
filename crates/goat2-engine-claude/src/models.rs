@@ -766,10 +766,10 @@ mod tests {
                 .is_some_and(|a| a.iter().any(|x| x == "opus"))
         );
 
-        // Live-only capability synthesis: no unverified 1M context on opus-6-0 (no [1m]),
-        // fastMode present because supportsFastMode=true, ultrathink because adaptive thinking=true.
+        // Capability synthesis: opus-6-0 inherits native 1M context from the 5.5+/5.6 generation
+        // even without a [1m] suffix, keeps fastMode=true from CLI, and adds ultrathink.
         let opus6_caps = merged[0].capabilities.as_ref().unwrap();
-        assert_eq!(opus6_caps.context_window_tokens, None);
+        assert_eq!(opus6_caps.context_window_tokens, Some(1_000_000));
         assert_eq!(opus6_caps.supports_fast_mode, Some(true));
         assert_eq!(opus6_caps.supports_adaptive_thinking, Some(true));
         assert_eq!(opus6_caps.supports_reasoning, Some(true));

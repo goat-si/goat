@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "pricing_fallback.rs"]
+mod fallback;
+
 pub use super::pricing_catalog::{
     CatalogModelPricing, ContextTierPricing, CurlPricingFetcher, DEFAULT_LITELLM_PRICING_URL,
     DEFAULT_PRICING_CACHE_TTL, ModelPriceOverride, PricingCacheFile, PricingCatalog,
@@ -536,7 +539,11 @@ pub fn lookup_pricing(model: &str) -> Option<&'static ModelPricing> {
         return Some(found);
     }
 
-    lookup_longest_prefix(&normalized)
+    lookup_longest_prefix(&normalized).or_else(|| {
+        fallback::lookup_previous_generation_fallback(
+            claude_dashed.as_deref().unwrap_or(&normalized),
+        )
+    })
 }
 
 /// Sanitize a log-reported USD cost, accepting only finite non-negative values.
@@ -880,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_5_6_and_6_3_models_have_pricing_while_unverified_future_versions_stay_none() {
+    fn verified_5_6_and_6_3_models_and_strictly_newer_frontier_fallback() {
         assert_eq!(
             lookup_pricing("claude-opus-5-6").map(|p| p.canonical_model),
             Some("claude-opus-5-6")
@@ -893,8 +900,30 @@ mod tests {
             lookup_pricing("gpt-6.3-astra").map(|p| p.canonical_model),
             Some("gpt-6.3-astra")
         );
-        assert_eq!(lookup_pricing("claude-opus-6-0"), None);
-        assert_eq!(lookup_pricing("gpt-6.4-astra"), None);
+        // Strictly newer future releases inherit the previous generation's same-tier pricing.
+        assert_eq!(
+            lookup_pricing("claude-opus-6-0").map(|p| p.canonical_model),
+            Some("claude-opus-5-6")
+        );
+        assert_eq!(
+            lookup_pricing("claude-sonnet-6-0").map(|p| p.canonical_model),
+            Some("claude-sonnet-5-6")
+        );
+        assert_eq!(
+            lookup_pricing("gpt-6.4-astra").map(|p| p.canonical_model),
+            Some("gpt-6.3-astra")
+        );
+        assert_eq!(
+            lookup_pricing("gemini-5-neon").map(|p| p.canonical_model),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            lookup_pricing("grok-5").map(|p| p.canonical_model),
+            Some("grok-4.7")
+        );
+        // Older unlisted versions and distinct tiers still stay None.
+        assert_eq!(lookup_pricing("claude-opus-4-8"), None);
+        assert_eq!(lookup_pricing("gpt-6.4-pro"), None);
     }
 
     #[test]

@@ -217,20 +217,32 @@ Line-by-line audit of 18 core catalog/discovery/capability files (6,824 lines):
    - Wired `refresh_models: true` after sign-in, install, update, and remove transitions; cleaned up auto-refresh state on instance deletion.
    - Added verified pricing for `claude-opus-5-6`, `claude-sonnet-5-6`, `gpt-6.3-astra` in `usage_ledger/pricing.rs` (unverified future versions remain `None`).
 
+### Phase C Diff Review & Owner Directive Updates
+- **Round 1 (`thr_1e50bb3a8818a2e896634a3d24f55fa5`, `gpt-6.1-terra` high) — `CHANGES_REQUESTED` (0 P0, 3 P1):**
+  1. **P1 #1 (Auto-refresh vs manual refresh race):** Added per-instance `in_flight` RAII guard + atomic `try_begin_auto_refresh` verifying `state.gens[id] == expected_gen && state.row_gens[id] == expected_gen` before bumping `gens`, so auto-refresh never clobbers an in-flight manual refresh or settings write (`auto_refresh.rs`).
+  2. **P1 #2 (Antigravity full-probe non-spawning & driver-scoped install/remove refresh):** Honored `skip_heavy_spawn && !refresh_models` across `probe_instance_with` and `probe_instance_full` (`probe.rs`, skipping `prepare_probe`, `probe_antigravity_login_status`, catalog `Claim::Due`, and `probe_antigravity_usage`), expanded `antigravity_skip_spawn.rs` to verify 0 spawns on `probe_instance_full`, and added `refresh_driver_with_options` so installing/removing another driver (`auth.rs`, `lifecycle.rs`) never triggers an Antigravity refresh.
+  3. **P1 #3 (Codex major-version default protection for all live GPT defaults):** Removed the `preferred_tier().is_none()` exemption and ranked preferred candidates by `(major, tier_rank, minor)` so newer major live defaults like `gpt-7-sol` or `gpt-6.1-terra` are never downgraded to older major models like `gpt-6-astra` or `gpt-5.6-sol` (`model_selection.rs`, `tests/probe.rs`).
+- **Owner Directive (JUN 2026-12-22 — Day-0 Previous-Generation Inheritance / Option B):**
+  - Since exact patches / remote LiteLLM catalog updates typically land within 24 hours, strictly newer frontier models now inherit previous-generation specs on Day 0 (while live CLI/agent/remote-catalog values still always take precedence):
+    - `goat2-engine-claude/src/model_infer.rs`: Unlisted Claude Opus/Sonnet >= 5.5 and Fable >= 5.0 inherit native `1_000_000` context window (even without `[1m]`) and adaptive effort fallback when CLI omits effort metadata.
+    - `goat2-engine-acp/src/context_limits.rs`: Unlisted newer Claude (5.5+/6+) and Gemini (4+ Hydrogen/Neon) inherit previous-generation context limits when the agent does not report `usage_update.size`.
+    - `goat2-host-engines/src/providers/usage_ledger/pricing_fallback.rs`: Strictly newer frontier models (`claude-opus-6-0`, `gpt-6.4-astra`, `gemini-5-neon`, `grok-5`, etc.) inherit the newest pinned same-tier pricing when not yet covered by user overrides or LiteLLM remote catalog (older unlisted versions like `claude-opus-4-8` and distinct tiers like `gpt-6.4-pro` stay `None`).
+
 ### Verification Proof (Fresh Runs)
 - `cargo fmt --check`: PASS
 - `CARGO_BUILD_JOBS=6 cargo clippy -p goat2-engine-api -p goat2-engine-claude -p goat2-engine-codex -p goat2-engine-acp -p goat2-engine-cursor -p goat2-engine-sdk -p goat2-host-kit -p goat2-host-engines -p goat2-host-core --all-targets -- -D warnings`: PASS (0 warnings)
 - `cargo test -p goat2-engine-claude --lib` + `--test probe`: PASS (196 lib + probe integration tests)
 - `cargo test -p goat2-host-kit --lib`: PASS (including `the_tables_match_packages_contracts_model_ts`)
-- `cargo test -p goat2-engine-codex --lib` + `--test probe`: PASS (200 lib, 1 ignored + probe integration tests)
+- `cargo test -p goat2-engine-codex --lib` + `--test probe`: PASS (200 lib, 1 ignored + 42 probe integration tests)
 - `cargo test -p goat2-engine-cursor --lib`: PASS (52 passed)
 - `cargo test -p goat2-engine-sdk --lib pi::probe` + `muse::probe`: PASS (17 + 10 passed)
-- `cargo test -p goat2-engine-acp --lib context_limits` + `--lib probe::grok` + `--test antigravity_skip_spawn`: PASS (2 + 8 + 1 passed)
-- `cargo test -p goat2-host-engines --lib providers::`: PASS (193 passed)
+- `cargo test -p goat2-engine-acp --lib context_limits` + `--lib probe::grok` + `--test antigravity_skip_spawn`: PASS (2 + 8 + 1 passed, incl. full-probe 0-spawn proof)
+- `cargo test -p goat2-host-engines --lib providers::`: PASS (194 passed)
 - `cargo test -p goat2-host-core --lib providers::host_tests`: PASS (30 passed)
 - `pnpm --filter @goat2/contracts typecheck && pnpm --filter @goat2/contracts test`: PASS (152 files, 1,116 tests)
 - `pnpm --filter @goat2/web typecheck`: PASS
 - `pnpm --filter @goat2/web exec vitest run --project unit --project unit-compiled src/providers/`: PASS (38 files, 253 tests)
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings)
 - `pnpm check:ratchets`: PASS (`rust-file-lines-over-1000` 134/134)
 - `NOT RUN:` Full workspace `cargo test --workspace` (scoped to all modified crates + dependents), `@goat2/web` Playwright browser tests (Playwright headless shell not installed in this environment), `goat2-engine-acp` unrelated `agents::grok_sign_in::tests::timeout_kills_grandchild_process_group` (pre-existing >60s hang), live Desktop/Mobile app E2E.
 
