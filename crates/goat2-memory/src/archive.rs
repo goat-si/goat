@@ -607,7 +607,11 @@ pub fn scrub_dream_staging_for_tombstone(
 
         match fs::read_to_string(&manifest_abs) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Manifest missing (e.g., crash mid-materialization): fall through to orphan sweep.
+                // Staging dir without manifest.json is an aborted pre-commit directory whose
+                // logical paths cannot be proven safe; remove it completely fail-closed.
+                remove_dir_fail_closed(&run_dir)?;
+                dir_removed = true;
+                scrubbed = scrubbed.saturating_add(1);
             }
             Err(e) => return Err(MemoryError::Io(e)),
             Ok(raw) => {
@@ -768,9 +772,10 @@ pub fn scrub_dream_staging_for_tombstone(
                         continue;
                     }
                     let text = fs::read_to_string(f_entry.path())?;
-                    if text
-                        .lines()
-                        .any(|line| tombstone.matches_item(None, None, None, line))
+                    if tombstone.is_whole_path_tombstone()
+                        || text
+                            .lines()
+                            .any(|line| tombstone.matches_item(None, None, None, line))
                         || tombstone.matches_item(None, None, None, &text)
                     {
                         remove_file_fail_closed(&f_entry.path())?;

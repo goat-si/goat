@@ -104,6 +104,7 @@ impl MemoryDreamEngine {
                                 e.archive_deps.iter().any(|dep| failed_paths.contains(dep))
                             });
                             if dep_failed {
+                                unresolved_groups = true;
                                 for entry in group {
                                     failed_paths.insert(entry.path.clone());
                                 }
@@ -115,6 +116,7 @@ impl MemoryDreamEngine {
                                 .iter()
                                 .any(|e| !e.archived_demoted_keys.is_subset(&on_disk_archived));
                             if missing_proof {
+                                unresolved_groups = true;
                                 for entry in group {
                                     failed_paths.insert(entry.path.clone());
                                 }
@@ -316,6 +318,12 @@ impl MemoryDreamEngine {
                                 .await
                             {
                                 Ok(outcomes) => {
+                                    if outcomes.len() < group.len() {
+                                        unresolved_groups = true;
+                                        for entry in &group[outcomes.len()..] {
+                                            failed_paths.insert(entry.path.clone());
+                                        }
+                                    }
                                     for (
                                         (entry, outcome),
                                         (before, after, before_rev, staged_before),
@@ -422,6 +430,7 @@ impl MemoryDreamEngine {
                                                 }
                                             }
                                             Err(err) => {
+                                                unresolved_groups = true;
                                                 if is_fatal_store_error(&err) {
                                                     transient_io_failure = true;
                                                 }
@@ -431,6 +440,7 @@ impl MemoryDreamEngine {
                                     }
                                 }
                                 Err(err) => {
+                                    unresolved_groups = true;
                                     if is_fatal_store_error(&err) {
                                         transient_io_failure = true;
                                     }

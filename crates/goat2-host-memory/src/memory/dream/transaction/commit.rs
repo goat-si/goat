@@ -233,8 +233,8 @@ impl MemoryDreamEngine {
                 } else {
                     Some(self.lock_pending_l1().await)
                 };
-                let envelope = if pending_guard.is_some() {
-                    let (mut existing, cleanup) = self.read_pending_l1_envelope()?;
+                if pending_guard.is_some() {
+                    let (existing, _) = self.read_pending_l1_envelope()?;
                     for item in &pending_l1_list {
                         let path = item.path.as_deref().unwrap_or("MEMORY.md");
                         if existing
@@ -243,13 +243,12 @@ impl MemoryDreamEngine {
                         {
                             return Ok(rejected());
                         }
-                        existing.push(item.clone());
                     }
-                    Some((existing, cleanup || needs_cleanup_migration))
-                } else {
-                    None
-                };
+                }
                 let engine = Arc::clone(service.dream_engine());
+                let mem_root = self.memory_root.clone();
+                let publish_pending = pending_guard.is_some();
+                let pending_for_lock = pending_l1_list.clone();
                 let Some((staging, results)) = service
                     .write_mixed_dream(
                         writes,
@@ -257,8 +256,19 @@ impl MemoryDreamEngine {
                         pending_l1_list.clone(),
                         disk_staging,
                         move || {
-                            if let Some((items, cleanup)) = envelope {
-                                engine.write_pending_l1_approvals(&items, cleanup)?;
+                            if publish_pending {
+                                // Re-read pending L1 under the store lock and filter against live
+                                // tombstones so a racing `forget` can never be overwritten.
+                                let (mut fresh, cleanup) = engine.read_pending_l1_envelope()?;
+                                fresh.extend(pending_for_lock);
+                                let clean =
+                                    staging_overlay::filter_pending_l1_against_live_tombstones(
+                                        &mem_root, fresh,
+                                    )?;
+                                engine.write_pending_l1_approvals(
+                                    &clean,
+                                    cleanup || needs_cleanup_migration,
+                                )?;
                             }
                             Ok(())
                         },
@@ -928,60 +938,10 @@ impl MemoryDreamEngine {
 
         // Crash-durable ledger publication: publish the revertible Dreaming run in
         // `.history/runs.jsonl` BEFORE marking `.dream/<runId>` Committed and removing the
-        // manifest. If ledger publication fails, retain the `Committing` manifest so crash
-        // recovery retries publication idempotently without losing any file's revert record.
-        let mut ledger_ok = true;
-        if !opts.dry_run && !result.file_changes.is_empty() {
-            let files: Vec<goat2_contracts::MemoryHistoryRunFileDiff> = result
-                .file_changes
-                .iter()
-                .filter(|f| {
-                    f.after_revision.is_some() || (f.retired && f.before_revision.is_some())
-                })
-                .map(|f| goat2_contracts::MemoryHistoryRunFileDiff {
-                    page_id: if f.retired {
-                        goat2_memory::io::resolve_page_id(&f.path, &f.before_content, None)
-                    } else {
-                        goat2_memory::io::resolve_page_id(
-                            &f.path,
-                            &f.after_content,
-                            Some(&f.before_content),
-                        )
-                    },
-                    path: f.path.clone(),
-                    before_revision: f.before_revision.clone(),
-                    after_revision: f.after_revision.clone(),
-                    unified_diff: f.unified_diff.clone(),
-                    facts_added: f.facts_added,
-                    facts_moved_to_history: f.facts_moved_to_history,
-                    facts_removed: f.facts_removed,
-                })
-                .collect();
-            if !files.is_empty() {
-                let run_record = goat2_contracts::MemoryHistoryRun {
-                    run_id: result.report.run_id.clone(),
-                    kind: MemoryHistoryRunKind::Dreaming,
-                    at: result.report.finished_at.clone(),
-                    actor: DREAM_ACTOR.to_owned(),
-                    device_id: service
-                        .device_id()
-                        .await
-                        .unwrap_or_else(|_| "local".to_owned()),
-                    summary: format_dream_history_summary(&result),
-                    revertible: true,
-                    reverted_by: None,
-                    files,
-                };
-                if let Err(err) = service.append_history_run(run_record).await {
-                    tracing::warn!(
-                        run_id = %result.report.run_id,
-                        %err,
-                        "failed to persist dreaming history run; retaining staging manifest for recovery"
-                    );
-                    ledger_ok = false;
-                }
-            }
-        }
+        // manifest. Retain the `Committing` manifest on ledger error so crash recovery retries.
+        let ledger_ok = opts.dry_run
+            || result.file_changes.is_empty()
+            || publish_dream_history_run(service, &result).await;
         if ledger_ok {
             let _ = disk_staging.mark_committed();
             disk_staging.cleanup_committed();

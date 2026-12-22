@@ -487,3 +487,61 @@ pub(super) fn count_agentic_fact_deltas(before: &str, after: &str) -> (u32, u32,
         u32::try_from(removed).unwrap_or(u32::MAX),
     )
 }
+
+/// Persists the revertible `Dreaming` run record for `result` into `.history/runs.jsonl` before
+/// staging manifest cleanup. Returns `true` when persisted (or when no file diffs exist) and
+/// `false` if ledger append failed so the caller retains its `Committing` manifest for recovery.
+pub(super) async fn publish_dream_history_run(
+    service: &MemoryService,
+    result: &TransactionalDreamResult,
+) -> bool {
+    let files: Vec<goat2_contracts::MemoryHistoryRunFileDiff> = result
+        .file_changes
+        .iter()
+        .filter(|f| f.after_revision.is_some() || (f.retired && f.before_revision.is_some()))
+        .map(|f| goat2_contracts::MemoryHistoryRunFileDiff {
+            page_id: if f.retired {
+                goat2_memory::io::resolve_page_id(&f.path, &f.before_content, None)
+            } else {
+                goat2_memory::io::resolve_page_id(
+                    &f.path,
+                    &f.after_content,
+                    Some(&f.before_content),
+                )
+            },
+            path: f.path.clone(),
+            before_revision: f.before_revision.clone(),
+            after_revision: f.after_revision.clone(),
+            unified_diff: f.unified_diff.clone(),
+            facts_added: f.facts_added,
+            facts_moved_to_history: f.facts_moved_to_history,
+            facts_removed: f.facts_removed,
+        })
+        .collect();
+    if files.is_empty() {
+        return true;
+    }
+    let run_record = goat2_contracts::MemoryHistoryRun {
+        run_id: result.report.run_id.clone(),
+        kind: MemoryHistoryRunKind::Dreaming,
+        at: result.report.finished_at.clone(),
+        actor: DREAM_ACTOR.to_owned(),
+        device_id: service
+            .device_id()
+            .await
+            .unwrap_or_else(|_| "local".to_owned()),
+        summary: format_dream_history_summary(result),
+        revertible: true,
+        reverted_by: None,
+        files,
+    };
+    if let Err(err) = service.append_history_run(run_record).await {
+        tracing::warn!(
+            run_id = %result.report.run_id,
+            %err,
+            "failed to persist dreaming history run; retaining staging manifest for recovery"
+        );
+        return false;
+    }
+    true
+}
