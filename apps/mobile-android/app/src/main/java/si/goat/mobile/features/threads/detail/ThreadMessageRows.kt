@@ -175,7 +175,7 @@ internal fun ThreadUserMessageRow(
                         bubbleColor = colors.groupedCard,
                     ) {
                         UserMessageMarkdown(
-                            markdown = displayBody,
+                            text = displayBody,
                             messageId = item.id,
                             onCopyCode = onCopy,
                             onOpenThreadLink = onOpenThreadLink,

@@ -96,6 +96,7 @@ import si.goat.mobile.features.threads.detail.TurnThreadCards
 import si.goat.mobile.features.threads.detail.blockLineStart
 import si.goat.mobile.features.threads.detail.bubbleColors
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
+import si.goat.mobile.features.threads.detail.withoutFrontMatter
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -241,6 +242,15 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         for (part in listOf("1.", "rotate the key", "2.", "deploy ${'$'}goat", "A", "inner")) assertTrue("$part in ${texts()}", has(part))
         assertTrue(isHighlighted("deploy ${'$'}goat", "${'$'}goat"))
         assertTrue("${texts()}", texts().none { ">" in it || "|--" in it })
+    }
+
+    @Test
+    fun rm16_textBetweenTwoRulesStays() {
+        assertEquals("\n---\nnote\n---", withoutFrontMatter("---\nnote\n---"))
+        assertEquals("a\n---", withoutFrontMatter("a\n---"))
+        for (text in listOf("---\nnote\n---\nend", "> ---\n> note\n> ---\n>\tend", "<details open>\n<summary>s</summary>\n\n---\nnote\n---\nend\n\n</details>")) {
+            bubble(text) { for (part in listOf("note", "end")) assertTrue("$part of <$text> in ${texts()}", has(part)) }
+        }
     }
 
     @Test

@@ -237,7 +237,10 @@ internal fun blockLineStart(markdown: String, offset: Int): Int {
     return if (start == 0 || markdown[start - 1] == '\n') start else at
 }
 
-private val QUOTE_MARK = Regex("""^ {0,3}> ?""", RegexOption.MULTILINE)
+private val QUOTE_MARK = Regex("""^ {0,3}>[ \t]?""", RegexOption.MULTILINE)
+
+/** The Rust parser hides everything between a "---" on the first line and the next one, as in a file. In a message both are rules. */
+internal fun withoutFrontMatter(text: String): String = if (text.startsWith("---")) "\n$text" else text
 
 private fun hasComposerTokens(text: String, atStart: Boolean = false): Boolean =
     "-thread://v1/" in text || ComposerMentionLinks.find(text).isNotEmpty() ||
@@ -250,12 +253,13 @@ internal fun bubbleColors(colors: GoatColorTokens): GoatColorTokens =
 /** A message the person wrote, as Markdown with its skills, mentions and commands highlighted. */
 @Composable
 internal fun UserMessageMarkdown(
-    markdown: String,
+    text: String,
     messageId: String,
     onCopyCode: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     foldDepth: Int = 0,
 ) {
+    val markdown = remember(text) { withoutFrontMatter(text) }
     val blocks = remember(markdown) { userMessageBlocks(markdown) }
     val colors = GoatTheme.colors
     val inBubble = remember(colors) { bubbleColors(colors) }

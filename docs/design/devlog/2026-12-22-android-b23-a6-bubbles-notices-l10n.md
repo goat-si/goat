@@ -42,7 +42,9 @@ Branch `goat2_android_b23_a6_thread_bubbles_errors_l10n`, based on `pr/android-n
 - Two older tests asserted the old behaviour and were updated: `ThreadSheetsParityTest` (English literals) and
   `ThreadViewModelAndParserTest` ("IOException" in the banner).
 - The first independent review passed without a P0 or P1. Its four P2 findings are fixed: indented lists, lists in quotes, dollar
-  signs read as formulas, and a late send result that marked a covered thread as the one on screen.
+  signs read as formulas, and a late send result that marked a covered thread as the one on screen. The second review also
+  passed. Its one P2 is fixed: text between two "---" lines at the start of a message, quote or fold was taken for front matter
+  and hidden.
 - With JDK 21 `Wave12FGoatBotFullTest` fails on the narrow space Java prints before AM. It passes with JDK 17, which CI uses.
 - NOT RUN: the Rust Markdown parser with these messages, emulator or phone, a live host, TalkBack. The bubble was looked at as a headless render in light and dark.
 - The `cxc` command is not installed on the lane machine, so this file is the record of the loop.
