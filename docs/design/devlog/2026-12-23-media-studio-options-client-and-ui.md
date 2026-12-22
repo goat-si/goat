@@ -148,4 +148,8 @@ tests that assumed the old markup.
   sidebar's scroll position restored on close); the mode segments drop their icons together when a label (German
   Bearbeiten) does not fit.
 - Ratchets at the merged head: `rust-file-lines-over-1000` 135/134 from lane H's `crates/goat2-host-media-gen/src/service.rs`
-  (999 → 1008 lines). Reported to lane H on the board. Every other ratchet passes, including this layer's.
+  (999 → 1008 lines). Reported to lane H on the board.
+- Correction (d7019664e3): at 0a4d169283 two ratchets from this layer also failed, `raw-resize-observer` 2/0 and
+  `react-effect-hooks-justified` 397/395. The check output had been cut after 8 lines. Fixed: the chip-row fade and
+  the mode-segment fit check are ref callbacks with cleanup on `observeResize`. Full ratchets at d7019664e3: only
+  `rust-file-lines-over-1000` 135/134 (lane H) fails.
