@@ -18,6 +18,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
+import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.threads.detail.withLocalCopy
 
@@ -112,10 +114,12 @@ internal class NewTaskAttachmentCopies(
     private val store: NewTaskFlowStore,
     private val scope: CoroutineScope,
 ) {
-    private val requested = HashSet<String>()
+    private val copying = HashMap<String, Job>()
 
     fun start() {
-        DurableAttachmentCopies.sweepDraftCopies(context, fileUris(store.all.value.values))
+        IncomingShareIntentInbox.restore(context)
+        val shared = IncomingShareIntentInbox.pending().flatMapTo(HashSet()) { it.copiedFiles() }
+        DurableAttachmentCopies.sweepDraftCopies(context, fileUris(store.all.value.values) + shared)
         scope.launch {
             var used = emptySet<String>()
             store.all.collect { drafts ->
@@ -124,13 +128,33 @@ internal class NewTaskAttachmentCopies(
                 used = now
                 for (draft in drafts.values) {
                     for (attachment in draft.attachments) {
-                        val uri = attachment.uriString?.takeIf { it.startsWith("content:", ignoreCase = true) } ?: continue
-                        if (requested.add(draft.requestId + "|" + attachment.id + "|" + uri)) copy(draft.requestId, uri, attachment.name)
+                        val uri = attachment.borrowedUri ?: continue
+                        val key = copyKey(draft.requestId, attachment)
+                        if (key !in copying) copying[key] = copy(draft.requestId, uri, attachment.name)
                     }
                 }
             }
         }
     }
+
+    /**
+     * Returns once every file of the draft is this app's own, or names the first one that cannot be read. The address
+     * another app lent ends with this process, and a queued message may be sent by a later one.
+     */
+    suspend fun keepAll(requestId: String): String? {
+        for (attachment in store.get(requestId).attachments) {
+            val uri = attachment.borrowedUri ?: continue
+            copying[copyKey(requestId, attachment)]?.join()
+            fun isBorrowed() = store.get(requestId).attachments.any { it.id == attachment.id && it.uriString == uri }
+            if (isBorrowed()) copy(requestId, uri, attachment.name).join()
+            if (isBorrowed()) return attachment.name
+        }
+        return null
+    }
+
+    private val ComposerAttachment.borrowedUri: String? get() = uriString?.takeIf { it.startsWith("content:", ignoreCase = true) }
+
+    private fun copyKey(requestId: String, attachment: ComposerAttachment) = requestId + "|" + attachment.id + "|" + attachment.uriString
 
     private fun fileUris(drafts: Collection<NewTaskDraftState>): Set<String> =
         drafts.flatMapTo(HashSet()) { draft -> draft.attachments.mapNotNull { it.uriString?.takeIf { uri -> uri.startsWith("file:") } } }
@@ -157,13 +181,11 @@ internal class NewTaskRuntime(context: Context, private val scope: CoroutineScop
     private var outboxClient: GoatCoreClient? = null
     private var outbox: Job? = null
 
-    init {
-        NewTaskAttachmentCopies(context, store, scope).start()
-    }
+    private val copies = NewTaskAttachmentCopies(context, store, scope).apply { start() }
 
     /** The controller of [coreClient], whose machines the outbox now delivers to. */
     fun controller(coreClient: GoatCoreClient): NewTaskDraftController {
-        val controller = controllers.getOrPut(coreClient) { NewTaskDraftController(coreClient, store, scope) }
+        val controller = controllers.getOrPut(coreClient) { NewTaskDraftController(coreClient, store, scope, keepFiles = copies::keepAll) }
         if (outboxClient !== coreClient) {
             outbox?.cancel()
             outboxClient = coreClient

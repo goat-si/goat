@@ -209,7 +209,7 @@ fun NewTaskDraftScreen(
         val images = pastedImageAttachments(context, uris)
         val overflow = controller.addAttachments(requestId, images)
         alert = when {
-            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP or HEIC, up to 10 MB.")
+            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.")
             overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
             else -> alert
         }
@@ -289,6 +289,7 @@ fun NewTaskDraftScreen(
                 null
             },
         )
+        ParkedShareNotice(requestId, flow, enabled = project != null && !state.submitting)
         if (project == null) {
             // RN keeps the surface empty until the draft's project is known.
             Spacer(Modifier.weight(1f))
@@ -647,7 +648,10 @@ internal fun nextEnvironment(environments: List<NewTaskEnvironment>, currentId: 
 
 private const val MAX_PASTED_IMAGE_BYTES = 10L * 1024L * 1024L
 
-private val PASTEABLE_IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif")
+private val PASTEABLE_IMAGE_TYPES = setOf(
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif",
+    "image/svg+xml", "image/bmp", "image/x-ms-bmp", "image/tiff", "image/avif",
+)
 
 /** Pasted images as draft attachments; a type or size the host cannot take is left out. */
 internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<ComposerAttachment> = uris.mapNotNull { uri ->

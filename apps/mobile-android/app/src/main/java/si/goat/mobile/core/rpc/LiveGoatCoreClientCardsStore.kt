@@ -106,6 +106,8 @@ internal class LiveGoatCoreClientCardsStore(
         synchronized(cardsLock) { LiveGoatCoreClientCardsPolicy.filterCardPages(cardPagesByEnv, projectNamesByEnv, environmentId, projectKey) }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
         synchronized(cardsLock) { projectsByEnv[environmentId].orEmpty() }
+    /** Whether the machine has sent its projects, also when it has none. */
+    fun hasReportedProjects(environmentId: String): Boolean = synchronized(cardsLock) { environmentId in projectsByEnv }
     fun allProjects(): List<Pair<String, LiveProjectRecord>> =
         synchronized(cardsLock) { projectsByEnv.flatMap { (envId, list) -> list.map { envId to it } } }
     fun allNewTaskProjects(): List<NewTaskProject> =
