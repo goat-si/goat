@@ -126,7 +126,7 @@
     <string name="b21_machine_not_saved">컴퓨터가 설정을 저장하지 않았어요.</string>
     <string name="b21_routine_model">모델</string>
     <string name="b21_routine_bot_model">%1$s 모델</string>
-    <string name="b21_routine_note">이 루틴은 %1$s에게 프롬프트를 보내요. 답할 때는 봇의 자체 모델 설정을 쓰므로 여기서 고른 모델은 사용되지 않아요.</string>
+    <string name="b21_routine_note">이 루틴은 %1$s에게 프롬프트를 보내요. 답할 때는 %1$s의 자체 모델 설정을 쓰므로 여기서 고른 모델은 사용되지 않아요.</string>
     <string name="b21_proactive_title">능동형 봇</string>
     <string name="b21_proactive_enable">능동형 봇 켜기</string>
     <string name="b21_proactive_enable_detail">프로젝트 기억을 쌓고 비공개 아침 브리핑이나 중요한 알림을 보내요.</string>

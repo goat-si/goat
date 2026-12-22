@@ -1,29 +1,11 @@
 package si.goat.mobile.features.bots.chat
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.designsystem.theme.GoatLayout
-import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.voice.LocalGlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoiceDraftBinding
 import si.goat.mobile.features.voice.VoiceDraftSnapshot
@@ -115,52 +97,6 @@ internal fun isGoatBotDictationActive(environmentId: String?, threadId: String?)
     val snapshot by LocalGlobalVoiceInputRegistry.current.snapshot.collectAsStateWithLifecycle()
     return snapshot.ownerKey == goatBotDictationOwnerKey(environmentId, threadId) &&
         snapshot.state.phase != VoicePhase.IDLE
-}
-
-/**
- * Empty-draft LiveVoiceV2 primary trigger button matching RN `LivePrimaryAction` in
- * `GoatBotComposer.tsx:419-435` with Recessed Precision tactile monochrome geometry.
- */
-@Composable
-internal fun GoatBotLiveVoiceTriggerButton(
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val fill = if (enabled) colors.primary else colors.foregroundMuted
-    Box(
-        modifier = modifier
-            .sizeIn(
-                minWidth = GoatLayout.MinTouchTarget,
-                minHeight = GoatLayout.MinTouchTarget,
-            )
-            .clip(CircleShape)
-            .alpha(if (enabled) 1f else 0.5f)
-            .semantics { contentDescription = "Start live voice" }
-            .clickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = "Start live voice",
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(GoatLayout.ComposerActionCircle)
-                .clip(CircleShape)
-                .background(fill),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = colors.onPrimary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
 }
 
 /**

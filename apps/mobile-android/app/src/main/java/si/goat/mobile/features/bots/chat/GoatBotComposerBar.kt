@@ -91,6 +91,8 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
 
 /**
  * Resolves the active [ComposerModelOption] for the GOAT Bot composer chip so the real active
@@ -515,8 +517,9 @@ private fun GoatBotComposerBarContent(
             },
             action = {
                 if (!hasDraft && !slice.showsStopAction && !dictationActive && onStartLiveVoice != null) {
-                    GoatBotLiveVoiceTriggerButton(
+                    LiveVoiceTriggerButton(
                         enabled = canSend && !slice.isSending,
+                        isActive = rememberLiveVoiceCallRunning(),
                         onClick = onStartLiveVoice,
                     )
                 } else {

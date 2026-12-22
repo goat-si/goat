@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.voice.LocalGlobalVoiceInputRegistry
+import si.goat.mobile.features.voice.VoicePhase
 
 /**
  * A screen's live voice button. It opens the app's one call in [store], which [LiveVoiceCallHost] draws above
@@ -21,10 +23,15 @@ import si.goat.mobile.core.models.GoatCoreClient
 class LiveVoiceCallEntry(
     val target: LiveVoiceCallTarget,
     internal val store: LiveVoiceCallStore = LiveVoiceCallStore.Default,
+    private val isDictating: () -> Boolean = { false },
     internal val createController: (CoroutineScope) -> LiveVoiceSessionController,
 ) {
-    /** Starts a call here, or shows the one already running elsewhere without a second microphone session. */
+    /**
+     * Starts a call here, or shows the one already running elsewhere without a second microphone session. Dictation keeps
+     * the microphone it has (RN `state/liveCall.ts:91-92`).
+     */
     fun open() {
+        if (isDictating()) return
         val call = store.open(target, createController)
         if (call.target.isSameAs(target) && !call.controller.snapshot.value.isActive) call.controller.start()
     }
@@ -47,8 +54,10 @@ internal fun rememberLiveVoiceCallEntry(
         onDispose { if (context.findActivity()?.isChangingConfigurations != true) store.minimize() }
     }
     val appContext = context.applicationContext
-    return remember(coreClient, environmentId, targetRef, title, store, appContext) {
-        LiveVoiceCallEntry(LiveVoiceCallTarget(environmentId, targetRef, title), store) { scope ->
+    val dictation = LocalGlobalVoiceInputRegistry.current
+    return remember(coreClient, environmentId, targetRef, title, store, appContext, dictation) {
+        val isDictating = { dictation.snapshot.value.state.phase !in setOf(VoicePhase.IDLE, VoicePhase.ERROR) }
+        LiveVoiceCallEntry(LiveVoiceCallTarget(environmentId, targetRef, title), store, isDictating) { scope ->
             hostLiveVoiceController(appContext, coreClient, environmentId, targetRef, scope)
         }
     }

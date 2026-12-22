@@ -52,7 +52,7 @@ import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
-import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
+import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 import si.goat.mobile.designsystem.components.GoatComposerAttachButton
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
@@ -442,7 +442,7 @@ private fun ThreadComposerBarContent(
                         hasLiveVoice = onStartLiveVoice != null,
                     )
                     if (showLiveVoice && onStartLiveVoice != null) {
-                        ThreadLiveVoiceTriggerButton(
+                        LiveVoiceTriggerButton(
                             enabled = slice.hasSnapshot && !slice.isSending && !slice.isOffline && slice.sendAllowed && slice.sendBlockedReason == null,
                             isActive = liveVoiceActive,
                             onClick = onStartLiveVoice,

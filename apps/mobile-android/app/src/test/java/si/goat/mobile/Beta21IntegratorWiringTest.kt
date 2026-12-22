@@ -50,6 +50,7 @@ import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
 import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
+import si.goat.mobile.features.voice.live.LiveVoiceCallHost
 import si.goat.mobile.features.voice.live.LiveVoiceCallStore
 import si.goat.mobile.features.voice.live.LiveVoiceCallTarget
 import si.goat.mobile.features.voice.live.LiveVoiceSessionController
@@ -61,6 +62,7 @@ import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.browserPreviewThreadKey
 import si.goat.mobile.navigation.registerWorkspaceDestinations
@@ -123,6 +125,40 @@ class Beta21IntegratorWiringTest {
         assertEquals(false, LiveVoiceCallStore.Default.call.value?.expanded)
         assertEquals(0, call.disposed)
         assertTrue(call.snapshot.value.isActive)
+    }
+
+    @Test
+    fun backFoldsTheCallBeforeItLeavesAPageWhenBothAppearTogether() {
+        // What a recreated activity does: the page and the open card are both there from the first frame.
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Decisions) {} }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        navigator.navigate(GoatRoute.Decisions)
+        entry("thr-1") { Controller() }.open()
+        val activity = render {
+            LiveVoiceCallHost()
+            GoatNavigationHost(navigator = navigator) {}
+        }
+        repeat(5) { idle(50) } // Short steps let each frame ask for the next one.
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        idle()
+        assertEquals(false, LiveVoiceCallStore.Default.call.value?.expanded)
+        assertEquals(1, navigator.stack.size)
+        activity.onBackPressedDispatcher.onBackPressed()
+        idle()
+        assertEquals(0, navigator.stack.size)
+    }
+
+    @Test
+    fun dictationAndACallNeverShareTheMicrophone() {
+        var dictating = true
+        val call = Controller()
+        val button = LiveVoiceCallEntry(LiveVoiceCallTarget("env-1", "thread:thr-1", "Thread"), isDictating = { dictating }) { call }
+        button.open()
+        assertNull("Dictation keeps the microphone", LiveVoiceCallStore.Default.call.value)
+        dictating = false
+        button.open()
+        assertEquals(1, call.started)
     }
 
     @Test
@@ -195,11 +231,12 @@ class Beta21IntegratorWiringTest {
     private fun entry(threadId: String, create: () -> LiveVoiceSessionController) =
         LiveVoiceCallEntry(LiveVoiceCallTarget("env-1", "thread:$threadId", "Thread")) { create() }
 
-    private fun render(content: @Composable () -> Unit) {
+    private fun render(content: @Composable () -> Unit): ComponentActivity {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         cleanups.addLast { activity.pause().stop().destroy() }
         activity.get().setContent { GoatNativeTheme(darkTheme = false) { content() } }
         idle()
+        return activity.get()
     }
 
     private fun windowLabels(activity: ActivityController<MainActivity>): List<String> {

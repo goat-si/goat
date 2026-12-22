@@ -280,12 +280,12 @@ internal fun rememberThreadLiveVoiceEntry(
 }
 
 /**
- * Empty-draft Thread Detail Live Voice trigger button (`P1-C10`), matching RN
- * `LivePrimaryAction.tsx` and `GoatBotLiveVoiceTriggerButton` with Recessed Precision
+ * Empty-draft Live Voice button of the thread and bot composers (`P1-C10`, `P0-C9`), matching RN
+ * `LivePrimaryAction.tsx` with Recessed Precision
  * tactile monochrome (`PHIL-03`) 48dp touch-target geometry.
  */
 @Composable
-internal fun ThreadLiveVoiceTriggerButton(
+internal fun LiveVoiceTriggerButton(
     enabled: Boolean,
     isActive: Boolean = false,
     onClick: () -> Unit,

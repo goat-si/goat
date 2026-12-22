@@ -1,6 +1,7 @@
 package si.goat.mobile.features.voice.live
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.addCallback
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.annotation.MainThread
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,11 +56,13 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -185,7 +189,7 @@ fun LiveVoiceCallHost(
     val controller = call.controller
     if (call.expanded) {
         val snapshot by controller.snapshot.collectAsStateWithLifecycle()
-        BackHandler(onBack = store::minimize)
+        FoldOnBack(store)
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -238,6 +242,24 @@ fun LiveVoiceCallHost(
                     },
                 ),
         )
+    }
+}
+
+/**
+ * Back folds the open card first. The newest back callback wins, and a recreated activity composes the card together with
+ * the navigation host, so the card registers from a launched effect, which runs after every BackHandler of that pass.
+ */
+@Composable
+private fun FoldOnBack(store: LiveVoiceCallStore) {
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(dispatcher, lifecycleOwner, store) {
+        val callback = dispatcher.addCallback(lifecycleOwner) { store.minimize() }
+        try {
+            awaitCancellation()
+        } finally {
+            callback.remove()
+        }
     }
 }
 
