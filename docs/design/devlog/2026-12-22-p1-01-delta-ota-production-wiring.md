@@ -186,9 +186,35 @@ rebuilt archive's name (D15) and Desktop retention (D10) were folded in as well.
 Encoder check before implementation: on the published Linux archives above, the TypeScript and Rust op
 streams have the same SHA-256. Encoding took 31 s and applying 2.7 s with Node 26.12.1.
 
+Plan audit round 2 (same reviewer): PASS, no open P0 or P1. Its P2 notes on keeping two base records,
+the Windows one-shot task's opt-out and an interrupted full download were taken into the build.
+
 ## Verification Proofs
 
-Pending.
+Linux x64, Node 26.12.1, on the implementation commit's tree unless a line says otherwise:
+
+| Check | Result |
+|---|---|
+| Clippy, `goat2-host-kit`, `goat2-host-service`, `goat2-host-cli`, all targets, warnings denied | exit 0 |
+| `cargo test -p goat2-host-kit --lib delta_ota` | 11 passed |
+| `cargo test -p goat2-host-service --lib -- update` | 388 passed, 1 ignored |
+| `cargo fmt --all --check`, `check-layers.py --manifests` | exit 0 |
+| Desktop `src/updates` tests and `tsc` | 358 passed, 1 skipped, `tsc` exit 0 |
+| `scripts/release` tests | 287 passed, 9 skipped, 1 failed (below) |
+
+- The failing release test is `signpath-workflows.test.ts`, "split cross-build". It replaces `HOME`, and
+  rustup then finds no default toolchain on this machine. An export of the baseline fails the same way.
+- `pnpm check:ratchets` cannot finish here: it needs `oxc-transform-react`, and `apps/web` has no installed
+  packages. `scripts/disk-preflight.sh` refuses this machine (kache and OpenSSL headers missing), so
+  nothing was installed. With the two React Compiler ratchets left out by a scratch hook, that run
+  found `os-side-effect-apis` at 2 of 0 and unsorted translation keys. Both came from this change and
+  are fixed: the rule's analyzer reports nothing for the file and the translation tests pass 7 of 7.
+  Every other ratchet was within its cap. No cap or allowlist changed.
+- The same review found that Desktop accepted `https://[::ffff:0.0.0.0]/`, which the Rust reader refuses.
+  The new test failed on that address before the fix.
+
+NOT RUN: `react-compiler-bailouts`, `react-compiler-unlisted-bailouts` (no React source changed).
+NOT RUN: macOS and Windows, live update of an installed app, the release workflow on GitHub.
 
 ## Open Gaps
 

@@ -490,6 +490,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const adapter = createElectronUpdaterAdapter({
     currentVersion: options.appVersion,
     ...(options.log !== undefined ? { log: options.log } : {}),
+    // The same opt-out as goat2-host update (update/delta_apply.rs DISABLE_DELTA_ENV).
+    disableDeltas: /^(?:1|true)$/iu.test((env["GOAT2_UPDATE_DISABLE_DELTA"] ?? "").trim()),
     cacheDir,
     feedBaseUrl,
     isPackaged: options.isPackaged,
