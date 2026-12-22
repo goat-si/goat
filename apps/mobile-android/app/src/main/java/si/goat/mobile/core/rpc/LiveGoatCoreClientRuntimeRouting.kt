@@ -17,6 +17,8 @@ import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.core.models.NewTaskFleetMachine
 import si.goat.mobile.core.models.NewTaskFleetStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.detail.ThreadReplayGapFiller
+import si.goat.mobile.features.threads.detail.ThreadSyncStore
 
 /**
  * Cohesive fleet routing, card pagination, thread LRU/subscription/presence, and foreground zombie
@@ -419,11 +421,15 @@ internal object LiveGoatCoreClientRuntimeRouting {
             }
             return
         }
+        rt.frames.threadFrames.onReplayGap = { threadId, gap -> rt.scope.launch { ThreadReplayGapFiller.fill(rt, threadId, gap) } }
         if (rt.subscribedThreads.add(scoped.compositeId)) {
             val savedCursor = rt.frames.threadCursorFor(scoped.compositeId)
             val params = JSONObject().apply {
                 put("threadId", scoped.threadId)
                 machineRef?.let { put("machine", it) }
+                // The registered parameters are sent again with a newer cursor after every reconnect, so the flag is
+                // always here. A host reads it only together with a cursor (goat2-host-ws `ws/replay.rs:637-665`).
+                put("allowReplayGap", true)
             }
             val subId = rt.subscribeOnHostWithSubId(
                 scopeId = "thread:${scoped.compositeId}",
@@ -434,16 +440,20 @@ internal object LiveGoatCoreClientRuntimeRouting {
             )
             if (subId != null) {
                 rt.threadSubIdsByScopedId[scoped.compositeId] = targetEnv to subId
-                if (loadInitialPage) rt.scope.launch { rt.outboxSync.loadThreadPage(scoped.compositeId) }
+                if (loadInitialPage) loadPageTracked(rt, scoped.compositeId)
             } else {
                 rt.subscribedThreads.remove(scoped.compositeId)
             }
         } else if (loadInitialPage) {
             val snap = rt.threadFlows[scoped.compositeId]?.value
             if (snap == null || !snap.hasLoadedHistory || snap.loadError != null) {
-                rt.scope.launch { rt.outboxSync.loadThreadPage(scoped.compositeId) }
+                loadPageTracked(rt, scoped.compositeId)
             }
         }
+    }
+
+    private fun loadPageTracked(rt: LiveGoatCoreClientRuntime, scopedThreadId: String) {
+        ThreadSyncStore.launchTracked(rt.scope, scopedThreadId) { rt.outboxSync.loadThreadPage(scopedThreadId) }
     }
 
     fun unsubscribeThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String) {

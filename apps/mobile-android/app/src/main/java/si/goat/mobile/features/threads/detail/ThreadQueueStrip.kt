@@ -396,8 +396,11 @@ internal fun ThreadQueueStripSlot(
     val queueRevision = holdController.newestRevision(liveServerState.queueRevision)
     if ((serverQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
     val serverIds = remember(serverQueued) { serverQueued.map { it.id } }
+    // Child reports and board wakes hold a place in the queue but show as their own cards in the feed.
+    val ownQueued = remember(serverQueued) { serverQueued.filterNot { it.isInternalDelivery } }
+    if (ownQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) return
     ThreadQueueStrip(
-        queuedItems = serverQueued,
+        queuedItems = ownQueued,
         heldTurnId = effectiveHeldTurnId,
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
