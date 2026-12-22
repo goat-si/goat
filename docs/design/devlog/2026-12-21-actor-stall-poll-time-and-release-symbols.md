@@ -98,3 +98,26 @@ NOT RUN: `scripts/disk-preflight.sh` passed its disk check (198 GB free) but its
    previous release and that `atos` resolves an address from the archive.
 2. Older `stalls.ndjson` files still hold wall-time actor records without `pollMs`. Tools that read them should
    treat a record without `pollMs` as the old measure.
+
+## 2026-12-22: nightly 20261222.1 lost the goat2-host symbols
+
+Reported by the origin lane from the macOS runner log of release run 50949157428: `Archive goat2-host debug symbols`
+failed with "the release build wrote no goat2-host debug symbols (target/release/goat2-host.dSYM is missing)" although
+cargo built with debug info. The 2026-12-21 audit missed this cleanup in `scripts/build-dev-app.sh`, which ran
+`find target/release -maxdepth 2 -name '*.dSYM' -type d -prune -exec rm -rf` right after the cargo build.
+
+- Inferred from source: cargo 0.96 copies a binary's `.dSYM` up to `target/release/goat2-host.dSYM` as a relative
+  symlink to `deps/goat2_host-<hash>.dSYM` (cargo-util `paths.rs:624-637`, `compilation_files.rs:452-498`, with or
+  without `strip`). The cleanup's `-type d` deleted the real folder in `deps/` and left the link dangling, so
+  excluding only the link path would not have kept the symbols either. rustc 1.95 runs `dsymutil` before it strips
+  (`link.rs:985-1003`, then `:1018-1035`), so the package-level `strip="symbols"` in `build-dev-app.sh` does not stop it.
+- Fix on `fix/release-keep-host-dsym-for-archive`: the cleanup is now `remove_release_dsyms` in `build-dev-app.sh`.
+  With `GOAT2_KEEP_HOST_DSYM=1`, which only the release workflow's macOS build step sets, it keeps
+  `target/release/goat2-host.dSYM` and the folder it resolves to. It removes every other `.dSYM`, links included. The
+  app check that refuses any `.dSYM` in the bundle is unchanged. The archive step zips the resolved folder as
+  `goat2-host.dSYM` and then deletes the link and the folder.
+- Proof: `bash scripts/test-release-dsym-cleanup.sh`, added to the Repo Hygiene job in `.github/workflows/ci.yml`,
+  passes 18 checks. It fails on the base `build-dev-app.sh` and on a variant that keeps only the link path. The archive
+  step ran on Linux with stand-ins for `dwarfdump`, `nm`, `otool`, `ditto` and `stat`, on a cargo-shaped fixture. It
+  exited 0, the zip held `goat2-host.dSYM/Contents/Resources/DWARF/goat2_host-1a2b`, and the link and folder were gone.
+- NOT RUN: a macOS release build. The next `goat2-release.yml` run (a dry run is enough) is the proof on the real runner.

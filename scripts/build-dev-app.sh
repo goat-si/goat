@@ -900,9 +900,24 @@ if [[ "$CHANNEL" != "dev" ]]; then
   fi
   [[ -f "$PEN_RUST_BIN" && ! -L "$PEN_RUST_BIN" ]] || { echo "goat2-pen-rust is missing at $PEN_RUST_BIN: not building $APP_NAME" >&2; exit 1; }
 fi
-# No .dSYM bundles (AGENTS.md disk hygiene): the workspace profiles set debug = false, so none should exist;
-# remove any a tool left next to the release executables anyway.
-find "$REPO/target/release" -maxdepth 2 -name '*.dSYM' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+# remove_release_dsyms <release dir>: no .dSYM bundles (AGENTS.md disk hygiene). The workspace profiles set debug = false,
+# so none should exist. This removes any a tool left beside the release executables, both the folders and cargo's links
+# to them (cargo makes target/release/<bin>.dSYM a symlink to deps/<bin>-<hash>.dSYM). With GOAT2_KEEP_HOST_DSYM=1 it
+# keeps target/release/goat2-host.dSYM and the folder that link resolves to. The release workflow sets it, archives
+# them as goat2-host-<commit>.dSYM.zip and then deletes them. None of them enters the app: the bundle check below
+# refuses any .dSYM in it. scripts/test-release-dsym-cleanup.sh runs this function.
+remove_release_dsyms() {
+  local dir keep_link="" keep_dir=""
+  dir="$(cd "$1" 2>/dev/null && pwd -P)" || return 0
+  if [[ "${GOAT2_KEEP_HOST_DSYM:-}" == 1 && -d "$dir/goat2-host.dSYM" ]]; then
+    keep_link="$dir/goat2-host.dSYM"
+    keep_dir="$(cd "$keep_link" && pwd -P)"
+  fi
+  # An empty keep path matches no path, so without GOAT2_KEEP_HOST_DSYM=1 every .dSYM goes.
+  find "$dir" -maxdepth 2 -name '*.dSYM' \( -type d -o -type l \) -prune ! -path "$keep_link" ! -path "$keep_dir" \
+    -exec rm -rf {} + 2>/dev/null || true
+}
+remove_release_dsyms "$REPO/target/release"
 
 echo "==> apps/web (vite build)"
 # Packaged assets must resolve relative to the renderer's document URL.

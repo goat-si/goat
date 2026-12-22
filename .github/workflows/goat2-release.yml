@@ -629,11 +629,14 @@ jobs:
       # it strips the binary (Cargo.toml [profile.release] strip = "symbols"). The shipped binary keeps no symbols and its
       # size, and target/release/goat2-host.dSYM (same LC_UUID) names the functions and lines behind sample and spindump
       # addresses. Only this macOS leg sets it, so the other legs and the phone library keep the release profile as is.
+      # GOAT2_KEEP_HOST_DSYM=1 stops build-dev-app.sh's .dSYM cleanup from deleting goat2-host's (only that one) before
+      # the next step archives it. The app still gets no .dSYM, which build-dev-app.sh checks.
       - name: Build signed macOS application
         shell: bash
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
+          GOAT2_KEEP_HOST_DSYM: "1"
         run: |
           set -euo pipefail
           : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
@@ -645,7 +648,8 @@ jobs:
 
       # goat2-host-<commit>.dSYM.zip holds the symbols of the goat2-host this run ships. It is checked against the copy in
       # the app (same UUID) and kept as a workflow artifact, never as a release asset. To symbolicate a sample, run
-      # atos -o goat2-host.dSYM/Contents/Resources/DWARF/goat2-host -arch arm64 -l <load address> <address>.
+      # atos -o goat2-host.dSYM/Contents/Resources/DWARF/<file> -arch arm64 -l <load address> <address>. The one DWARF
+      # file is named after the deps/goat2_host-<hash> binary dsymutil ran on.
       - name: Archive goat2-host debug symbols
         shell: bash
         run: |
@@ -682,7 +686,16 @@ jobs:
           fi
           mkdir -p release-symbols
           archive="release-symbols/goat2-host-$SHA.dSYM.zip"
-          ditto -c -k --keepParent "$dsym" "$archive"
+          # Cargo makes target/release/goat2-host.dSYM a symlink to deps/goat2_host-<hash>.dSYM. The archive holds the
+          # folder it resolves to, under the name goat2-host.dSYM.
+          dsym_dir="$(cd "$dsym" && pwd -P)"
+          stage="$RUNNER_TEMP/goat2-host-symbols"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          ditto "$dsym_dir" "$stage/goat2-host.dSYM"
+          ditto -c -k --keepParent "$stage/goat2-host.dSYM" "$archive"
+          # The mac-studio runner keeps its disk between jobs, so the archived symbols leave the checkout now.
+          rm -rf "$stage" "$dsym_dir" "$dsym"
           {
             echo "### goat2-host symbols"
             echo "- commit (GOAT2Commit): \`$SHA\`, UUID \`$dsym_uuid\`"

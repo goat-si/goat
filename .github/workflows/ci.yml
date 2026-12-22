@@ -935,6 +935,13 @@ jobs:
         shell: bash
         run: bash scripts/test-mac-sign-identity.sh && node --test scripts/bench-cua-dev.test.ts scripts/stage-speech-engine.test.ts
 
+      # The .dSYM cleanup after build-dev-app.sh's release cargo build (bash, find and ln only, on a fake target/release).
+      # GOAT2_KEEP_HOST_DSYM=1 keeps goat2-host's symbols and cargo's link to them for the release archive, and every
+      # other .dSYM goes. Nightly 20261222.1 failed when the cleanup deleted them before the archive step.
+      - name: Test the release .dSYM cleanup
+        shell: bash
+        run: bash scripts/test-release-dsym-cleanup.sh
+
       # Surface parity gates across the Rust host, Go Pen 2, Web/Desktop and Mobile (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
       # manifest, golden vector registry and exhaustive switches on every event; on a pull request also the paired
