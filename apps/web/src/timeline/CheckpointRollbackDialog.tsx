@@ -5,7 +5,6 @@
 import { useEffect, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import {
   AlertDialog,
   AlertDialogDescription,
@@ -21,7 +20,7 @@ import {
 } from "../state/checkpointRollback.ts";
 import {
   previewCheckpointRestore,
-  useCheckpointPlanSupported,
+  useCheckpointPlanServed,
   type CheckpointPreview,
 } from "../state/checkpointPlanRestore.ts";
 import { CheckpointRestorePreview } from "./CheckpointRestorePreview.tsx";
@@ -84,11 +83,10 @@ export function CheckpointRollbackDialog({
   const requestKey =
     request !== null ? `${request.threadId}:${request.turn}:${request.source}` : null;
   const requestThreadId = request?.threadId ?? null;
-  const planServed = useHostStatusFlag(client, (c) => c.checkpointRestorePlan?.());
-  const planSupported = useCheckpointPlanSupported(client, requestThreadId);
+  const planServed = useCheckpointPlanServed(client, requestThreadId);
   // A reconnect clears the flag until the host's next status, and a full card sync can drop the card for a moment: a
   // request that previewed a plan never falls to the revert flow meanwhile, which would offer the restore its plan refused.
-  const planActive = planSupported || (planServed !== false && request !== null && planCheck?.request === request);
+  const planActive = planServed === true || (planServed !== false && request !== null && planCheck?.request === request);
 
   // ratchet-allow react-effect-hooks -- fetches fresh external-edit restoreSafety when the rollback dialog opens
   useEffect(() => {

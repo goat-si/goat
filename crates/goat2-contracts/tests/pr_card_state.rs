@@ -346,6 +346,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_thread_workspace: false,
         remote_remove_worktree: false,
         remote_worktree_scripts: false,
+        remote_conversation_branching: false,
         storage_cleanup_background: false,
         remote_merge_and_receipts: false,
         soft_delete_receipts: None,

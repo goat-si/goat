@@ -1139,6 +1139,130 @@ fn storage_scan_never_offers_temp_folders_for_deletion() {
     assert!(dir.path().join("tmp/scratch/a.tmp").exists());
 }
 
+/// Named, approved, deleted: the trash at once whatever its age, the temp folder of agents after a
+/// week without use. What a week-old temp folder holds that may still matter stays, and neither is
+/// ever part of the default selection.
+#[cfg(unix)]
+#[test]
+fn trash_and_unused_agent_temp_are_removable_when_a_person_names_them() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+    let put = |path: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![7u8; 9000]).unwrap();
+    };
+    put("trash/worktrees/lane-1/.git");
+    put("trash/worktrees/lane-1/target/out.bin");
+    put("trash/worktrees/lane-2/keep.txt");
+    put("antigravity-tmp/ac0a3dfd6ddd/old/a.txt");
+    put("antigravity-tmp/ac0a3dfd6ddd/checkout/.git/HEAD");
+    let outside = dir.path().join("outside.txt");
+    fs::write(&outside, "kept").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.path().join("trash/worktrees/lane-1/link")).unwrap();
+
+    let clock_now = Arc::new(Mutex::new(Utc::now()));
+    let clock_ref = clock_now.clone();
+    let guard = StorageConsentGuard::with_ttl_and_clock(
+        dir.path().to_path_buf(),
+        "env-trash".to_owned(),
+        Duration::from_secs(60 * 60),
+        Arc::new(move || *clock_ref.lock().unwrap()),
+    );
+    let offered = |kind: StorageItemKind| {
+        let items = guard.scan().items;
+        items
+            .into_iter()
+            .filter(|i| i.kind == kind)
+            .collect::<Vec<_>>()
+    };
+    let clean = |item: &StorageUsageItem| {
+        let sel = vec![StorageCleanSelection {
+            id: item.id.clone(),
+            token: item.token.clone(),
+        }];
+        let StorageCompactionOutcome::NeedsConsent { ticket } =
+            guard.request_or_execute(false, Some(sel.clone()), None, "agent", None)
+        else {
+            panic!("a deletion needs a person");
+        };
+        guard.approve_ticket(&ticket.approval_id).unwrap();
+        match guard.request_or_execute(false, Some(sel), Some(&ticket.approval_id), "agent", None) {
+            StorageCompactionOutcome::Executed { results, .. } => results[0].clone(),
+            other => panic!("expected Executed, got {other:?}"),
+        }
+    };
+
+    assert!(offered(StorageItemKind::AgentTemp).is_empty(), "used today");
+    let trash = offered(StorageItemKind::Trash);
+    assert_eq!(trash.len(), 2);
+    assert!(
+        trash
+            .iter()
+            .all(|i| i.state == StorageItemState::Removable && !i.selected && i.bytes >= 9000)
+    );
+    match guard.request_or_execute(true, None, None, "agent", None) {
+        StorageCompactionOutcome::Preview { items, .. } => {
+            assert!(items.iter().all(|i| i.kind == StorageItemKind::RotatedLogs));
+        }
+        other => panic!("expected Preview, got {other:?}"),
+    }
+
+    let done = clean(&trash[0]);
+    assert_eq!(done.outcome, "removed", "{done:?}");
+    assert!(done.bytes >= 18_000);
+    assert!(!dir.path().join("trash/worktrees/lane-1").exists());
+    assert!(dir.path().join("trash/worktrees/lane-2/keep.txt").exists());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "kept");
+
+    *clock_now.lock().unwrap() += chrono::Duration::days(9);
+    let temp = offered(StorageItemKind::AgentTemp);
+    assert_eq!(temp.len(), 1);
+    assert_eq!(temp[0].state, StorageItemState::Removable);
+    assert!(!temp[0].selected);
+    let done = clean(&temp[0]);
+    assert_eq!(done.outcome, "removed", "{done:?}");
+    let root = dir.path().join("antigravity-tmp/ac0a3dfd6ddd");
+    assert!(!root.join("old").exists());
+    assert!(root.join("checkout/.git/HEAD").exists());
+    assert!(offered(StorageItemKind::AgentTemp).is_empty());
+}
+
+/// Another folder under an approved name is not what the person saw.
+#[cfg(unix)]
+#[test]
+fn trash_replaced_after_the_approval_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let lane = dir.path().join("trash/worktrees/lane");
+    fs::create_dir_all(&lane).unwrap();
+    let guard = StorageConsentGuard::new(dir.path().to_path_buf(), "env-swap".to_owned());
+    let item = guard
+        .scan()
+        .items
+        .into_iter()
+        .find(|i| i.kind == StorageItemKind::Trash)
+        .unwrap();
+    let sel = vec![StorageCleanSelection {
+        id: item.id,
+        token: item.token,
+    }];
+    let StorageCompactionOutcome::NeedsConsent { ticket } =
+        guard.request_or_execute(false, Some(sel.clone()), None, "agent", None)
+    else {
+        panic!("a deletion needs a person");
+    };
+    guard.approve_ticket(&ticket.approval_id).unwrap();
+    fs::rename(&lane, dir.path().join("moved")).unwrap();
+    fs::create_dir(&lane).unwrap();
+    fs::write(lane.join("new.txt"), "new").unwrap();
+    if let StorageCompactionOutcome::Executed { results, .. } =
+        guard.request_or_execute(false, Some(sel), Some(&ticket.approval_id), "agent", None)
+    {
+        assert_ne!(results[0].outcome, "removed", "{results:?}");
+    }
+    assert_eq!(fs::read_to_string(lane.join("new.txt")).unwrap(), "new");
+}
+
 /// A rotated log swapped for another file with the same name, length and modification time
 /// between approval and deletion is a different file: the approval does not cover it.
 #[cfg(unix)]

@@ -40,7 +40,11 @@ fn busy(message: &str) -> CheckpointPlanError {
     CheckpointPlanError::refused(refusal(CheckpointRestoreRefusalReason::Busy, message))
 }
 
-fn stale(expected: &str, actual: &str) -> CheckpointPlanError {
+/// The refusal of a plan the working tree no longer matches.
+pub fn stale_plan_refusal(
+    expected: &str,
+    actual: &str,
+) -> goat2_contracts::CheckpointRestoreRefusal {
     let mut refused = refusal(
         CheckpointRestoreRefusalReason::StalePlan,
         "Files changed since the preview. Review the new plan before restoring.",
@@ -48,7 +52,11 @@ fn stale(expected: &str, actual: &str) -> CheckpointPlanError {
     refused.alternatives.clear();
     refused.expected_plan_hash = Some(expected.to_owned());
     refused.actual_plan_hash = Some(actual.to_owned());
-    CheckpointPlanError::refused(refused)
+    refused
+}
+
+fn stale(expected: &str, actual: &str) -> CheckpointPlanError {
+    CheckpointPlanError::refused(stale_plan_refusal(expected, actual))
 }
 
 fn changed_during() -> CheckpointPlanError {

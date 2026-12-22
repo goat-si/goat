@@ -141,7 +141,7 @@ impl TurnMemoryReceiptStore {
         let mut persisted_rel_paths: HashSet<PathBuf> = HashSet::new();
         for (tid, receipts) in dirty_ram_threads {
             let rel = receipt_rel_path(&tid);
-            if let Ok(bytes) = serde_json::to_vec_pretty(&receipts)
+            if let Ok(bytes) = serde_json::to_vec(&receipts)
                 && atomic_write(root, &rel, &bytes).is_ok()
             {
                 persisted_rel_paths.insert(rel);
@@ -193,7 +193,7 @@ impl TurnMemoryReceiptStore {
                     changed = true;
                 }
             }
-            if changed && let Ok(bytes) = serde_json::to_vec_pretty(&list) {
+            if changed && let Ok(bytes) = serde_json::to_vec(&list) {
                 let _ = atomic_write(root, &rel, &bytes);
             }
         }

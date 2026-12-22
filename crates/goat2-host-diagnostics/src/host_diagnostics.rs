@@ -159,6 +159,10 @@ pub struct HostDiagnosticsSnapshot {
     pub storage: Option<StorageUsageReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir_volume: Option<DataDirVolumeProblem>,
+    /// What the automatic storage cleanup and the compaction of idle threads last did, by area, with
+    /// a `warning` where they make no progress.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub storage_reclaim: crate::reclaim::ReclaimReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pen_node: Option<PenNodeProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -669,6 +673,7 @@ impl HostDiagnostics {
             strays,
             storage,
             data_dir_volume: self.inner.data_dir_volume.get().cloned(),
+            storage_reclaim: self.inner.storage.reclaimer().report(),
             pen_node: self.pen_node(),
             pen_impl: self.pen_impl(),
             folders_not_responding: Vec::new(),

@@ -190,7 +190,12 @@ fn fails_closed_on_all_105_local_only_and_refused_remote_attempts() {
         );
     }
 
-    for refused in ["rewind_branch", "switch_branch"] {
+    for refused in [
+        "rewind_branch",
+        "switch_branch",
+        "checkpoint_restore",
+        "checkpoint_redo",
+    ] {
         assert_eq!(
             build_routed_rpc_envelope(refused, "{}", PEER_ENV, HUB_ENV, "req-1", Some("cid-1")),
             Err(RoutedRpcError::RemoteUnsupported {

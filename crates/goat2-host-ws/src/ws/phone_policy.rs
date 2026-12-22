@@ -203,22 +203,28 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ClearSession {
             machine: Some(_), ..
         }
-        | ClientFrame::RewindBranch {
-            machine: Some(_), ..
-        }
-        | ClientFrame::RewindBranch {
-            restore_checkpoint_turn: Some(_),
-            ..
-        }
-        | ClientFrame::SwitchBranch {
-            machine: Some(_), ..
-        }
         | ClientFrame::SlackChannel {
             machine: Some(_), ..
         }
         | ClientFrame::BotChannel {
             machine: Some(_), ..
         } => PhoneFramePolicy::LocalUiOnly,
+
+        // A rewind that restores files (here or on another machine) also needs `filesystem:write`, and the
+        // owning machine applies only the plan hash it previewed. Another machine's thread needs an owner phone.
+        ClientFrame::RewindBranch {
+            restore_checkpoint_turn: Some(_),
+            ..
+        } => PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:write"]),
+        ClientFrame::RewindBranch { machine: Some(_), .. }
+        | ClientFrame::SwitchBranch {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::OwnerScopes(&["orchestration:operate"]),
+        // The dry run reads changed paths and their diff and writes nothing: the plan a file-bearing rewind
+        // names. Applying a restore alone and undoing one stay desktop-only.
+        ClientFrame::CheckpointRestore { dry_run: true, .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:read"])
+        }
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }
@@ -796,7 +802,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Git branch delete & checkpoint file revert
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::RevertCheckpoint { .. }
-        | ClientFrame::CheckpointRestore { .. }
+        | ClientFrame::CheckpointRestore { dry_run: false, .. }
         | ClientFrame::CheckpointRedo { .. }
         // - Verdict 49: bot waits and the team routine catalog stay desktop-only (routine create and
         //   delete moved to owner phones with ROUTINE_WRITE_SCOPES, W2-B09)

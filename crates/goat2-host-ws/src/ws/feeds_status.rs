@@ -381,6 +381,9 @@ pub(super) async fn host_status(
                         remote_remove_worktree: true,
                         // ui_thread_control.worktree_scripts/1: Approve & Run for a thread on another machine.
                         remote_worktree_scripts: true,
+                        // ui_thread_control.branch/1: rewind, branch switch and checkpoint restore for a thread on
+                        // another machine.
+                        remote_conversation_branching: true,
                         // Lane WC: background cleanup answers and storage_cleanup_run frames, on a host
                         // that publishes run state (the same hook the cleanup feed uses).
                         storage_cleanup_background: host.watch_storage_cleanup_run().is_some(),

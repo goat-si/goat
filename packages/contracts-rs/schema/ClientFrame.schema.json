@@ -15344,7 +15344,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`); this host's threads only.",
+      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`).",
       "properties": {
         "checkpointId": {
           "pattern": "^turn:(0|[1-9][0-9]{0,8})$",
@@ -15356,6 +15356,10 @@
         "expectedPlanHash": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's other machine (needs host status `remoteConversationBranching`)."
         },
         "reqId": {
           "maxLength": 256,
@@ -15383,6 +15387,10 @@
       "additionalProperties": false,
       "description": "Bring back the files a `checkpoint_restore` replaced (part 2-02 §3.2): `redoId` is the\nid that restore (or the previous redo) answered. Answer: `checkpoint_redo` with the same\n`reqId` (a [crate::CheckpointRestoreAnswer] with a new `redoId`), or `error`.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's other machine (needs host status `remoteConversationBranching`)."
+        },
         "redoId": {
           "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
           "type": "string"

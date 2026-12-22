@@ -188,6 +188,7 @@ impl Store {
             .threads_dir()
             .join(format!(".trash-{}-{}", id.as_str(), random_hex(8)));
         fs::rename(&slot.dir, &trash)?;
+        self.cold_log.deleted(&self.root, id);
         // From here on, anyone who was waiting for this lock must not touch the path again, and the
         // delete is a fact: the in-memory removal always completes. Durability errors after this
         // point are reported at the end; the row is already marked dirty, so a start that finds it

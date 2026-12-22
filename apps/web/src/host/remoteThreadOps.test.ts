@@ -166,6 +166,35 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("rewinds, switches and restores files on a remote thread's machine only through a host that forwards branching", async () => {
+    const older = connected();
+    hostStatus(older.transport, { conversationBranching: true, checkpointRestorePlan: true, remotePanels: true, remoteThreadCommands: true });
+    expect(older.client.remoteConversationBranching()).toBe(false);
+    expect(await older.client.rewindBranch({ threadId: "t-remote", targetRunId: "r-1", newText: "x" })).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(await older.client.switchBranch({ threadId: "t-remote", targetRunId: "r-1" })).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    await expect(older.client.checkpointRestore({ threadId: "t-remote", checkpointId: "turn:0", dryRun: true })).rejects.toThrow("jun's MacBook Pro");
+    await expect(older.client.checkpointRedo({ threadId: "t-remote", redoId: "a".repeat(40) })).rejects.toThrow("jun's MacBook Pro");
+    const branching = (f: ClientFrame) => ["rewind_branch", "switch_branch", "checkpoint_restore", "checkpoint_redo"].includes(f.type);
+    expect(older.transport.sent.filter(branching)).toEqual([]);
+    older.client.close();
+
+    const { transport, client } = connected();
+    expect(client.remoteConversationBranching()).toBeNull();
+    hostStatus(transport, { remotePanels: true, remoteConversationBranching: true });
+    expect(client.remoteConversationBranching()).toBe(true);
+    void client.rewindBranch({ threadId: "t-remote", targetRunId: "r-1", newText: "x", restoreCheckpointTurn: 0, expectedPlanHash: "a".repeat(64) });
+    void client.switchBranch({ threadId: "t-remote", targetRunId: "r-1" });
+    void client.checkpointRestore({ threadId: "t-remote", checkpointId: "turn:0", dryRun: true }).catch(() => {});
+    void client.checkpointRedo({ threadId: "t-remote", redoId: "a".repeat(40) }).catch(() => {});
+    await Promise.resolve();
+    const sent = transport.sent.filter(branching);
+    expect(sent.map((f) => f.type).sort()).toEqual(["checkpoint_redo", "checkpoint_restore", "rewind_branch", "switch_branch"]);
+    for (const frame of sent) expect(frame).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" } });
+    void client.rewindBranch({ threadId: "t-local", targetRunId: "r-1" });
+    expect(transport.sent.at(-1)).not.toHaveProperty("machine");
+    client.close();
+  });
+
   it("gates remote memory and artifact searches on their own host capabilities", async () => {
     const { transport, client } = connected();
     const memory = { type: "memory_search", threadId: "t-remote", query: "term" } as const;

@@ -352,6 +352,26 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "action",
             "expectedRunId",
         ],
+        // ui_thread_control.branch/1: the owner's actor checks the turn, the plan hash and its worktree.
+        Some("rewind_branch") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetRunId",
+            "newText",
+            "attachments",
+            "contextRecords",
+            "restoreCheckpointTurn",
+            "expectedPlanHash",
+        ],
+        Some("switch_branch") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetRunId",
+        ],
         // ui_thread_control.mcp_apps/1: never `machine` (no second hop).
         Some("mcp_app_request") => &[
             "type",

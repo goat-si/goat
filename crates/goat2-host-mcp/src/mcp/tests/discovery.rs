@@ -334,6 +334,21 @@ async fn goat_call_lists_only_required_path_and_args_and_still_resolves_legacy_a
     assert_eq!(host.routes.lock().unwrap().len(), 3);
 }
 
+/// Drops the whitespace that carries no meaning in a TypeScript declaration (next to punctuation),
+/// so the spaced and the compact spelling of a contract compare equal. A space between two words
+/// stays, as one space.
+fn compact_ts(source: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut compact = String::with_capacity(source.len());
+    for token in source.split_whitespace() {
+        if compact.ends_with(is_word) && token.starts_with(is_word) {
+            compact.push(' ');
+        }
+        compact.push_str(token);
+    }
+    compact
+}
+
 #[tokio::test]
 async fn goat_screen_run_metadata_and_screen_target_api_parity() {
     let (url, _) = serve().await;
@@ -350,7 +365,7 @@ async fn goat_screen_run_metadata_and_screen_target_api_parity() {
 
     let described = call(&url, "good", "goat_describe", json!({"path": "screen.run"})).await;
     assert_eq!(described["status"], "ok", "{described}");
-    let guide = described["value"]["entry"]["guide"].as_str().unwrap();
+    let guide = compact_ts(described["value"]["entry"]["guide"].as_str().unwrap());
     for needle in [
         "screen-target/36",
         "ElementHandle",
@@ -371,10 +386,14 @@ async fn goat_screen_run_metadata_and_screen_target_api_parity() {
         "state: object",
         "ScreenError",
     ] {
-        assert!(guide.contains(needle), "screen.run guide missing {needle}");
+        assert!(
+            guide.contains(&compact_ts(needle)),
+            "screen.run guide missing {needle}"
+        );
     }
-    // Every method declared on TargetBase, Tab, and App in SCREEN_TARGET_API must exist in
-    // goat2-screen-cell's known target method list (never hallucinated methods).
+    // Every method declared on TargetBase, Tab, and App in SCREEN_TARGET_API and
+    // SCREEN_TARGET_API_CORE must exist in goat2-screen-cell's known target method list (never
+    // hallucinated methods).
     for forbidden in ["readPage(", "invokeMenu(", "getAccessibilityTree("] {
         assert!(
             !guide.contains(forbidden),
@@ -394,6 +413,7 @@ async fn goat_screen_run_metadata_and_screen_target_api_parity() {
         "verify",
         "rightClick",
         "selectText",
+        "selectOption",
         "pressKey",
         "typeText",
         "fillLogin",
@@ -447,64 +467,72 @@ async fn goat_screen_run_metadata_and_screen_target_api_parity() {
     ]
     .into_iter()
     .collect();
-    let mut in_target_interface = false;
-    let mut checked_methods = 0usize;
-    for line in super::SCREEN_TARGET_API.lines() {
-        let code = line.split("//").next().unwrap_or("");
-        let body = if code.starts_with("interface TargetBase")
-            || code.starts_with("interface Tab ")
-            || code.starts_with("interface App ")
-        {
-            in_target_interface = true;
-            code.split_once('{').map_or("", |(_, after)| after)
-        } else if code.starts_with("declare const ") || code.starts_with("interface Observation") {
-            in_target_interface = false;
-            continue;
-        } else if in_target_interface {
-            code
-        } else {
-            continue;
-        };
-        let mut depth = 0usize;
-        let mut start = 0usize;
-        let bytes = body.as_bytes();
-        for (idx, &b) in bytes.iter().enumerate() {
-            match b {
-                b'{' | b'(' => depth += 1,
-                b'}' | b')' => depth = depth.saturating_sub(1),
-                b';' if depth == 0 => {
-                    let stmt = body[start..idx].trim();
-                    if let Some((name, _)) = stmt.split_once('(') {
-                        let name = name.trim();
-                        if !name.is_empty()
-                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        {
-                            assert!(
-                                known_target_methods.contains(name),
-                                "SCREEN_TARGET_API declares target method `{name}` not in screen-cell prelude"
-                            );
-                            checked_methods += 1;
+    for (contract, api) in [
+        ("SCREEN_TARGET_API", super::SCREEN_TARGET_API),
+        (
+            "SCREEN_TARGET_API_CORE",
+            goat2_host_mcp_catalog::SCREEN_TARGET_API_CORE,
+        ),
+    ] {
+        let mut in_target_interface = false;
+        let mut checked_methods = 0usize;
+        for line in api.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let body = if code.starts_with("interface TargetBase")
+                || code.starts_with("interface Tab ")
+                || code.starts_with("interface App ")
+            {
+                in_target_interface = true;
+                code.split_once('{').map_or("", |(_, after)| after)
+            } else if code.starts_with("declare const ") || code.starts_with("interface ") {
+                in_target_interface = false;
+                continue;
+            } else if in_target_interface {
+                code
+            } else {
+                continue;
+            };
+            let mut depth = 0usize;
+            let mut start = 0usize;
+            let bytes = body.as_bytes();
+            for (idx, &b) in bytes.iter().enumerate() {
+                match b {
+                    b'{' | b'(' => depth += 1,
+                    b'}' | b')' => depth = depth.saturating_sub(1),
+                    b';' if depth == 0 => {
+                        let stmt = body[start..idx].trim();
+                        if let Some((name, _)) = stmt.split_once('(') {
+                            let name = name.trim();
+                            if !name.is_empty()
+                                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            {
+                                assert!(
+                                    known_target_methods.contains(name),
+                                    "{contract} declares target method `{name}` not in screen-cell prelude"
+                                );
+                                checked_methods += 1;
+                            }
                         }
+                        start = idx + 1;
                     }
-                    start = idx + 1;
+                    _ => {}
                 }
-                _ => {}
+            }
+            let tail = body[start..].trim().trim_end_matches('}').trim();
+            if let Some((name, _)) = tail.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    assert!(
+                        known_target_methods.contains(name),
+                        "{contract} declares target method `{name}` not in screen-cell prelude"
+                    );
+                    checked_methods += 1;
+                }
             }
         }
-        let tail = body[start..].trim().trim_end_matches('}').trim();
-        if let Some((name, _)) = tail.split_once('(') {
-            let name = name.trim();
-            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                assert!(
-                    known_target_methods.contains(name),
-                    "SCREEN_TARGET_API declares target method `{name}` not in screen-cell prelude"
-                );
-                checked_methods += 1;
-            }
-        }
+        assert!(
+            checked_methods >= 28,
+            "expected to audit >= 28 target methods in {contract}, audited {checked_methods}"
+        );
     }
-    assert!(
-        checked_methods >= 28,
-        "expected to audit >= 28 target methods, audited {checked_methods}"
-    );
 }

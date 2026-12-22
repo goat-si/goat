@@ -41774,6 +41774,10 @@
           "description": "This host also routes machine-targeted `computer_use_permissions` to the named Pen peer\n(Settings > Computer use for another machine: its permissions, helper and readiness).\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteConversationBranching": {
+          "description": "This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming\nanother machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older\nhost refuses the machine, so a client never sends these frames for a remote thread.",
+          "type": "boolean"
+        },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
