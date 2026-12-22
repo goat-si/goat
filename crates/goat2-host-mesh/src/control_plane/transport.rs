@@ -638,7 +638,7 @@ impl ClusterTransport {
 }
 
 /// The one place that says a control peer does not answer: the host's log leaves out openraft's
-/// line for every failed call ([goat2_host::logging]).
+/// line for every failed call (goat2-host src/logging.rs).
 fn log_peer(report: PeerReport) {
     let PeerReport {
         target: node_id,

@@ -121,6 +121,8 @@ struct PeerState {
     epoch: u64,
     streak: Option<Streak>,
     wait_until: Option<Instant>,
+    /// Why the latest dial or line failed.
+    last_failure: String,
     next_dial: u64,
     dials: [Option<Dial>; 3],
     line_task: Option<AbortOnDrop>,
@@ -145,6 +147,7 @@ impl Peer {
                 epoch: 0,
                 streak: None,
                 wait_until: None,
+                last_failure: String::new(),
                 next_dial: 0,
                 dials: [None, None, None],
                 line_task: None,
@@ -190,7 +193,7 @@ impl Peer {
             };
             let all_answered = run_client_line(stream, rx, stall, answered).await;
             if !all_answered && let Some(peer) = peer.upgrade() {
-                peer.lock().failed(epoch, timings);
+                peer.lock().failed(epoch, "it hung up on a call", timings);
             }
         });
         state.line_task = Some(AbortOnDrop(task.abort_handle()));
@@ -209,10 +212,11 @@ impl PeerState {
         self.wait_until = None;
     }
 
-    fn failed(&mut self, epoch: u64, timings: ControlTimings) {
+    fn failed(&mut self, epoch: u64, why: &str, timings: ControlTimings) {
         if epoch != self.epoch {
             return;
         }
+        why.clone_into(&mut self.last_failure);
         let now = Instant::now();
         let streak = self.streak.get_or_insert(Streak {
             since: now,
@@ -418,7 +422,9 @@ impl<D: Dialer> Gate<D> {
         attempt.ended = true;
         let failure = match &result {
             Ok(response) => refusal(response),
-            Err(e) => Some(e.to_string()),
+            Err(TransportError::Unreachable(why) | TransportError::Network(why)) => {
+                Some(why.clone())
+            }
         };
         self.note(&peer, target, failure);
         result
@@ -453,7 +459,8 @@ impl<D: Dialer> Gate<D> {
                 let now = Instant::now();
                 if paced && let Some(until) = state.wait_until.filter(|until| *until > now) {
                     return Err(TransportError::Unreachable(format!(
-                        "it did not answer, next dial in {} ms",
+                        "{} (next dial in {} ms)",
+                        state.last_failure,
                         (until - now).as_millis()
                     )));
                 }
@@ -506,14 +513,16 @@ impl<D: Dialer> Gate<D> {
                     None
                 }
                 Ok(Err(e)) => {
+                    let why = e.to_string();
                     if !LocalRefusal::is(&e) {
-                        state.failed(epoch, timings);
+                        state.failed(epoch, &why, timings);
                     }
-                    Some(e.to_string())
+                    Some(why)
                 }
                 Err(_) => {
-                    state.failed(epoch, timings);
-                    Some(format!("no connection within {} ms", limit.as_millis()))
+                    let why = format!("no connection within {} ms", limit.as_millis());
+                    state.failed(epoch, &why, timings);
+                    Some(why)
                 }
             };
             if error.is_some() {
