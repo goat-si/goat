@@ -7,7 +7,7 @@
 //! answer passes the static rules and every value the masking knows for the tab (cookies and
 //! sensitive field values); a fetch whose values cannot be learned is refused.
 
-use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
+use super::dynamic_secrets::DynamicSecretRedactor;
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::tab::{OpError, TabHandle};
 use base64::Engine as _;
@@ -93,6 +93,11 @@ pub(crate) async fn fetch_value(
     format: &str,
     max_chars: usize,
 ) -> Result<Value, Value> {
+    // The person's blocked hosts and the agent access switch are checked before the page is asked, as
+    // for a navigation; the request guard still judges the request and every redirect.
+    if (handle.browser.policy)().refusal(parsed.as_str()).is_some() {
+        return Err(refused("blocked_host"));
+    }
     let left = handle.deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(refused("expired"));
@@ -118,17 +123,10 @@ pub(crate) async fn fetch_value(
         Err(OpError::Expired) => return Err(refused("expired")),
         Err(OpError::Closed) => return Err(refused("tab_closed")),
     };
-    let Some(mut values) = super::ops::known_secrets(handle).await else {
+    let Some(secrets) = super::ops::known_and_seen_secrets(handle).await else {
         return Err(refused("redaction_refused"));
     };
-    let Some(seen) = super::ops::seen_secrets(handle) else {
-        return Err(refused("redaction_refused"));
-    };
-    values.extend(seen);
-    let redactor = DynamicSecretRedactor::new(&DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: values,
-    });
+    let redactor = DynamicSecretRedactor::new(&secrets);
     let scrub_text = |s: &str| {
         let text = super::redact::redact_observed_text(s);
         match &redactor {

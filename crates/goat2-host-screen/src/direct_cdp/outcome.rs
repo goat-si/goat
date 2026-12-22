@@ -33,9 +33,16 @@ pub(crate) fn lost_channel() -> Value {
     json!({"kind": "unknown", "reason": "lost_channel"})
 }
 
-/// Whether the outcome is the unknown kind (latches the tab's unknown-effect guard).
+/// {kind:"unknown", reason:"evaluation_failed"}: the expression threw in the page after it started, so
+/// earlier statements may have taken effect. Its end is known, so it does not latch the tab.
+pub(crate) fn evaluation_failed() -> Value {
+    json!({"kind": "unknown", "reason": "evaluation_failed"})
+}
+
+/// Whether the outcome leaves the tab's state unknown (latches the tab's unknown-effect guard).
 pub(crate) fn is_unknown(outcome: &Value) -> bool {
     outcome.get("kind").and_then(Value::as_str) == Some("unknown")
+        && outcome.get("reason").and_then(Value::as_str) != Some("evaluation_failed")
 }
 
 /// The serialized size budget of a value (the contract's ScreenRelayValue cap).

@@ -26,11 +26,25 @@ enum Nav {
 /// deadline a navigation whose document committed counts as landed (it keeps loading its subresources); one that
 /// never committed is stopped and is lost. A navigation left pending would hold every later page-script call on the
 /// tab (observe, read, status) until its own deadline, so the tab could never be observed back to usable.
+///
+/// A loopback origin is granted to the tab's context for the navigation itself and stays granted only when the
+/// navigation landed: a failed, blocked, expired or cancelled one leaves nothing a later page could use.
 async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
-    let browser = &handle.browser;
-    if browser.egress.allow_loopback {
-        handle.with_tab(|t| t.context.grants.grant(url));
+    let grant = if handle.browser.egress.allow_loopback {
+        handle.with_tab(|t| t.context.grants.begin(url)).flatten()
+    } else {
+        None
+    };
+    let nav = drive_navigation(handle, url).await;
+    if matches!(nav, Nav::Done)
+        && let Some(grant) = grant
+    {
+        grant.commit();
     }
+    nav
+}
+
+async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
     let Some(before) = handle.with_tab(|t| {
         t.load_fired = false;
         t.nav_phase = "loading";
@@ -120,11 +134,7 @@ pub(crate) async fn safe_page_text(
         return (withheld.clone(), withheld);
     };
     let (url, title) = (redact_url(raw_url), redact_observed_text(raw_title));
-    let snapshot = super::dynamic_secrets::DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: secrets,
-    };
-    match super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
+    match super::dynamic_secrets::DynamicSecretRedactor::new(&secrets) {
         Some(redactor) => (redactor.redact_text(&url), redactor.redact_text(&title)),
         None => (url, title),
     }

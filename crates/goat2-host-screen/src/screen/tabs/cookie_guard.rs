@@ -2,9 +2,11 @@
 //! member analyzer that refuses expressions reading or modifying browser cookies, Web Storage,
 //! IndexedDB, Cache Storage, `navigator.credentials`, or `performance.getEntries*` (including
 //! object aliasing, container/function return flow, template-literal and dynamic bracket
-//! obfuscation, reflection, and dynamic eval).
+//! obfuscation, reflection, and dynamic eval), or that open connections, wrap or enumerate host
+//! objects, or add script elements ([host_access]).
 
 mod aliases;
+mod host_access;
 #[cfg(test)]
 mod tests;
 mod timers;
@@ -16,6 +18,7 @@ use self::aliases::{
     find_matching_paren_end, is_dot, match_method_after, match_simple_member_name, skip_opt_dot,
     slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
+use self::host_access::{reads_host_wholesale, uses_blocked_api};
 use self::timers::{timer_callbacks, timer_runs_text};
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +49,14 @@ const BLOCKED_REFLECT_PROPS: &[&str] = &[
     "getEntries",
     "getEntriesByType",
     "getEntriesByName",
+    "fetch",
+    "XMLHttpRequest",
+    "sendBeacon",
+    "WebSocket",
+    "EventSource",
+    "Proxy",
+    "createElement",
+    "createElementNS",
 ];
 /// Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`).
 const CODE_SINK_KEYS: &[&str] = &[
@@ -359,6 +370,9 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
     let member_of = |access: usize, host: &str| {
         access >= 2 && ident_at(tokens, access - 1) == Some(host) && is_dot(tokens.get(access - 2))
     };
+    if !in_string && uses_blocked_api(tokens, &base_is_plain) {
+        return true;
+    }
     let (mut lookup, mut reflect_name) = (false, false);
     for i in 0..tokens.len() {
         let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
@@ -490,6 +504,10 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8) -> bool {
     let aliases = collect_sensitive_aliases(&tokens);
     let sensitive = build_sensitive_target_prefix(&tokens, &aliases);
     let reflect_strs = build_str_prefix(&tokens, BLOCKED_REFLECT_PROPS);
+    let names_host = sensitive.last().is_some_and(|&count| count > 0);
+    if !in_string && reads_host_wholesale(&tokens, &aliases, names_host) {
+        return true;
+    }
     let is_blocked_at =
         |pos: usize, kind: HostKind| is_sensitive_host_member_blocked(&tokens, pos, kind);
 

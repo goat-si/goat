@@ -128,7 +128,14 @@ pub(crate) struct FieldDescriptor {
 }
 
 pub(crate) fn contains_luhn_card_number(s: &str) -> bool {
+    !card_number_spans(s).is_empty()
+}
+/// Byte ranges of the payment card numbers in s, in order and without overlaps. From each start the
+/// longest run of 13 to 19 digits that passes the Luhn check counts, to the end of its digit group, so a
+/// shorter run that passes by chance never leaves the last digits of a number in view.
+fn card_number_spans(s: &str) -> Vec<(usize, usize)> {
     let bytes = s.as_bytes();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     for start in 0..bytes.len() {
         if !bytes[start].is_ascii_digit()
             || (start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'-'))
@@ -136,7 +143,8 @@ pub(crate) fn contains_luhn_card_number(s: &str) -> bool {
             continue;
         }
         let mut digits = Vec::new();
-        for &b in &bytes[start..] {
+        let mut end = None;
+        for (at, &b) in bytes.iter().enumerate().skip(start) {
             if b.is_ascii_digit() {
                 digits.push(b - b'0');
             } else if b != b' ' && b != b'-' {
@@ -155,13 +163,35 @@ pub(crate) fn contains_luhn_card_number(s: &str) -> bool {
                         if n > 9 { n - 9 } else { n }
                     })
                     .sum();
-                if sum.is_multiple_of(10) && matches!(digits[0], 2..=6 | 9) {
-                    return true;
+                if b.is_ascii_digit() && sum.is_multiple_of(10) && matches!(digits[0], 2..=6 | 9) {
+                    end = Some(at + 1);
                 }
             }
         }
+        let Some(mut end) = end else {
+            continue;
+        };
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        match spans.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => spans.push((start, end)),
+        }
     }
-    false
+    spans
+}
+/// Replaces every payment card number in s and keeps the text around it.
+fn mask_card_numbers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut from = 0;
+    for (start, end) in card_number_spans(s) {
+        out.push_str(&s[from..start]);
+        out.push_str("[REDACTED]");
+        from = end;
+    }
+    out.push_str(&s[from..]);
+    out
 }
 pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     let t = d.type_.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -268,6 +298,20 @@ pub(crate) fn redact_url(raw: &str) -> String {
     }
     redact::redact_text(u.as_str())
 }
+/// First host labels of sign-in, identity, payment and credential pages: the one list for omitted
+/// subframes and for origins whose closed shadow roots and file choosers stay out of reach.
+const SENSITIVE_HOST_LABELS: &[&str] = &[
+    "account", "accounts", "auth", "billing", "card", "cert", "checkout", "id", "identity", "idp",
+    "login", "oauth", "passkey", "pay", "payment", "payments", "pg", "signin", "sso", "vault",
+];
+/// Whether the first label of host names a sign-in, payment or credential page.
+pub(crate) fn has_sensitive_host_label(host: &str) -> bool {
+    host.split('.').next().is_some_and(|first| {
+        SENSITIVE_HOST_LABELS
+            .iter()
+            .any(|label| first.eq_ignore_ascii_case(label))
+    })
+}
 pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
@@ -278,12 +322,7 @@ pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let first = host.split('.').next().unwrap_or("");
-    [
-        "auth", "login", "signin", "sso", "oauth", "account", "accounts", "id", "checkout", "pay",
-        "billing", "vault",
-    ]
-    .contains(&first)
+    has_sensitive_host_label(host)
         || goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some()
 }
 /// Fixed 8-bullet mask replacing password bullet runs in AX trees and observed text so password
@@ -398,11 +437,8 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
 }
 
 pub(crate) fn redact_observed_text(raw: &str) -> String {
-    let bullet_masked = mask_password_bullets(raw);
-    let raw = bullet_masked.as_str();
-    if contains_luhn_card_number(raw) {
-        return "[REDACTED]".into();
-    }
+    let masked = mask_card_numbers(&mask_password_bullets(raw));
+    let raw = masked.as_str();
     let mut out = String::new();
     for part in raw.split_inclusive(char::is_whitespace) {
         if let Some(sep) = part.find("://") {

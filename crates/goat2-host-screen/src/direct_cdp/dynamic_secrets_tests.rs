@@ -71,3 +71,30 @@ fn merge_deduplicates_and_omits_empty_values() {
         [("x".into(), "one".into()), ("x".into(), "two".into())]
     );
 }
+#[test]
+fn preference_cookies_are_spared_only_for_everyday_values() {
+    let r = DynamicSecretRedactor::new(&snap(
+        &[],
+        &[
+            ("theme", "midnight"),
+            ("lang", "aZ81vXw2Lk9pRt5sQq"),
+            ("_ga", "GA1.1.1234567890.1700000000"),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        r.redact_text("midnight aZ81vXw2Lk9pRt5sQq GA1.1.1234567890.1700000000"),
+        "midnight [REDACTED] GA1.1.1234567890.1700000000"
+    );
+    assert!(r.contains("x aZ81vXw2Lk9pRt5sQq"));
+    assert!(r.contains("aZ81vXw2\u{200b}Lk9pRt5sQq"));
+    assert!(!r.contains("midnight"));
+}
+#[test]
+fn secret_values_follow_the_cookie_rule() {
+    let secrets = snap(
+        &["hunter2"],
+        &[("theme", "midnight"), ("sid", "abc"), ("seen", "yes")],
+    );
+    assert_eq!(secrets.secret_values(), ["hunter2", "abc"]);
+}

@@ -81,7 +81,7 @@ pub(super) fn wait_for_function_request(
     if is_blocked_cookie_evaluate_expression(parsed.expression.as_str()) {
         return Err(refused(
             "redaction_refused",
-            "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage); nothing was sent.",
+            "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage), open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), enumerate window or document, or add script elements; nothing was sent.",
             refusal_step("redaction_refused"),
         ));
     }

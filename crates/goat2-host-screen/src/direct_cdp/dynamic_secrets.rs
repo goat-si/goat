@@ -7,6 +7,41 @@ pub(crate) struct DynamicSecrets {
     pub cookies: Vec<(String, String)>,
     pub sensitive_values: Vec<String>,
 }
+impl DynamicSecrets {
+    /// Every value that counts as a secret: the sensitive field values and the cookie values the
+    /// cookie rule ([cookie_boundary]) does not spare.
+    pub(crate) fn secret_values(&self) -> Vec<String> {
+        let cookies = self
+            .cookies
+            .iter()
+            .filter(|(name, value)| cookie_boundary(name, value).is_some())
+            .map(|(_, value)| value.clone());
+        self.sensitive_values
+            .iter()
+            .cloned()
+            .chain(cookies)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_values(values: &[&str]) -> Self {
+        Self {
+            cookies: Vec::new(),
+            sensitive_values: values.iter().map(|v| (*v).to_owned()).collect(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_cookies(cookies: &[(&str, &str)]) -> Self {
+        Self {
+            cookies: cookies
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            sensitive_values: Vec::new(),
+        }
+    }
+}
 pub(crate) fn merge(a: &DynamicSecrets, b: &DynamicSecrets) -> DynamicSecrets {
     let mut cookies = Vec::new();
     let mut sensitive_values = Vec::new();
@@ -172,6 +207,30 @@ fn low(s: &str) -> bool {
     s.len() < 3
         || ["on", "off", "true", "false", "yes", "no"].contains(&s.to_ascii_lowercase().as_str())
 }
+/// Whether a value looks like a credential whatever its cookie is called: a run of 16 or more token
+/// characters with both letters and digits, or a value the static secret rules mask.
+fn opaque(value: &str) -> bool {
+    value
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-".contains(c)))
+        .any(|run| {
+            run.len() >= 16
+                && run.bytes().any(|b| b.is_ascii_digit())
+                && run.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+        || goat2_host_secrets::redact::redact_text(value) != value
+}
+/// Whether a cookie value is a secret, and then whether it only matches as a whole word. None for
+/// low-entropy values, short values of ordinary cookies and preference cookies (theme, locale), whose
+/// values are everyday words; a preference cookie holding an opaque value is still a secret.
+fn cookie_boundary(name: &str, value: &str) -> Option<bool> {
+    let trimmed = value.trim();
+    if low(trimmed) {
+        return None;
+    }
+    let spared =
+        !secret_name(name) && (trimmed.len() < 6 || (preference(name) && !opaque(trimmed)));
+    (!spared).then_some(trimmed.len() < 6)
+}
 fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -209,7 +268,8 @@ fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
     true
 }
 pub(crate) struct DynamicSecretRedactor {
-    needles: Vec<(String, bool)>,
+    /// The searched forms by first byte (a match always starts with that exact byte), longest first.
+    needles: HashMap<u8, Vec<(String, bool)>>,
     raw_secrets: Vec<(String, bool)>,
     numbers: HashSet<u64>,
 }
@@ -248,15 +308,9 @@ impl DynamicSecretRedactor {
             }
         }
         for (name, val) in &snapshot.cookies {
-            let trimmed = val.trim();
-            if low(trimmed) {
+            let Some(w) = cookie_boundary(name, val) else {
                 continue;
-            }
-            let secret = secret_name(name);
-            if !secret && (preference(name) || trimmed.len() < 6) {
-                continue;
-            }
-            let w = trimmed.len() < 6;
+            };
             raw_secrets.push((val.clone(), w));
             for form in forms(val) {
                 if form.len() >= 3 {
@@ -270,26 +324,50 @@ impl DynamicSecretRedactor {
         if needles.is_empty() && numbers.is_empty() {
             return None;
         }
-        let mut needles: Vec<_> = needles.into_iter().collect();
-        needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        let mut by_first: HashMap<u8, Vec<(String, bool)>> = HashMap::new();
+        for (needle, bounded) in needles {
+            if let Some(&first) = needle.as_bytes().first() {
+                by_first.entry(first).or_default().push((needle, bounded));
+            }
+        }
+        for bucket in by_first.values_mut() {
+            bucket.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        }
         Some(Self {
-            needles,
+            needles: by_first,
             raw_secrets,
             numbers,
         })
+    }
+    /// The length of the longest searched form that matches at byte pos.
+    fn match_len(&self, text: &str, pos: usize) -> Option<usize> {
+        self.needles
+            .get(text.as_bytes().get(pos)?)?
+            .iter()
+            .find(|(s, w)| {
+                matches_at(text, pos, s) && (!*w || word_boundaries(text, pos, pos + s.len()))
+            })
+            .map(|(s, _)| s.len())
+    }
+    /// The secret values this redactor hides, as the page holds them.
+    pub(crate) fn secret_values(&self) -> Vec<String> {
+        self.raw_secrets.iter().map(|(s, _)| s.clone()).collect()
+    }
+    /// Whether [Self::redact_text] would hide anything in text.
+    pub(crate) fn contains(&self, text: &str) -> bool {
+        text.char_indices()
+            .any(|(at, _)| self.match_len(text, at).is_some())
+            || super::sensitive_redaction::redact_normalized_secrets_with_flags(
+                text,
+                &self.raw_secrets,
+                "",
+            ) != text
     }
     pub(crate) fn redact_text(&self, text: &str) -> String {
         let mut out = String::new();
         let mut i = 0;
         while i < text.len() {
-            let mut found = None;
-            for (s, w) in &self.needles {
-                if matches_at(text, i, s) && (!*w || word_boundaries(text, i, i + s.len())) {
-                    found = Some(s.len());
-                    break;
-                }
-            }
-            if let Some(len) = found {
+            if let Some(len) = self.match_len(text, i) {
                 out.push_str(goat2_host_secrets::redact::replacement());
                 i += len;
             } else {

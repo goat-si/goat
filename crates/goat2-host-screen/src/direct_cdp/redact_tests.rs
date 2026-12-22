@@ -1,10 +1,21 @@
 use super::*;
+use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
+use crate::direct_cdp::redact::redact_screenshot::FrameSecrets;
+
+fn cleaned(text: &str, secrets: &DynamicSecrets) -> String {
+    clean(text, DynamicSecretRedactor::new(secrets).as_ref(), false)
+}
+
+fn matches(text: &str, secrets: &DynamicSecrets) -> bool {
+    matches_secret(text, &FrameSecrets::new(secrets))
+}
+
 #[test]
 fn short_secret_in_text_and_screenshot() {
     for secret in ["x", "ab", "abc", "abcdefgh"] {
-        let secrets = vec![secret.to_string()];
+        let secrets = DynamicSecrets::of_values(&[secret]);
         let text = format!("Your PIN is {secret}!");
-        assert_eq!(clean(&text, &secrets, false), "Your PIN is [REDACTED]!");
+        assert_eq!(cleaned(&text, &secrets), "Your PIN is [REDACTED]!");
         let frame = CollectedFrame {
             texts: vec![CollectedText {
                 index: 1,
@@ -15,23 +26,31 @@ fn short_secret_in_text_and_screenshot() {
         };
         assert_eq!(decide_screenshot_frame(&frame, &secrets).mask, vec![1]);
     }
-    assert_eq!(clean("about", &["ab".into()], false), "about");
-    assert!(!matches_secret("about", &["ab".into()]));
+    assert_eq!(
+        cleaned("about", &DynamicSecrets::of_values(&["ab"])),
+        "about"
+    );
+    assert!(!matches("about", &DynamicSecrets::of_values(&["ab"])));
     // A blank value masks nothing: it would only shred the spacing of every text run.
-    assert_eq!(clean("x . . y", &[" ".into()], false), "x . . y");
-    assert!(!matches_secret("x . . y", &[" ".into()]));
+    assert_eq!(
+        cleaned("x . . y", &DynamicSecrets::of_values(&[" "])),
+        "x . . y"
+    );
+    assert!(!matches("x . . y", &DynamicSecrets::of_values(&[" "])));
 }
 #[test]
 fn sensitive_subframes_are_omitted() {
     let raw = json!({"frames":[{"frameId":"main","parentFrameId":null},{"frameId":"child","parentFrameId":"main","url":"https://login.example.org/"}],"elements":[{"frameId":"child","backendNodeId":2,"role":"text","text":"private"}]});
-    let (out, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);
+    let (out, _) =
+        finalize_observation(&raw, &ObserveLimits::default(), &DynamicSecrets::default());
     assert_eq!(out["frames"][1]["omitted"], "cross_origin");
     assert!(out["elements"].as_array().unwrap().is_empty());
 }
 #[test]
 fn malformed_observation_never_echoes_unvalidated_fields() {
     let raw = json!({"ref":{"threadId":"safe", "tabId":"safe", "generation":1, "extra":"raw-secret"},"surfaceGeneration":{"value":"raw-secret"},"frames":[{"frameId":"main","parentFrameId":{"value":"raw-secret"}}],"elements":[{"frameId":"main","backendNodeId":1,"role":"button","states":["raw-secret"],"bounds":{"x":"raw-secret"},"field":{"kind":"raw-secret","filled":"raw-secret"}}]});
-    let (out, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);
+    let (out, _) =
+        finalize_observation(&raw, &ObserveLimits::default(), &DynamicSecrets::default());
     assert!(!out.to_string().contains("raw-secret"), "{out}");
 }
 
@@ -46,7 +65,7 @@ fn encoded_filled_secret_is_masked() {
         ..Default::default()
     };
     assert_eq!(
-        decide_screenshot_frame(&frame, &["hello world".into()]).mask,
+        decide_screenshot_frame(&frame, &DynamicSecrets::of_values(&["hello world"])).mask,
         vec![1]
     );
 }
@@ -90,7 +109,7 @@ fn screenshot_masks_secrets_and_overflow() {
         }],
         overflow: true,
     };
-    let decision = decide_screenshot_frame(&frame, &["secret".into()]);
+    let decision = decide_screenshot_frame(&frame, &DynamicSecrets::of_values(&["secret"]));
     assert_eq!(decision.show, vec![2]);
     assert_eq!(decision.mask, vec![3]);
     assert!(decision.mask_all_text);
@@ -103,7 +122,7 @@ fn observation_hides_sensitive_and_applies_limits() {
         max_elements: 1,
         ..Default::default()
     };
-    let (out, cut) = finalize_observation(&raw, &limits, &[]);
+    let (out, cut) = finalize_observation(&raw, &limits, &DynamicSecrets::default());
     assert!(cut);
     assert_eq!(out["elements"][0]["omitted"], "sensitive");
     assert!(!out.to_string().contains("secretvalue"));
@@ -127,7 +146,7 @@ fn fragments_side_by_side_on_screen_mask_all_text() {
         ],
         ..Default::default()
     };
-    let secrets = vec!["VisualSecret77".to_owned()];
+    let secrets = DynamicSecrets::of_values(&["VisualSecret77"]);
     assert!(decide_screenshot_frame(&frame, &secrets).mask_all_text);
     // Unrelated runs alone stay shown.
     let calm = CollectedFrame {
@@ -135,4 +154,64 @@ fn fragments_side_by_side_on_screen_mask_all_text() {
         ..Default::default()
     };
     assert!(!decide_screenshot_frame(&calm, &secrets).mask_all_text);
+}
+
+/// Observed text, URLs and names hide a value in every form the other operations hide it in.
+#[test]
+fn observations_hide_encoded_escaped_and_named_forms() {
+    let secrets = DynamicSecrets {
+        cookies: vec![
+            ("sid".to_owned(), "q/7\"x:zz9".to_owned()),
+            ("theme".to_owned(), "dark".to_owned()),
+        ],
+        sensitive_values: vec!["p\u{e9}ss w/rd".to_owned()],
+    };
+    for text in [
+        "a q/7\"x:zz9 b",
+        "a q%2F7%22x%3Azz9 b",
+        "a q%2f7%22x%3azz9 b",
+        "a q/7\\\"x:zz9 b",
+        "a sid=q%2F7%22x%3Azz9 b",
+        "a p%c3%a9ss%20w%2frd b",
+        "a p%C3%A9ss+w%2Frd b",
+    ] {
+        assert_eq!(cleaned(text, &secrets), "a [REDACTED] b", "{text}");
+    }
+    assert_eq!(cleaned("a dark page", &secrets), "a dark page");
+}
+
+#[test]
+fn card_numbers_are_masked_without_the_text_around_them() {
+    for (text, expected) in [
+        (
+            "Paid with 4111 1111 1111 1111 on May 3, thanks",
+            "Paid with [REDACTED] on May 3, thanks",
+        ),
+        (
+            "4111-1111-1111-1111, 5555555555554444.",
+            "[REDACTED], [REDACTED].",
+        ),
+        ("order 1234567890123456", "order 1234567890123456"),
+        (
+            "\u{ce74}\u{b4dc} 4111111111111111\u{c785}\u{b2c8}\u{b2e4}",
+            "\u{ce74}\u{b4dc} [REDACTED]\u{c785}\u{b2c8}\u{b2e4}",
+        ),
+        // Its first 13 digits pass the check on their own; the whole number is hidden.
+        ("n 4000000000006900!", "n [REDACTED]!"),
+    ] {
+        assert_eq!(redact_observed_text(text), expected);
+    }
+    assert!(contains_luhn_card_number("4000000000006"));
+}
+
+#[test]
+fn one_list_names_sensitive_hosts() {
+    use crate::direct_cdp::pierce::is_sensitive_origin;
+    for host in ["login", "accounts", "id", "idp", "PG", "cert"] {
+        let url = format!("https://{host}.example/");
+        assert!(is_sensitive_subframe_url(&url), "{url}");
+        assert!(is_sensitive_origin(&url, &[]), "{url}");
+    }
+    assert!(!is_sensitive_subframe_url("https://www.example/login"));
+    assert!(!is_sensitive_origin("https://www.example/login", &[]));
 }

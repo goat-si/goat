@@ -369,7 +369,7 @@ const P15_R3_ALLOWED: &[&str] = &[
     "const re = /'/; re.test(document.title)",
     "const a = 4, b = 2; a / b",
     "(1 + 2) / 3",
-    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "const h = {}; request('/api', { credentials: 'include', headers: h })",
     "const prefs = { cookie: 'accepted' }; prefs.cookie",
     "// note: reads the title\ndocument.title",
     "document.title // the title",
@@ -484,4 +484,106 @@ fn repeated_unterminated_regex_scans_stay_linear() {
             "unit {unit:?} ({len_full} chars) re-tokenized super-linearly: {work_full:?}"
         );
     }
+}
+
+const HOST_ACCESS_BLOCKED: &[&str] = &[
+    // Connections, by name, member, constant key, alias and pattern.
+    "fetch('/api')",
+    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "window.fetch('/api')",
+    "self['fet' + 'ch']('/api')",
+    "frame.contentWindow?.fetch('/api')",
+    "(0, fetch)('/api')",
+    "const f = fetch; f('/api')",
+    "const { fetch: f } = window; f('/api')",
+    "const { 'fetch': f } = window; f('/api')",
+    "const { ['fetch']: f } = window; f('/api')",
+    "(({ fetch }) => fetch('/api'))(window)",
+    "ok ? fetch : null",
+    "Reflect.get(window, 'fetch')('/api')",
+    "new XMLHttpRequest().open('GET', '/api')",
+    "new window.XMLHttpRequest()",
+    "navigator.sendBeacon('/api', document.title)",
+    "navigator['sendBeacon']('/api')",
+    "new WebSocket('wss://a.example')",
+    "new EventSource('/events')",
+    // Host objects under another name.
+    "new Proxy(window, {})",
+    "Object.create(document)",
+    "Object.create(window).name",
+    "Object['create'](document)",
+    "const make = Object.create; make(document)",
+    "Object.create(proto)",
+    // Enumeration.
+    "Object.entries(window)",
+    "Object.values(document)",
+    "Object.getOwnPropertyNames(globalThis)",
+    "Reflect.ownKeys(window)",
+    "Reflect['ownKeys'](document)",
+    "Object.entries(navigator)",
+    "const w = window; Object.values(w)",
+    "Object.entries(...[window])",
+    "Object.assign({}, window)",
+    "JSON.stringify({ ...window })",
+    "({ a: 1, ...document })",
+    "[window].map(Object.values)",
+    "Object.entries.call(Object, window)",
+    "const O = Object; O.entries(window)",
+    "const { entries: e } = Object; e(window)",
+    "const { entries } = Object; entries(window)",
+    "(o => o.entries(self))(Object)",
+    "({}).constructor.entries(window)",
+    "Object.entries(document.defaultView)",
+    // Script elements.
+    "document.createElement('script')",
+    "document.createElement('SCRIPT')",
+    "document.createElement(`scr${'ipt'}`)",
+    "document['createElement']('script')",
+    "document.createElement(tag)",
+    "const make = document.createElement.bind(document); make('script')",
+    "const { createElement: c } = document; c('script')",
+    "document.createElementNS('http://www.w3.org/1999/xhtml', 'script')",
+    "document.createElementNS('http://www.w3.org/2000/svg', 'svg:script')",
+];
+
+const HOST_ACCESS_ALLOWED: &[&str] = &[
+    "Object.entries(window.__STATE__)",
+    "Object.values(document.querySelectorAll('a')).length",
+    "Object.entries({ title: document.title })",
+    "Object.getOwnPropertyNames(config)",
+    "Object.assign({}, document.body.dataset)",
+    "({ ...document.body.dataset })",
+    "[...document.querySelectorAll('a')].map((a) => a.href)",
+    "Object.keys(items).map((k) => items[k])",
+    "[...document.querySelectorAll('li')].entries().next().value",
+    "new FormData(document.forms[0]).entries()",
+    "Object.create(null)",
+    "document.createElement('div').tagName",
+    "document.createElementNS('http://www.w3.org/2000/svg', 'svg').tagName",
+    "const cfg = { fetch: true, method: 'GET' }; cfg.fetch",
+    "document.body.innerText.includes('fetch(')",
+    "document.querySelector('#script-fetch')?.textContent",
+    "['fetch', 'WebSocket'].length",
+    "x instanceof Object && document.title",
+    "performance.now()",
+];
+
+/// Code that opens connections, wraps, inherits or enumerates a host object, or adds a script element is
+/// refused; reads of a value a host object holds, plain data and text that names an API are not.
+#[test]
+fn network_enumeration_and_script_elements_are_refused() {
+    let missed: Vec<&str> = HOST_ACCESS_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = HOST_ACCESS_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
 }
