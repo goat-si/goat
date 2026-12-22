@@ -2370,6 +2370,87 @@
     "reconcile": "bot.notes_read"
   },
   {
+    "path": "bot.proactive_quiet",
+    "name": "goat_bot_proactive_quiet",
+    "summary": "Stop, pause or mute your proactive messages",
+    "description": "From the main bot's own chat, make your proactive briefings and nudges quieter in the host's saved settings when the person asks. It can only reduce: a person turns things back on in Settings.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Only makes the calling bot's own proactive messages quieter; it cannot enable, raise or unmute anything.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "turn_off",
+            "briefings_only",
+            "stop_morning_briefings",
+            "pause",
+            "mute"
+          ]
+        },
+        "hours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 720
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "repo",
+            "project",
+            "slack",
+            "discord"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop all proactive messages",
+        "args": {
+          "action": "turn_off"
+        }
+      },
+      {
+        "title": "Pause for 4 hours",
+        "args": {
+          "action": "pause",
+          "hours": 4
+        }
+      },
+      {
+        "title": "Mute one repository",
+        "args": {
+          "action": "mute",
+          "source": "repo",
+          "id": "owner/repo"
+        }
+      }
+    ],
+    "guide": "Call it as soon as the person asks to stop, pause or mute what you send on your own, then confirm in one short line. A promise without this call changes nothing. briefings_only ends daytime nudges; stop_morning_briefings ends the morning message. A pause never shortens a longer one. For what is worth mentioning (skip small docs pull requests), save a note instead.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "action": "What to reduce.",
+      "hours": "For pause: 1 to 720 (one week is 168).",
+      "source": "For mute: the kind of source.",
+      "id": "For mute: owner/repo, a project id or name, or a channel id."
+    },
+    "idempotencyReason": "Repeating a reduction leaves the settings as quiet as they are."
+  },
+  {
     "path": "handoff.create",
     "name": "request_secret",
     "aliases": [

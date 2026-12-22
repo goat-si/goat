@@ -28,17 +28,17 @@ use goat2_host_ports::push::doorbell::Doorbell;
 
 const RUN: &str = "https://github.com/acme/web/actions/runs/9";
 
-struct Bench {
+pub(super) struct Bench {
     _dir: tempfile::TempDir,
-    raw: Arc<crate::store::LaneAStore>,
-    host: Host,
+    pub(super) raw: Arc<crate::store::LaneAStore>,
+    pub(super) host: Host,
     pi: FakeEngine,
     codex: FakeEngine,
-    chat: ThreadId,
+    pub(super) chat: ThreadId,
     rings: Arc<std::sync::Mutex<Vec<PushKind>>>,
 }
 
-async fn bench(main_on: &str) -> Bench {
+pub(super) async fn bench(main_on: &str) -> Bench {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let raw = Arc::new(store);
@@ -115,7 +115,7 @@ impl Bench {
             .unwrap();
     }
 
-    fn settings(&self, change: impl FnOnce(&mut goat2_contracts::ProactiveBotSettings)) {
+    pub(super) fn settings(&self, change: impl FnOnce(&mut goat2_contracts::ProactiveBotSettings)) {
         self.host
             .settings_store()
             .update(|s| change(&mut s.proactive_bot))

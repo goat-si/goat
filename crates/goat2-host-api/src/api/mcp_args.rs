@@ -931,6 +931,41 @@ pub struct BotNotesChangeArgs {
     pub client_request_id: Option<String>,
 }
 
+/// What `bot.proactive_quiet` does. Every action is a reduction; there is none that undoes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveQuietAction {
+    TurnOff,
+    BriefingsOnly,
+    StopMorningBriefings,
+    Pause,
+    Mute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveQuietSource {
+    Repo,
+    Project,
+    Slack,
+    Discord,
+}
+
+/// `bot.proactive_quiet` / `goat_bot_proactive_quiet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProactiveQuietArgs {
+    pub action: ProactiveQuietAction,
+    /// `pause`: how long, 1 to 720.
+    #[serde(default)]
+    pub hours: Option<u32>,
+    /// `mute`: what kind of source `id` names.
+    #[serde(default)]
+    pub source: Option<ProactiveQuietSource>,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
 /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -9,6 +9,7 @@ mod engine_tests;
 pub mod harvester;
 pub mod memory_sync;
 pub(crate) mod migrate;
+pub mod quiet_tool;
 pub mod scheduler;
 pub(crate) mod silence;
 pub mod store;
@@ -80,6 +81,19 @@ impl ProactiveState {
     /// The last status sent to clients, from memory: a client that connects reads no database.
     pub(crate) fn last_status(&self) -> Option<Arc<ProactiveStatusSnapshot>> {
         lock(&self.status).clone()
+    }
+}
+
+/// Moves an install that never touched proactive to the new default, once ([migrate]).
+pub fn migrate_defaults(host: &Host) {
+    let mut bots: Vec<String> = crate::api::WsHost::bots(host)
+        .iter()
+        .map(|b| b.bot_id.to_string())
+        .collect();
+    bots.push("goat".into());
+    match migrate::run(&host.options().data_dir, host.settings_store(), &bots) {
+        Ok(outcome) => tracing::debug!(?outcome, "proactive default checked"),
+        Err(error) => tracing::warn!(%error, "proactive default not moved"),
     }
 }
 

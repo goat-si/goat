@@ -1544,6 +1544,18 @@ impl McpHost for McpSurface {
         crate::bot::mcp::notes_change(self, caller, args).await
     }
 
+    async fn bot_proactive_quiet(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotProactiveQuietArgs,
+    ) -> SurfaceResult {
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        goat2_host_bot::bot::proactive::quiet_tool::proactive_quiet(self, caller, args).await
+    }
+
     async fn authorize_attachment_prepare_upload(
         &self,
         caller: &Caller,

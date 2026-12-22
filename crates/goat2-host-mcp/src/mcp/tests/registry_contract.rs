@@ -290,6 +290,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             // Part 5 coding entries this lane adds.
             "html.render"
             | "bot.notes_change"
+            | "bot.proactive_quiet"
             | "bot.wait_until"
             | "decision.request"
             | "pull_request.link"
