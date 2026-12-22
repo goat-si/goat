@@ -37,7 +37,7 @@ GIFs play.
 
 ## Branch & Commits
 
-goat2_ios_b23_l8_storage_media_cache.
+goat2_ios_b23_l8_storage_media_cache: 37a512c072, a60e91e437, 42936e06b8 and the test and devlog commits after them.
 
 ## Verification
 
@@ -49,11 +49,14 @@ Observed 2026-12-22:
   extra test clears offline threads from the real SQLite store and checks that a composer draft is kept.
 - iOS Simulator build of the package, warnings as errors: passed. It does not link the Rust core.
 - The same tests on an iOS 27.3 iPhone simulator: 28 of 28 passed. The GIF render test is macOS only.
-- Full swift test: FULLRESULT The base, run the same way on the same loaded machine, fails 66 of
-  them. The other, a governor eviction test in Build15Live21HostP0FixesTests, failed 1 of 5 runs on each tree.
+- Full swift test: 4546 run, 65 tests failed. All 65 also fail on the base, run the same way on the same machine.
+  Earlier full runs on this branch had three other failures. Two of those tests also fail now and then on the base. The
+  third, LiveVoiceV2ParityTests testSessionStateMachineLifecycleTranscriptResyncAndBargeIn, failed once under load and
+  then passed 5 of 5 runs alone and the last full run.
+- Discipline 0 findings against the merge base, and check:ratchets passed.
 
 NOT RUN: a build with the iOS slice of the Rust core (the Rust iOS targets are not installed on the build machine).
-NOT RUN: the app in a simulator or on a phone, and screenshots.
+NOT RUN: the app itself in a simulator or on a phone, and screenshots.
 
 ## Open
 
