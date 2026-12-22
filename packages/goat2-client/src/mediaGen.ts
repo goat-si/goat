@@ -632,7 +632,7 @@ export function classifyMediaGenerationError(err: unknown): MediaGenerationError
   const text = errorText(err);
   const lower = text.toLowerCase();
   const status = typeof record?.status === "number" ? record.status : undefined;
-  if (status === 429 || lower.includes("rate_limit") || lower.includes("rate limit") || lower.includes("too many requests") || lower.includes("quota") || /\b429\b/.test(lower)) {
+  if (status === 429 || lower.includes("rate_limit") || lower.includes("rate limit") || lower.includes("too many requests") || /\b429\b/.test(lower)) {
     return "rate_limit";
   }
   if (/\b[A-Z]{2,}_(?:API_KEY|KEY)\b/.test(text) && /(missing|not set|required|no )/i.test(text)) return "missing_key";

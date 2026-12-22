@@ -200,6 +200,8 @@ describe("classifyMediaGenerationError", () => {
   });
 
   it("returns null for anything else", () => {
+    // A readable provider sentence without a host code stays as the person's message.
+    expect(classifyMediaGenerationError("Quota exceeded")).toBeNull();
     expect(classifyMediaGenerationError("Prompt too long")).toBeNull();
     expect(classifyMediaGenerationError(null)).toBeNull();
     expect(classifyMediaGenerationError({ code: "invalid_params", message: "Bad ratio", status: 400 })).toBeNull();
