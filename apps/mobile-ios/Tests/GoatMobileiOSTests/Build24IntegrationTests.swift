@@ -168,6 +168,22 @@ final class Build24IntegrationTests: XCTestCase {
         XCTAssertGreaterThan(width([0: Style.strong | Style.strikethrough]), width([:]) + 1)
     }
 
+    // MARK: - A bot's reply that ended inside a code block
+
+    /// Only the open fence settles. The blocks inside lists and quotes and the styles of the text stay.
+    func testASettledReplyKeepsEverythingElseItsMarkdownSays() {
+        var parsed = RustRichMarkdownParsedDocument.empty
+        parsed.blocks = MarkdownBlockParser.parse("- Step\n\nText")
+        parsed.trailingFenceOpen = true
+        parsed.inlineStylesByBlockID = [1: [0: Style.strong]]
+        parsed.listItemStylesByBlockID = [2: [[0: Style.emphasis]]]
+        parsed.listItemColumnMarkersByBlockID = [2: ["10."]]
+        parsed.containerChildBlocksByBlockID = [2: MarkdownBlockParser.parse("Step")]
+        var expected = parsed
+        expected.trailingFenceOpen = false
+        XCTAssertEqual(GoatBotReplyDocument.settled(parsed), expected)
+    }
+
     #if canImport(UIKit)
     func testTheLiveCellWithAFormulaKeepsItsStyles() throws {
         let spans: [MarkdownInlineSpan] = [
