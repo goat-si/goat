@@ -184,8 +184,15 @@ describe("another machine's asks, answered from the Inbox", () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
       });
     };
+    const failThread = async () => {
+      const sub = sent("subscribe_thread").findLast((f) => f.machine?.nodeId === machine.nodeId)!;
+      await act(async () => {
+        transport.emit({ type: "error", subId: sub.subId, code: "remote_unreachable", message: "Peer A is offline or unreachable" } as unknown as HostFrame);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+    };
     const opened = (requestId: string, runId: string, context?: string, asked = summary) => ({ type: "request.opened", requestId, runId, itemId: null, kind, summary: asked, ...(context ? { context } : {}) });
-    return { host, sent, list, emitLines, opened, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
+    return { host, sent, list, emitLines, failThread, opened, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
       submit: () => host.querySelector<HTMLButtonElement>("[data-inbox-submit]")!,
       close: () => { act(() => root.unmount()); client.close(); } };
   }
@@ -233,6 +240,16 @@ describe("another machine's asks, answered from the Inbox", () => {
     expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ requestId: "resend:r1", outcome: "dropped" })]);
     await inbox.emitLines({ type: "request.resolved", requestId: "resend:r1", outcome: "dropped" });
     expect(inbox.host.querySelector("[data-inbox-question-card='resend:r2']")).not.toBeNull();
+    expect(inbox.host.querySelector("[data-inbox-option][data-selected='true']")).toBeNull();
+    inbox.close();
+  });
+
+  it("keeps the choice, closed to sending, while the other machine's thread cannot be read", async () => {
+    const inbox = mountRemoteAsk("resend");
+    await inbox.emitLines(inbox.opened("resend:r1", "r1"));
+    act(() => inbox.option("Drop").click());
+    await inbox.failThread();
+    expect(inbox.option("Drop").getAttribute("data-selected")).toBe("true");
     expect(inbox.submit().disabled).toBe(true);
     inbox.close();
   });

@@ -152,7 +152,7 @@ function SelectedItemDetail({
   const liveOpen =
     liveRequestForItem(item, meta, live.derived.openRequests, shownRequestId) ??
     liveRequestForItem(item, meta, sourceThread?.open ?? [], shownRequestId);
-  const requestId = liveOpen?.requestId ?? meta.requestId;
+  const requestId = liveOpen?.requestId ?? shownRequestId ?? meta.requestId;
   if (liveOpen !== null && liveOpen.requestId !== shownRequestId) setShownRequestId(liveOpen.requestId);
   const error = failure?.requestId === requestId ? failure.message : null;
 
