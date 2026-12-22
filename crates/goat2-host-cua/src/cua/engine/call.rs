@@ -466,7 +466,7 @@ impl CuaAppEngine {
                     Self::bound_window(inner, &ctx)?;
                     return Ok(hover::hover_unavailable_on_this_os());
                 }
-                self.input(inner, &ctx, "move_cursor", &args, batch_info)
+                self.input_guarded(inner, &ctx, "move_cursor", &args, batch_info)
                     .await
                     .map(hover::hover_reply)
             }
@@ -476,7 +476,10 @@ impl CuaAppEngine {
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {
-                Some(tool) => self.input(inner, &ctx, tool, &args, batch_info).await,
+                Some(tool) => {
+                    self.input_guarded(inner, &ctx, tool, &args, batch_info)
+                        .await
+                }
                 None => Err(not_sent(
                     "unsupported",
                     "This app method is not available in this build yet.",

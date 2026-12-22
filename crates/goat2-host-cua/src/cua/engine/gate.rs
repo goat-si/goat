@@ -258,6 +258,7 @@ impl CuaAppEngine {
         self.gate(inner, ctx, &need, now).await?;
         let yield_window = inner.bound.get(key).map(|bound| bound.window_id);
         self.refuse_window_yield(yield_window)?;
+        self.refuse_silent_freeze(inner, ctx, key, tool).await?;
         // UIPI pre-refusal (Windows): input to a higher-integrity window is dropped by Windows
         // without an error, so refuse it before the lease, cursor, overlay or driver see it.
         if let Some(bound) = inner.bound.get(key)

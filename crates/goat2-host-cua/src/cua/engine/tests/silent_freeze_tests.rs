@@ -1,0 +1,208 @@
+// A fully covered window that stops reacting: detection, the one recovery, and the refusal.
+
+#[cfg(unix)]
+struct FreezeRig {
+    dir: tempfile::TempDir,
+    engine: CuaAppEngine,
+    desk: Arc<Desk>,
+    button: Value,
+}
+
+#[cfg(unix)]
+impl FreezeRig {
+    /// cover_width 500 hides the whole window. The picture changes once dir/thawed exists;
+    /// bring_to_front creates it when thaws is true.
+    async fn start(cover_width: u32, thaws: bool) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-freeze-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let thawed = dir.path().join("thawed");
+        let thaw = if thaws { "True" } else { "False" };
+        let extra = format!(
+            r#"
+        import base64
+        thawed = {thawed:?}
+        if name == "list_windows":
+            box = lambda w: {{"x":0,"y":0,"width":w,"height":400}}
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"windows":[
+                {{"pid":42,"window_id":7,"title":"Doc","layer":0,"z_index":1,"is_on_screen":True,"bounds":box(500)}},
+                {{"pid":43,"window_id":8,"title":"Cover","layer":0,"z_index":2,"is_on_screen":True,"bounds":box({cover_width})}},
+            ]}})}})
+            handled = True
+        elif name == "get_window_state" and args.get("display_only"):
+            pixel = b"B" if os.path.exists(thawed) else b"A"
+            png = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (4).to_bytes(4,"big") + (4).to_bytes(4,"big") + pixel * 8
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"pid":42,"window_id":7,"display_only":True}},
+                [{{"type":"text","text":"ok"}},{{"type":"image","mimeType":"image/png","data":base64.b64encode(png).decode()}}])}})
+            handled = True
+        elif name == "get_window_state":
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{{"x":0,"y":0,"width":500,"height":400}},
+                "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
+                "elements_complete":True,"snapshot_id":"snap-1",
+                "elements":[
+                    {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
+                    {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Save","identifier":"save","actions":["AXPress"],"frame":{{"x":20,"y":20,"w":80,"h":30}}}}
+                ]
+            }})}})
+            handled = True
+        elif name == "click":
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
+            handled = True
+        elif name == "bring_to_front":
+            if {thaw}:
+                open(thawed, "w").close()
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed","activated":True}})}})
+            handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let executable = write_fake_mcp_executable(dir.path(), "freeze-driver", &script);
+        let launch = DriverLaunch {
+            executable,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+        let seen = engine
+            .call(startup_ctx_from(bound_ctx()), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe");
+        let button = seen.value["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["index"] == 1)
+            .unwrap()["ref"]
+            .clone();
+        Self {
+            dir,
+            engine,
+            desk,
+            button,
+        }
+    }
+
+    async fn click(&self) -> Result<AppReply, AppError> {
+        self.engine
+            .call(
+                startup_ctx_from(bound_ctx()),
+                AppMethod::Click,
+                json!({"elementRef": self.button}),
+            )
+            .await
+    }
+
+    fn sent(&self, tool: &str) -> usize {
+        std::fs::read_to_string(self.dir.path().join("calls.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
+            .count()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_frozen_covered_window_is_refused_without_foreground_approval() {
+    let rig = FreezeRig::start(500, true).await;
+    rig.click().await.expect("the first unchanged write is only counted");
+    let second = rig.click().await.expect_err("the second one latches");
+    assert_eq!(second.code(), "silent_freeze_occluded");
+    assert_eq!(second.effect(), Effect::Unknown, "that click was already sent");
+    let third = rig.click().await.expect_err("latched");
+    assert_eq!(third.code(), "silent_freeze_occluded");
+    assert_eq!(third.effect(), Effect::NotSent);
+    assert_eq!((rig.sent("click"), rig.sent("bring_to_front")), (2, 0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approved_recovery_thaws_the_window_once() {
+    let rig = FreezeRig::start(500, true).await;
+    rig.desk
+        .foreground_allowed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.click().await.expect("counted");
+    let recovered = rig.click().await.expect("the recovery brought the window back");
+    assert_eq!(recovered.value["foregroundEscalationAttempted"], true);
+    assert_eq!((rig.sent("click"), rig.sent("bring_to_front")), (2, 1));
+    let inner = rig.engine.inner.lock().await;
+    assert!(inner.foreground_window_leases.is_empty(), "the recovery keeps no foreground lease");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_recovery_is_not_repeated() {
+    let rig = FreezeRig::start(500, false).await;
+    rig.desk
+        .foreground_allowed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.click().await.expect("counted");
+    for _ in 0..3 {
+        let refused = rig.click().await.expect_err("still frozen");
+        assert_eq!(refused.code(), "silent_freeze_occluded");
+    }
+    assert_eq!((rig.sent("click"), rig.sent("bring_to_front")), (2, 1));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_partly_covered_window_is_never_latched() {
+    let rig = FreezeRig::start(499, false).await;
+    for _ in 0..4 {
+        rig.click().await.expect("visible windows are left alone");
+    }
+    assert_eq!(rig.sent("click"), 4);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_latched_window_refuses_every_other_input_path() {
+    let rig = FreezeRig::start(500, false).await;
+    rig.click().await.expect("counted");
+    rig.click().await.expect_err("latched");
+    for (method, args) in [
+        (AppMethod::PressKey, json!({"key": "a"})),
+        (AppMethod::InvokeMenu, json!({"path": ["File", "Save"]})),
+        (
+            AppMethod::SelectText,
+            json!({"elementRef": rig.button, "text": "Save"}),
+        ),
+    ] {
+        let refused = rig
+            .engine
+            .call(startup_ctx_from(bound_ctx()), method, args)
+            .await
+            .expect_err("latched");
+        assert_eq!(refused.effect(), Effect::NotSent, "{method:?}");
+        assert_eq!(refused.code(), "silent_freeze_occluded", "{method:?}");
+    }
+    let context = startup_ctx_from(bound_ctx());
+    let mut inner = rig.engine.inner.lock().await;
+    let secret = rig
+        .engine
+        .prepare_secret_fill_context(&mut inner, &context, &Map::new())
+        .await
+        .expect_err("latched");
+    assert_eq!(secret.code(), "silent_freeze_occluded");
+    assert_eq!(
+        (rig.sent("press_key"), rig.sent("invoke_menu"), rig.sent("select_text")),
+        (0, 0, 0)
+    );
+}

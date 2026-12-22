@@ -141,6 +141,7 @@ mod remote_proxy_guard;
 mod secret_fill;
 mod session;
 mod settings_overlay;
+mod silent_freeze;
 mod stop;
 mod v0792_capabilities;
 mod wave90b;
@@ -514,6 +515,7 @@ struct Inner {
     snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore,
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
+    silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
 }
 
 impl Inner {

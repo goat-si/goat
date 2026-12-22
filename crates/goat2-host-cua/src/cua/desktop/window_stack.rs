@@ -802,6 +802,54 @@ pub fn resolve_screen_points_for_input(
     (DeliveryMode::BackgroundElement, Vec::new())
 }
 
+/// Coverage at or above this counts as fully covered.
+pub const FULLY_COVERED: f64 = 0.999;
+
+/// The share of target that covering hides together, from 0.0 to 1.0. Overlaps count once: both
+/// axes are cut at every edge and each cell is either covered or not.
+pub fn target_occlusion_coverage(target: Rect, covering: &[Rect]) -> f64 {
+    let valid =
+        |r: &Rect| [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0;
+    if !valid(&target) {
+        return 0.0;
+    }
+    let (right, bottom) = (target.x + target.w, target.y + target.h);
+    let clipped: Vec<(f64, f64, f64, f64)> = covering
+        .iter()
+        .filter(|r| valid(r))
+        .map(|r| {
+            (
+                r.x.max(target.x),
+                r.y.max(target.y),
+                (r.x + r.w).min(right),
+                (r.y + r.h).min(bottom),
+            )
+        })
+        .filter(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
+        .collect();
+    let cuts = |edges: &mut Vec<f64>| {
+        edges.sort_by(f64::total_cmp);
+        edges.dedup();
+    };
+    let mut xs: Vec<f64> = clipped.iter().flat_map(|r| [r.0, r.2]).collect();
+    cuts(&mut xs);
+    let mut covered = 0.0;
+    for column in xs.windows(2) {
+        let mut spans: Vec<(f64, f64)> = clipped
+            .iter()
+            .filter(|r| r.0 <= column[0] && r.2 >= column[1])
+            .map(|r| (r.1, r.3))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut reached = f64::NEG_INFINITY;
+        for (top, end) in spans {
+            covered += (end - top.max(reached)).max(0.0) * (column[1] - column[0]);
+            reached = reached.max(end);
+        }
+    }
+    (covered / (target.w * target.h)).clamp(0.0, 1.0)
+}
+
 /// Minimum `cua-driver` version that owns live OS window-stack occlusion and security-prompt
 /// verification (`PlatformDriverOwned`). Older drivers fail closed on mutating input.
 pub const DRIVER_WINDOW_STACK_SAFETY_MIN_VERSION: &str = "0.73.1-goat.14";

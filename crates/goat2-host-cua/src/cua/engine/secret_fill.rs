@@ -452,6 +452,10 @@ impl CuaAppEngine {
         self.refuse_window_yield(Some(window_id))?;
         let app_key_str = bundle_id.clone().unwrap_or_else(|| app.clone());
         self.approved(inner, ctx, &app_key_str).await?;
+        if let Some(key) = Self::bound_key(ctx) {
+            self.refuse_silent_freeze(inner, ctx, &key, "type_secret")
+                .await?;
+        }
         let delivery_mode = optional_delivery_mode(args_map);
         if delivery_mode.as_deref() == Some("foreground") {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
