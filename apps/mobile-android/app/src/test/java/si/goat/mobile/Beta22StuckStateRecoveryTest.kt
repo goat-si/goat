@@ -28,6 +28,9 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveHostRpcSessionCoordinator
+import si.goat.mobile.core.rpc.ReplayedHostSubscription
+import si.goat.mobile.core.rpc.RustRpcFfiAdapter
 import si.goat.mobile.core.storage.HostStorageFailure
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -277,8 +280,9 @@ class Beta22StuckStateRecoveryTest {
         screen.start()
         val held = phone.retry.lastIdByTopic.getValue("subscribe_thread_groups")
         pull(phone, first)
-        assertFalse("the screen's own subscription stays open", held in phone.bridge.unsubscribedIds)
-        phone.bridge.emitInboundFrame(HUB, first, groups(held, "a"))
+        val afterPull = phone.retry.lastIdByTopic.getValue("subscribe_thread_groups")
+        assertTrue("a hub may have ended the stream, so a pull asks again", afterPull != held && held in phone.bridge.unsubscribedIds)
+        phone.bridge.emitInboundFrame(HUB, first, groups(afterPull, "a"))
         assertEquals(listOf("a"), screen.groupsState.value.groups.map { it.groupId })
 
         phone.drop(first)
@@ -291,6 +295,54 @@ class Beta22StuckStateRecoveryTest {
         assertEquals(listOf("b"), screen.groupsState.value.groups.map { it.groupId })
         screen.stop()
         assertTrue("closing ends the subscription the host has now", replayed in phone.bridge.unsubscribedIds)
+    }
+
+    /** The coordinator's own counter and the bridge's both make "sub-N", and a reconnect lets them drift apart. */
+    @Test
+    fun closingAScreenEndsOnlyItsOwnStreamWhenTheTwoCountersDiffer() {
+        val endedInRust = mutableListOf<String>()
+        val rust = object : RustRpcFfiAdapter {
+            private var next = 1
+            override fun configuredMaxPendingPerEnv() = 128
+            override fun attachSocket(environmentId: String, socketId: String) = 1L
+            override fun clearRevocation(environmentId: String) = false
+            override fun onSocketClosed(environmentId: String, socketId: String, attachmentEpoch: Long, closeCode: Int?) = false
+            override fun subscribe(
+                scopeId: String, environmentId: String, socketId: String, attachmentEpoch: Long,
+                topic: String, paramsJson: String?, cursor: String?,
+            ) = ReplayedHostSubscription("sub-" + ++next, scopeId, environmentId, topic, paramsJson, cursor, null, true)
+            override fun unsubscribe(subscriptionId: String): String? { endedInRust += subscriptionId; return null }
+            override fun replaySubscriptionsForEnvironment(environmentId: String, socketId: String, attachmentEpoch: Long) =
+                emptyList<ReplayedHostSubscription>()
+        }
+        val coordinator = LiveHostRpcSessionCoordinator(ffiAdapter = rust)
+        coordinator.attachSocket(HUB, "s")
+        for ((index, scope) in listOf("thread:t", "git:branch", "git:status").withIndex()) {
+            coordinator.registerSubscription(scope, HUB, "s", null, "subscribe_x", null, null)
+            coordinator.bindSubscriptionId(HUB, scope, "sub-" + (index + 1))
+        }
+        assertEquals("sub-2", coordinator.unregisterSubscription(HUB, "sub-2"))
+        assertEquals("the thread stays", "sub-1", coordinator.subscriptionIdForScope(HUB, "thread:t"))
+        assertNull(coordinator.subscriptionIdForScope(HUB, "git:branch"))
+        assertEquals("Rust ends the branch by its own id", listOf("sub-3"), endedInRust)
+
+        // Leaving a thread forgets its scope first and then ends the id: nothing else may match it.
+        coordinator.removeScope(HUB, "git:status")
+        endedInRust.clear()
+        assertEquals("sub-2", coordinator.unregisterSubscription(HUB, "sub-2"))
+        assertEquals("sub-1", coordinator.subscriptionIdForScope(HUB, "thread:t"))
+        assertTrue(endedInRust.isEmpty())
+    }
+
+    @Test
+    fun aPullAsksAgainForAnOpenGitScreen() = phoneTest { phone ->
+        val socket = phone.connect()
+        phone.client.runtime.subscribeOnHostWithId("git:x", HUB, "subscribe_vcs_status", null)
+        val old = phone.retry.lastIdByTopic.getValue("subscribe_vcs_status")
+        pull(phone, socket)
+        val now = phone.retry.lastIdByTopic.getValue("subscribe_vcs_status")
+        assertTrue(now != old && old in phone.bridge.unsubscribedIds)
+        assertEquals(now, phone.client.runtime.rpcCoordinator.subscriptionIdForScope(HUB, "git:x"))
     }
 
     @Test

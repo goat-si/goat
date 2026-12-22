@@ -43,8 +43,10 @@ of an ended session stayed (SL-08); Git and pull request screens opened offline 
   at once.
 - A saved list that cannot be read blocks pairing with "Could not access saved computers." until a read succeeds. A list
   that reads but does not parse is copied to its own key and a new list is started.
-- A pull asks again only for the shared lists and open threads. After a reconnect, thread groups, attention and storage
-  cleanup get their frames under the id they first got, because those screens drop every other id.
+- A pull asks again for the shared lists, open threads and every screen that keeps up with a new id (Git, pull requests,
+  thread groups, attention, storage cleanup): a hub may have ended a relayed stream while the phone's link stayed up. Thread
+  groups, attention and storage cleanup get their frames under the id they first got, because they drop every other id.
+- A subscription is ended by its bridge id. The coordinator's Rust ids have the same "sub-N" form but another counter.
 - Ending a retry pause keeps the host in the supervisor: removing it handed its hub role to a standby at once.
 - A 4401 without a reason (older Pen) names both causes, as React Native does, and retries go on.
 - The native supervisor reports every unknown close as "transport_closed" (`supervisor/governor.rs`), so the app keeps
@@ -63,7 +65,9 @@ of an ended session stayed (SL-08); Git and pull request screens opened offline 
   not change.
 - First review: one P1 (thread groups and attention froze after a pull) and P2/P3 findings, fixed here. The new cases for
   the frozen groups, colliding offline ids and a damaged list failed on `d98aae5b81`.
-- All 45 cases pass with the Kotlin fallback supervisor and with the host build of the native library.
+- Second review: one P1 (closing a screen could end another stream once the two id counters had drifted apart) and two P3,
+  fixed here. The new cases failed on `52cf26081e`.
+- All 47 cases pass with the Kotlin fallback supervisor and with the host build of the native library.
 - With the native library, three cases in `Wave19RDirectAndStubUniFfiTest` and `WaveArchAndroidBeta7DirectUniFfiTest`
   fail, the same three as on the baseline.
 - `:app:testPreviewDebugUnitTest`: 3,468 tests, 2 failures, both also on the baseline (`AndroidPerfIntegrationGlueTest` cache

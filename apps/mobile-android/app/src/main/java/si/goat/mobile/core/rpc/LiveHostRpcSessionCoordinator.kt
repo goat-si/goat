@@ -65,9 +65,7 @@ internal class LiveHostRpcSessionCoordinator(
         var bridgeSubscriptionId: String? = null,
         /** The id the subscriber got; a reconnect gives the scope a new one, but it still ends it with this one. */
         var firstSubscriptionId: String? = null,
-    ) {
-        fun hasId(id: String) = bridgeSubscriptionId == id || ffiSubscriptionId == id || firstSubscriptionId == id
-    }
+    )
 
     private val lock = Any()
     private val effectiveMaxPending = maxPendingPerEnv.coerceAtLeast(1)
@@ -134,7 +132,7 @@ internal class LiveHostRpcSessionCoordinator(
         }.getOrDefault(false)
         if (revoked || rustRevoked) {
             revokedEnvs.add(environmentId)
-            desiredByEnv.remove(environmentId)
+            desiredByEnv.remove(environmentId)?.values?.forEach(::forgetScreenId)
         }
     }
 
@@ -184,6 +182,7 @@ internal class LiveHostRpcSessionCoordinator(
             )
         }.getOrNull()
         desired.ffiSubscriptionId = rustSub?.subscriptionId
+        bucket[scopeId]?.let(::forgetScreenId)
         bucket[scopeId] = desired
         rustSub ?: ReplayedHostSubscription(
             subscriptionId = null,
@@ -235,19 +234,24 @@ internal class LiveHostRpcSessionCoordinator(
     /** Forgets the subscription and returns the id the host knows it by now. */
     fun unregisterSubscription(environmentId: String, subscriptionId: String): String = synchronized(lock) {
         val bucket = desiredByEnv[environmentId]
-        val matched = bucket?.values?.firstOrNull { it.hasId(subscriptionId) }
+        // Screens hold bridge ids. Rust's ids here come from another counter with the same "sub-N" form.
+        val matched = bucket?.values?.let { subs ->
+            subs.firstOrNull { it.bridgeSubscriptionId == subscriptionId }
+                ?: subs.firstOrNull { it.firstSubscriptionId == subscriptionId }
+                ?: subs.firstOrNull { it.bridgeSubscriptionId == null && it.ffiSubscriptionId == subscriptionId }
+        }
         if (matched != null) {
             bucket.remove(matched.scopeId)
+            forgetScreenId(matched)
             matched.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
             runCatching { ffi?.removeScope(matched.scopeId) }
-        } else {
-            runCatching { ffi?.unsubscribe(subscriptionId) }
         }
         matched?.bridgeSubscriptionId ?: subscriptionId
     }
 
     fun removeScope(environmentId: String, scopeId: String) = synchronized(lock) {
         val removed = desiredByEnv[environmentId]?.remove(scopeId)
+        removed?.let(::forgetScreenId)
         removed?.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
         runCatching { ffi?.removeScope(scopeId) }
     }
@@ -256,6 +260,7 @@ internal class LiveHostRpcSessionCoordinator(
         synchronized(lock) {
             val removed = desiredByEnv.remove(environmentId)?.values.orEmpty()
             for (sub in removed) {
+                forgetScreenId(sub)
                 sub.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
                 runCatching { ffi?.removeScope(sub.scopeId) }
             }
@@ -317,6 +322,10 @@ internal class LiveHostRpcSessionCoordinator(
         retained.map(::replayOf)
     }
 
+    private fun forgetScreenId(sub: DesiredSubscription) {
+        sub.firstSubscriptionId?.let { screenIdByWireId.values.remove(it) }
+    }
+
     private fun replayOf(sub: DesiredSubscription) = ReplayedHostSubscription(
         subscriptionId = sub.bridgeSubscriptionId ?: sub.ffiSubscriptionId,
         scopeId = sub.scopeId,
@@ -334,7 +343,7 @@ internal class LiveHostRpcSessionCoordinator(
         private const val WS_CLOSE_REVOKED: Int = 4401
         private const val WS_CLOSE_ABNORMAL: Int = 1006
         const val REFUSAL_UNLISTED: String = "unlisted"
-        private val FIRST_ID_TOPICS = setOf("subscribe_thread_groups", "subscribe_attention", "subscribe_storage_cleanup")
+        internal val FIRST_ID_TOPICS = setOf("subscribe_thread_groups", "subscribe_attention", "subscribe_storage_cleanup")
         private val FIRST_ID_FRAMES = setOf("thread_groups", "attention", "storage_cleanup_report", "storage_cleanup_run")
     }
 }

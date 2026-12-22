@@ -434,8 +434,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     }
 
     /**
-     * [replaceSubscriptions]: the socket is live and already carries its subscriptions. Only the shared lists and the
-     * open threads are asked for again, each ending its older copy; a screen keeps the subscription it holds.
+     * [replaceSubscriptions]: the socket is live and already carries its subscriptions. Everything
+     * that keeps up with a new id is asked for again, each ending its older copy; other screens keep what they hold.
      */
     fun onHostConnected(
         rt: LiveGoatCoreClientRuntime,
@@ -486,7 +486,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     continue
                 }
                 if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
-                if (replaceSubscriptions && !isSharedScope(sub.scopeId, id)) continue
+                if (replaceSubscriptions && !isSharedScope(sub.scopeId, id) && !followsNewIds(sub.topic)) continue
                 val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
                 val effectiveCursor = if (isMainCardsScope) rt.frames.cardsCursorFor(id) else sub.cursor
                 val effectiveParamsJson = if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
@@ -559,6 +559,10 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             synchronized(stateLock) { stateByRuntime[rt]?.connectingEnvs?.remove(id) }
         }
     }
+
+    /** Screens that keep up with a new subscription id: they look it up, or the coordinator translates it. */
+    private fun followsNewIds(topic: String): Boolean =
+        topic in LiveGoatCoreClientRuntime.SCREEN_TOPICS || topic in LiveHostRpcSessionCoordinator.FIRST_ID_TOPICS
 
     private fun isSharedScope(scopeId: String, environmentId: String): Boolean =
         scopeId.startsWith("thread:") || scopeId.startsWith("ws:providers:remote:") || scopeId == "ws:cards:$environmentId" ||
