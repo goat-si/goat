@@ -13,7 +13,6 @@ import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_TERMINAL_LIST
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_TERMINAL_OPEN
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_TERMINAL_RESIZE
-import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_TERMINAL_RESTART
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.TOPIC_SUBSCRIBE_TERMINAL
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.chunkTerminalInputUtf16
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
@@ -105,6 +104,8 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
                 )
             }
             terminalState.seedSessions(targetEnv.orEmpty(), normalized)
+            val listedIds = normalized.mapTo(mutableSetOf()) { it.sessionId }
+            (terminalState.endedSessionIds(targetEnv.orEmpty(), rawTid) - listedIds).forEach(terminalState::removeSession)
             val merged = normalized.map { terminalState.getSession(it.sessionId) ?: it }
             terminalsStore?.recordListedForThread(targetEnv.orEmpty(), rawTid, merged)
             snapshot.copy(
@@ -320,39 +321,16 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         }
     }
 
+    /**
+     * Reattaches to the same shell. This never sends terminal_restart, which kills the shell and erases its history
+     * (RN ThreadTerminalRouteScreen.tsx:483 reconnects the same PTY). The caller subscribes again afterwards, and the
+     * host then replays the terminal's output with reset.
+     */
     suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem> {
-        val ctx = resolveSessionContext(sessionId)
-        val cols = ctx.existing?.dimensions?.cols ?: DEFAULT_TERMINAL_COLS
-        val rows = ctx.existing?.dimensions?.rows ?: DEFAULT_TERMINAL_ROWS
-        val params = JSONObject().apply {
-            put("terminalId", sessionId)
-            put("cols", cols)
-            put("rows", rows)
-            ctx.existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-            ctx.machineRef?.let { put("machine", it) }
-        }
-        return owner.mapRpc(ctx.transportEnv, METHOD_TERMINAL_RESTART, params, cid = owner.freshCid()) { raw ->
-            unsubscribeTerminalSubscription(sessionId)
-            val restarted = parseTerminalSession(
-                rawJson = raw,
-                fallbackCwd = ctx.existing?.cwd ?: "~",
-                fallbackTitle = ctx.existing?.metadata?.title ?: sessionId,
-                fallbackWorktreePath = ctx.existing?.worktreePath,
-            )
-            val seeded = restarted.copy(
-                environmentId = restarted.environmentId.ifBlank { ctx.targetEnv.orEmpty() },
-                threadId = restarted.threadId.ifBlank { ctx.existing?.threadId.orEmpty() },
-                dimensions = ctx.existing?.dimensions ?: restarted.dimensions,
-                reconnectGeneration = (ctx.existing?.reconnectGeneration ?: 1L) + 1L,
-            )
-            if (seeded.sessionId != sessionId) {
-                terminalState.removeSession(sessionId)
-                terminalsStore?.recordClosed(ctx.targetEnv, sessionId)
-            }
-            terminalState.seedSession(ctx.targetEnv.orEmpty(), seeded).also { item ->
-                terminalsStore?.recordOpened(item.environmentId, item.threadId, item)
-            }
-        }
+        val item = terminalState.markReconnecting(sessionId)
+            ?: return CoreValueResult.Failure("This terminal is no longer open. Start a new one.")
+        unsubscribeTerminalSubscription(sessionId)
+        return CoreValueResult.Success(item)
     }
 
     suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> {

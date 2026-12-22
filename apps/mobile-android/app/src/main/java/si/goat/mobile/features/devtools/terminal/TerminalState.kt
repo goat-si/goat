@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.features.devtools.TerminalDimensions
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.features.devtools.TerminalStatus
@@ -17,12 +18,22 @@ enum class TerminalQuickKey(
     val contentDescription: String,
 ) {
     CTRL_C("Ctrl+C", "\u0003", "Send Control C interrupt"),
-    TAB("Tab", "\t", "Send Tab"),
-    ESCAPE("Esc", "\u001B", "Send Escape"),
+    TAB("tab", "\t", "Send Tab"),
+    ESCAPE("esc", "\u001B", "Send Escape"),
     ARROW_UP("↑", "\u001B[A", "Send Arrow Up"),
     ARROW_DOWN("↓", "\u001B[B", "Send Arrow Down"),
     ARROW_LEFT("←", "\u001B[D", "Send Arrow Left"),
     ARROW_RIGHT("→", "\u001B[C", "Send Arrow Right"),
+    TILDE("~", "~", "Send tilde"),
+    PIPE("|", "|", "Send pipe"),
+    SLASH("/", "/", "Send slash"),
+    DASH("-", "-", "Send dash"),
+    HOME("home", "\u001B[H", "Send Home"),
+    END("end", "\u001B[F", "Send End"),
+    PAGE_UP("pgup", "\u001B[5~", "Send Page Up"),
+    PAGE_DOWN("pgdn", "\u001B[6~", "Send Page Down"),
+    SHIFT_TAB("⇧tab", "\u001B[Z", "Send Shift Tab"),
+    SHIFT_LEFT("⇧←", "\u001B[1;2D", "Send Shift Left"),
 }
 
 /** Encodes ASCII control sequences for the sticky Ctrl modifier key. */
@@ -35,6 +46,8 @@ object TerminalControlSequence {
         ']' -> "\u001D"
         '^' -> "\u001E"
         '_' -> "\u001F"
+        '@' -> "\u0000"
+        '?' -> "\u007F"
         else -> null
     }
 }
@@ -607,6 +620,16 @@ data class TerminalUiState(
     val isSendingInput: Boolean = false,
     val isReconnecting: Boolean = false,
     val ctrlModifierActive: Boolean = false,
+    val metaModifierActive: Boolean = false,
+    /** Keys go straight to the shell as they are typed. Off: a line is edited here and sent with Enter. */
+    val liveInputEnabled: Boolean = false,
+    val pendingRestartSessionId: String? = null,
+    val restartingSessionId: String? = null,
+    /** The last shell of this screen ended: the screen leaves once it is on top. */
+    val exitNavigationPending: Boolean = false,
+    /** The grid that fits this phone, and whether a resize to it is still on its way. */
+    val localGrid: TerminalDimensions? = null,
+    val resizePending: Boolean = false,
     val softWrapEnabled: Boolean = true,
     val browseMode: Boolean = false,
     val pendingScrollToBottomSessionId: String? = null,
@@ -628,6 +651,20 @@ data class TerminalUiState(
             return snap.sessions.firstOrNull { it.sessionId == activeId } ?: snap.sessions.firstOrNull()
         }
 
+    val pendingModifier: TerminalModifier?
+        get() = when {
+            ctrlModifierActive -> TerminalModifier.CTRL
+            metaModifierActive -> TerminalModifier.META
+            else -> null
+        }
+
+    /** The shell is over: Reconnect cannot bring it back, Restart starts a new one. */
+    val activeSessionEnded: Boolean
+        get() = activeSession?.status == TerminalStatus.EXITED || activeSession?.status == TerminalStatus.CLOSED
+
+    val showsFitPill: Boolean
+        get() = shouldShowTerminalFitPill(activeSession, localGrid, resizePending)
+
     val activeFailedQueuedCount: Int
         get() = activeSession?.sessionId?.let { failedQueuedInputsBySession[it] } ?: 0
 
@@ -644,3 +681,74 @@ data class TerminalUiState(
             else -> false
         }
 }
+
+// State changes shared by the terminal view model, kept free of queues and coroutines.
+
+internal fun TerminalUiState.withBanner(message: String?, isError: Boolean = false): TerminalUiState =
+    copy(bannerMessage = message, bannerIsError = isError && message != null)
+
+internal fun TerminalUiState.withoutModifiers(): TerminalUiState = copy(ctrlModifierActive = false, metaModifierActive = false)
+
+/** The active session's draft text; "" once it was sent. */
+internal fun TerminalUiState.withDraft(text: String): TerminalUiState {
+    val id = activeSession?.sessionId
+    return copy(commandInput = text, draftsBySession = if (id != null) draftsBySession + (id to text) else draftsBySession)
+}
+
+internal fun TerminalUiState.withFailedInputs(sessionId: String, count: Int, error: String): TerminalUiState = copy(
+    failedQueuedInputsBySession = failedQueuedInputsBySession + (sessionId to count),
+    failedQueueErrorBySession = failedQueueErrorBySession + (sessionId to error),
+)
+
+internal fun TerminalUiState.withoutFailedInputs(sessionId: String): TerminalUiState = copy(
+    failedQueuedInputsBySession = failedQueuedInputsBySession - sessionId,
+    failedQueueErrorBySession = failedQueueErrorBySession - sessionId,
+)
+
+/** Updates a session that is already listed. */
+internal fun TerminalUiState.withSession(item: TerminalSessionItem): TerminalUiState {
+    val snap = snapshot?.takeIf { s -> s.sessions.any { it.sessionId == item.sessionId } } ?: return this
+    return copy(
+        loadState = TerminalLoadState.Loaded(
+            snap.copy(
+                revision = snap.revision + 1L,
+                activeSessionId = snap.activeSessionId ?: item.sessionId,
+                sessions = snap.sessions.map { if (it.sessionId == item.sessionId) item else it },
+            ),
+        ),
+    )
+}
+
+/** Puts [item] in the place of [oldId], whose drafts and unsent input move along when the id changed. */
+internal fun TerminalUiState.withReplacedSession(oldId: String, item: TerminalSessionItem): TerminalUiState {
+    val snap = snapshot ?: return this
+    val newId = item.sessionId
+    fun <T> Map<String, T>.moved(): Map<String, T> = get(oldId)?.takeIf { newId != oldId }?.let { (this - oldId) + (newId to it) } ?: this
+    val slot = listOf(oldId, newId).firstOrNull { id -> snap.sessions.any { it.sessionId == id } }
+    val sessions = if (slot == null) snap.sessions + item else snap.sessions.map { if (it.sessionId == slot) item else it }
+    val active = snap.activeSessionId?.takeIf { it != oldId } ?: newId
+    return copy(
+        loadState = TerminalLoadState.Loaded(snap.copy(revision = snap.revision + 1L, activeSessionId = active, sessions = sessions)),
+        draftsBySession = draftsBySession.moved(),
+        failedQueuedInputsBySession = failedQueuedInputsBySession.moved(),
+        failedQueueErrorBySession = failedQueueErrorBySession.moved(),
+    )
+}
+
+/** Nothing in flight belongs to the next client. */
+internal fun TerminalUiState.detached(liveInput: Boolean): TerminalUiState = copy(
+    isSendingInput = false,
+    isReconnecting = false,
+    restartingSessionId = null,
+    exitNavigationPending = false,
+    resizePending = false,
+    liveInputEnabled = liveInput,
+    failedQueuedInputsBySession = emptyMap(),
+    failedQueueErrorBySession = emptyMap(),
+)
+
+/** The host's active terminal, unless it ended while another one still runs. */
+internal fun TerminalSnapshot.preferredLiveSessionId(): String? =
+    sessions.firstOrNull { it.sessionId == activeSessionId && it.status != TerminalStatus.EXITED && it.status != TerminalStatus.CLOSED }?.sessionId
+        ?: sessions.firstOrNull { it.status.isInteractive }?.sessionId
+        ?: activeSessionId
