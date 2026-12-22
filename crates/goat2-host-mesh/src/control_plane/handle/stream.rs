@@ -162,6 +162,8 @@ impl ControlPlaneHandle {
                 }
             }
         }
+        // Whoever reaches us is there to be reached.
+        node.peer_returned(expected_node_id);
         let (mismatch_tx, mismatch_rx) = oneshot::channel::<()>();
         let mismatch_tx = Arc::new(Mutex::new(Some(mismatch_tx)));
         let (ended_tx, ended_rx) = watch::channel(false);

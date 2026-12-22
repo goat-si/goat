@@ -27,9 +27,6 @@ const PORT: u16 = 7070;
 const NAMES: [&str; 3] = ["home", "studio", "epyc"];
 const ALL: [NodeId; 3] = [1, 2, 3];
 
-/// tests/failover_gated.rs runs this file a second time, with paced dials.
-const GATED: bool = module_path!().len() > "failover".len();
-
 /// Running nodes by id, so the test can look at metrics and propose from outside the hosts.
 type Registry = Arc<Mutex<BTreeMap<NodeId, Arc<ControlNode>>>>;
 
@@ -160,7 +157,8 @@ impl Cluster<'_> {
                 let folder = folder.clone();
                 async move {
                     let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
-                    let line = if GATED {
+                    let line = if module_path!().contains("::") {
+                        // Under tests/gated.rs.
                         StreamTransport::gated(TurmoilDialer, timings, |_| {})
                     } else {
                         StreamTransport::new(TurmoilDialer)
