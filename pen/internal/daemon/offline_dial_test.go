@@ -632,6 +632,29 @@ func TestAMemberThatWentAwayIsShownOfflineByTheHostsDialsAndOnlineWhenItReturns(
 	am.expectShown(t, 0, true, n, 2, "after one 4404 following its return")
 }
 
+// A member that the host's dials found gone counts as behind again: the next renewal pushes to it, which finds it when
+// its own push on return did not get through.
+func TestAMemberFoundGoneByADialGetsTheNextRenewalsPush(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	am := startAbsentMesh(t, ctx, relayServers(t, 2), []string{""}, nil)
+	am.visit(t, ctx, 0)
+	node := am.peers[0].NodeID()
+	current := am.d.recordSet()
+	am.d.pushed.note(node, current, "taken")
+	behind := func() bool {
+		return slices.ContainsFunc(am.d.pushed.behind(am.d.view().SortedMembers(), current), func(m mesh.Member) bool { return m.NodeID == node })
+	}
+	am.offlineDial(t, 0, "goat2")
+	if behind() {
+		t.Fatal("one 4404 made a current member count as behind")
+	}
+	am.offlineDial(t, 0, "goat2")
+	if !behind() {
+		t.Fatal("a member that went away still counts as current")
+	}
+}
+
 // A stream that opens shows the member online too: it may be back although its own push to this node failed.
 func TestAStreamThatOpensShowsTheMemberOnline(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

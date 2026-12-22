@@ -36,23 +36,30 @@ func (d *Daemon) startOfflineDial(m mesh.Member, service, tok string, plan relay
 	return d.offline.Dial(m.NodeID, m.NoisePub, wait, basis)
 }
 
-// noteDialOffline shows member m offline, as a failed push does, when the dial that off belongs to found it gone: its
+// noteDialOffline shows member m offline and counts it as behind, as a failed push does, when the dial that off belongs to found it gone: its
 // race ended 4404 (err), so no direct address answered either, and every relay said so twice in a row. seenBefore is
 // sightings before the dial: a member seen since is there, whatever the relays answered earlier in the dial.
 func (d *Daemon) noteDialOffline(m mesh.Member, off *pathrace.OfflineDial, err error, seenBefore uint64) {
 	if relay.CodeOf(err) != wire.CodeOffline {
 		return
 	}
+	if d.markDialOffline(m, off, seenBefore) {
+		d.pushed.note(m.NodeID, pushedSet{}, "offline")
+	}
+}
+
+func (d *Daemon) markDialOffline(m mesh.Member, off *pathrace.OfflineDial, seenBefore uint64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := d.seen[m.SignPub]
 	// Under d.mu, which orders this with every sighting; a reset meanwhile makes Offline false.
 	if !s.Online || s.sightings != seenBefore || !off.Offline() {
-		return
+		return false
 	}
 	s.Online = false
 	d.seen[m.SignPub] = s
 	d.publishSnapshotLocked()
+	return true
 }
 
 // sightings is how often m was seen online so far.
