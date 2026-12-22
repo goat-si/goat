@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">Añadir carpeta</string>
     <string name="settings_project_task_primary">Carpeta principal</string>
     <string name="settings_project_task_remove_a11y">Quitar la carpeta %1$s</string>
+    <string name="settings_project_task_remove_title">¿Quitar %1$s de este proyecto?</string>
+    <string name="settings_project_task_remove_body">Los archivos del disco se conservan. Se eliminan los scripts y las variables secretas definidos solo para esta carpeta.</string>
     <string name="settings_project_task_duplicate">Esa carpeta ya está en este proyecto.</string>
     <string name="settings_project_task_full">Un proyecto puede tener hasta 16 carpetas.</string>
     <string name="settings_project_secrets">Variables secretas</string>

@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">Ordner hinzufügen</string>
     <string name="settings_project_task_primary">Hauptordner</string>
     <string name="settings_project_task_remove_a11y">Ordner %1$s entfernen</string>
+    <string name="settings_project_task_remove_title">%1$s aus diesem Projekt entfernen?</string>
+    <string name="settings_project_task_remove_body">Dateien auf der Festplatte bleiben. Nur für diesen Ordner festgelegte Skripte und geheime Variablen werden entfernt.</string>
     <string name="settings_project_task_duplicate">Dieser Ordner gehört bereits zu diesem Projekt.</string>
     <string name="settings_project_task_full">Ein Projekt kann bis zu 16 Ordner enthalten.</string>
     <string name="settings_project_secrets">Geheime Variablen</string>

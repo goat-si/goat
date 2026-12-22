@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">Ajouter un dossier</string>
     <string name="settings_project_task_primary">Dossier principal</string>
     <string name="settings_project_task_remove_a11y">Retirer le dossier %1$s</string>
+    <string name="settings_project_task_remove_title">Retirer %1$s de ce projet ?</string>
+    <string name="settings_project_task_remove_body">Les fichiers restent sur le disque. Les scripts et variables secrètes propres à ce dossier sont supprimés.</string>
     <string name="settings_project_task_duplicate">Ce dossier est déjà dans ce projet.</string>
     <string name="settings_project_task_full">Un projet peut contenir jusqu’à 16 dossiers.</string>
     <string name="settings_project_secrets">Variables secrètes</string>

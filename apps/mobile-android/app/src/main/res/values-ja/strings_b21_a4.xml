@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">フォルダを追加</string>
     <string name="settings_project_task_primary">メインフォルダ</string>
     <string name="settings_project_task_remove_a11y">フォルダ %1$s を削除</string>
+    <string name="settings_project_task_remove_title">%1$s をこのプロジェクトから外しますか？</string>
+    <string name="settings_project_task_remove_body">ディスク上のファイルは残ります。このフォルダだけに設定したスクリプトとシークレット変数は削除されます。</string>
     <string name="settings_project_task_duplicate">そのフォルダはすでにこのプロジェクトにあります。</string>
     <string name="settings_project_task_full">1つのプロジェクトに追加できるフォルダは16個までです。</string>
     <string name="settings_project_secrets">シークレット変数</string>

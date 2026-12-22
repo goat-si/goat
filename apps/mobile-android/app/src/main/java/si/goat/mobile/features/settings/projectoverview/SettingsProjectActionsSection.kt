@@ -58,7 +58,7 @@ internal fun ProjectActionsSection(
     viewModel: ProjectDetailsViewModel,
 ) {
     val saving = ref in state.saving
-    val editor = state.editor?.takeIf { it.ref == ref }
+    val editor = state.editors[ref]
     val inheritsNow = project.repositoryActionsEnabled && project.scripts.isEmpty()
     var removing by rememberSaveable(ref.projectId) { mutableStateOf<String?>(null) }
     LaunchedEffect(ref, project.workspaceRoot, inheritsNow) {
@@ -77,17 +77,19 @@ internal fun ProjectActionsSection(
             SectionDivider()
             InheritedActions(project.repositoryActionsEnabled, state.repositoryActions[ref])
         }
+        // While a draft is open the other rows wait, so opening one script never throws another draft away.
+        val canStartEdit = !saving && editor == null
         project.scripts.forEach { script ->
             SectionDivider()
             if (editor?.scriptId == script.id) {
-                ProjectScriptEditorForm(editor, project.scripts, state, viewModel, saving)
+                ProjectScriptEditorForm(ref, editor, project.scripts, state, viewModel, saving)
             } else {
                 ScriptRow(script, stringResource(R.string.settings_project_actions_saved)) {
                     if (access.canEditScripts) {
-                        RowIcon(Icons.Outlined.Edit, stringResource(R.string.settings_project_script_edit_a11y, script.name), !saving) {
+                        RowIcon(Icons.Outlined.Edit, stringResource(R.string.settings_project_script_edit_a11y, script.name), canStartEdit) {
                             viewModel.openEditor(ref, script)
                         }
-                        RowIcon(Icons.Outlined.DeleteOutline, stringResource(R.string.settings_project_script_remove_a11y, script.name), !saving) {
+                        RowIcon(Icons.Outlined.DeleteOutline, stringResource(R.string.settings_project_script_remove_a11y, script.name), canStartEdit) {
                             removing = script.id
                         }
                     }
@@ -98,7 +100,7 @@ internal fun ProjectActionsSection(
         if (editor == null || project.scripts.none { it.id == editor.scriptId }) SectionDivider()
         when {
             editor != null -> if (project.scripts.none { it.id == editor.scriptId }) {
-                ProjectScriptEditorForm(editor, project.scripts, state, viewModel, saving)
+                ProjectScriptEditorForm(ref, editor, project.scripts, state, viewModel, saving)
             }
             access.canEditScripts -> SectionPadding {
                 ProjectEditErrorText(state.errors[ref to ProjectEditArea.ACTIONS])
@@ -116,23 +118,32 @@ internal fun ProjectActionsSection(
     }
 
     project.scripts.firstOrNull { it.id == removing }?.let { script ->
-        val colors = GoatTheme.colors
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text(stringResource(R.string.settings_project_script_remove_title, script.name)) },
-            text = { Text(stringResource(R.string.settings_project_script_remove_body, project.title)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    removing = null
-                    viewModel.removeScript(ref, script.id)
-                }) { Text(stringResource(R.string.settings_suite_remove), color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { removing = null }) { Text(stringResource(R.string.settings_suite_cancel), color = colors.foreground) }
-            },
-            containerColor = colors.card,
-        )
+        ConfirmRemoval(
+            title = stringResource(R.string.settings_project_script_remove_title, script.name),
+            message = stringResource(R.string.settings_project_script_remove_body, project.title),
+            onDismiss = { removing = null },
+        ) { viewModel.removeScript(ref, script.id) }
     }
+}
+
+@Composable
+internal fun ConfirmRemoval(title: String, message: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onConfirm()
+            }) { Text(stringResource(R.string.settings_suite_remove), color = colors.danger) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.settings_suite_cancel), color = colors.foreground) }
+        },
+        containerColor = colors.card,
+    )
 }
 
 @Composable
@@ -185,6 +196,7 @@ private fun ScriptRow(script: ProjectScriptItem, source: String, actions: @Compo
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProjectScriptEditorForm(
+    ref: ProjectRef,
     editor: ProjectScriptEditor,
     scripts: List<ProjectScriptItem>,
     state: ProjectDetailsUiState,
@@ -193,7 +205,7 @@ private fun ProjectScriptEditorForm(
 ) {
     val colors = GoatTheme.colors
     val draft = editor.draft
-    val edit = viewModel::updateDraft
+    val edit = { next: ProjectScriptDraft -> viewModel.updateDraft(ref, next) }
     SectionPadding {
         Text(
             stringResource(
@@ -268,8 +280,8 @@ private fun ProjectScriptEditorForm(
         trigger(R.string.settings_project_script_auto_preview, draft.autoOpenPreview) { edit(draft.copy(autoOpenPreview = it)) }
     }
     SectionPadding {
-        ProjectEditErrorText(state.errors[editor.ref to ProjectEditArea.ACTIONS])
-        EditorButtons(R.string.settings_project_script_save, saving, viewModel::closeEditor, viewModel::saveScript)
+        ProjectEditErrorText(state.errors[ref to ProjectEditArea.ACTIONS])
+        EditorButtons(R.string.settings_project_script_save, saving, { viewModel.closeEditor(ref) }) { viewModel.saveScript(ref) }
     }
 }
 

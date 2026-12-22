@@ -28,8 +28,8 @@ internal sealed interface ProjectEditError {
 /** The card an edit belongs to, so its error shows beside the control that caused it. */
 internal enum class ProjectEditArea { IDENTITY, ACTIONS, MEMBERS }
 
-/** The open script editor. [scriptId] is null for a new script. */
-internal data class ProjectScriptEditor(val ref: ProjectRef, val scriptId: String?, val draft: ProjectScriptDraft)
+/** An open script editor. [scriptId] is null for a new script. */
+internal data class ProjectScriptEditor(val scriptId: String?, val draft: ProjectScriptDraft)
 
 /**
  * What this phone may change on one machine (`phone_policy.rs` `UpdateProject`): every edit needs
@@ -55,7 +55,8 @@ internal data class ProjectDetailsUiState(
     val unavailable: Set<String> = emptySet(),
     val saving: Set<ProjectRef> = emptySet(),
     val errors: Map<Pair<ProjectRef, ProjectEditArea>, ProjectEditError> = emptyMap(),
-    val editor: ProjectScriptEditor? = null,
+    /** At most one per project, so a draft on one machine never closes or replaces a draft on another. */
+    val editors: Map<ProjectRef, ProjectScriptEditor> = emptyMap(),
     /** Machines that refused an edit for want of permission; their controls stay read-only until reconnected. */
     val refusedScripts: Set<String> = emptySet(),
     val refusedAll: Set<String> = emptySet(),
@@ -79,6 +80,7 @@ internal class ProjectDetailsViewModel(private val rpc: LiveViewHostRpc) : ViewM
     val uiState: StateFlow<ProjectDetailsUiState> = state.asStateFlow()
     private val subscriptions = HashMap<String, String?>()
     private val timeouts = HashMap<String, Job>()
+    private val fileReads = HashMap<ProjectRef, Job>()
     private var stopFrames: (() -> Unit)? = null
 
     /** Follows exactly [environmentIds]. A machine that left and came back is asked again. */
@@ -138,11 +140,11 @@ internal class ProjectDetailsViewModel(private val rpc: LiveViewHostRpc) : ViewM
         }
     }
 
-    /** Reads what the checkout's own file declares, as the host does before a worktree is set up. */
+    /** Reads what the checkout's own file declares. A newer read replaces an older one: the folder may have moved. */
     fun loadRepositoryActions(ref: ProjectRef, workspaceRoot: String) {
-        if (state.value.repositoryActions[ref] == RepositoryActions.Loading) return
+        fileReads.remove(ref)?.cancel()
         state.update { it.copy(repositoryActions = it.repositoryActions + (ref to RepositoryActions.Loading)) }
-        viewModelScope.launch {
+        fileReads[ref] = viewModelScope.launch {
             val found = readRepositoryActions(ref.environmentId, workspaceRoot)
             state.update { it.copy(repositoryActions = it.repositoryActions + (ref to found)) }
         }
@@ -162,20 +164,21 @@ internal class ProjectDetailsViewModel(private val rpc: LiveViewHostRpc) : ViewM
         edit(ref, ProjectEditArea.ACTIONS) { JSONObject().put("repositoryActionsEnabled", enabled) }
 
     fun openEditor(ref: ProjectRef, script: ProjectScriptItem?) {
-        val draft = script?.let(ProjectScriptDraft::of) ?: ProjectScriptDraft()
-        state.update { it.copy(editor = ProjectScriptEditor(ref, script?.id, draft), errors = it.errors - (ref to ProjectEditArea.ACTIONS)) }
+        val editor = ProjectScriptEditor(script?.id, script?.let(ProjectScriptDraft::of) ?: ProjectScriptDraft())
+        state.update { it.copy(editors = it.editors + (ref to editor), errors = it.errors - (ref to ProjectEditArea.ACTIONS)) }
     }
 
-    fun updateDraft(draft: ProjectScriptDraft) = state.update { it.copy(editor = it.editor?.copy(draft = draft)) }
-
-    fun closeEditor() = state.update { current ->
-        current.copy(editor = null, errors = current.editor?.let { current.errors - (it.ref to ProjectEditArea.ACTIONS) } ?: current.errors)
+    fun updateDraft(ref: ProjectRef, draft: ProjectScriptDraft) = state.update { current ->
+        current.editors[ref]?.let { current.copy(editors = current.editors + (ref to it.copy(draft = draft))) } ?: current
     }
 
-    fun saveScript() {
-        val (ref, editingId, draft) = state.value.editor ?: return
+    fun closeEditor(ref: ProjectRef) =
+        state.update { it.copy(editors = it.editors - ref, errors = it.errors - (ref to ProjectEditArea.ACTIONS)) }
+
+    fun saveScript(ref: ProjectRef) {
+        val (editingId, draft) = state.value.editors[ref] ?: return
         ProjectScripts.problem(draft)?.let { return fail(ref, ProjectEditArea.ACTIONS, it) }
-        edit(ref, ProjectEditArea.ACTIONS, needsSettings = true, onSaved = ::closeEditor) { project ->
+        edit(ref, ProjectEditArea.ACTIONS, needsSettings = true, onSaved = { closeEditor(ref) }) { project ->
             // Built from the newest list, so a script added elsewhere since the editor opened is kept.
             if (editingId != null && project.scripts.none { it.id == editingId }) {
                 fail(ref, ProjectEditArea.ACTIONS, R.string.settings_project_script_gone)

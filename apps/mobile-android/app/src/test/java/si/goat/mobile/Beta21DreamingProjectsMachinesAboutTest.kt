@@ -49,6 +49,7 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
+import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -468,6 +469,7 @@ class Beta21DreamingProjectsMachinesAboutTest {
         ui.type("Script command", "pnpm start")
         ui.click("Save script")
         assertFalse("One edit at a time", ui.isEnabled("Save script"))
+        assertFalse("Another script cannot replace an open draft", ui.isEnabled("Edit script Setup"))
         refuseEdit(live, "failed_precondition", "disk is full")
         ui.await("the host's reason") { ui.has("disk is full") }
         assertTrue("The draft survives a failed save", ui.canClick("Save script") && ui.has("pnpm start"))
@@ -569,8 +571,40 @@ class Beta21DreamingProjectsMachinesAboutTest {
 
         ui.await("the remove button") { ui.canClick("Remove folder /work/docs") }
         ui.click("Remove folder /work/docs")
+        assertTrue(ui.has("Scripts and secret variables set only for this folder are removed."))
+        assertEquals("Nothing is removed before the person confirms", 4, live.sent("update_project").size)
+        ui.click("Remove")
         ui.await("the removal") { live.sent("update_project").size == 5 }
         assertEquals("Its own folder alone is an ordinary project", 0, live.sent("update_project").last().getJSONArray("memberRoots").length())
+    }
+
+    @Test
+    fun p247_secretReferencesStayOutOfPrintedState() {
+        val project = ProjectDetailsCodec.parseFrame(JSONObject(projectFrame))!!.single()
+        assertEquals(listOf("DATABASE_URL", "DOCS_TOKEN"), project.allSecretNames)
+        assertFalse(project.toString(), project.toString().contains("op://"))
+        assertTrue("The reference still goes back to the host", project.members[1].toInputJson().toString().contains("docs"))
+        assertNull("Another machine's list is not this machine's", ProjectDetailsCodec.parseFrame(JSONObject(projectFrame).put("machine", JSONObject().put("nodeId", "n"))))
+    }
+
+    @Test
+    fun p172_draftsOnTwoMachinesDoNotTouchEachOther() = runTest {
+        val rpc = FakeHostRpc { _, _ -> CoreValueResult.Success("{}") }
+        val details = ProjectDetailsViewModel(rpc)
+        val studio = ProjectRef("studio", "p1")
+        val mini = ProjectRef("mini", "p1")
+        details.follow(setOf("studio", "mini"))
+        listOf("studio", "mini").forEach { HostLiveFeatureFrameBus.dispatch(it, JSONObject(projectFrame)) }
+        shadowOf(Looper.getMainLooper()).idle()
+        details.openEditor(studio, details.uiState.value.projects.getValue(studio).scripts[1])
+        details.openEditor(mini, null)
+        details.updateDraft(mini, ProjectScriptDraft(name = "Half typed"))
+        details.saveScript(studio)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("studio", rpc.calls.single { it.second == "update_project" }.first)
+        assertNull("The saved editor closes", details.uiState.value.editors[studio])
+        assertEquals("Half typed", details.uiState.value.editors[mini]?.draft?.name)
+        details.follow(emptySet())
     }
 
     @Test

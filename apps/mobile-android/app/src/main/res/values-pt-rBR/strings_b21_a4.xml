@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">Adicionar pasta</string>
     <string name="settings_project_task_primary">Pasta principal</string>
     <string name="settings_project_task_remove_a11y">Remover a pasta %1$s</string>
+    <string name="settings_project_task_remove_title">Remover %1$s deste projeto?</string>
+    <string name="settings_project_task_remove_body">Os arquivos no disco permanecem. Scripts e variáveis secretas definidos só para esta pasta são removidos.</string>
     <string name="settings_project_task_duplicate">Essa pasta já está neste projeto.</string>
     <string name="settings_project_task_full">Um projeto pode ter até 16 pastas.</string>
     <string name="settings_project_secrets">Variáveis secretas</string>

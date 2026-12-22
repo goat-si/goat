@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">폴더 추가</string>
     <string name="settings_project_task_primary">기본 폴더</string>
     <string name="settings_project_task_remove_a11y">%1$s 폴더 제거</string>
+    <string name="settings_project_task_remove_title">이 프로젝트에서 %1$s 폴더를 뺄까요?</string>
+    <string name="settings_project_task_remove_body">디스크의 파일은 그대로 있어요. 이 폴더에만 설정한 스크립트와 시크릿 변수는 사라져요.</string>
     <string name="settings_project_task_duplicate">이미 이 프로젝트에 있는 폴더예요.</string>
     <string name="settings_project_task_full">프로젝트에는 폴더를 16개까지 넣을 수 있어요.</string>
     <string name="settings_project_secrets">시크릿 변수</string>

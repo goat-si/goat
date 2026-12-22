@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">Добавить папку</string>
     <string name="settings_project_task_primary">Основная папка</string>
     <string name="settings_project_task_remove_a11y">Убрать папку %1$s</string>
+    <string name="settings_project_task_remove_title">Убрать %1$s из этого проекта?</string>
+    <string name="settings_project_task_remove_body">Файлы на диске останутся. Скрипты и секретные переменные, заданные только для этой папки, будут удалены.</string>
     <string name="settings_project_task_duplicate">Эта папка уже есть в проекте.</string>
     <string name="settings_project_task_full">В проекте может быть до 16 папок.</string>
     <string name="settings_project_secrets">Секретные переменные</string>

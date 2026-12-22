@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">Add folder</string>
     <string name="settings_project_task_primary">Primary folder</string>
     <string name="settings_project_task_remove_a11y">Remove folder %1$s</string>
+    <string name="settings_project_task_remove_title">Remove %1$s from this project?</string>
+    <string name="settings_project_task_remove_body">Files on disk stay. Scripts and secret variables set only for this folder are removed.</string>
     <string name="settings_project_task_duplicate">That folder is already in this project.</string>
     <string name="settings_project_task_full">A project can hold up to 16 folders.</string>
     <string name="settings_project_secrets">Secret variables</string>

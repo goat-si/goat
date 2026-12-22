@@ -57,6 +57,9 @@ internal data class ProjectMemberFolder(
     private val scriptsJson: String? = null,
     private val secretsJson: String? = null,
 ) {
+    /** Names only: this value sits in UI state, which may be logged, and a reference says where a secret lives. */
+    override fun toString(): String = "ProjectMemberFolder(id=$id, path=$path, primary=$primary, secretNames=$secretNames)"
+
     /** No scripts or secrets of its own, so dropping the entry loses nothing. */
     val carriesNothing: Boolean get() = scriptsJson == null && secretsJson == null
 

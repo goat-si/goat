@@ -152,6 +152,8 @@
     <string name="settings_project_task_add">添加文件夹</string>
     <string name="settings_project_task_primary">主文件夹</string>
     <string name="settings_project_task_remove_a11y">移除文件夹 %1$s</string>
+    <string name="settings_project_task_remove_title">要从此项目中移除 %1$s 吗？</string>
+    <string name="settings_project_task_remove_body">磁盘上的文件会保留。仅为此文件夹设置的脚本和密钥变量将被移除。</string>
     <string name="settings_project_task_duplicate">该文件夹已在此项目中。</string>
     <string name="settings_project_task_full">一个项目最多可包含 16 个文件夹。</string>
     <string name="settings_project_secrets">密钥变量</string>

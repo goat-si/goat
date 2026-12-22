@@ -347,6 +347,7 @@ private fun ProjectTaskFolderSection(
     val colors = GoatTheme.colors
     val saving = ref in state.saving
     var adding by rememberSaveable { mutableStateOf(false) }
+    var removing by rememberSaveable { mutableStateOf<String?>(null) }
     val stopAdding = {
         adding = false
         viewModel.clearError(ref, ProjectEditArea.MEMBERS)
@@ -373,7 +374,7 @@ private fun ProjectTaskFolderSection(
                 }
                 if (!member.primary && access.canEditScripts) {
                     RowIcon(Icons.Outlined.Close, stringResource(R.string.settings_project_task_remove_a11y, member.path), !saving) {
-                        viewModel.removeMember(ref, member.path)
+                        removing = member.path
                     }
                 }
             }
@@ -412,5 +413,12 @@ private fun ProjectTaskFolderSection(
                 Text(stringResource(R.string.settings_project_secrets_detail), style = GoatType.Caption, color = colors.foregroundMuted)
             }
         }
+    }
+    project.members.firstOrNull { it.path == removing }?.let { member ->
+        ConfirmRemoval(
+            title = stringResource(R.string.settings_project_task_remove_title, member.label.ifEmpty { member.path }),
+            message = stringResource(R.string.settings_project_task_remove_body),
+            onDismiss = { removing = null },
+        ) { viewModel.removeMember(ref, member.path) }
     }
 }
