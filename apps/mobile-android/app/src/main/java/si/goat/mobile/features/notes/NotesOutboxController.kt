@@ -626,10 +626,14 @@ object NotesOutboxRegistry {
     }
 }
 
-/** Flushes queued edits for [environmentId] through [coreClient] when write access and connection permit. */
+/**
+ * Flushes queued edits for [environmentId] through [coreClient] when write access and connection permit.
+ * A caller that joins a running flush gets one more pass per [connectionGeneration].
+ */
 suspend fun flushNotesOutbox(
     coreClient: GoatCoreClient,
     environmentId: String,
+    connectionGeneration: Int = 0,
     canSend: () -> Boolean,
 ) {
     val controller = NotesOutboxRegistry.controllerFor(coreClient)
@@ -653,5 +657,6 @@ suspend fun flushNotesOutbox(
             )
         },
         canSend = canSend,
+        connectionGeneration = connectionGeneration,
     )
 }

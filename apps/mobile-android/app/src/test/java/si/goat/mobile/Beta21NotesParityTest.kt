@@ -1,0 +1,704 @@
+package si.goat.mobile
+
+import android.graphics.Bitmap
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.Lifecycle
+import java.io.ByteArrayOutputStream
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.media.MediaBinaryPayload
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.media.studio.UnifiedMediaCache
+import si.goat.mobile.features.notes.NoteDestination
+import si.goat.mobile.features.notes.NoteDocumentItem
+import si.goat.mobile.features.notes.NoteEdit
+import si.goat.mobile.features.notes.NoteFileMintResult
+import si.goat.mobile.features.notes.NoteFormatCommand
+import si.goat.mobile.features.notes.NoteLiveStyle
+import si.goat.mobile.features.notes.NoteLiveTarget
+import si.goat.mobile.features.notes.NoteMarkdownBlock
+import si.goat.mobile.features.notes.NoteOutboxRow
+import si.goat.mobile.features.notes.NoteOutboxState
+import si.goat.mobile.features.notes.NoteStatus
+import si.goat.mobile.features.notes.NoteWriteOutcome
+import si.goat.mobile.features.notes.NoteWriteRequest
+import si.goat.mobile.features.notes.NotesEnvironmentAccess
+import si.goat.mobile.features.notes.NotesOutboxRegistry
+import si.goat.mobile.features.notes.NotesOutboxWorker
+import si.goat.mobile.features.notes.acknowledgeNote
+import si.goat.mobile.features.notes.adaptNoteLiveInput
+import si.goat.mobile.features.notes.applyNoteFormatCommand
+import si.goat.mobile.features.notes.buildNoteLivePresentation
+import si.goat.mobile.features.notes.conflictNote
+import si.goat.mobile.features.notes.enqueueNote
+import si.goat.mobile.features.notes.isNoteImageSource
+import si.goat.mobile.features.notes.markNoteInFlight
+import si.goat.mobile.features.notes.noteLiveRevealedLines
+import si.goat.mobile.features.notes.notesFlushTargets
+import si.goat.mobile.features.notes.parseNoteMarkdownBlocks
+import si.goat.mobile.features.richcontent.media.LocalMediaDecodeDispatcher
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.preview.PreviewGoatCoreClient
+
+/**
+ * Android Beta .21 lane A13: automatic note outbox flush (P1-23), inline note images (P2-91) and formatted live
+ * editing (P2-48). The screen tests drive the real [NoteDestination] against a scripted host.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class Beta21NotesParityTest {
+
+    @After
+    fun drainMainLooper() {
+        UnifiedMediaCache.clearAll()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+    }
+
+    // --- P1-23: offline drafts flush by themselves ---
+
+    @Test
+    fun p123_pendingDraftFlushesWhenTheHostReconnectsWithoutManualRefresh() {
+        val host = ScriptedNotesHost(online = false)
+        host.seedDraft("plan.md", "# Written offline")
+        withNoteScreen(host, "plan.md") { screen ->
+            assertTrue("Nothing may be sent while offline", host.writes.isEmpty())
+
+            host.setOnline(true)
+            screen.pump()
+
+            assertEquals("The draft must reach the hub on reconnect", listOf("# Written offline"), host.writes.map { it.body })
+            assertEquals("The delivered draft must leave the outbox", 0, host.draftCount())
+        }
+    }
+
+    @Test
+    fun p123_pendingDraftFlushesWhenTheAppResumes() {
+        val host = ScriptedNotesHost(online = true)
+        withNoteScreen(host, "other.md") { screen ->
+            screen.controller.pause()
+            screen.pump()
+            runBlocking {
+                NotesOutboxRegistry.controllerFor(host)
+                    .enqueue(NoteEdit(ENV, "plan.md", "# Stuck draft", NoteStatus.IDEA, null, 10L))
+            }
+            assertTrue(host.writes.isEmpty())
+
+            screen.controller.resume()
+            screen.pump()
+
+            assertEquals(listOf("# Stuck draft"), host.writes.map { it.body })
+        }
+    }
+
+    @Test
+    fun p123_flushTargetsAreOnlyHostsThatCanTakeAWriteNow() {
+        val base = snapshot(online = true)
+        val host = base.hosts.single()
+        val hosts = listOf(host.copy(id = "z"), host.copy(id = "off", isOnline = false), host.copy(id = "expired", authExpired = true), host.copy(id = "a"))
+        assertEquals(listOf("a", "z"), notesFlushTargets(base.copy(hosts = hosts)))
+        assertEquals(emptyList<String>(), notesFlushTargets(base.copy(hosts = hosts, isOffline = true)))
+    }
+
+    @Test
+    fun p123_draftIsTriedAgainWhenWriteAccessArrivesAfterTheConnection() = runTest {
+        val host = ScriptedNotesHost(online = true).apply { canWrite = false }
+        host.seedDraft("plan.md", "# Late access")
+        val worker = launch { NotesOutboxWorker(host, listOf(1_000L, 1_000L)).run(MutableStateFlow(Lifecycle.State.RESUMED)) }
+        runCurrent()
+        assertTrue("No write without access", host.writes.isEmpty())
+
+        host.canWrite = true
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(listOf("# Late access"), host.writes.map { it.body })
+        worker.cancelAndJoin()
+    }
+
+    @Test
+    fun p123_failingWritesStopAfterTheRetriesAndStartAgainOnResume() = runTest {
+        val host = ScriptedNotesHost(online = true)
+        host.onWrite = { CoreValueResult.Failure("Request timed out.") }
+        host.seedDraft("plan.md", "# Draft")
+        val states = MutableStateFlow(Lifecycle.State.RESUMED)
+        val worker = launch { NotesOutboxWorker(host, listOf(1_000L, 1_000L)).run(states) }
+        advanceTimeBy(60_000L)
+        assertEquals("One try and two retries", 3, host.writes.size)
+        assertEquals("A failed draft stays on the phone", 1, host.draftCount())
+
+        states.value = Lifecycle.State.STARTED
+        advanceTimeBy(60_000L)
+        assertEquals("Losing focus alone sends nothing", 3, host.writes.size)
+        host.onWrite = null
+        states.value = Lifecycle.State.RESUMED
+        runCurrent()
+        assertEquals(4, host.writes.size)
+        assertEquals(0, host.draftCount())
+        worker.cancelAndJoin()
+    }
+
+    @Test
+    fun p123_nothingIsSentFromTheBackground() = runTest {
+        val host = ScriptedNotesHost(online = false)
+        host.seedDraft("plan.md", "# Draft")
+        val states = MutableStateFlow(Lifecycle.State.CREATED)
+        val worker = launch { NotesOutboxWorker(host, emptyList()).run(states) }
+        host.setOnline(true)
+        runCurrent()
+        assertTrue(host.writes.isEmpty())
+        states.value = Lifecycle.State.STARTED
+        runCurrent()
+        assertEquals("A visible app sends even without focus (split screen)", 1, host.writes.size)
+        worker.cancelAndJoin()
+    }
+
+    @Test
+    fun p123_leavingTheScreenFinishesAStartedWriteAndHoldsTheNextOne() = runTest {
+        val host = ScriptedNotesHost(online = true)
+        val gate = CompletableDeferred<Unit>()
+        host.onWrite = { request ->
+            gate.await()
+            CoreValueResult.Success(NoteWriteOutcome.Saved(document(request.path, request.body)))
+        }
+        host.seedDraft("a.md", "# First")
+        host.seedDraft("b.md", "# Second")
+        val worker = launch { NotesOutboxWorker(host).run(MutableStateFlow(Lifecycle.State.RESUMED)) }
+        runCurrent()
+        assertEquals(1, host.writes.size)
+
+        worker.cancel()
+        gate.complete(Unit)
+        worker.join()
+        assertEquals("The second draft must wait", listOf("a.md"), host.writes.map { it.path })
+        val left = NotesOutboxRegistry.controllerFor(host).getSnapshot()
+        assertEquals("The delivered draft is acknowledged, so it cannot be sent twice", listOf("b.md"), left.map { it.path })
+        assertNull(left.single().inFlight)
+    }
+
+    @Test
+    fun p123_conflictsWaitForThePersonAndAreNotSentAgain() = runTest {
+        val host = ScriptedNotesHost(online = true)
+        host.onWrite = { CoreValueResult.Success(NoteWriteOutcome.Conflict(document("plan.md", "# Hub"))) }
+        host.seedDraft("plan.md", "# Phone")
+        val worker = launch { NotesOutboxWorker(host, listOf(1_000L, 1_000L)).run(MutableStateFlow(Lifecycle.State.RESUMED)) }
+        advanceTimeBy(60_000L)
+        assertEquals(1, host.writes.size)
+        val row = NotesOutboxRegistry.controllerFor(host).getSnapshot().single()
+        assertEquals(NoteOutboxState.CONFLICT, row.state)
+        assertEquals("# Phone", row.body)
+        worker.cancelAndJoin()
+    }
+
+    // --- P2-91: inline note images ---
+
+    @Test
+    fun p291_attachmentImageRendersInlineThroughASignedNoteFileUrl() {
+        val host = ScriptedNotesHost(online = true)
+        host.notes["folder/plan.md"] = "Before\n\n![Site plan](/.attachments/0123456789abcdef.png)\n\nAfter"
+        withNoteScreen(host, "folder/plan.md") { screen ->
+            assertEquals(listOf(".attachments/0123456789abcdef.png" to null), host.mints.toList())
+            assertEquals(listOf("/api/assets/signed-1"), host.fetches.toList())
+            val image = screen.nodes().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.Role) == Role.Image &&
+                    it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Site plan")
+            }
+            assertNotNull("The attachment must render as an image", image)
+        }
+    }
+
+    @Test
+    fun p291_imagesSplitFromProseAndKeepVideoAndCodeAsTheyWere() {
+        val blocks = parseNoteMarkdownBlocks(
+            """
+            See ![A (1)](<a b.png> "Title") here
+            - ![In list](/.attachments/0123456789abcdef.png)
+            > quoted ![q](q.png)
+            [![Badge](https://img.example/b.svg)](https://example.com)
+            ![Clip](clip.mp4)
+            ${"`![not](an-image.png)`"}
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                NoteMarkdownBlock.Paragraph("See"),
+                NoteMarkdownBlock.Image("A (1)", "a b.png"),
+                NoteMarkdownBlock.Paragraph("here"),
+                NoteMarkdownBlock.Image("In list", "/.attachments/0123456789abcdef.png"),
+                NoteMarkdownBlock.Quote("quoted"),
+                NoteMarkdownBlock.Image("q", "q.png"),
+                NoteMarkdownBlock.Image("Badge", "https://img.example/b.svg"),
+                NoteMarkdownBlock.MediaLink("▶ Clip", "clip.mp4"),
+                NoteMarkdownBlock.Paragraph("`![not](an-image.png)`"),
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun p291_onlyAttachmentsWebAndDataImagesAreLoaded() {
+        assertTrue(isNoteImageSource("folder/n.md", "../.attachments/0123456789abcdef.png"))
+        assertTrue(isNoteImageSource("n.md", "https://example.com/a.png"))
+        assertTrue(isNoteImageSource("n.md", "data:image/png;base64,AAAA"))
+        assertFalse(isNoteImageSource("n.md", "../../etc/passwd"))
+        assertFalse(isNoteImageSource("n.md", "file:///sdcard/a.png"))
+        assertFalse(isNoteImageSource("n.md", "/api/assets/other-token"))
+    }
+
+    @Test
+    fun p291_failedImageLoadsAgainAfterAReconnect() {
+        val host = ScriptedNotesHost(online = true)
+        host.notes["plan.md"] = "![Site plan](/.attachments/0123456789abcdef.png)"
+        host.mintFailure = "Not connected."
+        withNoteScreen(host, "plan.md") { screen ->
+            assertEquals(1, host.mints.size)
+            assertTrue("A failed image must not look loaded", host.fetches.isEmpty())
+            host.setOnline(false)
+            screen.pump()
+            host.mintFailure = null
+            host.setOnline(true)
+            screen.pump()
+            assertEquals("The image must be signed again without a tap", 1, host.fetches.size)
+        }
+    }
+
+    // --- P2-48: formatted live editing ---
+
+    @Test
+    fun p248_presentationHidesMarksOnlyAwayFromTheCursorAndNeverChangesTheSource() {
+        val source = "# Title\n> quote\n- item\n- [x] done\n1. [ ] todo\nA **b _c_** ~~d~~ `e*f*` [g](https://h.i/j_k_l) \\*x\\*\n```\n**raw**\n```"
+        val idle = buildNoteLivePresentation(source, revealed = null)
+        assertEquals("Title\nquote\n• item\n☑ done\n1. ☐ todo\nA b c d e*f* g \\*x\\*\n```\n**raw**\n```", idle.display)
+        assertEquals(source, idle.source)
+        fun styled(style: NoteLiveStyle) = idle.spans.filter { it.style == style }.map { idle.display.substring(it.start, it.end) }
+        assertEquals(listOf("Title"), styled(NoteLiveStyle.HEADING_1))
+        assertEquals(listOf("b c"), styled(NoteLiveStyle.BOLD))
+        assertEquals(listOf("c"), styled(NoteLiveStyle.ITALIC))
+        assertEquals(listOf("d"), styled(NoteLiveStyle.STRIKE))
+        assertEquals(listOf("e*f*", "**raw**"), styled(NoteLiveStyle.CODE))
+        assertEquals(listOf("g"), styled(NoteLiveStyle.LINK))
+        assertEquals("https://h.i/j_k_l", idle.targets.filterIsInstance<NoteLiveTarget.Link>().single().href)
+
+        val onTitle = buildNoteLivePresentation(source, noteLiveRevealedLines(source, TextRange(3)))
+        assertTrue(onTitle.display.startsWith("# Title\nquote\n"))
+    }
+
+    @Test
+    fun p248_offsetsStayInRangeInOrderAndReachEveryLineEnd() {
+        val sources = listOf(
+            "", "# ", "**굵게**는 _기울임_\r\n- [ ] 할 일\r\n\r\n> 인용", "![](x.png)", "![pic](x.png) after", "**a", "- [x]", "***x***", "\n\n",
+        )
+        for (source in sources) {
+            for (cursor in listOf(null) + (0..source.length)) {
+                val live = buildNoteLivePresentation(source, cursor?.let { noteLiveRevealedLines(source, TextRange(it)) })
+                val shown = (0..source.length).map(live::originalToTransformed)
+                val back = (0..live.display.length).map(live::transformedToOriginal)
+                assertEquals("source order: $source", shown.sorted(), shown)
+                assertEquals("display order: $source", back.sorted(), back)
+                assertTrue(shown.all { it in 0..live.display.length } && back.all { it in 0..source.length })
+                assertEquals(live.display.length, shown.last())
+                assertEquals(source.length, back.last())
+                assertTrue("No cursor inside a CRLF", back.none { it in 1 until source.length && source[it - 1] == '\r' && source[it] == '\n' })
+                if (cursor != null && !(cursor in 1 until source.length && source[cursor - 1] == '\r')) {
+                    assertEquals("The cursor's own line maps exactly", cursor, live.transformedToOriginal(live.originalToTransformed(cursor)))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun p248_typingKeepsTheLineBreaksOfTheNote() {
+        fun edit(before: String, after: String, cursor: Int) = adaptNoteLiveInput(before, TextFieldValue(after, TextRange(cursor)))
+        val typed = edit("a\r\nb", "a\n\r\nb", 2)
+        assertEquals("a\r\n\r\nb", typed.text)
+        assertEquals(TextRange(3), typed.selection)
+        assertEquals("a\r\nx\r\ny\r\nb", edit("a\r\nb", "a\r\nx\ny\nb", 7).text)
+        val joined = edit("a\r\nb", "a\rb", 2)
+        assertEquals("Backspace removes the whole break", "ab", joined.text)
+        assertEquals(TextRange(1), joined.selection)
+        assertEquals("Pasted breaks take the note's own", "one\ntwo", edit("one", "one\r\ntwo", 8).text)
+        val composing = TextFieldValue("한ㄱ", TextRange(2), composition = TextRange(1, 2))
+        assertSame("Plain typing must keep the IME composition", composing, adaptNoteLiveInput("한", composing))
+        val mixed = TextFieldValue("a\r\nb\nc\n", TextRange(7))
+        assertSame("Mixed breaks stay raw", mixed, adaptNoteLiveInput("a\r\nb\nc", mixed))
+    }
+
+    @Test
+    fun p248_enterContinuesListsAndLeavesAnEmptyItem() {
+        fun enter(text: String, at: Int = text.length, lineBreak: String = "\n") = adaptNoteLiveInput(
+            text,
+            TextFieldValue(text.substring(0, at) + lineBreak + text.substring(at), TextRange(at + lineBreak.length)),
+        )
+        assertEquals("- one\n- ", enter("- one").text)
+        assertEquals("  9. one\n  10. ", enter("  9. one").text)
+        val task = enter("- [x] one")
+        assertEquals("- [x] one\n- [ ] ", task.text)
+        assertEquals(TextRange(task.text.length), task.selection)
+        assertEquals("- a\n- bc", enter("- abc", at = 3).text)
+        assertEquals("- one\n", enter("- one\n- ").text)
+        assertEquals("```\n- one\n", enter("```\n- one").text)
+        assertEquals("plain\n", enter("plain").text)
+        assertEquals("- a\r\n- b\r\n- ", enter("- a\r\n- b", lineBreak = "\r\n").text)
+    }
+
+    @Test
+    fun p248_toolbarCommandsToggleAndKeepTheSelection() {
+        fun format(text: String, start: Int, end: Int, command: NoteFormatCommand) = applyNoteFormatCommand(text, start, end, command)
+        val bold = format("hello world", 6, 11, NoteFormatCommand.BOLD)
+        assertEquals("world", bold.text.substring(bold.anchor, bold.cursor))
+        val both = format(bold.text, bold.anchor, bold.cursor, NoteFormatCommand.ITALIC)
+        assertEquals("hello ***world***", both.text)
+        assertEquals("hello *world*", format(both.text, both.anchor, both.cursor, NoteFormatCommand.BOLD).text)
+        assertEquals("hello world", format(bold.text, bold.anchor, bold.cursor, NoteFormatCommand.BOLD).text)
+        assertEquals("a", format("**a**", 0, 5, NoteFormatCommand.BOLD).text)
+        assertEquals("", format("****", 2, 2, NoteFormatCommand.BOLD).text)
+
+        assertEquals("## T", format("# T", 3, 3, NoteFormatCommand.HEADING).text)
+        assertEquals("T", format("### T", 5, 5, NoteFormatCommand.HEADING).text)
+        assertEquals("- a\n\n- b", format("a\n\nb", 0, 4, NoteFormatCommand.BULLET).text)
+        assertEquals("a\n\nb", format("- a\n\n- b", 0, 8, NoteFormatCommand.BULLET).text)
+        assertEquals("- [ ] a", format("- a", 3, 3, NoteFormatCommand.TASK).text)
+        val untask = format("- [x] a", 7, 7, NoteFormatCommand.TASK)
+        assertEquals("- a" to 3, untask.text to untask.cursor)
+        assertEquals("- a\r\n- b\r\n", format("a\r\nb\r\n", 0, 4, NoteFormatCommand.BULLET).text)
+    }
+
+    @Test
+    fun p248_tappingACheckboxTogglesItWithoutFocusingTheField() {
+        val host = ScriptedNotesHost(online = true)
+        host.notes["plan.md"] = "Intro\n\n- [ ] Ship it"
+        withNoteScreen(host, "plan.md") { screen ->
+            screen.click("Edit markdown")
+            screen.tapEditorText(displayOffset = "Intro\n\n".length)
+            assertEquals("Intro\n\n☑ Ship it", screen.editorText())
+            assertFalse(screen.editor()!!.config.getOrNull(SemanticsProperties.Focused) == true)
+            screen.click("Show markdown")
+            assertEquals("Intro\n\n- [x] Ship it", screen.editorText())
+        }
+    }
+
+    @Test
+    fun p248_focusRevealsMarksOnTheCursorLineAndMixedBreaksStayRaw() {
+        val host = ScriptedNotesHost(online = true)
+        host.notes["plan.md"] = "# Title\n\n**end**"
+        host.notes["mixed.md"] = "# A\r\nb\nc"
+        withNoteScreen(host, "plan.md") { screen ->
+            screen.click("Edit markdown")
+            screen.editor()!!.config[SemanticsActions.RequestFocus].action!!.invoke()
+            screen.pump()
+            assertEquals("Title\n\n**end**", screen.editorText())
+        }
+        withNoteScreen(host, "mixed.md") { screen ->
+            screen.click("Edit markdown")
+            assertEquals("# A\r\nb\nc", screen.editorText())
+        }
+    }
+
+    @Test
+    fun p248_editingOpensAFormattedEditableFieldAndTogglesToRawMarkdown() {
+        val host = ScriptedNotesHost(online = true)
+        val body = "# Title\n\nSome **bold** text"
+        host.notes["plan.md"] = body
+        withNoteScreen(host, "plan.md") { screen ->
+            screen.click("Edit markdown")
+            val live = screen.editor()
+            assertNotNull("Live mode must stay editable", live)
+            assertEquals("Title\n\nSome bold text", live!!.config.getOrNull(SemanticsProperties.EditableText)?.text)
+
+            screen.click("Show markdown")
+            assertEquals(body, screen.editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
+
+            screen.click("Show markdown")
+            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("# Title\n\nChanged"))
+            screen.pump()
+            screen.click("Undo")
+            screen.click("Show markdown")
+            assertEquals("Undo must restore the exact source", body, screen.editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
+        }
+    }
+
+    // --- Harness ---
+
+    private class ScriptedNotesHost(
+        online: Boolean,
+        private val preview: PreviewGoatCoreClient = PreviewGoatCoreClient(),
+    ) : GoatCoreClient by preview {
+        private val snapshots = MutableStateFlow(snapshot(online))
+        private val drafts = linkedMapOf<Pair<String, String>, NoteOutboxRow>()
+        val notes = linkedMapOf<String, String>()
+        val writes = CopyOnWriteArrayList<NoteWriteRequest>()
+        val mints = CopyOnWriteArrayList<Pair<String, String?>>()
+        val fetches = CopyOnWriteArrayList<String>()
+        var canWrite = true
+        var mintFailure: String? = null
+        var onWrite: (suspend (NoteWriteRequest) -> CoreValueResult<NoteWriteOutcome>)? = null
+
+        override val workspace get() = snapshots
+
+        fun setOnline(online: Boolean) {
+            snapshots.value = snapshot(online)
+        }
+
+        fun seedDraft(path: String, body: String) {
+            drafts[ENV to path] = NoteOutboxRow(ENV, path, body, NoteStatus.IDEA, null, 10L)
+        }
+
+        fun draftCount(): Int = drafts.size
+
+        override suspend fun loadNotesEnvironmentAccess(environmentId: String): CoreValueResult<NotesEnvironmentAccess> {
+            val online = snapshots.value.hosts.single().isOnline
+            return CoreValueResult.Success(NotesEnvironmentAccess(canWrite = online && canWrite, connected = online, knownEnvironment = true))
+        }
+
+        override suspend fun readNote(environmentId: String, path: String): CoreValueResult<NoteDocumentItem> =
+            notes[path]?.let { CoreValueResult.Success(document(path, it)) } ?: CoreValueResult.Failure("Note not found on hub.")
+
+        override suspend fun writeNote(environmentId: String, input: NoteWriteRequest): CoreValueResult<NoteWriteOutcome> {
+            writes += input
+            onWrite?.let { return it(input) }
+            notes[input.path] = input.body
+            return CoreValueResult.Success(NoteWriteOutcome.Saved(document(input.path, input.body)))
+        }
+
+        override suspend fun mintNoteFileUrl(
+            environmentId: String,
+            path: String,
+            disposition: String?,
+        ): CoreValueResult<NoteFileMintResult> {
+            mints += path to disposition
+            mintFailure?.let { return CoreValueResult.Failure(it) }
+            return CoreValueResult.Success(NoteFileMintResult("/api/assets/signed-${mints.size}", Long.MAX_VALUE))
+        }
+
+        override suspend fun fetchMediaBytes(environmentId: String, urlPath: String): CoreValueResult<MediaBinaryPayload> {
+            fetches += urlPath
+            return CoreValueResult.Success(MediaBinaryPayload(PNG, "image/png"))
+        }
+
+        override suspend fun listNoteOutboxRows(environmentId: String?): CoreValueResult<List<NoteOutboxRow>> =
+            CoreValueResult.Success(drafts.values.toList())
+
+        override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> {
+            drafts[row.environmentId to row.path] = row
+            return CoreValueResult.Success(Unit)
+        }
+
+        override suspend fun removeNoteOutboxRow(environmentId: String, path: String): CoreValueResult<Unit> {
+            drafts.remove(environmentId to path)
+            return CoreValueResult.Success(Unit)
+        }
+
+        override suspend fun markNoteOutboxInFlight(environmentId: String, path: String): CoreValueResult<NoteOutboxRow> {
+            val marked = markNoteInFlight(drafts.getValue(environmentId to path))
+            drafts[environmentId to path] = marked
+            return CoreValueResult.Success(marked)
+        }
+
+        override suspend fun ackNoteOutboxRow(
+            environmentId: String,
+            path: String,
+            sentUpdatedAtMs: Long,
+            newRevision: String,
+        ): CoreValueResult<NoteOutboxRow?> {
+            val key = environmentId to path
+            val next = acknowledgeNote(drafts.getValue(key), sentUpdatedAtMs, newRevision)
+            if (next == null) drafts.remove(key) else drafts[key] = next
+            return CoreValueResult.Success(next)
+        }
+
+        override suspend fun enqueueNoteOutboxRow(
+            environmentId: String,
+            path: String,
+            body: String,
+            status: NoteStatus?,
+            baseRevision: String?,
+            nowMs: Long,
+            title: String?,
+            tags: List<String>,
+        ): CoreValueResult<NoteOutboxRow> {
+            val edit = NoteEdit(environmentId, path, body, status, baseRevision, nowMs)
+            val next = enqueueNote(drafts.values.toList(), edit).last()
+            drafts[environmentId to path] = next
+            return CoreValueResult.Success(next)
+        }
+
+        override suspend fun markNoteOutboxConflict(
+            environmentId: String,
+            path: String,
+            current: NoteDocumentItem,
+        ): CoreValueResult<NoteOutboxRow> {
+            val conflicted = conflictNote(drafts.getValue(environmentId to path), current)
+            drafts[environmentId to path] = conflicted
+            return CoreValueResult.Success(conflicted)
+        }
+
+        override suspend fun clearNoteOutboxInFlight(environmentId: String, path: String): CoreValueResult<NoteOutboxRow?> {
+            val key = environmentId to path
+            val cleared = drafts[key]?.copy(inFlight = null)
+            if (cleared != null) drafts[key] = cleared
+            return CoreValueResult.Success(cleared)
+        }
+
+        override suspend fun isNotesEnvironmentRevoked(environmentId: String): CoreValueResult<Boolean> =
+            CoreValueResult.Success(false)
+    }
+
+    private class NoteScreenHarness(val controller: ActivityController<ComponentActivity>) {
+        fun pump(frames: Int = 40) {
+            repeat(frames) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
+        }
+
+        fun nodes(): List<SemanticsNode> = roots(controller.get().window.decorView)
+            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+
+        fun editor(): SemanticsNode? = nodes().firstOrNull { it.config.getOrNull(SemanticsActions.SetText) != null }
+
+        fun editorText(): String? = editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text
+
+        /** Taps the middle of one displayed character through real touch events. */
+        fun tapEditorText(displayOffset: Int) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            val node = editor()!!
+            node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+            val inset = 16f * controller.get().resources.displayMetrics.density
+            val point = node.positionInRoot + layouts.single().getBoundingBox(displayOffset).center + Offset(inset, inset)
+            val view = roots(controller.get().window.decorView).first() as View
+            val downTime = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                view.dispatchTouchEvent(event)
+                event.recycle()
+                pump(frames = 2)
+            }
+            pump()
+        }
+
+        fun click(label: String) {
+            val merged = roots(controller.get().window.decorView)
+                .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+            val node = merged.firstOrNull { node ->
+                node.config.getOrNull(SemanticsActions.OnClick) != null && (
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(label)
+                    )
+            } ?: error("No clickable node '$label'")
+            node.config[SemanticsActions.OnClick].action!!.invoke()
+            pump()
+        }
+
+        private fun roots(view: View): List<ViewRootForTest> = when (view) {
+            is ViewRootForTest -> listOf(view)
+            is ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+    }
+
+    private fun withNoteScreen(host: GoatCoreClient, path: String, block: (NoteScreenHarness) -> Unit) {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        try {
+            controller.get().setContent {
+                GoatNativeTheme(darkTheme = false) {
+                    CompositionLocalProvider(
+                        LocalGoatNavigator provides navigator,
+                        LocalMediaDecodeDispatcher provides Dispatchers.Unconfined,
+                    ) {
+                        NoteDestination(GoatRoute.Note(ENV, path), host)
+                    }
+                }
+            }
+            val screen = NoteScreenHarness(controller)
+            screen.pump()
+            block(screen)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private companion object {
+        const val ENV = "env-notes"
+
+        val PNG: ByteArray by lazy {
+            val bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888)
+            ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        }
+
+        fun snapshot(online: Boolean) = WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Disconnected,
+            activeEnvironmentName = "Studio Hub",
+            accountInitial = "G",
+            needsYouCount = 0,
+            bots = emptyList(),
+            threads = emptyList(),
+            inboxItems = emptyList(),
+            librarySections = emptyList(),
+            hosts = listOf(
+                HostConnectionSummary(ENV, "Studio Hub", ConnectionRouteKind.PEN_RELAY, "", isActive = true, isOnline = online),
+            ),
+        )
+
+        fun document(path: String, body: String) = NoteDocumentItem(
+            path = path,
+            folder = path.substringBefore('/', "").ifEmpty { null },
+            title = path,
+            status = NoteStatus.IDEA,
+            revision = body.hashCode().toString(),
+            updatedAt = "2026-12-22T00:00:00Z",
+            body = body,
+        )
+    }
+}
