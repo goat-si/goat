@@ -262,6 +262,8 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
     }
 
     private func saveThings(_ client: LiveGoatCoreClient, _ bridge: FakeNativeClientBridge) {
+        // The store is shared, and a test with the Rust bridge leaves its own database attached, which is closed by now.
+        GoatArtifactRustStore.shared.attachPersistentBackend(InMemoryArtifactKVBackend())
         bridge.outboxEntries = [row("mine", env: Self.hub), row("theirs", env: Self.other)]
         for env in [Self.hub, Self.other] {
             ComposerDraftStore.live.setDraft("unsent", attachments: [], for: ComposerDraftStore.key(environmentID: env, threadID: "thr-1"))
