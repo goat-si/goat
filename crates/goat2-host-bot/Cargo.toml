@@ -27,6 +27,7 @@ goat2-control.workspace = true
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
 goat2-memory.workspace = true
+goat2-mesh.workspace = true
 goat2-secret-redaction.workspace = true
 goat2-host-channels.workspace = true
 goat2-host-core.workspace = true
@@ -68,6 +69,9 @@ goat2-host-scheduler.workspace = true
 goat2-host-slack = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
+# The relay and the node uplink the webhook transport tests run against.
+goat2-pen-net.workspace = true
+goat2-pen-relay.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

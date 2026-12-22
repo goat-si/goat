@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use super::outbox::PendingWebhook;
 use super::store::{
-    GatewayStore, GatewayStoreError, decode_signature_encoding, encode_webhook_scheme,
-    set_url_secret_ref, tighten_sqlite_files_best_effort, url_secret_ref,
+    GatewayStore, GatewayStoreError, PublicWebhookRoute, decode_signature_encoding, drop_route,
+    encode_webhook_scheme, put_route, set_url_secret_ref, tighten_sqlite_files_best_effort,
+    url_secret_ref, valid_route,
 };
 use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret, WebhookUrlSecret};
 use crate::secrets::store::SecretStore;
@@ -43,6 +44,18 @@ pub struct WebhookGatewaySnapshot {
     pub replay_nonces: Vec<(String, u64)>,
     /// Pending outbox rows in arrival order.
     pub outbox: Vec<PendingWebhook>,
+    /// The webhook's public address, when a relay serves one.
+    pub public_route: Option<PublicWebhookRoute>,
+}
+
+/// A public address a target Hub takes over, its token still sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealedPublicRoute {
+    pub host: String,
+    pub max_body_bytes: u32,
+    pub forward_bearer: bool,
+    pub sealed_token: SealedWebhookSecret,
 }
 
 /// What a target Hub stages for one webhook of a transfer. The secret stays sealed until activation.
@@ -54,6 +67,7 @@ pub struct StagedWebhookImport {
     pub sealed_secret: SealedWebhookSecret,
     /// The declared URL secret, sealed like the signing secret. Present exactly when config says one is required.
     pub sealed_url_secret: Option<SealedWebhookSecret>,
+    pub public_route: Option<SealedPublicRoute>,
     pub replay_nonces: Vec<(String, u64)>,
     pub outbox: Vec<PendingWebhook>,
 }
@@ -70,6 +84,8 @@ struct StagedEndpointRecord {
     timestamp_in_signed_payload: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed_url_secret: Option<SealedWebhookSecret>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_route: Option<SealedPublicRoute>,
 }
 
 fn ms_i64(ms: u64) -> Result<i64, GatewayStoreError> {
@@ -230,10 +246,12 @@ impl GatewayStore {
             out
         };
         sql(tx.commit())?;
+        drop(conn);
         Ok(Some(WebhookGatewaySnapshot {
             endpoint,
             replay_nonces,
             outbox,
+            public_route: self.public_route(webhook_id)?,
         }))
     }
 
@@ -269,6 +287,7 @@ impl GatewayStore {
             auth_mode: super::store::encode_webhook_auth_mode(import.scheme).map(str::to_owned),
             timestamp_in_signed_payload: import.timestamp_in_signed_payload,
             sealed_url_secret: import.sealed_url_secret.clone(),
+            public_route: import.public_route.clone(),
         })
         .map_err(|_| INVALID)?;
         let sealed_json = serde_json::to_string(&import.sealed_secret)
@@ -417,6 +436,7 @@ impl GatewayStore {
                 timestamp_in_signed_payload: record.timestamp_in_signed_payload,
                 sealed_secret,
                 sealed_url_secret: record.sealed_url_secret,
+                public_route: record.public_route,
                 replay_nonces,
                 outbox,
             });
@@ -434,6 +454,7 @@ impl GatewayStore {
         webhook_id: &str,
         secret: &WebhookSecret,
         url_secret: Option<&WebhookUrlSecret>,
+        public_route: Option<&PublicWebhookRoute>,
     ) -> Result<(), GatewayStoreError> {
         let staged = self
             .staged_webhook_transfer(transfer_id)?
@@ -446,6 +467,11 @@ impl GatewayStore {
                 "staged url secret not opened",
             ));
         }
+        if staged.public_route.is_some() != public_route.is_some()
+            || public_route.is_some_and(|r| r.webhook_id != webhook_id || !valid_route(r))
+        {
+            return Err(GatewayStoreError::CorruptData("staged route not opened"));
+        }
         let secret_ref = format!("webhook-{}", uuid::Uuid::new_v4());
         self.secrets
             .create(&secret_ref, secret.as_bytes())
@@ -454,6 +480,14 @@ impl GatewayStore {
             Ok(url_ref) => url_ref,
             Err(err) => {
                 self.remove_secret_refs([secret_ref]);
+                return Err(err);
+            }
+        };
+        let token_ref = match public_route.map(|r| self.create_route_token(&r.token)) {
+            None => None,
+            Some(Ok(token_ref)) => Some(token_ref),
+            Some(Err(err)) => {
+                self.remove_secret_refs([Some(secret_ref), url_ref].into_iter().flatten());
                 return Err(err);
             }
         };
@@ -521,8 +555,13 @@ impl GatewayStore {
                 params![transfer_id, webhook_id],
             ))?;
             let old_url_ref = set_url_secret_ref(&tx, webhook_id, url_ref.as_deref())?;
+            // At the next epoch already: the relay sends nothing for it here before the bind update.
+            let old_token_ref = match (public_route, &token_ref) {
+                (Some(route), Some(token_ref)) => put_route(&tx, route, token_ref)?,
+                _ => drop_route(&tx, webhook_id)?,
+            };
             sql(tx.commit())?;
-            Ok([old_ref, old_url_ref])
+            Ok([old_ref, old_url_ref, old_token_ref])
         })();
         drop(conn);
         match result {
@@ -532,7 +571,9 @@ impl GatewayStore {
                 Ok(())
             }
             Err(err) => {
-                self.remove_secret_refs([Some(secret_ref), url_ref].into_iter().flatten());
+                self.remove_secret_refs(
+                    [Some(secret_ref), url_ref, token_ref].into_iter().flatten(),
+                );
                 Err(err)
             }
         }
@@ -563,6 +604,7 @@ impl GatewayStore {
         sql(tx.commit())?;
         self.maybe_maintain_locked(&conn);
         drop(conn);
+        self.relay_offers().notify();
         tighten_sqlite_files_best_effort(&self.path);
         Ok(moved)
     }
@@ -617,11 +659,17 @@ impl GatewayStore {
                 sql(tx.execute(stmt, params![webhook_id]))?;
             }
         }
+        // The route still belongs to the source Hub, so nothing is revoked at the relay.
+        let old_token_ref = if ours {
+            drop_route(&tx, webhook_id)?
+        } else {
+            None
+        };
         clear_staged(&tx, transfer_id, None)?;
         sql(tx.commit())?;
         drop(conn);
         if ours {
-            self.remove_secret_refs([old_ref, old_url_ref].into_iter().flatten());
+            self.remove_secret_refs([old_ref, old_url_ref, old_token_ref].into_iter().flatten());
         }
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -718,6 +766,7 @@ impl GatewayStore {
             params![webhook_id, transfer_id],
         ))?;
         drop(conn);
+        self.relay_offers().notify();
         tighten_sqlite_files_best_effort(&self.path);
         Ok(n > 0)
     }
@@ -808,9 +857,11 @@ impl GatewayStore {
             "UPDATE webhook_transfer_fences SET role = 'retired' WHERE webhook_id = ?1",
             params![webhook_id],
         ))?;
+        // The target answers for the public address now: forget it here without revoking it.
+        let old_token_ref = drop_route(&tx, webhook_id)?;
         sql(tx.commit())?;
         drop(conn);
-        self.remove_secret_refs([old_ref, old_url_ref].into_iter().flatten());
+        self.remove_secret_refs([old_ref, old_url_ref, old_token_ref].into_iter().flatten());
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }

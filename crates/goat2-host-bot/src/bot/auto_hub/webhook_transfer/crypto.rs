@@ -24,6 +24,8 @@ enum Purpose {
     UrlToken,
     /// The endpoint's declared URL secret.
     UrlSecret,
+    /// The token of the webhook's public address on a relay.
+    RouteToken,
 }
 
 fn associated_data(recipient_node_id: &str, transfer_id: &str, purpose: Purpose) -> Vec<u8> {
@@ -36,6 +38,7 @@ fn associated_data(recipient_node_id: &str, transfer_id: &str, purpose: Purpose)
         Purpose::GatewaySecret => {}
         Purpose::UrlToken => out.extend_from_slice(b"\nurl-token"),
         Purpose::UrlSecret => out.extend_from_slice(b"\nurl-secret"),
+        Purpose::RouteToken => out.extend_from_slice(b"\nroute-token"),
     }
     out
 }
@@ -138,6 +141,38 @@ pub(super) fn open_url_secret(
     )?);
     let text = std::str::from_utf8(&bytes).map_err(|_| TransferError::Crypto)?;
     WebhookUrlSecret::new(text).map_err(|_| TransferError::Crypto)
+}
+
+/// Seal the token of a webhook's public address to the target peer.
+pub(super) fn seal_route_token(
+    token: &str,
+    transfer_id: &str,
+    recipient_node_id: &str,
+    recipient_public: &[u8; 32],
+) -> Result<SealedWebhookSecret, TransferError> {
+    seal(
+        token.as_bytes(),
+        transfer_id,
+        recipient_node_id,
+        recipient_public,
+        Purpose::RouteToken,
+    )
+}
+
+pub(super) fn open_route_token(
+    sealed: &SealedWebhookSecret,
+    transfer_id: &str,
+    own_node_id: &str,
+    own_private: &[u8; 32],
+) -> Result<String, TransferError> {
+    let bytes = open(
+        sealed,
+        transfer_id,
+        own_node_id,
+        own_private,
+        Purpose::RouteToken,
+    )?;
+    String::from_utf8(bytes).map_err(|_| TransferError::Crypto)
 }
 
 fn seal(

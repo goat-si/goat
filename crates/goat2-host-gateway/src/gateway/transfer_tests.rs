@@ -48,6 +48,7 @@ fn import_of(snapshot: &WebhookGatewaySnapshot) -> StagedWebhookImport {
         scheme: snapshot.endpoint.scheme,
         timestamp_in_signed_payload: snapshot.endpoint.timestamp_in_signed_payload,
         sealed_secret: sealed(),
+        public_route: None,
         sealed_url_secret: snapshot.endpoint.url_secret.as_ref().map(|_| sealed()),
         replay_nonces: snapshot.replay_nonces.clone(),
         outbox: snapshot.outbox.clone(),
@@ -126,10 +127,10 @@ fn staged_transfer_is_quarantined_until_activation_and_keeps_72h_replay() {
 
     // Step 1: endpoint + nonces together. The staged outbox row is still invisible.
     b_store
-        .activate_staged_webhook("t1", "wh-gh", &secret, None)
+        .activate_staged_webhook("t1", "wh-gh", &secret, None, None)
         .unwrap();
     b_store
-        .activate_staged_webhook("t1", "wh-gh", &secret, None)
+        .activate_staged_webhook("t1", "wh-gh", &secret, None, None)
         .expect("activation is idempotent");
     assert!(b_store.pending_webhooks(64).unwrap().is_empty());
     // Fenced until promotion: a fresh delivery is a retryable 503, never stored.
@@ -329,7 +330,7 @@ fn rollback_and_abort_only_touch_their_own_generation() {
         .stage_webhook_transfer("t-g", &import_of(&snapshot), START_MS)
         .unwrap();
     b_store
-        .activate_staged_webhook("t-g", "wh-g", &secret, None)
+        .activate_staged_webhook("t-g", "wh-g", &secret, None, None)
         .unwrap();
     // Another transfer cannot activate or roll back over this generation.
     assert!(
@@ -367,6 +368,7 @@ fn staging_refuses_a_config_the_gateway_would_not_load() {
         scheme: crate::gateway::webhooks::WebhookAuthScheme::GitHub,
         timestamp_in_signed_payload: false,
         sealed_secret: sealed(),
+        public_route: None,
         sealed_url_secret: None,
         replay_nonces: Vec::new(),
         outbox: Vec::new(),
@@ -539,7 +541,7 @@ fn transfer_keeps_every_auth_scheme() {
             scheme
         );
         b_store
-            .activate_staged_webhook("t-s", "wh-s", &secret, None)
+            .activate_staged_webhook("t-s", "wh-s", &secret, None, None)
             .unwrap();
         b_store.promote_webhook_outbox_staging("t-s").unwrap();
         assert_eq!(
@@ -641,12 +643,12 @@ fn a_declared_url_secret_moves_with_the_webhook() {
     );
     assert!(
         b_store
-            .activate_staged_webhook("t-u", "wh-u", &secret, None)
+            .activate_staged_webhook("t-u", "wh-u", &secret, None, None)
             .is_err()
     );
     for _ in 0..2 {
         b_store
-            .activate_staged_webhook("t-u", "wh-u", &secret, Some(&url_secret))
+            .activate_staged_webhook("t-u", "wh-u", &secret, Some(&url_secret), None)
             .unwrap();
     }
     assert_eq!(

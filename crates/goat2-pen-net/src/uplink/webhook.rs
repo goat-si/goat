@@ -3,11 +3,15 @@
 
 use super::mux::Mux;
 use goat2_pen_proto::webhook::{
-    EdgeAck, HostCommand, HostEvent, ToNode, ToRelay, decode_frame, encode_frame,
+    EdgeAck, HostCommand, HostEvent, ToNode, ToRelay, attach_len, decode_frame, encode_attach,
+    encode_frame,
 };
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -223,5 +227,46 @@ impl Drop for HostCommands {
         for entry in st.links.values() {
             entry.send(0, &ToRelay::Ready { ready: false });
         }
+    }
+}
+
+/// Passes messages between an attached host's connection and the bridge until either side ends. A host that does not
+/// take a message within write_timeout is detached.
+pub async fn serve_attached(
+    mut events: HostEvents,
+    commands: HostCommands,
+    reader: &mut (impl AsyncRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    write_timeout: Duration,
+) -> io::Result<()> {
+    let tell = async {
+        while let Some(event) = events.next().await {
+            let bytes = encode_attach(&event).ok_or(io::ErrorKind::InvalidData)?;
+            let write = async {
+                writer.write_all(&bytes).await?;
+                writer.flush().await
+            };
+            tokio::time::timeout(write_timeout, write)
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+        }
+        Ok(())
+    };
+    let hear = async {
+        loop {
+            let mut header = [0; 4];
+            reader.read_exact(&mut header).await?;
+            let len = attach_len(header).ok_or(io::ErrorKind::InvalidData)?;
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).await?;
+            let command: HostCommand = serde_json::from_slice(&body)?;
+            if !commands.send(command) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+    };
+    tokio::select! {
+        r = tell => r,
+        r = hear => r,
     }
 }

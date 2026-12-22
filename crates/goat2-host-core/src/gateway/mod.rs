@@ -89,8 +89,9 @@ async fn register(State(s): State<GatewayHttp>, headers: HeaderMap, body: Bytes)
     if !authorized(&headers, &s.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    match webhooks::parse_registration(&body).and_then(|e| s.webhooks.register_endpoint(e)) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match s.webhooks.administer(&body) {
+        Ok(Some(answer)) => Json(answer).into_response(),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
 }

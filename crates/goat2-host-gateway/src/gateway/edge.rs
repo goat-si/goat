@@ -127,6 +127,29 @@ pub fn is_internal_header(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("x-goat-internal-")
 }
 
+/// Like [handle_edge_delivery], at the epoch of the route this Hub holds. A webhook without a public route here is a
+/// 404: a stale binding at a relay reaches nothing.
+pub fn handle_relay_delivery(
+    gateway: &WebhookIngressGateway,
+    store: &super::store::GatewayStore,
+    delivery: &PublicWebhookDelivery,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    match store.public_route(&delivery.webhook_id) {
+        Ok(Some(route)) => {
+            // Another gateway over the same store may have changed the endpoint since.
+            if gateway
+                .sync_endpoint_from_store(&delivery.webhook_id)
+                .is_err()
+            {
+                return (WebhookEdgeAck::Rejected(503), None);
+            }
+            handle_edge_delivery(gateway, delivery, route.hub_epoch)
+        }
+        Ok(None) => (WebhookEdgeAck::Rejected(404), None),
+        Err(_) => (WebhookEdgeAck::Rejected(503), None),
+    }
+}
+
 /// Verify and durably store one delivery the relay edge framed, as this Hub at `current_epoch`. A delivery
 /// framed for another epoch is answered [`WebhookEdgeAck::HubOffline`] (the relay retries against the Hub it
 /// now holds). Header hygiene is re-checked here: an internal header or a malformed body is a `400`.

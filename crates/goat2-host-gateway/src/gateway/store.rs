@@ -20,9 +20,12 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
 use crate::secrets::store::{FileSecretStore, SecretStore};
 
+mod public_routes;
 mod sqlite;
 mod url_secrets;
 
+pub use public_routes::{PublicRouteTask, PublicWebhookRoute, RelayOffers};
+pub(super) use public_routes::{drop_route, put_route, valid_route};
 pub(super) use sqlite::tighten_sqlite_files_best_effort;
 use sqlite::{
     harden_sqlite_files, init_schema, maintain_sqlite_locked, migrate_webhook_auth_mode,
@@ -81,6 +84,7 @@ pub struct GatewayStore {
     pub(super) path: PathBuf,
     pub(super) secrets: FileSecretStore,
     writes_since_maintenance: AtomicU64,
+    relay_offers: RelayOffers,
 }
 
 pub use super::outbox::{MAX_PENDING_WEBHOOK_BYTES, MAX_PENDING_WEBHOOKS, PendingWebhook};
@@ -160,6 +164,7 @@ impl GatewayStore {
             path,
             secrets,
             writes_since_maintenance: AtomicU64::new(0),
+            relay_offers: RelayOffers::default(),
         })
     }
 

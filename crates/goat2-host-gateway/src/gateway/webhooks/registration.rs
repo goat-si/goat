@@ -3,7 +3,9 @@
 use goat2_contracts::WebhookIngressConfig;
 use serde::Deserialize;
 
-use super::{WebhookEndpoint, WebhookGatewayError, WebhookSecret, WebhookUrlSecret};
+use super::{
+    WebhookEndpoint, WebhookGatewayError, WebhookIngressGateway, WebhookSecret, WebhookUrlSecret,
+};
 
 /// `github` verifies GitHub's `X-Hub-Signature-256` header; an omitted field means `standard`.
 #[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
@@ -63,4 +65,55 @@ pub fn parse_registration(body: &[u8]) -> Result<WebhookEndpoint, WebhookGateway
         .transpose()?;
     let secret = WebhookSecret::new(input.secret.into_bytes())?;
     Ok(WebhookEndpoint::registered(input.config, secret, input.scheme).with_url_secret(url_secret))
+}
+
+/// Ask for or give up a registered webhook's public address on a relay.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicRouteRequest {
+    public_route: PublicRouteInput,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicRouteInput {
+    webhook_id: String,
+    enabled: bool,
+    /// The webhook may later move to another Hub.
+    #[serde(default)]
+    portable: bool,
+    /// The relay may see and forward an Authorization header.
+    #[serde(default)]
+    forward_bearer: bool,
+}
+
+impl WebhookIngressGateway {
+    /// Carry out one authenticated admin request: an endpoint registration, or {"publicRoute": {...}} for a registered
+    /// one. A new public address is the JSON answer.
+    pub fn administer(
+        &self,
+        body: &[u8],
+    ) -> Result<Option<serde_json::Value>, WebhookGatewayError> {
+        let Ok(PublicRouteRequest { public_route: ask }) = serde_json::from_slice(body) else {
+            self.register_endpoint(parse_registration(body)?)?;
+            return Ok(None);
+        };
+        let storage =
+            |e: crate::gateway::store::GatewayStoreError| WebhookGatewayError::Storage(e.kind());
+        let store = self
+            .store
+            .as_ref()
+            .ok_or(WebhookGatewayError::InvalidConfig("no gateway store"))?;
+        if !ask.enabled {
+            store.close_public_route(&ask.webhook_id).map_err(storage)?;
+            return Ok(None);
+        }
+        let route = store
+            .open_public_route(&ask.webhook_id, ask.portable, ask.forward_bearer)
+            .map_err(storage)?;
+        Ok(Some(serde_json::json!({
+            "webhookId": route.webhook_id,
+            "publicUrl": route.address(),
+        })))
+    }
 }

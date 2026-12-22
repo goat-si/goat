@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
-pub use webhook::{HostCommands, HostEvents, WebhookBridge};
+pub use webhook::{HostCommands, HostEvents, WebhookBridge, serve_attached};
 
 /// The relay's in-band renewal offer (Go `wire.AuthRefreshCap`, contract v1.21).
 pub const AUTH_REFRESH_CAP: &str = "cap:1:auth-refresh";
