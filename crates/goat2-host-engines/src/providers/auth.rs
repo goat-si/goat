@@ -715,6 +715,7 @@ impl Providers {
         host.track(&task);
         let state = clean_auth(instance_id, result?);
         self.record_auth(host, instance_id, state.clone())?;
+        self.promote_next_open_default_after_logout(&instance.driver, instance_id);
         Ok(state)
     }
 

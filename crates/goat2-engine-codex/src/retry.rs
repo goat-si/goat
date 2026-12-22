@@ -190,6 +190,36 @@ pub(crate) fn is_usage_limit(error: &TurnError) -> bool {
     error_code(error.codex_error_info.as_ref()).as_deref() == Some("usageLimitExceeded")
 }
 
+/// What `error` says about the account, None when nothing. The reset the caller resolved from the account's
+/// own limits wins over one the text names.
+pub(crate) fn account_signal(
+    error: &TurnError,
+    reset_at: Option<&str>,
+    now_ms: i64,
+) -> Option<goat2_engine_api::AccountSignal> {
+    let info = error.codex_error_info.as_ref();
+    let status = if error.is_unauthorized() {
+        Some(401)
+    } else {
+        http_status(info).and_then(|s| u16::try_from(s).ok())
+    };
+    let code = error_code(info);
+    let mut signal = goat2_engine_api::AccountSignal::from_error(
+        status,
+        &[
+            code.as_deref().unwrap_or_default(),
+            &error.message,
+            error.additional_details.as_deref().unwrap_or_default(),
+        ],
+        None,
+        now_ms,
+    )?;
+    if let Some(at) = reset_at.and_then(goat2_engine_api::parse_rfc3339_ms) {
+        signal.reset_at_ms = Some(at);
+    }
+    Some(signal)
+}
+
 /// True when `info` is a rate limit: `rateLimitExceeded`, or an upstream HTTP 429.
 fn is_rate_limit(code: Option<&str>, info: Option<&Value>) -> bool {
     code == Some("rateLimitExceeded") || http_status(info) == Some(429)
@@ -338,6 +368,36 @@ mod tests {
                 json!({"httpConnectionFailed": {"httpStatusCode": 502}})
             ),
             ProviderFailureClass::TransportError
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_says_what_happened_to_the_account() {
+        use goat2_engine_api::AccountErrorCode as C;
+        let read = |e: &TurnError, reset: Option<&str>| account_signal(e, reset, 0);
+        let limit = read(
+            &err(
+                "You hit your limit. Try again in 2 hours",
+                json!("usageLimitExceeded"),
+            ),
+            Some("1970-01-01T01:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(limit.code, Some(C::UsageLimit));
+        assert_eq!(
+            limit.reset_at_ms,
+            Some(3_600_000),
+            "the account's own reset wins"
+        );
+        let refused = read(&err("x", json!("unauthorized")), None).unwrap();
+        assert_eq!(refused.http_status, Some(401));
+        let spend = read(&err("x", json!("projectSpendLimitExceeded")), None).unwrap();
+        assert_eq!(spend.code, Some(C::SpendLimit));
+        let revoked = read(&err("refresh_token_reused", json!("other")), None).unwrap();
+        assert_eq!(revoked.code, Some(C::CredentialsRevoked));
+        assert_eq!(
+            read(&err("stream closed", json!("serverOverloaded")), None),
+            None
         );
     }
 

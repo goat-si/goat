@@ -147,6 +147,19 @@ impl Actor {
                     }
                     let owned = self.owned.take().expect("owned turn");
                     let host_turn = owned.host_turn.clone();
+                    if matches!(n.turn.status, Some(TurnStatusWire::Failed))
+                        && let Some(err) = n.turn.error.as_ref()
+                    {
+                        let now = now_ms();
+                        let reset_at = crate::retry::is_usage_limit(err)
+                            .then(|| self.usage_limit_reset_at(err, now))
+                            .flatten();
+                        if let Some(signal) =
+                            crate::retry::account_signal(err, reset_at.as_deref(), now)
+                        {
+                            self.emit(EngineEvent::AccountSignal { signal });
+                        }
+                    }
                     let outcome = match n.turn.status {
                         Some(TurnStatusWire::Completed)
                             if owned.interrupting && !owned.pause_requested =>
@@ -665,11 +678,16 @@ impl Actor {
                         retry,
                     });
                     if let Some(message) = usage_msg {
+                        let signal =
+                            crate::retry::account_signal(&n.error, reset_at.as_deref(), now);
                         self.emit(EngineEvent::UsageLimited {
                             turn_id: Some(turn_id),
                             message,
                             reset_at,
                         });
+                        if let Some(signal) = signal {
+                            self.emit(EngineEvent::AccountSignal { signal });
+                        }
                     }
                 }
             }

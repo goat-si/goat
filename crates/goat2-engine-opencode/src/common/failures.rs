@@ -225,6 +225,32 @@ pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCate
     }
     None
 }
+/// What a classified error says about the account behind it. A 403 without a known reason stays a 403: on
+/// OpenCode Go it means the plan does not offer the model, and the host reads it so.
+pub(crate) fn account_signal(
+    category: Option<FailureCategory>,
+    error: &Value,
+    reset_at: Option<&str>,
+) -> Option<goat2_engine_api::AccountSignal> {
+    use goat2_engine_api::{AccountErrorCode, AccountSignal};
+    let mut signal = AccountSignal::from_error(None, &[], Some(error), goat2_engine_api::now_ms())
+        .unwrap_or_default();
+    if signal.code.is_none() {
+        match category? {
+            FailureCategory::Auth => {
+                signal.http_status.get_or_insert(401);
+            }
+            FailureCategory::Billing => signal.code = Some(AccountErrorCode::BillingRequired),
+            FailureCategory::UsageLimit if signal.http_status != Some(429) => {
+                signal.code = Some(AccountErrorCode::UsageLimit);
+            }
+            FailureCategory::UsageLimit => {}
+            FailureCategory::ModelNotFound => return None,
+        }
+    }
+    Some(signal.with_reset_at(reset_at))
+}
+
 /// apps/engine-helper/src/failures.ts:67: fixed user-facing failure text.
 pub(crate) fn safe_failure(
     engine: &str,

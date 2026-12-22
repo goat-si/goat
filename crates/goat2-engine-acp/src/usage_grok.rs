@@ -229,6 +229,8 @@ pub fn grok_usage_response_to_snapshot(
             windows: Vec::new(),
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         };
     };
 
@@ -255,6 +257,8 @@ pub fn grok_usage_response_to_snapshot(
         windows: vec![window],
         status: None,
         status_detail: None,
+        credits: None,
+        reset_credits: None,
     }
 }
 
@@ -270,6 +274,8 @@ fn unavailable(
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
         status_detail: Some(detail.to_owned()),
+        credits: None,
+        reset_credits: None,
     })
 }
 

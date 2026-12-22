@@ -354,6 +354,7 @@ pub(crate) fn launcher(server: Arc<FakeServer>, started: Arc<Mutex<Vec<Started>>
 
 #[derive(Default)]
 pub(crate) struct RecordingSink {
+    accounts: Mutex<Vec<goat2_engine_api::AccountSignal>>,
     events: Mutex<Vec<Value>>,
     failures: Mutex<Vec<String>>,
     logs: Mutex<Vec<(LogLevel, String)>>,
@@ -367,6 +368,11 @@ fn to_json<T: serde::Serialize>(value: T) -> Value {
 impl RecordingSink {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// What the sink was told about the account, in order.
+    pub(crate) fn accounts(&self) -> Vec<goat2_engine_api::AccountSignal> {
+        self.accounts.lock().unwrap().clone()
     }
 
     fn push(&self, event: Value) {
@@ -503,6 +509,9 @@ impl Sink for RecordingSink {
     }
     fn usage_limited(&self, turn_id: Option<&str>, message: &str, reset_at: Option<&str>) {
         self.push(json!({"type": "usage_limited", "turnId": turn_id, "message": message, "resetAt": reset_at}));
+    }
+    fn account_signal(&self, signal: goat2_engine_api::AccountSignal) {
+        self.accounts.lock().unwrap().push(signal);
     }
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {
         self.push(json!({"type": "token_usage", "turnId": turn_id, "usage": to_json(usage)}));

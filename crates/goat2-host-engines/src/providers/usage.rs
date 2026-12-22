@@ -50,6 +50,7 @@ impl Providers {
             }
             state.usage_seq += 1;
             let seq = state.usage_seq;
+            note_reading(&mut state, &usage);
             state.usage.insert(key, (seq, producer, usage));
         }
         self.publish(host);
@@ -137,6 +138,7 @@ impl Providers {
             }
             state.usage_seq += 1;
             let seq = state.usage_seq;
+            note_reading(&mut state, &usage);
             state
                 .usage
                 .insert(key, (seq, UsageProducer::new("__probe__".into(), 0), usage));
@@ -297,6 +299,18 @@ pub(super) fn forget_usage(state: &mut State, instance_id: &str) {
         .usage_epochs
         .entry(instance_id.to_owned())
         .or_default() += 1;
+    state.health.bump_generation(instance_id);
+}
+
+/// Codex says when its limits are free again before their stated reset (an earned reset was redeemed): the
+/// cooldown they caused ends with it.
+fn note_reading(state: &mut State, usage: &goat2_contracts::ProviderUsageSnapshot) {
+    let id = usage.provider_instance_id.as_str();
+    if account_select::driver_of(state, id).as_deref() == Some("codex")
+        && account_health::shows_no_spent_window("codex", usage, goat2_engine_api::now_ms())
+    {
+        state.health.limits_cleared(id);
+    }
 }
 
 pub(super) fn sanitize_usage_status_detail(detail: Option<String>) -> Option<String> {
@@ -401,6 +415,8 @@ mod multi_account_usage_tests {
             }],
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }
     }
 

@@ -1,8 +1,61 @@
 {
   "$defs": {
+    "ProviderCreditsSnapshot": {
+      "description": "Paid credits an account can go on with once its plan limits are used up.",
+      "properties": {
+        "balance": {
+          "description": "The provider's own decimal text, absent when it names none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCredits": {
+          "description": "The account has credits it can spend now: false once they are used up or a spend limit is reached.",
+          "type": "boolean"
+        },
+        "unlimited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hasCredits",
+        "unlimited"
+      ],
+      "type": "object"
+    },
     "ProviderInstanceId": {
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
+    },
+    "ProviderResetCredits": {
+      "description": "Earned resets of an account's plan limits that were not redeemed yet.",
+      "properties": {
+        "availableCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextCreditId": {
+          "description": "The provider's opaque id of the reset that expires next.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextExpiresAt": {
+          "description": "When the next one expires; absent when none does or the provider gave no details.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "availableCount"
+      ],
+      "type": "object"
     },
     "ProviderUsageStatus": {
       "anyOf": [
@@ -114,8 +167,30 @@
     "checkedAt": {
       "type": "string"
     },
+    "credits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProviderCreditsSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Paid credits of the account, when the provider reports them (Codex). Older hosts omit it."
+    },
     "providerInstanceId": {
       "$ref": "#/$defs/ProviderInstanceId"
+    },
+    "resetCredits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProviderResetCredits"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it."
     },
     "status": {
       "$ref": "#/$defs/ProviderUsageStatus",

@@ -91,7 +91,36 @@ impl Translator {
                                         }
                                         _ => None,
                                     };
+                                    // The message is one of GOAT's fixed sentences (muse/failure.rs), which
+                                    // name the kind of refusal.
+                                    let account = match &scrubbed {
+                                        EngineEvent::ItemCompleted { item, .. } => match &item.body
+                                        {
+                                            goat2_contracts::TurnItemBody::Error {
+                                                failure,
+                                                ..
+                                            } => goat2_engine_api::AccountSignal::from_error(
+                                                None,
+                                                &[&failure.message],
+                                                None,
+                                                goat2_engine_api::now_ms(),
+                                            )
+                                            .map(|s| {
+                                                s.with_reset_at(
+                                                    failure
+                                                        .reset_at
+                                                        .as_ref()
+                                                        .and_then(Option::as_deref),
+                                                )
+                                            }),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    };
                                     let _ = events.send(scrubbed);
+                                    if let Some(signal) = account {
+                                        let _ = events.send(EngineEvent::AccountSignal { signal });
+                                    }
                                     if let Some(limited) = usage_limited {
                                         let _ = events.send(limited);
                                     }

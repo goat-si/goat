@@ -93,10 +93,16 @@ impl EngineFactory for FakeEngine {
         &self,
         target: &crate::engine::ProviderTarget,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
-        let _ = target;
         let hold = {
             let mut shared = self.shared.lock().expect("fake");
             shared.logouts += 1;
+            if shared.logout_succeeds {
+                return serde_json::from_value(serde_json::json!({
+                    "instanceId": target.instance_id, "phase": "idle", "flowId": null,
+                    "authorizationUrl": null, "expiresAt": null, "message": null,
+                }))
+                .map_err(|error| EngineError::Transport(error.to_string()));
+            }
             shared.logout_hold.clone()
         };
         let Some(hold) = hold else {

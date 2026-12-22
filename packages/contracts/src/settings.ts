@@ -137,6 +137,7 @@ import { AgentToolListing, DEFAULT_AGENT_TOOL_LISTING } from "./agentSurface/lis
 import { CuaSettingsFields, CuaSettingsPatchFields } from "./computerUseSettings.ts";
 import { SnoozeSettingsFields, SnoozeSettingsPatchFields } from "./snoozePresets.ts";
 import { BuiltInSkillProjectOverrideFields } from "./builtinSkills.ts";
+import * as AccountSettings from "./accountSettings.ts";
 import * as AllowedModelProviders from "./allowedModelProviders.ts";
 import * as BlockedBrowser from "./blockedBrowserHosts.ts";
 import * as NotificationSettings from "./notificationSettings.ts";
@@ -1228,6 +1229,7 @@ export const ServerSettings = Schema.Struct({
   ...Restart.CodexAppServerSettingsFields,
   ...BlockedBrowser.BlockedBrowserSettingsFields,
   ...AllowedModelProviders.AllowedModelProvidersSettingsFields,
+  ...AccountSettings.AccountSettingsFields,
   ...NotificationSettings.NotificationSettingsFields,
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1701,6 +1703,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   automaticServerUpdates: Schema.optionalKey(Schema.Boolean),
   ...BlockedBrowser.BlockedBrowserSettingsPatchFields,
   ...AllowedModelProviders.AllowedModelProvidersSettingsPatchFields,
+  ...AccountSettings.AccountSettingsPatchFields,
   ...NotificationSettings.NotificationSettingsPatchFields,
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),

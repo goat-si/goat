@@ -20,7 +20,10 @@ impl Actor {
 
     pub(super) async fn on_engine_inner(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
+        self.note_account_event(&event);
         match event {
+            // Recorded by [Self::note_account_event].
+            EngineEvent::AccountSignal { .. } => {}
             EngineEvent::GoalUpdated { goal } => {
                 let recorded = match self.host.inner.store.card(&self.id) {
                     Some(card) if card.goal == goal => true,

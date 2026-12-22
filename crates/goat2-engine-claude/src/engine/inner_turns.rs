@@ -211,6 +211,8 @@ impl Inner {
                                 windows,
                                 status: None,
                                 status_detail: None,
+                                credits: None,
+                                reset_credits: None,
                             },
                         });
                     }
@@ -227,11 +229,15 @@ impl Inner {
                         } else {
                             None
                         };
+                        let signal =
+                            goat2_engine_api::AccountSignal::usage_limit(reset_at.as_deref())
+                                .with_bucket(self.limit_bucket(info).as_deref());
                         self.emit(EngineEvent::UsageLimited {
                             turn_id,
                             message: "Claude API rate limit reached. Try again later.".to_string(),
                             reset_at,
                         });
+                        self.emit(EngineEvent::AccountSignal { signal });
                     }
                 }
             }
@@ -244,6 +250,24 @@ impl Inner {
                 self.mark_steer(state, &uuid, SteerPhase::Consumed);
             }
         }
+    }
+
+    /// The limit a rejected rate_limit_event names. The one Claude calls "overage included" is the weekly
+    /// limit of one model, which the last usage check named.
+    fn limit_bucket(&self, info: &Value) -> Option<String> {
+        let kind = info
+            .get("rateLimitType")
+            .or_else(|| info.get("rate_limit_type"))
+            .and_then(Value::as_str)?;
+        if kind == "seven_day_overage_included"
+            && let Ok(cache) = self.usage_cache.lock()
+            && let Some(name) = cache
+                .get(&self.provider_instance_id)
+                .and_then(|entry| entry.names.overage_included.as_deref())
+        {
+            return Some(usage::scoped_window_id(name));
+        }
+        Some(kind.to_owned())
     }
 
     /// Claude's verdict on a steer reached the driver. A steer whose `steer` call still waits is

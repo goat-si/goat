@@ -246,3 +246,35 @@ fn usage_and_catalog_fields_preserve_empty_and_failed_states() {
         goat2_contracts::RuntimeMode::FullAccess
     );
 }
+
+#[test]
+fn errors_say_what_happened_to_the_account() {
+    use goat2_engine_api::AccountErrorCode as C;
+    let read = |error: serde_json::Value| {
+        let data = &error["data"];
+        let category = failure_category(&FailureSignal {
+            status: data["statusCode"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok()),
+            name: error["name"].as_str(),
+            kind: None,
+            text: data["message"].as_str(),
+        });
+        crate::common::failures::account_signal(category, &error, None)
+    };
+    let of = |status: u16, message: &str| {
+        read(serde_json::json!({"name": "APIError", "data": {"statusCode": status, "message": message}}))
+            .map(|s| (s.http_status, s.code))
+    };
+    assert_eq!(of(429, "slow down"), Some((Some(429), None)));
+    assert_eq!(of(402, "pay"), Some((Some(402), Some(C::BillingRequired))));
+    assert_eq!(of(401, "no"), Some((Some(401), None)));
+    assert_eq!(
+        of(403, "not on this plan"),
+        Some((Some(403), None)),
+        "the host reads it as unsupported"
+    );
+    assert_eq!(of(500, "oops"), None);
+    let auth = read(serde_json::json!({"name": "ProviderAuthError", "data": {}})).unwrap();
+    assert_eq!(auth.http_status, Some(401));
+}

@@ -292,6 +292,55 @@ pub fn resolve_rate_limit_stop(
         })
 }
 
+/// What a `session/prompt` error says about the account. `auth`: the flavor read it as a refused sign-in;
+/// `usage_limit`: as a used-up limit, with the reset it found.
+pub(crate) fn prompt_account_signal(
+    driver: &str,
+    error: &PromptError,
+    auth: bool,
+    usage_limit: Option<&(String, Option<String>)>,
+    now_ms: i64,
+) -> Option<goat2_engine_api::AccountSignal> {
+    use goat2_engine_api::{AccountErrorCode, AccountSignal};
+    let status = u16::try_from(error.code)
+        .ok()
+        .filter(|s| (400..600).contains(s));
+    let mut read =
+        AccountSignal::from_error(status, &[&error.message], error.data.as_ref(), now_ms);
+    if driver == "grok"
+        && error.code == GROK_RATE_LIMIT_CODE
+        && read.as_ref().is_none_or(|s| s.code.is_none())
+    {
+        read.get_or_insert_default().code = Some(AccountErrorCode::RateLimit);
+    }
+    if auth
+        && read
+            .as_ref()
+            .is_none_or(|s| s.code.is_none() && s.http_status.is_none())
+    {
+        read.get_or_insert_default().http_status = Some(401);
+    }
+    let Some((_, reset_at)) = usage_limit else {
+        return read;
+    };
+    let mut signal = read.unwrap_or_default();
+    if signal.code.is_none() && signal.http_status != Some(429) {
+        signal.code = Some(AccountErrorCode::UsageLimit);
+    }
+    Some(signal.with_reset_at(reset_at.as_deref()))
+}
+
+/// The account signal of a prompt that ended on the provider's rate limit without an error to read.
+pub(crate) fn rate_limited_event(reset_at: Option<&str>) -> goat2_engine_api::EngineEvent {
+    use goat2_engine_api::{AccountErrorCode, AccountSignal, EngineEvent};
+    EngineEvent::AccountSignal {
+        signal: AccountSignal::of(AccountErrorCode::RateLimit).with_reset_at(reset_at),
+    }
+}
+
+/// The JSON-RPC code Grok answers a rate-limited prompt with.
+pub(crate) const GROK_RATE_LIMIT_CODE: i32 = -32003;
+
 /// Classify a `session/prompt` JSON-RPC error as a quota/rate-limit failure, returning
 /// `(user_message, optional_rfc3339_reset_at)` for `EngineEvent::UsageLimited`.
 pub fn classify_prompt_usage_limit(
@@ -328,6 +377,61 @@ pub fn classify_prompt_usage_limit(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prompt_errors_say_what_happened_to_the_account() {
+        use goat2_engine_api::AccountErrorCode as C;
+        let error = |code, message: &str, data| PromptError {
+            code,
+            message: message.into(),
+            data,
+        };
+        let read = |driver, e: &PromptError, auth| {
+            let limit = classify_prompt_usage_limit(driver, e, &[]);
+            prompt_account_signal(driver, e, auth, limit.as_ref(), 0)
+        };
+        let agy = error(
+            -32603,
+            "RESOURCE_EXHAUSTED",
+            Some(json!({"error": {"code": 429, "details": [
+                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "metadata": {"quotaResetDelay": "3h"}},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "30s"},
+            ]}})),
+        );
+        let got = read("antigravity", &agy, false).unwrap();
+        assert_eq!(
+            (got.code, got.reset_at_ms),
+            (Some(C::UsageLimit), Some(30_000))
+        );
+        let banned = error(
+            -32603,
+            "403 PERMISSION_DENIED TOS_VIOLATION: appeal at https://support.google.com/appeal",
+            None,
+        );
+        let got = read("antigravity", &banned, false).unwrap();
+        assert_eq!(got.code, Some(C::TosViolation));
+        assert_eq!(
+            got.appeal_url.as_deref(),
+            Some("https://support.google.com/appeal")
+        );
+        let grok = read("grok", &error(-32003, "slow down", None), false).unwrap();
+        assert_eq!(grok.code, Some(C::RateLimit));
+        let cursor = read("cursor", &error(429, "free_usage_limit", None), false).unwrap();
+        assert_eq!((cursor.code, cursor.http_status), (None, Some(429)));
+        let named = read(
+            "cursor",
+            &error(-32603, "user_api_key_rate_limit", None),
+            false,
+        )
+        .unwrap();
+        assert_eq!(named.code, Some(C::UsageLimit));
+        let signed_out = read("cursor", &error(-32603, "Not logged in", None), true).unwrap();
+        assert_eq!(signed_out.http_status, Some(401));
+        assert_eq!(
+            read("fx", &error(-32603, "file not found", None), false),
+            None
+        );
+    }
 
     #[test]
     fn extracts_explicit_utc_and_offset_timestamps_and_rejects_naive() {

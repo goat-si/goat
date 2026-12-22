@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "AccountClosedReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "rate_limited",
+            "quota_exhausted",
+            "credits_protected",
+            "paused",
+            "signed_out",
+            "needs_reauth",
+            "account_deactivated",
+            "org_disabled",
+            "billing_refused",
+            "duplicate_login"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AccountHealthStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "cooldown",
+            "credits_active",
+            "closed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "AcpRegistryUrlAuthAction": {
       "description": "v1 `AcpRegistryUrlAuthAction` (`acpRegistry.ts`): the sign-in URL an ACP registry agent asked the\nperson to open, answered by its elicitation id.\n\n`url` is a v1 `SignInUrl` (trimmed, http(s) only, at most 16384 characters), checked by serde\nand the schema alike because clients open it. v1's length checks on the other strings are not\ncarried: the registry driver bounds what it reads, and serde and the schema accept the same values.",
       "properties": {
@@ -521,6 +559,77 @@
       ],
       "type": "object"
     },
+    "ProviderAccountHealth": {
+      "description": "One account's health. Names no email, token or provider error text.",
+      "properties": {
+        "appealUrl": {
+          "description": "Where the provider lets the person appeal, an https address of the provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closedReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountClosedReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cooldownBucket": {
+          "description": "The limit that is used up (for example five_hour or gemini). On an open account it names a limit of\none model family, which leaves the account's other models usable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cooldownUntil": {
+          "description": "When the limit ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credentialGeneration": {
+          "description": "Moves whenever the instance's sign-in may have changed.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diagnosticReason": {
+          "description": "One fixed sentence a person can read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duplicateOfInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Another instance of the same provider that is signed in to the same account."
+        },
+        "status": {
+          "$ref": "#/$defs/AccountHealthStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
       "oneOf": [
@@ -1021,6 +1130,30 @@
       ],
       "type": "object"
     },
+    "ProviderCreditsSnapshot": {
+      "description": "Paid credits an account can go on with once its plan limits are used up.",
+      "properties": {
+        "balance": {
+          "description": "The provider's own decimal text, absent when it names none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCredits": {
+          "description": "The account has credits it can spend now: false once they are used up or a spend limit is reached.",
+          "type": "boolean"
+        },
+        "unlimited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hasCredits",
+        "unlimited"
+      ],
+      "type": "object"
+    },
     "ProviderInstallPhase": {
       "description": "v1 `ProviderInstallState.phase`.",
       "enum": [
@@ -1410,6 +1543,35 @@
       ],
       "type": "object"
     },
+    "ProviderResetCredits": {
+      "description": "Earned resets of an account's plan limits that were not redeemed yet.",
+      "properties": {
+        "availableCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextCreditId": {
+          "description": "The provider's opaque id of the reset that expires next.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextExpiresAt": {
+          "description": "When the next one expires; absent when none does or the provider gave no details.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "availableCount"
+      ],
+      "type": "object"
+    },
     "ProviderSetup": {
       "description": "v1 `ServerProvider.setup`.",
       "properties": {
@@ -1545,8 +1707,30 @@
         "checkedAt": {
           "type": "string"
         },
+        "credits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderCreditsSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Paid credits of the account, when the provider reports them (Codex). Older hosts omit it."
+        },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "resetCredits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderResetCredits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Earned resets of the plan limits the account can still redeem (Codex). Older hosts omit it."
         },
         "route": {
           "anyOf": [
@@ -2295,6 +2479,17 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "accountHealth": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProviderAccountHealth"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Whether this account can take work and, if not, why and until when. Absent while the account is open\nwith nothing to say, on an older host, and before the first check."
+    },
     "acpAgentId": {
       "type": [
         "string",
