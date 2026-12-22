@@ -591,6 +591,11 @@ pub(crate) fn sanitize_text(
     strip_stack_frame: bool,
 ) -> Option<String> {
     let line = raw.split(['\n', '\r']).next().unwrap_or("");
+    // Checked before the cut below, which would drop a dump's closing bracket.
+    let is_blank = |c: char| c.is_whitespace() || c.is_control() || is_invisible(c);
+    if looks_like_json_dump(line.trim_matches(is_blank)) {
+        return None;
+    }
     // Only a short prefix is ever shown, so a huge line does not need a full scan.
     let line = line
         .char_indices()
@@ -602,6 +607,7 @@ pub(crate) fn sanitize_text(
         line
     };
     let cleaned = line
+        .replace(is_invisible, "")
         .replace(char::is_control, " ")
         .replace('\u{2014}', " - ")
         .split_whitespace()
@@ -620,6 +626,18 @@ pub(crate) fn sanitize_text(
     }
     let kept: String = cleaned.chars().take(max_chars.saturating_sub(1)).collect();
     Some(format!("{}…", kept.trim_end()))
+}
+
+/// Characters that take no space and could split a word the filters look for.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 fn looks_like_json_dump(text: &str) -> bool {

@@ -77,6 +77,10 @@ pub fn inline_diff_line_count(patch: &str) -> u32 {
 /// When nothing matches, or no path is requested, `patch` is the whole input and `matched` is
 /// `false`. That text is right only for a patch known to hold one edit's own files. A caller that
 /// searches a turn or checkpoint diff must drop it, or it shows another file's changes.
+///
+/// An absolute path inside `workspace_root` is compared exactly. A relative path, or an absolute one
+/// when the root is unknown or elsewhere, matches by its trailing components, so pass both when a
+/// patch can hold two files with the same name.
 pub fn extract_file_patch(
     patch: &str,
     target_paths: &[String],
@@ -520,18 +524,11 @@ fn parse_git_sections(normalized_patch: &str) -> Vec<ParsedPatchSection> {
         .enumerate()
         .filter_map(|(i, l)| l.starts_with("diff --git ").then_some(i))
         .collect();
-    if starts.is_empty() {
-        let (old_path, new_path) = parse_header_paths(&lines);
-        return if old_path.is_none() && new_path.is_none() {
-            Vec::new()
-        } else {
-            vec![ParsedPatchSection {
-                old_path,
-                new_path,
-                raw_section: strip_trailing_newlines(normalized_patch).to_owned(),
-            }]
-        };
-    }
+    let starts = if starts.is_empty() {
+        plain_section_starts(&lines)
+    } else {
+        starts
+    };
 
     let mut sections = Vec::with_capacity(starts.len());
     for i in 0..starts.len() {
@@ -550,6 +547,30 @@ fn parse_git_sections(normalized_patch: &str) -> Vec<ParsedPatchSection> {
         });
     }
     sections
+}
+
+/// Section starts of a patch without `diff --git` lines. A file starts at a `---`, `+++`, `@@` run,
+/// so a removed line that begins with `--` is not taken for one. The first section keeps any
+/// preamble. Empty when the patch names no file.
+fn plain_section_starts(lines: &[&str]) -> Vec<usize> {
+    let mut starts: Vec<usize> = lines
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| {
+            w[0].starts_with("--- ") && w[1].starts_with("+++ ") && w[2].starts_with("@@")
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    match starts.first_mut() {
+        Some(first) => *first = 0,
+        None => {
+            let (old_path, new_path) = parse_header_paths(lines);
+            if old_path.is_some() || new_path.is_some() {
+                starts.push(0);
+            }
+        }
+    }
+    starts
 }
 
 fn parse_header_paths(lines: &[&str]) -> (Option<String>, Option<String>) {
@@ -733,24 +754,30 @@ fn matching_section_indices(
     let root = workspace_root
         .map(normalize_diff_path)
         .filter(|r| !r.is_empty());
-    let relative = if let Some(ref r) = root {
-        let prefix = format!("{}/", workspace_prefix_key(r));
-        if workspace_prefix_key(&target).starts_with(&prefix) {
-            Some(target[r.len() + 1..].to_owned())
-        } else {
-            (!is_absolute_diff_path(&target)).then(|| target.clone())
-        }
-    } else {
-        (!is_absolute_diff_path(&target)).then(|| target.clone())
+    let inside_root = root.as_deref().filter(|r| {
+        workspace_prefix_key(&target).starts_with(&format!("{}/", workspace_prefix_key(r)))
+    });
+    let relative = match inside_root {
+        Some(r) => Some(target[r.len() + 1..].to_owned()),
+        None => (!is_absolute_diff_path(&target)).then(|| target.clone()),
     };
 
     let matches = |cand: &str| -> bool {
-        !cand.is_empty()
-            && if let Some(ref rel) = relative {
-                cand == rel || cand.ends_with(&format!("/{rel}"))
-            } else {
-                target == cand || target.ends_with(&format!("/{cand}"))
-            }
+        if cand.is_empty() {
+            return false;
+        }
+        let Some(ref rel) = relative else {
+            return target == cand || target.ends_with(&format!("/{cand}"));
+        };
+        if cand == rel {
+            return true;
+        }
+        let Some(folder) = cand.strip_suffix(&format!("/{rel}")) else {
+            return false;
+        };
+        // Git paths start at the repository, which can be above the workspace. The folder in
+        // front of the file must then be the end of the workspace path.
+        inside_root.is_none_or(|r| r == folder || r.ends_with(&format!("/{folder}")))
     };
 
     let mut best: Option<(String, isize)> = None;

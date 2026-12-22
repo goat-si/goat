@@ -57,6 +57,38 @@ fn extract_file_patch_reports_whether_a_requested_path_matched() {
 }
 
 #[test]
+fn extract_file_patch_does_not_match_a_same_named_file_elsewhere() {
+    let patch = "diff --git a/packages/app/index.ts b/packages/app/index.ts\n--- a/packages/app/index.ts\n+++ b/packages/app/index.ts\n@@ -1 +1 @@\n-a\n+b\n";
+    let matched = |target: &str, root: Option<&str>| {
+        extract_file_patch(patch, &[target.to_owned()], root).matched
+    };
+    // The root and the absolute path say exactly which file is meant.
+    assert!(!matched("/repo/index.ts", Some("/repo")));
+    assert!(!matched("/repo/other/index.ts", Some("/repo/other")));
+    assert!(matched("/repo/packages/app/index.ts", Some("/repo")));
+    // A workspace inside the repository still finds its repository-relative patch path.
+    assert!(matched(
+        "/repo/packages/app/index.ts",
+        Some("/repo/packages/app")
+    ));
+    assert!(matched("/repo/packages/app/index.ts", None));
+    // A relative path can start at any folder, so its trailing part decides.
+    assert!(matched("app/index.ts", Some("/repo")));
+}
+
+#[test]
+fn extract_file_patch_splits_a_plain_patch_by_file() {
+    let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a1\n+a2\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n--- not a header\n+b2\n";
+    let first = extract_file_patch(patch, &["a.rs".to_owned()], None);
+    assert!(first.matched);
+    assert_eq!(first.patch, "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a1\n+a2");
+    let second = extract_file_patch(patch, &["b.rs".to_owned()], None);
+    assert!(second.matched);
+    assert!(second.patch.starts_with("--- a/b.rs") && second.patch.ends_with("+b2"));
+    assert!(!extract_file_patch(patch, &["c.rs".to_owned()], None).matched);
+}
+
+#[test]
 fn extract_file_patch_prefers_the_current_name_over_a_rename_source() {
     let patch = concat!(
         "diff --git a/a.rs b/b.rs\nrename from a.rs\nrename to b.rs\n",
@@ -292,6 +324,9 @@ fn screen_run_tool_becomes_a_cell_and_adds_its_screenshots() {
     assert!(plain.screen_cell.is_none());
     let forced = parse_get_turn_item_response_json(other, Some("screen_cell")).unwrap();
     assert_eq!(forced.screen_cell.expect("known cell").action, "open");
+    let legacy = other.replace("dynamic_tool", "tool_call");
+    let forced = parse_get_turn_item_response_json(&legacy, Some("screen_cell")).unwrap();
+    assert!(forced.screen_cell.is_some());
     let bare_name = r#"{"type":"dynamic_tool","toolName":"goat_screen_run","output":"x"}"#;
     assert!(
         parse_turn_item_summary_json(bare_name)
@@ -343,6 +378,9 @@ fn screen_run_without_a_cell_status_uses_the_tool_outcome() {
 fn screen_cell_text_never_carries_secrets_or_internals() {
     let unsafe_texts = [
         "password: hunter2",
+        "passwd=hunter2",
+        "secret: hunter2",
+        "pass\u{200b}word: hunter2",
         "api-key=abcd",
         "apikey: abcd",
         "Authorization : Basic",
@@ -360,6 +398,11 @@ fn screen_cell_text_never_carries_secrets_or_internals() {
         "{\"cut\": \"off",
         "goat_screen_run finished",
         "structuredContent missing",
+        "screen_cell row",
+        "dynamic_tool row",
+        "turn_item row",
+        "tool_call row",
+        "cua_driver crashed",
         "cua-driver crashed",
     ];
     for raw in unsafe_texts {
@@ -404,6 +447,20 @@ fn screen_cell_text_never_carries_secrets_or_internals() {
     assert_eq!(host("https://me:pw@goat.si/"), None);
     assert_eq!(host("https://goat.si/?token=abc"), None);
     assert_eq!(host("file:///etc/passwd"), None);
+
+    // A dump stays hidden when its closing bracket is far past the scanned prefix.
+    let array = json!(vec![12_345; 2_000]).to_string();
+    let block = format!("{{ {} }}", "k = v; ".repeat(2_000));
+    for dump in [array, block] {
+        let cell = hydrate_cell(json!({
+            "type": "screen_cell", "title": dump, "cellStatus": "failed", "error": dump
+        }));
+        assert!(cell.uses_action_fallback_title);
+        assert_eq!(
+            cell.diagnostic_note.as_deref(),
+            Some("Step could not be completed.")
+        );
+    }
 
     let long = "word ".repeat(2_000);
     let cell = hydrate_cell(

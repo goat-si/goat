@@ -264,7 +264,8 @@ impl UsageAndQueueOpsHandle {
     }
 
     /// Same as `widget_summary_json`, with every reset date in the offset in force on that date.
-    /// `utc_offsets` lists the current offset and each change up to the latest reset.
+    /// `utc_offsets` lists the offset at the earliest date shown and each change up to the latest.
+    /// Expired resets are in the past, so do not start the list at the current time.
     pub fn widget_summary_in_zone_json(
         &self,
         now_epoch_ms: i64,
@@ -435,7 +436,8 @@ pub fn usage_project_widget_summary_json(
 }
 
 /// Same as `usage_project_widget_summary_json`, with every reset date in the offset in force on that
-/// date. `utc_offsets` lists the current offset and each change up to the latest reset.
+/// date. `utc_offsets` lists the offset at the earliest date shown and each change up to the latest.
+/// Expired resets are in the past, so do not start the list at the current time.
 #[uniffi::export]
 pub fn usage_project_widget_summary_in_zone_json(
     environments_json: String,

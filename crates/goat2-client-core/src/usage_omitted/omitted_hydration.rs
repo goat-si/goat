@@ -601,7 +601,7 @@ pub fn parse_get_turn_item_response_json(
         raw_output.and_then(|v| format_tool_output_value(v, !images.is_empty(), !links.is_empty()));
     let known_screen_cell =
         expected_item_type.is_some_and(|t| t.trim().eq_ignore_ascii_case("screen_cell"));
-    let screen_cell = (raw_type.as_deref() == Some("dynamic_tool"))
+    let screen_cell = matches!(raw_type.as_deref(), Some("dynamic_tool" | "tool_call"))
         .then(|| parse_dynamic_tool_screen_cell(body_obj, item_obj, known_screen_cell))
         .flatten();
     for shot in screen_cell.iter().flat_map(|cell| &cell.images) {

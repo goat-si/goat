@@ -328,8 +328,9 @@ pub struct UtcOffsetSpan {
 
 /// UTC offsets of one time zone, so each date is formatted with the offset in force on that date.
 ///
-/// The client core has no time zone database. The app passes the offset in force now and every
-/// change up to the latest date it formats.
+/// The client core has no time zone database. The app passes the offset in force at the earliest
+/// date it formats and every change up to the latest one. Dates can be in the past, such as the last
+/// check or an expired reset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneOffsets {
     spans: Vec<UtcOffsetSpan>,
