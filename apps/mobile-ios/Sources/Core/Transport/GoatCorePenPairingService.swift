@@ -208,12 +208,24 @@ public final class GoatCorePenPairingService: PenPairingService {
             throw failure
         } catch {
             guard box.isCurrent(attempt) else { return nil }
-            let detail = (error as? any LocalizedError)?.errorDescription ?? String(describing: error)
-            if detail.localizedCaseInsensitiveContains("declined") || detail.localizedCaseInsensitiveContains("refused") {
-                return .refused(reason: detail)
-            }
-            throw PenPairingFailure.message(detail)
+            return try Self.explain(error, direct: Self.directAddresses(in: payload))
         }
+    }
+
+    /// What the card shows for an attempt that failed: the computer's no, or the reason with a next step. The transport's
+    /// own text goes to the log only.
+    private static func explain(_ error: any Error, direct: [String]) throws -> PenPairingView {
+        if let refusal = error as? PenPairingHostRefusal { return .refused(reason: refusal.reason) }
+        guard let reason = PairingFailureReason.classify(error, direct: direct) else {
+            throw PenPairingFailure.message((error as? any LocalizedError)?.errorDescription ?? PairingFailureReason.unknown.message())
+        }
+        GoatCoreLog.warning("Pen pairing failed reason=\(reason.rawValue): \(DiagnosticsRedactor.redact(String(describing: error)))")
+        return .notPaired(reason: reason.rawValue)
+    }
+
+    private static func directAddresses(in payload: String) -> [String] {
+        guard case .penQR(let qr) = PairingLinkParser.tryParse(payload) else { return [] }
+        return qr.direct
     }
 
     public func resume(
@@ -233,7 +245,7 @@ public final class GoatCorePenPairingService: PenPairingService {
             throw failure
         } catch {
             guard box.isCurrent(attempt) else { return nil }
-            throw error
+            return try Self.explain(error, direct: [])
         }
     }
 

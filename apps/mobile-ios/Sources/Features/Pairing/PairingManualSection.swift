@@ -1,14 +1,10 @@
 import SwiftUI
 
-/// "Advanced": Pen link, then Address and Code, collapsed by default (RN PairingManualSection.tsx:77-182).
+/// "Advanced": the Pen link field, collapsed by default. RN also has Address and Code there. They only fit a GOAT 1 hub.
 struct PairingManualSection: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
-
-    private var effectiveLocale: Locale {
-        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -40,8 +36,8 @@ struct PairingManualSection: View {
 
     private var expanded: some View {
         VStack(alignment: .leading, spacing: 12) {
-            caption("Or paste a Pen pairing link", medium: true)
-            fieldGroup(hasError: false) {
+            caption(GoatL10n.string(.pairingPasteLink, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), medium: true)
+            fieldGroup {
                 PairingInputRow(
                     label: "Pen link",
                     placeholder: "goat2://pair?pen=…",
@@ -55,44 +51,6 @@ struct PairingManualSection: View {
             }
             .padding(.horizontal, 4)
             caption("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.")
-
-            caption("Enter address manually", medium: true)
-                .padding(.top, 12)
-            fieldGroup(hasError: viewModel.pairingConnectionError != nil) {
-                PairingInputRow(
-                    label: "Address",
-                    placeholder: "192.168.1.100:3773",
-                    text: Binding(get: { viewModel.hostInput }, set: { viewModel.hostChanged($0) }),
-                    isURL: true,
-                    onSubmit: nil
-                )
-                Rectangle()
-                    .fill(palette.border.color)
-                    .frame(height: GoatTokens.Layout.hairlineWidth)
-                    .padding(.leading, 16)
-                PairingInputRow(
-                    label: "Code",
-                    placeholder: GoatL10n.string(.pairingCodeLabel, locale: effectiveLocale),
-                    text: Binding(get: { viewModel.codeInput }, set: { viewModel.codeChanged($0) }),
-                    isURL: false,
-                    onSubmit: {
-                        guard !viewModel.hubSubmitDisabled else { return }
-                        Task { await viewModel.submitHub() }
-                    }
-                )
-            }
-            PairingPillButton(
-                title: viewModel.isSubmitting
-                    ? GoatL10n.string(.machinesConnecting, locale: effectiveLocale)
-                    : GoatL10n.string(.actionConnect, locale: effectiveLocale),
-                tone: .primary,
-                isDisabled: viewModel.hubSubmitDisabled
-            ) {
-                Task { await viewModel.submitHub() }
-            }
-            .padding(.horizontal, 4)
-            caption("For machines on your local network or tailnet. The machine keeps its own provider credentials.")
-            caption("Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link.")
         }
     }
 
@@ -104,13 +62,9 @@ struct PairingManualSection: View {
             .padding(.horizontal, 16)
     }
 
-    private func fieldGroup<Content: View>(hasError: Bool, @ViewBuilder content: () -> Content) -> some View {
+    private func fieldGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)
             .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(hasError ? palette.danger.color : Color.clear, lineWidth: GoatTokens.Layout.borderWidth)
-            )
     }
 }
 

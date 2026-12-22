@@ -83,8 +83,18 @@ extension LiveGoatCoreClient {
         return ReadRPCFlightKey(environmentID: environmentID, socketID: socketID, method: method, paramsJSON: normalizedParams)
     }
 
-    static func isPhoneAllowedRemoteMachineMethod(_ method: String, paramsJSON: String) -> Bool {
-        MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod(method, paramsJSON: paramsJSON)
+    /// The flags of the host that would carry the frame. The other gates wait for a complete host status. The branch frames
+    /// open on the first status that says so, and stay closed until one does.
+    private func gateFlags(for method: String, through transportEnvID: String) -> MobileWireRemoteCommandGateFlags? {
+        MobileWireRemoteBranching.gatedMethods.contains(method)
+            ? frames.catalog.remoteCommandGateFlags(for: transportEnvID)
+            : frames.catalog.effectiveRemoteCommandGateFlags(for: transportEnvID)
+    }
+
+    private func isPhoneAllowed(_ method: String, paramsJSON: String, through transportEnvID: String) -> Bool {
+        MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod(
+            method, paramsJSON: paramsJSON, gateFlags: gateFlags(for: method, through: transportEnvID)
+        )
     }
 
     struct CanonicalRPCRoute: Sendable {
@@ -103,10 +113,10 @@ extension LiveGoatCoreClient {
         guard !trimmedEnv.isEmpty else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
 
         if let composite = TerminalLauncherLogic.parseRemoteMachineKey(trimmedEnv) {
-            guard Self.isPhoneAllowedRemoteMachineMethod(method, paramsJSON: paramsJSON) else {
+            let hubEnv = composite.environmentId, peerNode = composite.nodeId
+            guard isPhoneAllowed(method, paramsJSON: paramsJSON, through: hubEnv) else {
                 throw GoatCoreError.environmentOffline(environmentID: trimmedEnv)
             }
-            let hubEnv = composite.environmentId, peerNode = composite.nodeId
             guard let hubSocket = lock.withLock({ (!revokedEnvIDs.contains(hubEnv)) ? socketIDByEnv[hubEnv] : nil }) else {
                 throw GoatCoreError.environmentOffline(environmentID: hubEnv)
             }
@@ -133,13 +143,11 @@ extension LiveGoatCoreClient {
             return CanonicalRPCRoute(transportEnvironmentID: trimmedEnv, socketID: directSocket, paramsJSON: validatedParams, isRelayed: false)
         }
 
-        guard Self.isPhoneAllowedRemoteMachineMethod(method, paramsJSON: paramsJSON) else {
-            throw GoatCoreError.environmentOffline(environmentID: trimmedEnv)
-        }
         let peer = frames.catalog.fleetPeer(nodeID: trimmedEnv, connectedTransports: connectedSet)
             ?? pairedNodeID.flatMap { frames.catalog.fleetPeer(nodeID: $0, connectedTransports: connectedSet) }
         if let peer, peer.isEnabled, peer.isOnline, peer.transportEnvironmentID != trimmedEnv,
            connectedSet.contains(peer.transportEnvironmentID),
+           isPhoneAllowed(method, paramsJSON: paramsJSON, through: peer.transportEnvironmentID),
            let hubSocket = lock.withLock({ (!revokedEnvIDs.contains(peer.transportEnvironmentID)) ? socketIDByEnv[peer.transportEnvironmentID] : nil }) {
             let routedParams = try buildRelayedParamsWithR19A(
                 method: method, paramsJSON: paramsJSON, targetNodeID: peer.nodeID, targetMachineName: peer.label,
@@ -154,7 +162,7 @@ extension LiveGoatCoreClient {
         method: String, paramsJSON: String, targetNodeID: String, targetMachineName: String,
         transportEnvID: String, clientRequestID: String?, offlineTargetEnv: String
     ) throws -> String {
-        let gateFlags = frames.catalog.effectiveRemoteCommandGateFlags(for: transportEnvID)
+        let gateFlags = gateFlags(for: method, through: transportEnvID)
         do {
             let envelope = try MobileWireRoutingBridge.buildRoutedRpcEnvelope(
                 method: method, paramsJSON: paramsJSON, targetNodeID: targetNodeID,
@@ -219,10 +227,13 @@ extension LiveGoatCoreClient {
             let isPairedPenNode = lock.withLock { pairedMachines.values.contains(where: { $0.nodeID == nodeID }) }
             let isAdvertisedPeer = !isPairedPenNode && frames.catalog.fleetPeer(nodeID: nodeID) != nil
             if isAdvertisedPeer {
-                guard MobileWireRoutingBridge.methodSupportsRemoteMachine(method) else {
+                let hostFlags = gateFlags(for: method, through: transportEnvID)
+                guard MobileWireRoutingBridge.methodSupportsRemoteMachine(method, gateFlags: hostFlags),
+                      !MobileWireRemoteBranching.gatedMethods.contains(method)
+                        || isPhoneAllowed(method, paramsJSON: normalized, through: transportEnvID) else {
                     throw GoatCoreError.environmentOffline(environmentID: nodeID)
                 }
-                if let gateFlags = frames.catalog.effectiveRemoteCommandGateFlags(for: transportEnvID) {
+                if let gateFlags = hostFlags {
                     let probeTarget = RemoteMachineWireTarget(nodeID: "remote-peer-check", name: displayName)
                     if let block = try MobileWireRoutingBridge.checkRemoteCommandGate(
                         method: method, paramsJSON: normalized, machine: probeTarget, gateFlags: gateFlags
