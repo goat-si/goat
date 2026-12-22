@@ -290,8 +290,8 @@ internal class LiveGoatCoreClientHostConnector(
     }
 
     /**
-     * The computer removed this phone, so its copies go as if the person had removed the computer (RN
-     * connection/revocation-wipe.ts). The pairing row stays and says why.
+     * The computer removed this phone, so its copies go as if the person had removed the computer, unsent messages and
+     * drafts too (PL-02). RN connection/revocation-wipe.ts keeps those two. The pairing row stays and says why.
      */
     private suspend fun clearRevokedHost(hostId: String) {
         if (!runtime.reconnect.isRevoked(hostId)) return // Paired again in the meantime.
