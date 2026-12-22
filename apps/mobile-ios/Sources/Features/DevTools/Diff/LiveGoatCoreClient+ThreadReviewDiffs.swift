@@ -26,14 +26,37 @@ public protocol GoatThreadReviewDiffClientProtocol: Sendable {
     func loadThreadDiffFileContents(
         thread: GoatThreadRef, from: String, to: String, oldPath: String, newPath: String, changeType: ThreadDiffChangeType
     ) async throws -> ThreadDiffFileContents
+
+    /// The branch against its base. Nil when nothing changed or the folder has no git repository.
+    func loadBranchReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload?
+
+    /// The changes of exactly this turn. Throws when the host has no diff for it.
+    func loadTurnReviewSection(thread: GoatThreadRef, runID: String, turn: Int) async throws -> ThreadReviewSectionPayload
+
+    /// The patch of more files of a section that was read before.
+    func loadReviewFilePatch(
+        thread: GoatThreadRef, section: ThreadReviewSectionPayload, files: [ThreadReviewFileStat]
+    ) async throws -> ThreadReviewPatchPage
+}
+
+public extension GoatThreadReviewDiffClientProtocol {
+    func loadBranchReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload? { nil }
+
+    func loadTurnReviewSection(thread: GoatThreadRef, runID: String, turn: Int) async throws -> ThreadReviewSectionPayload {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadTurnReviewSection")
+    }
+
+    func loadReviewFilePatch(
+        thread: GoatThreadRef, section: ThreadReviewSectionPayload, files: [ThreadReviewFileStat]
+    ) async throws -> ThreadReviewPatchPage {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadReviewFilePatch")
+    }
 }
 
 extension LiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
     static let stagedReviewSectionID = "staged"
-    /// The same cap loadThreadReview puts on one patch request.
-    private static let stagedPatchFileCap = 50
 
-    private func performThreadDiffRPC(
+    func performThreadDiffRPC(
         _ method: String, context: GitThreadContext, payload: [String: Any]
     ) async throws -> [String: Any] {
         var wire = payload
@@ -66,12 +89,7 @@ extension LiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
             )
         }
         let listIsCut = (diff["truncated"] as? Bool) == true
-        var files: [ThreadReviewFileStat] = ((diff["files"] as? [[String: Any]]) ?? []).compactMap { dict in
-            guard let path = (dict["path"] as? String) ?? (dict["newPath"] as? String), !path.isEmpty else { return nil }
-            return ThreadReviewFileStat(
-                path: path, additions: (dict["additions"] as? Int) ?? 0, deletions: (dict["deletions"] as? Int) ?? 0
-            )
-        }
+        var files = ThreadDiffList(root: root).files
         if let onlyPath {
             files.removeAll { $0.path != onlyPath }
             guard !files.isEmpty || !listIsCut else {
@@ -82,25 +100,20 @@ extension LiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
         guard let from = diff["from"] as? String, let to = diff["to"] as? String else {
             throw GoatCoreError.rpcFailure(message: "The host returned a staged diff without its range.")
         }
-        let patchRoot = try await performThreadDiffRPC("vcs_patch", context: context, payload: [
-            "from": from, "to": to, "paths": Array(files.prefix(Self.stagedPatchFileCap).map(\.path)), "refresh": true,
-        ])
-        let patch = (patchRoot["patch"] as? [String: Any]) ?? patchRoot
-        guard let text = patch["patch"] as? String else {
-            throw GoatCoreError.rpcFailure(message: "The host returned no staged patch.")
-        }
-        return ThreadReviewSectionPayload(
-            id: Self.stagedReviewSectionID,
-            kind: .staged,
-            title: ThreadReviewHunkL10n.stagedTitle(),
-            diff: text,
-            diffHash: diff["diffHash"] as? String,
-            files: files,
-            truncated: (listIsCut && onlyPath == nil) || (patch["truncated"] as? Bool) == true
-                || files.count > Self.stagedPatchFileCap,
-            baseRef: from,
-            headRef: to
+        var section = ThreadReviewSectionPayload(
+            id: Self.stagedReviewSectionID, kind: .staged, title: ThreadReviewHunkL10n.stagedTitle(),
+            diffHash: diff["diffHash"] as? String, files: files, truncated: true, baseRef: from, headRef: to
         )
+        let asked = Array(files.prefix(ThreadReviewSectionPayload.filePageSize))
+        section.append(
+            try await reviewPatchPage(context: context, from: from, to: to, files: asked, ignoresWhitespace: nil, refresh: true),
+            asked: asked
+        )
+        if listIsCut, onlyPath == nil {
+            section.truncated = true
+            section.isPatchCut = true
+        }
+        return section
     }
 
     public func loadThreadDiffFileContents(
@@ -128,6 +141,35 @@ extension CutoverGatedGoatCoreClient: GoatThreadReviewDiffClientProtocol {
         }
     }
 
+    public func loadBranchReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload? {
+        try await gated("loading branch changes") { underlying in
+            guard let client = underlying as? any GoatThreadReviewDiffClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadBranchReviewSection")
+            }
+            return try await client.loadBranchReviewSection(thread: thread)
+        }
+    }
+
+    public func loadTurnReviewSection(thread: GoatThreadRef, runID: String, turn: Int) async throws -> ThreadReviewSectionPayload {
+        try await gated("loading a turn diff") { underlying in
+            guard let client = underlying as? any GoatThreadReviewDiffClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadTurnReviewSection")
+            }
+            return try await client.loadTurnReviewSection(thread: thread, runID: runID, turn: turn)
+        }
+    }
+
+    public func loadReviewFilePatch(
+        thread: GoatThreadRef, section: ThreadReviewSectionPayload, files: [ThreadReviewFileStat]
+    ) async throws -> ThreadReviewPatchPage {
+        try await gated("loading more of a diff") { underlying in
+            guard let client = underlying as? any GoatThreadReviewDiffClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadReviewFilePatch")
+            }
+            return try await client.loadReviewFilePatch(thread: thread, section: section, files: files)
+        }
+    }
+
     public func loadThreadDiffFileContents(
         thread: GoatThreadRef, from: String, to: String, oldPath: String, newPath: String, changeType: ThreadDiffChangeType
     ) async throws -> ThreadDiffFileContents {
@@ -152,6 +194,20 @@ extension DeferredLiveGoatCoreClient: GoatThreadReviewDiffClientProtocol {
 
     func loadStagedReviewSection(thread: GoatThreadRef, onlyPath: String?) async throws -> ThreadReviewSectionPayload? {
         try await threadReviewDiffClient("loadStagedReviewSection").loadStagedReviewSection(thread: thread, onlyPath: onlyPath)
+    }
+
+    func loadBranchReviewSection(thread: GoatThreadRef) async throws -> ThreadReviewSectionPayload? {
+        try await threadReviewDiffClient("loadBranchReviewSection").loadBranchReviewSection(thread: thread)
+    }
+
+    func loadTurnReviewSection(thread: GoatThreadRef, runID: String, turn: Int) async throws -> ThreadReviewSectionPayload {
+        try await threadReviewDiffClient("loadTurnReviewSection").loadTurnReviewSection(thread: thread, runID: runID, turn: turn)
+    }
+
+    func loadReviewFilePatch(
+        thread: GoatThreadRef, section: ThreadReviewSectionPayload, files: [ThreadReviewFileStat]
+    ) async throws -> ThreadReviewPatchPage {
+        try await threadReviewDiffClient("loadReviewFilePatch").loadReviewFilePatch(thread: thread, section: section, files: files)
     }
 
     func loadThreadDiffFileContents(
