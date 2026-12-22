@@ -10,7 +10,15 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.R
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
+import si.goat.mobile.features.settings.bot.BotProfileDraft
+import si.goat.mobile.features.settings.bot.botHasPatch
+import kotlinx.coroutines.delay
+import si.goat.mobile.features.settings.pages.ComputerThemeChoice
+import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
@@ -30,8 +38,24 @@ internal object AttachedLiveSettings {
             else -> attached.settingsSuite as? LiveSettingsSuiteService
         }
 
+    val roster: GoatBotRosterClient? get() = if (service == null) null else client?.get() as? GoatBotRosterClient
+
     fun register(service: LiveSettingsSuiteService) { live = WeakReference(service) }
     fun onClientAttached(attached: GoatCoreClient) { client = WeakReference(attached) }
+}
+
+/** Keeps "Use computer theme" across launches: the Rust preference store starts empty every time. */
+internal fun LiveSettingsSuiteService.saveComputerThemeChoiceImpl(follow: Boolean) {
+    localPrefsStore.putToggle(SettingsControlIds.APPEARANCE_SYNC_COMPUTER, follow)
+    preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", follow).toString())
+    ComputerThemeChoice.set(follow)
+}
+
+internal fun LiveSettingsSuiteService.restoreComputerThemeChoiceImpl() {
+    val saved = localPrefsStore.snapshot().first[SettingsControlIds.APPEARANCE_SYNC_COMPUTER] ?: return
+    if (preferencesStore.snapshot().syncHostTheme != saved) {
+        preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", saved).toString())
+    }
 }
 
 internal fun LiveSettingsSuiteService.openBrowserUrl(url: String): Boolean =
@@ -111,6 +135,7 @@ internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: Str
 internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj: JSONObject) {
     val botId = botObj.optNonBlank("botId", "id").ifBlank { return }
     val key = botCacheKey(envId, botId)
+    cachedBotRecordByKey[key] = botObj
     if (botObj.has("approvedFallbacks")) {
         cachedFallbacksByBot[key] = LiveSettingsSuiteParsers.parseBotFallbackEntries(botObj.optJSONArray("approvedFallbacks"))
     }
@@ -122,6 +147,74 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
         cachedBotInstructionsByKey[key] = if (botObj.isNull("instructions")) "" else botObj.optString("instructions", "")
     }
     botObj.optNullableString("sessionThreadId")?.let { cachedBotSessionThreadByKey[key] = it }
+}
+
+private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
+
+/** The main bot as this phone knows it. Runtime mode and final confirmation stay null until the computer sent them. */
+internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: SettingsGoatBotPrefs): BotProfileDraft {
+    val botId = resolvedMainBotId(envId)
+    val entry = runtime.frames.botRoster.machines.value[envId]?.profiles?.get(botId)?.entry
+    val record = cachedBotRecordByKey[botCacheKey(envId, botId)]
+    return BotProfileDraft(
+        name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = prefs.mainBotInstructions,
+        avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
+        imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
+        runtimeMode = record?.optNullableString("runtimeMode"),
+        // The computer leaves the field out when it is false, so a known record always answers it.
+        finalConfirm = record?.optBoolean("finalConfirm", false),
+    )
+}
+
+/** Saves the changed profile fields and succeeds only when the bot that comes back has them. */
+internal suspend fun LiveSettingsSuiteService.saveMainBotImpl(envId: String, patch: JSONObject): M4CResult<Unit> {
+    val params = JSONObject(patch.toString()).put("botId", resolvedMainBotId(envId))
+    return rpcOrFail(envId, "update_bot", params) { raw ->
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+        val bot = root?.optJSONObject("bot") ?: root?.optJSONObject("value")?.optJSONObject("bot")
+        bot?.let { ingestBotObjectImpl(envId, it) }
+        if (bot != null && botHasPatch(bot, patch)) M4CResult.Success(Unit)
+        else M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_bot_not_confirmed, "The computer did not confirm every change.")))
+    }
+}
+
+internal suspend fun LiveSettingsSuiteService.saveHostSettingImpl(envId: String, key: String, value: Any): M4CResult<Unit> =
+    rpcOrFail(envId, "update_settings", JSONObject().put(key, value)) { M4CResult.Success(Unit) }
+
+/** Saves the default machine, then reads the settings back: an older computer accepts the request and ignores it. */
+internal suspend fun LiveSettingsSuiteService.saveDefaultMachineImpl(envId: String, value: String): M4CResult<Unit> {
+    val sent = saveHostSettingImpl(envId, DEFAULT_MACHINE_KEY, value)
+    if (sent !is M4CResult.Success) return sent
+    val subId = runtime.subscribeOnHostWithId("ws:settings:default-machine:$envId:${freshCid()}", envId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_SETTINGS, null)
+    try {
+        repeat(SETTINGS_CONFIRM_POLLS) {
+            if (runtime.frames.hostSettingsFor(envId)?.optString(DEFAULT_MACHINE_KEY) == value) return M4CResult.Success(Unit)
+            delay(SETTINGS_CONFIRM_STEP_MS)
+        }
+    } finally {
+        if (!subId.isNullOrBlank()) runtime.unsubscribeOnHost(envId, subId)
+    }
+    return M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_machine_not_saved, "The computer did not save the setting.")))
+}
+
+internal const val DEFAULT_MACHINE_KEY = "defaultExecutionMachine"
+private const val SETTINGS_CONFIRM_POLLS = 50
+private const val SETTINGS_CONFIRM_STEP_MS = 100L
+
+/** One `proactive_action`. Only the computer this phone is connected to directly answers it. */
+internal suspend fun LiveSettingsSuiteService.proactiveActionImpl(envId: String, action: JSONObject): M4CResult<JSONObject> {
+    if (!runtime.isDirectlyConnected(envId)) {
+        return M4CResult.Failure(M4CServiceError.Offline(text(R.string.b21_proactive_direct_only, "Connect to this computer directly first.")))
+    }
+    return when (val result = runtime.performCanonicalRpc(envId, "proactive_action", JSONObject().put("action", action), freshCid())) {
+        is CoreValueResult.Failure -> result.toM4c()
+        is CoreValueResult.Success -> {
+            val root = runCatching { JSONObject(result.value) }.getOrNull()
+            val answer = root?.optJSONObject("proactive") ?: root?.optJSONObject("value")?.optJSONObject("proactive")
+            if (answer != null) M4CResult.Success(answer)
+            else M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_channels_error_unexpected, "The computer sent an unexpected answer.")))
+        }
+    }
 }
 
 internal suspend fun LiveSettingsSuiteService.applyResetBotSessionImpl(

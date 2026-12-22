@@ -25,6 +25,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.DEFAULT_MACHINE_KEY
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.bot.SettingsGoatBotLogic
+import si.goat.mobile.features.settings.ensureLiveHostSettings
+import si.goat.mobile.features.settings.saveDefaultMachineImpl
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -173,6 +184,8 @@ internal fun SettingsMachinesScreen(
             }
         }
 
+        item(key = "default-machine") { DefaultMachineSection(snapshot) }
+
         item {
             PullRequestRoutingSection(
                 machines = machines,
@@ -183,6 +196,101 @@ internal fun SettingsMachinesScreen(
                 },
             )
         }
+    }
+}
+
+/** One choice of the default machine: "last", "hub" or a machine's node id (crates/goat2-contracts execution_machine.rs). */
+internal data class DefaultMachineOption(val value: String, val label: String?, val online: Boolean = true)
+
+/** The choices for a computer: its fleet, plus paired machines the fleet has not listed yet, plus a saved unknown id. */
+internal fun defaultMachineOptions(
+    fleet: List<DefaultMachineOption>,
+    paired: List<DefaultMachineOption>,
+    saved: String,
+): List<DefaultMachineOption> {
+    val machines = (fleet + paired.filter { p -> fleet.none { it.value == p.value || it.label == p.label } }).distinctBy { it.value }
+    val fixed = listOf(DefaultMachineOption("last", null), DefaultMachineOption("hub", null))
+    val missing = if ((fixed + machines).any { it.value == saved }) emptyList() else listOf(DefaultMachineOption(saved, saved, online = false))
+    return fixed + machines + missing
+}
+
+/** Where new work starts by default (RN HostExecutionMachineSetting.tsx). The choice belongs to the computer. */
+@Composable
+private fun DefaultMachineSection(snapshot: SettingsSuiteSnapshot) {
+    val live = AttachedLiveSettings.service ?: return
+    val colors = GoatTheme.colors
+    val host = SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.takeIf { it.connected }
+        ?: snapshot.environments.firstOrNull { it.connected } ?: return
+    val scope = rememberCoroutineScope()
+    var saved by remember(host.id) { mutableStateOf<String?>(null) }
+    var loaded by remember(host.id) { mutableStateOf(false) }
+    var saving by remember(host.id) { mutableStateOf(false) }
+    var error by remember(host.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(live, host.id) {
+        saved = live.ensureLiveHostSettings(host.id)?.optString(DEFAULT_MACHINE_KEY)?.takeIf { it.isNotBlank() }
+        loaded = true
+    }
+    if (!loaded) return
+    val enabled = !saving && SettingsGoatBotLogic.isWritable(snapshot, host.id)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.b21_machine_title, host.label), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+        val current = saved
+        if (current == null) {
+            Text(stringResource(R.string.b21_machine_update, host.label), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            return@Column
+        }
+        val options = defaultMachineOptions(
+            fleet = live.runtime.frames.fleetState.allMachines().map { DefaultMachineOption(it.nodeId, it.name, it.isOnline) },
+            paired = snapshot.environments.map { DefaultMachineOption(it.id, it.label, it.connected) },
+            saved = current,
+        )
+        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                options.forEachIndexed { index, option ->
+                    if (index > 0) HorizontalDivider(color = colors.divider)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .selectable(option.value == current, enabled = enabled, role = Role.RadioButton) {
+                                if (option.value == current) return@selectable
+                                saving = true
+                                error = null
+                                scope.launch {
+                                    try {
+                                        when (val result = live.saveDefaultMachineImpl(host.id, option.value)) {
+                                            is M4CResult.Success -> saved = option.value
+                                            is M4CResult.Failure -> error = result.error.message
+                                        }
+                                    } finally {
+                                        saving = false
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = option.value == current, onClick = null, enabled = enabled)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                when (option.value) {
+                                    "last" -> stringResource(R.string.b21_machine_last)
+                                    "hub" -> stringResource(R.string.b21_machine_hub)
+                                    else -> option.label ?: option.value
+                                },
+                                style = MaterialTheme.typography.bodyLarge, color = colors.foreground,
+                            )
+                            if (!option.online) {
+                                Text(stringResource(R.string.b21_machine_offline), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(stringResource(R.string.b21_machine_detail), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.danger) }
     }
 }
 

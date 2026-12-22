@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -25,27 +26,47 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
+import si.goat.mobile.features.settings.DEFAULT_MACHINE_KEY
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.settings.SettingsChannelPlatform
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
+import si.goat.mobile.features.settings.SettingsLocalPrefsStore
 import si.goat.mobile.features.settings.SettingsScope
 import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
 import si.goat.mobile.features.settings.bot.BotChannelFailure
 import si.goat.mobile.features.settings.bot.BotChannelOperationsClient
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
 import si.goat.mobile.features.settings.bot.BotChannelsController
+import si.goat.mobile.features.settings.bot.BotProfileDraft
 import si.goat.mobile.features.settings.bot.ChannelBotBinding
 import si.goat.mobile.features.settings.bot.ChannelConnectStarted
+import si.goat.mobile.features.settings.bot.ProactiveBotController
 import si.goat.mobile.features.settings.bot.SlackToolOptIns
+import si.goat.mobile.features.settings.bot.botProfilePatch
 import si.goat.mobile.features.settings.bot.channelLinkCommand
+import si.goat.mobile.features.settings.bot.defaultProactiveSettings
+import si.goat.mobile.features.settings.machines.DefaultMachineOption
+import si.goat.mobile.features.settings.machines.defaultMachineOptions
+import si.goat.mobile.features.settings.pages.ComputerThemeChoice
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.pages.computerThemeTokens
+import si.goat.mobile.features.settings.pages.safeThemeColor
+import si.goat.mobile.features.settings.proactiveActionImpl
+import si.goat.mobile.features.settings.saveDefaultMachineImpl
+import si.goat.mobile.features.settings.saveMainBotImpl
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.isGoatBotRoutine
 
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,6 +77,7 @@ class Beta21ChannelsP0AndSettingsTest {
     @Before
     fun setUp() {
         SettingsLiveSubscriptionStore.resetForTesting()
+        ComputerThemeChoice.set(null)
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
     }
 
@@ -257,6 +279,239 @@ class Beta21ChannelsP0AndSettingsTest {
         val client = channelClient(mutableListOf()) { "{}" }
         val result = client.configureByob(ENV, SettingsChannelPlatform.TELEGRAM, "123456:token")
         assertEquals(BotChannelOutcome.Failed(BotChannelFailure.UNEXPECTED_ANSWER), result)
+    }
+
+    @Test
+    fun toolOptInsSendTheWorkspaceWithTheLastSeenValuesOrNeither() = runTest {
+        val sent = mutableListOf<JSONObject>()
+        suspend fun save(connection: JSONObject) {
+            val client = BotChannelOperationsClient({ true }, { 0L }) { _, method, params ->
+                if (method == "slack_channel") sent += params.getJSONObject("request")
+                CoreValueResult.Success(answer(JSONObject().put("kind", "connections").put("connections", JSONArray().put(connection))))
+            }
+            client.setToolOptIns(ENV, (client.connections(ENV) as BotChannelOutcome.Ok).value.single(), SlackToolOptIns(search = true))
+        }
+        val tools = JSONObject().put("members", true)
+        save(connectionJson().put("slackToolOptIns", tools).put("externalScopeId", "T1"))
+        save(connectionJson().put("slackToolOptIns", tools))
+        assertEquals("T1", sent[0].getString("teamId"))
+        assertTrue(sent[0].getJSONObject("expectedToolOptIns").getBoolean("members"))
+        assertFalse(sent[1].has("teamId") || sent[1].has("expectedToolOptIns"))
+    }
+
+    @Test
+    fun aLostAnswerKeepsTheSignInAndAnAnsweredLinkIsNotReplayed() = runTest {
+        var online = false
+        var completions = 0
+        val client = BotChannelOperationsClient({ true }, { 0L }) { _, _, params ->
+            if (params.getJSONObject("request").getString("op") == "start_oauth") CoreValueResult.Success(oauthStart("https://slack.com/a"))
+            else {
+                completions += 1
+                if (online) CoreValueResult.Success(connectionAnswer()) else CoreValueResult.Failure("offline", isUnavailable = true)
+            }
+        }
+        val url = BotChannelOperationsClient.CALLBACK_URI + "?handoff=h1&state_ref=ref-1"
+        client.connect(ENV, SettingsChannelPlatform.SLACK)
+        assertTrue(client.completeOAuth(url) is BotChannelOutcome.Failed)
+        assertTrue("The sign-in waits for a retry", client.pendingOAuth != null)
+        assertFalse(client.isAnswered(url))
+
+        online = true
+        assertTrue(client.completeOAuth(url) is BotChannelOutcome.Ok)
+        assertNull(client.pendingOAuth)
+
+        client.connect(ENV, SettingsChannelPlatform.SLACK)
+        assertFalse("The old link must not answer the new sign-in", BotChannelsController(client, ENV, this).onCallback(url))
+        assertEquals(2, completions)
+    }
+
+    // ---- P1-62: main bot profile ----
+
+    @Test
+    fun profilePatchHasOnlyWhatChanged() {
+        val saved = BotProfileDraft("GOAT Bot", runtimeMode = null, finalConfirm = null)
+        assertEquals(0, botProfilePatch(saved, saved).length())
+        val patch = botProfilePatch(saved, saved.copy(avatar = "hex", color = "#3E9DA0", runtimeMode = "auto", finalConfirm = false))
+        assertEquals(setOf("face", "runtimeMode", "finalConfirm"), patch.keys().asSequence().toSet())
+        assertEquals("hex", patch.getJSONObject("face").getString("shape"))
+        assertFalse(patch.getJSONObject("face").getBoolean("goat"))
+        val photo = botProfilePatch(saved, saved.copy(imageUrl = "/api/bots/avatars/a.png", imageCrop = "rounded")).getJSONObject("face")
+        assertEquals("rounded", photo.getString("imageCrop"))
+    }
+
+    @Test
+    fun profileSaveNeedsTheChangesBackFromTheComputer() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val service = liveService(bridge)
+        var keepsFinalConfirm = false
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method == "update_bot") {
+                val bot = JSONObject(rpc.paramsJson).put("botId", "goat")
+                if (!keepsFinalConfirm) bot.remove("finalConfirm")
+                true to JSONObject().put("bot", bot).toString()
+            } else true to emptyAnswer(rpc)
+        }
+        val patch = JSONObject().put("runtimeMode", "approval-required").put("finalConfirm", true)
+        assertTrue("An older computer drops the field", service.saveMainBotImpl(ENV, patch) is M4CResult.Failure)
+        keepsFinalConfirm = true
+        assertTrue(service.saveMainBotImpl(ENV, patch) is M4CResult.Success)
+        val sent = JSONObject(bridge.sentRpcs.last { it.method == "update_bot" }.paramsJson)
+        assertEquals("approval-required", sent.getString("runtimeMode"))
+        assertTrue(sent.getBoolean("finalConfirm"))
+    }
+
+    // ---- P1-64: default machine ----
+
+    @Test
+    fun defaultMachineIsSavedOnlyWhenTheSettingsShowIt() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val service = liveService(bridge)
+        val socket = bridge.openedManagedSockets.last().second.socketId
+        fun settingsFrame(value: String) = bridge.emitInboundFrame(
+            ENV, socket, JSONObject().put("type", "settings").put("settings", JSONObject().put(DEFAULT_MACHINE_KEY, value)).toString(),
+        )
+        settingsFrame("last")
+        bridge.rpcResponder = { rpc -> true to emptyAnswer(rpc) }
+        assertTrue("Accepted but ignored is a failure", service.saveDefaultMachineImpl(ENV, "node-2") is M4CResult.Failure)
+
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method == "update_settings") settingsFrame(JSONObject(rpc.paramsJson).getString(DEFAULT_MACHINE_KEY))
+            true to emptyAnswer(rpc)
+        }
+        assertTrue(service.saveDefaultMachineImpl(ENV, "node-2") is M4CResult.Success)
+    }
+
+    @Test
+    fun defaultMachineChoicesKeepAnUnknownSavedMachine() {
+        val options = defaultMachineOptions(
+            fleet = listOf(DefaultMachineOption("n1", "Studio")),
+            paired = listOf(DefaultMachineOption("env-1", "Studio"), DefaultMachineOption("env-2", "Laptop", online = false)),
+            saved = "gone",
+        )
+        assertEquals(listOf("last", "hub", "n1", "env-2", "gone"), options.map { it.value })
+    }
+
+    // ---- P1-67: computer theme ----
+
+    private fun customTheme(vararg colors: Pair<String, String>, selected: String = "agent-1") = JSONObject().put("themeId", selected).put(
+        "environmentTheme",
+        JSONObject().put("id", "agent-1").put("label", "Agent").put("appearance", "dark")
+            .put("colors", JSONObject().apply { colors.forEach { (k, v) -> put(k, v) } }),
+    )
+
+    @Test
+    fun customComputerThemeColoursTheApp() {
+        val stock = GoatThemePalettes.tokensFor(GoatThemePaletteId.STOCK, true)
+        val tokens = computerThemeTokens(customTheme("canvas" to "#102030", "surface" to "#182838"), darkTheme = true, phoneHasOwnTheme = true)
+        assertEquals(Color(0xFF102030), tokens?.screen)
+        assertEquals(Color(0xFF182838), tokens?.card)
+        assertEquals("Primary controls stay neutral", stock.primary, tokens?.primary)
+        assertNull("No light colours", computerThemeTokens(customTheme("canvas" to "#102030"), darkTheme = false, phoneHasOwnTheme = false))
+        assertNull("Not the selected theme", computerThemeTokens(customTheme("canvas" to "#102030", selected = "other"), true, true))
+        assertNull(computerThemeTokens(null, true, false))
+    }
+
+    @Test
+    fun unreadableAndUnsafeThemeColoursAreReplaced() {
+        val stock = GoatThemePalettes.tokensFor(GoatThemePaletteId.STOCK, true)
+        val tokens = computerThemeTokens(customTheme("canvas" to "url(evil)", "text" to "#111111"), true, false)
+        assertEquals(stock.screen, tokens?.screen)
+        assertEquals(stock.foreground, tokens?.foreground)
+        assertNull(safeThemeColor("var(--x)"))
+        assertNull(safeThemeColor("rgb(1, 2)"))
+        assertEquals(Color(0xFFFF0000), safeThemeColor("rgb(255 0 0)"))
+        assertEquals(Color(0x80FF0000), safeThemeColor("#ff000080"))
+        assertEquals(1f, safeThemeColor("oklch(100% 0 0)")!!.red, 0.01f)
+    }
+
+    @Test
+    fun builtInComputerPaletteYieldsToThePhonesOwnTheme() {
+        val ocean = JSONObject().put("themeId", "ocean")
+        assertEquals(GoatThemePalettes.tokensFor(GoatThemePaletteId.OCEAN, true), computerThemeTokens(ocean, true, phoneHasOwnTheme = false))
+        assertNull(computerThemeTokens(ocean, true, phoneHasOwnTheme = true))
+    }
+
+    @Test
+    fun appearanceIsReadAgainWhenAPushLandsDuringTheRead() = runTest {
+        var reads = 0
+        SettingsLiveSubscriptionStore.refreshAppearance(ENV) {
+            reads += 1
+            if (reads == 1) SettingsLiveSubscriptionStore.acceptFrame(
+                ENV, JSONObject().put("type", "appearance_updated").put("appearance", JSONObject().put("themeId", "new")),
+            )
+            JSONObject().put("themeId", if (reads == 1) "old" else "new")
+        }
+        assertEquals(2, reads)
+        assertEquals("new", SettingsLiveSubscriptionStore.appearanceByEnv.value[ENV]?.optString("themeId"))
+    }
+
+    @Test
+    fun computerThemeChoiceSurvivesARestart() = runTest {
+        liveService(FakeNativeClientBridge()).apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_SYNC_COMPUTER, false))
+        assertEquals(false, ComputerThemeChoice.follow.value)
+        ComputerThemeChoice.set(null)
+        val restarted = liveService(FakeNativeClientBridge())
+        restarted.loadSnapshot()
+        assertFalse(restarted.preferencesStoreSnapshot().syncHostTheme)
+        ComputerThemeChoice.load(SettingsLocalPrefsStore({ RuntimeEnvironment.getApplication() }))
+        assertEquals(false, ComputerThemeChoice.follow.value)
+    }
+
+    // ---- P1-69: Proactive Bot ----
+
+    @Test
+    fun proactiveSettingsKeepUnknownFieldsAndShowOnlySavedValues() = runTest {
+        val saves = mutableListOf<JSONObject>()
+        var accept = false
+        val controller = ProactiveBotController(
+            ENV, this,
+            read = { defaultProactiveSettings().put("futureField", 7) },
+            save = { saves += it; if (accept) M4CResult.Success(Unit) else M4CResult.Failure(M4CServiceError.ValidationFailed("no")) },
+            action = { M4CResult.Success(JSONObject()) },
+        )
+        controller.load()
+        testScheduler.advanceUntilIdle()
+        controller.update { put("enabled", true) }
+        testScheduler.advanceUntilIdle()
+        assertEquals("no", controller.error)
+        assertFalse(controller.settings!!.getBoolean("enabled"))
+
+        accept = true
+        controller.updateSources { put("slackEnabled", true) }
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.error)
+        val saved = saves.last()
+        assertEquals(7, saved.getInt("futureField"))
+        assertTrue(saved.getJSONObject("sources").getBoolean("slackEnabled"))
+        assertTrue(saved.getJSONObject("sources").getBoolean("githubEnabled"))
+    }
+
+    @Test
+    fun proactiveActionsReachTheComputer() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val service = liveService(bridge)
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method == "proactive_action") true to JSONObject().put("proactive", JSONObject().put("message", "done")).toString()
+            else true to emptyAnswer(rpc)
+        }
+        val result = service.proactiveActionImpl(ENV, JSONObject().put("action", "run_now").put("forceIncludeRecent", true))
+        assertEquals("done", (result as M4CResult.Success).value.getString("message"))
+        val sent = JSONObject(bridge.sentRpcs.last { it.method == "proactive_action" }.paramsJson)
+        assertEquals("run_now", sent.getJSONObject("action").getString("action"))
+    }
+
+    // ---- P2-79: GOAT Bot routines ----
+
+    @Test
+    fun aRoutineBoundToABotChatIsABotRoutine() {
+        val task = ScheduledTaskRecord(
+            id = "t1", environmentId = ENV, title = "Daily", prompt = "Hi", enabled = true,
+            schedule = ScheduledTaskSchedule.Interval(60), projectId = "p1", threadId = "thr_bot",
+        )
+        assertTrue(isGoatBotRoutine(task, setOf("thr_bot")))
+        assertFalse(isGoatBotRoutine(task, setOf("thr_other")))
+        assertFalse(isGoatBotRoutine(task.copy(threadId = null), setOf("thr_bot")))
+        assertFalse(isGoatBotRoutine(null, setOf("thr_bot")))
     }
 
     // ---- Harness ----

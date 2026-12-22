@@ -48,6 +48,7 @@ import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
+import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
@@ -165,16 +166,18 @@ class MainActivity : FragmentActivity() {
             }
 
             val workspaceContent: @Composable () -> Unit = {
-                GoatWorkspaceApp(
-                    coreClient = client,
-                    cutoverStateFlow = app.cutoverMigrationState,
-                    onRetryCutover = { app.retryLegacySecureStoreMigration() },
-                    isPreviewDemoActive = demoClient != null,
-                    // RN has no in-app demo switch, so the Library and Pairing toggle stays hidden.
-                    onTogglePreviewDemo = null,
-                    biometricAuthorizer = biometricAuthorizer,
-                    navigation = shell.navigation,
-                )
+                ComputerThemedApp(client, preferences, darkTheme) {
+                    GoatWorkspaceApp(
+                        coreClient = client,
+                        cutoverStateFlow = app.cutoverMigrationState,
+                        onRetryCutover = { app.retryLegacySecureStoreMigration() },
+                        isPreviewDemoActive = demoClient != null,
+                        // RN has no in-app demo switch, so the Library and Pairing toggle stays hidden.
+                        onTogglePreviewDemo = null,
+                        biometricAuthorizer = biometricAuthorizer,
+                        navigation = shell.navigation,
+                    )
+                }
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             ProvideGoatHaptics {

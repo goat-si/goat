@@ -118,7 +118,7 @@ internal class BotChannelsController(
     /** Takes a link the app received; false when it is not the answer to a channel sign-in. */
     fun onCallback(url: String): Boolean {
         val pending = client.pendingOAuth ?: return false
-        if (!url.startsWith(BotChannelOperationsClient.CALLBACK_URI, ignoreCase = true)) return false
+        if (!url.startsWith(BotChannelOperationsClient.CALLBACK_URI, ignoreCase = true) || client.isAnswered(url)) return false
         action(pending.platform.name) {
             val done = client.completeOAuth(url)
             waitingForBrowser = client.pendingOAuth?.platform

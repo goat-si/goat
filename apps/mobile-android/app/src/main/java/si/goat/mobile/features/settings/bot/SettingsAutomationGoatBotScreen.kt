@@ -26,12 +26,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.mainBotDraftImpl
+import si.goat.mobile.features.settings.saveMainBotImpl
 import si.goat.mobile.features.settings.pages.archived
 import si.goat.mobile.features.settings.pages.choice
 import si.goat.mobile.features.settings.pages.selected
@@ -60,6 +65,10 @@ internal fun SettingsGoatBotScreen(
     val pendingBackups = prefs.backupModels.filter { !it.allowed }
     val fromProvider = SettingsGoatBotLogic.currentProviderLabel(prefs)
     val botName = prefs.mainBotName.ifBlank { "GOAT Bot" }
+
+    val home = SettingsGoatBotLogic.currentHomeEnvironment(snapshot)
+    val homeId = home?.id
+    val live = AttachedLiveSettings.service
 
     var editingProfile by remember { mutableStateOf(false) }
     var archivedExpanded by remember { mutableStateOf(false) }
@@ -422,6 +431,18 @@ internal fun SettingsGoatBotScreen(
             }
         }
 
+        if (homeClaimed) {
+            item(key = "proactive-bot") {
+                ProactiveBotSettingsSection(
+                    service = live,
+                    environmentId = homeId,
+                    computer = home?.label ?: botName,
+                    connected = homeConnected,
+                    canWrite = homeId != null && SettingsGoatBotLogic.isWritable(snapshot, homeId),
+                )
+            }
+        }
+
         item {
             AutomationInsetSection(title = "Visibility") {
                 AutomationToggleRow(
@@ -438,14 +459,21 @@ internal fun SettingsGoatBotScreen(
     }
 
     if (editingProfile) {
-        GoatBotProfileEditDialog(
-            initialName = botName,
-            initialPurpose = prefs.mainBotPurpose,
-            initialInstructions = prefs.mainBotInstructions,
+        val saved = remember {
+            if (live != null && homeId != null) live.mainBotDraftImpl(homeId, prefs)
+            else BotProfileDraft(botName, prefs.mainBotPurpose, prefs.mainBotInstructions)
+        }
+        BotProfileEditorSheet(
+            saved = saved,
+            environmentId = homeId,
+            roster = AttachedLiveSettings.roster,
             onDismiss = { editingProfile = false },
-            onSave = { name, purpose, instructions ->
-                editingProfile = false
-                viewModel.apply(SettingsMutation.UpdateBotProfile(name, purpose, instructions))
+            onSave = { patch ->
+                if (live != null && homeId != null) {
+                    live.saveMainBotImpl(homeId, patch).also {
+                        if (it is M4CResult.Success) viewModel.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_REFRESH))
+                    }
+                } else M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("update_bot"))
             },
         )
     }

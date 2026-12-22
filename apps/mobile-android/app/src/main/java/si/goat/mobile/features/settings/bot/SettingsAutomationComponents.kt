@@ -10,18 +10,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -69,65 +62,6 @@ internal fun SettingsAutomationOrProjectBody(
         SettingsRoute.PROJECT_OVERVIEW -> SettingsProjectOverviewScreen(snapshot, state, viewModel)
         else -> Unit
     }
-}
-
-@Composable
-internal fun GoatBotProfileEditDialog(
-    initialName: String,
-    initialPurpose: String,
-    initialInstructions: String = "",
-    onDismiss: () -> Unit,
-    onSave: (String, String, String?) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    var name by remember(initialName) { mutableStateOf(initialName) }
-    var purpose by remember(initialPurpose) { mutableStateOf(initialPurpose) }
-    var instructions by remember(initialInstructions) { mutableStateOf(initialInstructions) }
-    val canSave = name.trim().isNotEmpty()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit profile") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = purpose,
-                    onValueChange = { purpose = it },
-                    label = { Text("Purpose") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = instructions,
-                    onValueChange = { instructions = it.take(si.goat.mobile.features.settings.LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS) },
-                    label = { Text("Instructions") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val trimmedInstructions = instructions.trim()
-                    val instructionsArg = if (trimmedInstructions != initialInstructions.trim()) trimmedInstructions else null
-                    onSave(name.trim(), purpose.trim(), instructionsArg)
-                },
-                enabled = canSave,
-            ) {
-                Text(localizedSettingsText("Save"), color = if (canSave) colors.foreground else colors.foregroundMuted)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(localizedSettingsText("Cancel")) } },
-        containerColor = colors.card,
-    )
 }
 
 @Composable

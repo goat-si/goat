@@ -99,6 +99,9 @@ internal class BotChannelOperationsClient(
     var pendingOAuth: PendingChannelOAuth? = null
         private set
 
+    /** The last return link that was answered, so reopening the page never plays it again into a newer sign-in. */
+    private var answeredCallback: String? = null
+
     /** All connections, each with the people linked to it. */
     suspend fun connections(environmentId: String): BotChannelOutcome<List<BotChannelConnection>> {
         val listed = send(environmentId, op("list_connections")) { answer ->
@@ -146,23 +149,34 @@ internal class BotChannelOperationsClient(
         pendingOAuth = null
     }
 
-    /** Finishes the sign-in on the computer that started it, whichever computer is selected now. */
+    fun isAnswered(callbackUrl: String): Boolean = callbackUrl == answeredCallback
+
+    /**
+     * Finishes the sign-in on the computer that started it, whichever computer is selected now. The computer keeps the
+     * sign-in open until it saved the connection (unified_manager.rs complete_pending_oauth), so this does too: a lost
+     * answer can be retried, and a link that is not this sign-in's answer cannot end it.
+     */
     suspend fun completeOAuth(callbackUrl: String): BotChannelOutcome<BotChannelConnection> {
         val pending = pendingOAuth ?: return BotChannelOutcome.Failed(BotChannelFailure.NO_PENDING_SIGN_IN)
         val handoff = when (val parsed = parseChannelOAuthCallback(callbackUrl, CALLBACK_URI, pending.state)) {
-            // A link that is not this sign-in's answer must not end it.
             is BotChannelOutcome.Failed -> {
+                answeredCallback = callbackUrl
                 if (parsed.reason == BotChannelFailure.DECLINED) pendingOAuth = null
                 return parsed
             }
             is BotChannelOutcome.Ok -> parsed.value
         }
-        pendingOAuth = null
-        if (pending.expiresAtMs in 1..clockMs()) return BotChannelOutcome.Failed(BotChannelFailure.EXPIRED)
-        return connectionOp(
+        if (pending.expiresAtMs in 1..clockMs()) {
+            pendingOAuth = null
+            return BotChannelOutcome.Failed(BotChannelFailure.EXPIRED)
+        }
+        val done = connectionOp(
             pending.environmentId,
             op("complete_oauth").put("platform", pending.platform.wire).put("state", pending.state).put("handoffCode", handoff),
         )
+        if (done is BotChannelOutcome.Ok && pendingOAuth === pending) pendingOAuth = null
+        if (done !is BotChannelOutcome.Failed || done.reason != BotChannelFailure.UNREACHABLE) answeredCallback = callbackUrl
+        return done
     }
 
     suspend fun configureByob(
@@ -238,7 +252,11 @@ internal class BotChannelOperationsClient(
         next: SlackToolOptIns,
     ): BotChannelOutcome<Unit> {
         val request = op("set_tool_opt_ins").put("connectionId", connection.connectionId).put("toolOptIns", next.toJson())
-        connection.toolOptIns?.let { request.put("expectedToolOptIns", it.toJson()) }
+        // The computer takes the workspace and the last seen values together or not at all (manager_views.rs).
+        val seen = connection.toolOptIns
+        if (seen != null && connection.externalScopeId != null) {
+            request.put("teamId", connection.externalScopeId).put("expectedToolOptIns", seen.toJson())
+        }
         return send(environmentId, request, method = "slack_channel", resultKey = "slackChannel") { answer ->
             // This answer has no kind: the saved values in it are the confirmation.
             val saved = answer.optJSONObject("config")?.optJSONObject("toolOptIns")?.let(::parseToolOptIns)

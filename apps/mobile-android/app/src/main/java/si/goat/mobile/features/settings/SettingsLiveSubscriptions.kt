@@ -357,6 +357,25 @@ object SettingsLiveSubscriptionStore {
     private val _appearanceByEnv = MutableStateFlow<Map<String, JSONObject>>(emptyMap())
     val appearanceByEnv: StateFlow<Map<String, JSONObject>> = _appearanceByEnv.asStateFlow()
 
+    private val appearancePushes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Reads a computer's appearance into [appearanceByEnv]. A push that lands during the read may be newer than the
+     * answer, so it reads again (RN appearanceMethods.ts goat2AppearanceFeed).
+     */
+    suspend fun refreshAppearance(environmentId: String, read: suspend () -> JSONObject?) {
+        repeat(MAX_APPEARANCE_READS) {
+            val pushes = appearancePushes[environmentId]
+            val answer = read() ?: return
+            if (appearancePushes[environmentId] == pushes) {
+                _appearanceByEnv.update { it + (environmentId to answer) }
+                return
+            }
+        }
+    }
+
+    private const val MAX_APPEARANCE_READS = 3
+
     private val _keybindingsByEnv = MutableStateFlow<Map<String, JSONArray>>(emptyMap())
     val keybindingsByEnv: StateFlow<Map<String, JSONArray>> = _keybindingsByEnv.asStateFlow()
 
@@ -397,6 +416,7 @@ object SettingsLiveSubscriptionStore {
         }
         return when (frame.optString("type")) {
             "appearance_updated" -> {
+                appearancePushes.merge(environmentId, 1, Int::plus)
                 frame.optJSONObject("appearance")?.let { app -> _appearanceByEnv.update { it + (environmentId to app) } }
                 true
             }

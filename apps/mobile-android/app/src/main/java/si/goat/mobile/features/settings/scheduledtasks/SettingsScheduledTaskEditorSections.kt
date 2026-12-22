@@ -27,6 +27,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.settings.AttachedLiveSettings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -187,6 +189,20 @@ internal fun TaskPickerRow(
     }
 }
 
+/**
+ * Whether GOAT Bot answers [task]. A GOAT 2 computer does not mark such a routine, so one bound to a chat of a bot
+ * counts too.
+ */
+internal fun isGoatBotRoutine(task: ScheduledTaskRecord?, botThreadIds: Set<String>): Boolean {
+    if (task == null) return false
+    val thread = task.threadId?.let { HostScopedThreadId.parse(it, task.environmentId).threadId }
+    return task.goatBotRoutine || thread in botThreadIds
+}
+
+private fun attachedBotThreadIds(environmentId: String?): Set<String> =
+    AttachedLiveSettings.service?.runtime?.frames?.botRoster?.machines?.value?.get(environmentId)?.profiles?.values.orEmpty()
+        .flatMap { bot -> listOf(bot.session) + bot.chatTabs.map { it.threadId } }.toSet()
+
 /** RN ScheduledTaskContextSections.tsx:77-279. */
 @Composable
 internal fun ScheduledTaskContextBlocks(
@@ -197,18 +213,19 @@ internal fun ScheduledTaskContextBlocks(
 ) {
     val colors = GoatTheme.colors
     val locked = state.saving || state.environmentUnavailable
-    if (!state.fixedRunContext && draft.task?.goatBotRoutine == true) {
+    // First, on every host: a paired GOAT 2 computer also fixes the run context, but a bot answers with its own model.
+    if (isGoatBotRoutine(draft.task, attachedBotThreadIds(draft.task?.environmentId))) {
         TaskSectionCard("GOAT Bot") {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Model", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                Text("GOAT Bot's model", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(stringResource(R.string.b21_routine_model), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(stringResource(R.string.b21_routine_bot_model), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             HorizontalDivider(color = colors.divider)
             Text(
-                "This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings, so a model chosen here would not be used.",
+                stringResource(R.string.b21_routine_note),
                 modifier = Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,

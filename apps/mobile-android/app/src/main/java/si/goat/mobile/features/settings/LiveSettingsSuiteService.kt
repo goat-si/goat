@@ -114,6 +114,7 @@ internal class LiveSettingsSuiteService(
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotInstructionsByKey = ConcurrentHashMap<String, String>()
     internal val cachedBotSessionThreadByKey = ConcurrentHashMap<String, String>()
+    internal val cachedBotRecordByKey = ConcurrentHashMap<String, JSONObject>()
     internal val hydratedBotEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val cachedServerMetaByEnv = ConcurrentHashMap<String, CachedServerMeta>()
     internal val cachedVoiceByEnv = ConcurrentHashMap<String, SettingsVoiceEnvironmentState>()
@@ -291,6 +292,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
+        restoreComputerThemeChoiceImpl()
         TemporaryWebSessionAlerts.bind(runtime.frames.temporaryWebSessionAlertsByEnv)
         val envId = targetEnvironmentId()
         val tasks = mutableListOf<SettingsScheduledTask>()
@@ -457,7 +459,7 @@ internal class LiveSettingsSuiteService(
     }
 
     private fun handleToggleMutation(envId: String?, id: String, value: Boolean): PlannedHostRpc? = when {
-        id == SettingsControlIds.APPEARANCE_SYNC_COMPUTER -> { preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", value).toString()); null }
+        id == SettingsControlIds.APPEARANCE_SYNC_COMPUTER -> { saveComputerThemeChoiceImpl(value); null }
         id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE || id == SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN -> {
             preferencesStore.applyPatchJson(JSONObject().put("notificationPrivacy", if (value) RustNotificationPrivacyMode.SAFE_GENERIC.wire else RustNotificationPrivacyMode.FULL_PREVIEW.wire).toString()); null
         }
