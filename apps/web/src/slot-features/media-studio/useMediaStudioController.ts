@@ -160,7 +160,11 @@ export function useMediaStudioController(): MediaStudioController {
     setFormat: (format) => edit((d) => ({ ...d, outputFormat: format })),
     setTransparent: (on) => edit((d) => withMediaStudioTransparent(d, model, on)),
     patch: (patch) => setMediaStudioDraft((d) => ({ ...d, ...patch })),
-    fromItem: (item, intent) => edit((d) => mediaStudioDraftFromItem(d, item, intent)),
+    fromItem: (item, intent) => {
+      // The item's own model (configured or not) tells Reuse which recorded options were real choices.
+      const itemModel = caps.data?.models.find((m) => m.provider === item.provider && m.modelId === item.model) ?? null;
+      edit((d) => mediaStudioDraftFromItem(d, item, intent, itemModel));
+    },
     removeReference: (path) =>
       setMediaStudioDraft((d) => ({
         ...d,

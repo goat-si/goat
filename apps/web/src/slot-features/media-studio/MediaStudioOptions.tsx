@@ -561,7 +561,8 @@ export function MoreOptions({ studio }: { readonly studio: MediaStudioController
   const bodyId = useId();
   const changed: string[] = [];
   const format = studio.options.outputFormat;
-  if (format && studio.draft.outputFormat && format.toLowerCase() !== "png") changed.push(mediaFormatLabel(format));
+  // Only a format the person picked and the model runs: a kept value the model does not list never shows here.
+  if (format && studio.draft.outputFormat?.toLowerCase() === format.toLowerCase() && format.toLowerCase() !== "png") changed.push(mediaFormatLabel(format));
   if (studio.options.transparentBackground) changed.push(t("mediaGen.studio.transparentShort"));
   return (
     <div className="ms-side-section" data-media-side-section="more">
