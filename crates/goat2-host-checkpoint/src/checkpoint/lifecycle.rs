@@ -19,6 +19,8 @@ impl CheckpointService {
             live_snapshots: Mutex::new(HashMap::new()),
             live_inflight: Mutex::new(HashMap::new()),
             run_lists: Coalescer::default(),
+            run_list_places: Arc::new(tokio::sync::Semaphore::new(RUN_LISTS_AT_ONCE)),
+            viewer_turns: Mutex::new(HashMap::new()),
             last_restored: Mutex::new(HashMap::new()),
             restoring: Mutex::new(HashMap::new()),
             starting: Mutex::new(Vec::new()),
@@ -391,12 +393,54 @@ impl CheckpointService {
     /// that does not answer is keyed by its path as written (its git work then times out).
     pub(super) async fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
         let key = folder_key(cwd).await.unwrap_or_else(|| cwd.to_path_buf());
-        let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(key).or_default().clone()
+        lock_in(&self.locks, key)
+    }
+
+    /// The folder's lock for a read that a viewer asked for. `None` when a seal or a run start wants
+    /// the folder by the time the read has it: a run start gives both only [BASELINE_CAPTURE_BUDGET],
+    /// and a viewer can ask again. Viewers queue among themselves first, so at most one of them is
+    /// ever in the folder's own queue.
+    pub(super) async fn lock_for_viewer(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+    ) -> Option<ViewerLock> {
+        let key = folder_key(cwd).await.unwrap_or_else(|| cwd.to_path_buf());
+        let turn = lock_in(&self.viewer_turns, key.clone()).lock_owned().await;
+        let folder = lock_in(&self.locks, key.clone()).lock_owned().await;
+        let sealing = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(of, seal)| !*seal.sealed.borrow() && (of == thread || seal.cwd == cwd));
+        let starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(_, folder, _)| folder.as_deref() == Some(key.as_path()));
+        (!sealing && !starting).then_some(ViewerLock {
+            _folder: folder,
+            _turn: turn,
+        })
     }
 
     pub(super) fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.thread_locks.lock().unwrap_or_else(|e| e.into_inner());
         locks.entry(thread.clone()).or_default().clone()
     }
+}
+
+type FolderLocks = Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
+
+fn lock_in(locks: &FolderLocks, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = locks.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(key).or_default().clone()
+}
+
+/// Held by a viewer's read of a folder; the folder is released before the next viewer's turn.
+pub(super) struct ViewerLock {
+    _folder: tokio::sync::OwnedMutexGuard<()>,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
 }

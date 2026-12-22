@@ -127,6 +127,41 @@ async fn a_panic_reaches_only_its_own_caller_and_frees_the_key() {
     until(|| shared.callers(&"a") == 0).await;
 }
 
+#[tokio::test]
+async fn a_limit_over_all_keys_counts_work_whose_callers_left() {
+    let shared = Numbers::default();
+    let (work, places) = (Work::held(), Arc::new(tokio::sync::Semaphore::new(1)));
+    let ask = |key| {
+        let (shared, work, places) = (Arc::clone(&shared), work.clone(), Arc::clone(&places));
+        tokio::spawn(async move {
+            let place = async move { places.acquire_owned().await.unwrap() };
+            let count = move || async move {
+                let number = work.began.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = work.open.subscribe().wait_for(|open| *open).await;
+                number
+            };
+            shared.run_admitted(key, place, count).await
+        })
+    };
+    let running = ask("a");
+    until(|| work.count() == 1).await;
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    // The abandoned work keeps its place: another key waits, and leaving there starts nothing.
+    let gone = ask("b");
+    until(|| shared.callers(&"b") == 1).await;
+    gone.abort();
+    assert!(gone.await.unwrap_err().is_cancelled());
+    let waiting = [ask("c"), ask("c")];
+    until(|| shared.callers(&"c") == 2).await;
+    assert_eq!(work.count(), 1);
+    work.open.send_replace(true);
+    for caller in waiting {
+        assert_eq!(caller.await.unwrap(), 2, "waiting callers share one");
+    }
+    assert_eq!(work.count(), 2);
+}
+
 #[test]
 fn blocking_callers_share_the_following_computation() {
     let shared = BlockingCoalescer::<&str, usize>::default();

@@ -278,3 +278,173 @@ async fn checkpoint_git_takes_no_optional_locks() {
         .unwrap();
     assert_eq!(out.text(), "0");
 }
+
+/// Another thread that works in the same folder, with its run under way.
+async fn neighbour(fx: &Fixture, id: &str) -> ThreadId {
+    let thread = ThreadId::new(id);
+    std::fs::create_dir_all(fx.data.join("threads").join(id)).unwrap();
+    fx.svc
+        .before_run(&thread, fx.cwd(), &RunId::new("other-1"))
+        .await;
+    write(&fx.repo, "c.txt", "from the neighbour\n");
+    thread
+}
+
+/// Holds a live capture of `fx.thread` in its last step, with a live list of `thread` waiting for the
+/// folder behind it. Answers the hold and both requests.
+async fn capture_with_one_waiting(
+    fx: &Fixture,
+    thread: &ThreadId,
+    run: &str,
+) -> (git_probe::Hold, [tokio::task::JoinHandle<DiffList>; 2]) {
+    let hold = git_probe::hold(&fx.repo, "/live");
+    let first = ask(fx, &fx.thread, None, Some("run-2"));
+    until(|| hold.reached() == 1).await;
+    let waiting = ask(fx, thread, Some(run), Some(run));
+    until(|| fx.svc.live_inflight.lock().unwrap().contains_key(thread)).await;
+    (hold, [first, waiting])
+}
+
+#[tokio::test]
+async fn a_waiting_live_list_never_costs_a_turn_its_checkpoint() {
+    for shared in [false, true] {
+        let fx = Fixture::new();
+        active_turn(&fx).await;
+        let (thread, run) = if shared {
+            (neighbour(&fx, "thread-2").await, "other-1")
+        } else {
+            (fx.thread.clone(), "run-2")
+        };
+        let (hold, lists) = capture_with_one_waiting(&fx, &thread, run).await;
+        // The run ends: its seal waits for the folder behind both.
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+        hold.let_one();
+        until(|| hold.reached() == 2 || fx.svc.pending_run(&fx.thread).is_none()).await;
+        // The next run starts and gives a seal that still waits only its short budget.
+        fx.svc.set_baseline_budget(Duration::from_millis(50));
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-3"))
+            .await;
+        hold.open();
+        let [first, waiting] = lists;
+        first.await.unwrap();
+        let waiting = waiting.await.unwrap();
+        let index = fx.svc.read_index_file(&fx.thread).unwrap();
+        let ended = index
+            .turns
+            .iter()
+            .find(|t| t.run_id == Some(RunId::new("run-2")))
+            .unwrap();
+        assert_eq!(
+            (ended.status.as_str(), ended.commit.is_some()),
+            ("ready", true),
+            "shared {shared}: the ended turn lost its checkpoint"
+        );
+        if !shared {
+            assert_eq!(waiting.state, DiffListState::WaitingForCheckpoint);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_live_list_lets_a_run_start_go_first() {
+    let fx = Fixture::new();
+    active_turn(&fx).await;
+    let neighbour = neighbour(&fx, "thread-2").await;
+    let starting = ThreadId::new("thread-3");
+    std::fs::create_dir_all(fx.data.join("threads").join(starting.as_str())).unwrap();
+    let (hold, lists) = capture_with_one_waiting(&fx, &neighbour, "other-1").await;
+    let start = {
+        let (svc, thread, cwd) = (fx.svc.clone(), starting.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.before_run(&thread, &cwd, &RunId::new("new-1")).await })
+    };
+    let under_way = || !fx.svc.starting.lock().unwrap().is_empty();
+    until(under_way).await;
+    hold.let_one();
+    until(|| hold.reached() == 2 || !under_way()).await;
+    let overtaken = under_way();
+    hold.open();
+    start.await.unwrap();
+    for list in lists {
+        list.await.unwrap();
+    }
+    assert!(!overtaken, "a viewer's read ran ahead of the run start");
+    let index = fx.svc.read_index_file(&starting).unwrap();
+    assert!(
+        index
+            .turns
+            .iter()
+            .any(|t| t.turn == 0 && t.commit.is_some())
+    );
+}
+
+#[tokio::test]
+async fn restore_safety_waits_behind_a_seal_of_the_shared_folder() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    let neighbour = neighbour(&fx, "thread-2").await;
+    let folder = fx.svc.lock_for(&fx.repo).await;
+    let held = folder.lock().await;
+    let list = ask(&fx, &fx.thread, None, None);
+    until(|| fx.svc.safety_count.load(Ordering::SeqCst) == 1).await;
+    fx.svc
+        .after_run(&neighbour, fx.cwd(), &RunId::new("other-1"));
+    drop(held);
+    // The dialog asks again: an answer read while the folder changes hands would be out of date.
+    assert_eq!(list.await.unwrap().restore_safety, None);
+    fx.svc.settled(&neighbour).await;
+    let again = ask(&fx, &fx.thread, None, None).await.unwrap();
+    assert!(again.restore_safety.is_some());
+}
+
+#[tokio::test]
+async fn callers_that_leave_cannot_start_more_lists_than_the_limit() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    let lists = || {
+        let started = git_probe::started(&fx.repo);
+        let first = "rev-parse --is-inside-work-tree";
+        started.iter().filter(|line| *line == first).count()
+    };
+    let before = lists();
+    let hold = git_probe::hold(&fx.repo, "");
+    for round in 0..3 {
+        let runs: Vec<String> = (0..4).map(|n| format!("asked-{round}-{n}")).collect();
+        let asked: Vec<_> = runs
+            .iter()
+            .map(|run| ask(&fx, &fx.thread, Some(run.as_str()), None))
+            .collect();
+        until(|| runs.iter().all(|run| callers(&fx, run, None) == 1)).await;
+        for list in asked {
+            list.abort();
+            assert!(list.await.unwrap_err().is_cancelled());
+        }
+    }
+    hold.open();
+    // One more list is served once the abandoned ones are done.
+    let list = ask(&fx, &fx.thread, Some("run-1"), None).await.unwrap();
+    assert_eq!(list.state, DiffListState::Ready);
+    until(|| (0..4).all(|n| callers(&fx, &format!("asked-0-{n}"), None) == 0)).await;
+    let started = lists() - before - 1;
+    assert_eq!(started, 4, "abandoned requests started {started} lists");
+}
+
+#[tokio::test]
+async fn a_run_list_carries_no_undo_state() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+        .await
+        .expect("restore to the start");
+    let whole = ask(&fx, &fx.thread, None, None).await.unwrap();
+    assert_eq!(whole.has_undo, Some(true));
+    let scoped = ask(&fx, &fx.thread, Some("run-1"), None).await.unwrap();
+    assert_eq!(
+        (scoped.has_undo, scoped.redo_id, scoped.redo_phase),
+        (None, None, None)
+    );
+}

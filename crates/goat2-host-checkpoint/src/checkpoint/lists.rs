@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Reads of one run's list at once, as many as the host serves one connection or all peers.
+pub(super) const RUN_LISTS_AT_ONCE: usize = 4;
+
 /// Everything the answer of one run's list depends on besides the repository itself. The thread is
 /// in it because `vcs_patch` serves only the ranges its own thread was given.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -132,8 +135,10 @@ impl CheckpointService {
             latest: latest_run.cloned(),
         };
         let (svc, asked) = (Arc::clone(self), key.clone());
+        // Taken before any folder lock or git permit, and by nothing that holds one.
+        let place = Arc::clone(&self.run_list_places).acquire_owned();
         self.run_lists
-            .run(key, move || async move {
+            .run_admitted(key, place, move || async move {
                 svc.diff_list_settled(
                     &asked.thread,
                     &asked.cwd,
@@ -230,15 +235,19 @@ impl CheckpointService {
             list.message = Some("This thread's folder is not a git repository.".into());
             return list;
         }
-        list.has_undo = Some(matches!(
-            capture::resolve_commit(&cwd, &undo_ref(thread.as_str())).await,
-            Ok(Some(_))
-        ));
-        if let Some((redo_id, redo_phase)) =
-            restore_apply::read_redo_slot(&cwd, &redo_ref(thread.as_str())).await
-        {
-            list.redo_id = Some(redo_id);
-            list.redo_phase = Some(redo_phase);
+        // Undo and Redo belong to the thread: clients take them from the list without a run, which is
+        // never shared.
+        if run_id.is_none() {
+            list.has_undo = Some(matches!(
+                capture::resolve_commit(&cwd, &undo_ref(thread.as_str())).await,
+                Ok(Some(_))
+            ));
+            if let Some((redo_id, redo_phase)) =
+                restore_apply::read_redo_slot(&cwd, &redo_ref(thread.as_str())).await
+            {
+                list.redo_id = Some(redo_id);
+                list.redo_phase = Some(redo_phase);
+            }
         }
         let index = self.index(thread, &cwd).await;
         let markers = self.read_reverts(thread);

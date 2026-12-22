@@ -72,7 +72,7 @@ use diff::{
 };
 use git::{Git, GitError};
 use goat2_host_kit::coalesce::Coalescer;
-use lists::{RunListKey, turn_files, turn_files_with_filter};
+use lists::{RUN_LISTS_AT_ONCE, RunListKey, turn_files, turn_files_with_filter};
 
 /// v1 `CheckpointService.ts:36` (`BASELINE_CAPTURE_BUDGET`).
 pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
@@ -375,6 +375,11 @@ pub struct CheckpointService {
     live_inflight: Mutex<HashMap<ThreadId, LiveInflightRx>>,
     /// Identical lists of one run asked at the same time share one read (see [RunListKey]).
     run_lists: Coalescer<RunListKey, DiffList>,
+    /// How many of those reads run at once, for all callers. A read holds its place to its end, also
+    /// when its caller left, so asking and leaving again cannot pile up git processes.
+    run_list_places: Arc<tokio::sync::Semaphore>,
+    /// Taken by a viewer's read before it queues for a folder's lock (see [CheckpointService::lock_for_viewer]).
+    viewer_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Baseline commit last restored onto disk per thread (cleared when a new turn starts or seals)
     /// so post-restore `restore_safety` checks compare against the restored commit rather than a
     /// newer turn checkpoint.
@@ -557,6 +562,7 @@ impl Drop for RestoringGuard<'_> {
 /// A run's end capture whose seal has not finished.
 struct Pending {
     run_id: RunId,
+    cwd: PathBuf,
     sealed: tokio::sync::watch::Sender<bool>,
     abort: tokio::task::AbortHandle,
 }

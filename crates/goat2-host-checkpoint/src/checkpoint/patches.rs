@@ -78,7 +78,8 @@ impl CheckpointService {
     /// Capture (or coalesce onto a waiting capture of) a live mid-turn snapshot for `thread`,
     /// serialized under `lock_for(cwd)` and deduplicated by tree OID. A caller joins only a capture
     /// that still waits for the folder: one that reads already could miss the caller's change.
-    /// `budget` bounds the wait for the folder and the capture each.
+    /// `budget` bounds the wait for the folder and the capture each. `None` also when a seal or a run
+    /// start wants the folder: the list then reads as waiting.
     pub(super) async fn capture_live_snapshot(
         &self,
         thread: &ThreadId,
@@ -125,10 +126,8 @@ impl CheckpointService {
                 }
             };
             let to = async {
-                let lock = tokio::time::timeout(budget, async {
-                    self.lock_for(cwd).await.lock_owned().await
-                });
-                let _folder = lock.await.ok()?;
+                let lock = tokio::time::timeout(budget, self.lock_for_viewer(thread, cwd));
+                let _folder = lock.await.ok()??;
                 leader.close();
                 tokio::time::timeout(budget, self.live_snapshot(thread, cwd, start))
                     .await

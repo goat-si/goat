@@ -72,8 +72,11 @@ impl CheckpointService {
                 "Checkpoint capture is still in progress.".into(),
             ));
         }
-        let lock = self.lock_for(cwd).await;
-        let _guard = lock.lock().await;
+        let Some(_folder) = self.lock_for_viewer(thread, cwd).await else {
+            return Err(RestoreCheckpointError::Busy(
+                "A run is starting or ending in this folder.".into(),
+            ));
+        };
         let last_restored = self
             .last_restored
             .lock()

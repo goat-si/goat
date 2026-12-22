@@ -74,6 +74,7 @@ impl CheckpointService {
                 thread.clone(),
                 Pending {
                     run_id: run_id.clone(),
+                    cwd: cwd.clone(),
                     sealed: sealed_tx,
                     abort: seal_abort.clone(),
                 },
