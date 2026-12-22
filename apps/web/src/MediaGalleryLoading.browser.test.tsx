@@ -286,7 +286,6 @@ describe("Media Studio loading in Chromium", () => {
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(requests.every((url) => url.includes("/thumb-"))).toBe(true);
       expect(new Set(requests).size).toBe(requests.length);
-      console.log("[lane-g browser] first paint " + firstPaint + " requests, after one scroll " + requests.length);
     } finally {
       await view.unmount();
     }

@@ -329,7 +329,14 @@ function LightboxImage({
       style={frameStyle(item)}
     >
       {thumbSrc && !showFull ? (
-        <img className="ms-lb-layer" data-layer="preview" src={thumbSrc} alt={item.prompt} draggable={false} />
+        <img
+          className="ms-lb-layer"
+          data-layer="preview"
+          src={thumbSrc}
+          alt={item.prompt}
+          draggable={false}
+          onError={() => thumb.onElementError(thumbSrc)}
+        />
       ) : null}
       {fullSrc ? (
         <img
@@ -346,6 +353,7 @@ function LightboxImage({
             if (typeof image.decode === "function") image.decode().then(done, done);
             else done();
           }}
+          onError={() => full.onElementError(fullSrc)}
           onClick={showFull ? onToggleZoom : undefined}
         />
       ) : null}
@@ -396,7 +404,15 @@ function LightboxVideo({
       style={frameStyle(item)}
     >
       {state.kind === "ready" ? (
-        <video className="ms-lb-layer" data-layer="video" src={state.src} controls autoPlay={autoPlay} playsInline />
+        <video
+          className="ms-lb-layer"
+          data-layer="video"
+          src={state.src}
+          controls
+          autoPlay={autoPlay}
+          playsInline
+          onError={() => full.onElementError(state.src)}
+        />
       ) : (
         <div className="ms-tile-still ms-lb-still">
           {state.kind === "tooLarge" ? (

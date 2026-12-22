@@ -74,6 +74,11 @@ export interface MediaItemFile {
    * (item id) so a different file remounts it.
    */
   readonly attach: (node: Element | null) => (() => void) | undefined;
+  /**
+   * The <img> or <video> showing state.src fired an error (a revoked or unreadable blob, a dead link): from now on
+   * that src reads as failed with Retry, never a dead view.
+   */
+  readonly onElementError: (src: string) => void;
   /** Load again after a failure. */
   readonly retry: () => void;
 }
@@ -109,6 +114,7 @@ export function useMediaItemFile(
   }
   const when = options.when;
   const priority = options.priority ?? "normal";
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
 
   const attach = useStableCallback((node: Element | null): (() => void) | undefined => {
     if (!node || !watch) return undefined;
@@ -128,7 +134,11 @@ export function useMediaItemFile(
       release();
     };
   });
-  const retry = useStableCallback(() => retryMediaFile(key));
+  const onElementError = useStableCallback((src: string) => setBrokenSrc(src));
+  const retry = useStableCallback(() => {
+    setBrokenSrc(null);
+    if (watch) retryMediaFile(key);
+  });
 
   let state: MediaFileState;
   if (!item) state = { kind: "failed", reason: "missing" };
@@ -137,5 +147,6 @@ export function useMediaItemFile(
     const direct = resolveMediaFileUrl(relative);
     state = direct ? { kind: "ready", src: direct } : { kind: "failed", reason: "missing" };
   } else state = cached ?? { kind: "idle" };
-  return { state, attach, retry };
+  if (state.kind === "ready" && state.src === brokenSrc) state = { kind: "failed", reason: "broken" };
+  return { state, attach, onElementError, retry };
 }

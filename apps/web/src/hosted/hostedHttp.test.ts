@@ -429,6 +429,28 @@ describe("hosted blob cache: pins and the keyed byte budget", () => {
     for (let i = 2; i <= 7; i += 1) expect(hosted.peekHostedAssetBlob("item-" + i)).toBe(urls[i]);
   });
 
+  it("names each evicted key to eviction listeners after revoking it, never a pinned key, and never on a clear", async () => {
+    const host = createFakeHost();
+    installHost(host);
+    const evicted: Array<{ key: string; cached: string | null; revoked: number }> = [];
+    const stop = hosted.onEvictHostedAssetBlob((key) => {
+      evicted.push({ key, cached: hosted.peekHostedAssetBlob(key), revoked: revokedUrls.length });
+    });
+    const releasePin = hosted.retainHostedAssetBlob("item-0");
+    for (let i = 0; i < 8; i += 1) await loadLargeKeyed(host, i);
+
+    // 8 x 60 MiB = 480 MiB: two evictions; the pinned item-0 is skipped, so item-1 and item-2 go.
+    expect(evicted).toEqual([
+      { key: "item-1", cached: null, revoked: 1 },
+      { key: "item-2", cached: null, revoked: 2 },
+    ]);
+
+    hosted.clearHostedAssetBlobs();
+    expect(evicted).toHaveLength(2);
+    stop();
+    releasePin();
+  });
+
   it("never evicts or revokes a path-keyed entry under keyed byte pressure", async () => {
     const host = createFakeHost();
     installHost(host);

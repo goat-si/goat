@@ -116,3 +116,26 @@ PR2 (`goat2_media_opts_2_client`) is merged into this branch, so the inspector r
   attached to the PR description.
 - NOT RUN: the packaged desktop app and a live host (web harness with fixture hosts only; no real generations).
 - NOT RUN: full CI (not allowed for this lane); the fast lane runs once on the final head.
+
+## Final review P1: an evicted blob left a dead view (fixed 2026-12-23, on top of 2b6d3d7247)
+
+- Cause: `requestMediaFile` (`apps/web/src/media-gen/useMediaFileSrcCache.ts`) reused any ready entry. `evictOverBudget`
+  in `apps/web/src/hosted/hostedHttp.ts` revokes unpinned keyed blobs past 384 MiB or 768 entries without telling the
+  cache, so reopening an original or a video after more than 384 MiB of others showed a revoked URL: a broken video with
+  no Retry, an original stuck on "Loading original", and the same in the chat panel video.
+- Fix: `hostedHttp.ts` names each key it evicts to `onEvictHostedAssetBlob` listeners (after revoking; never on a clear,
+  never a pinned key). The file cache resets that entry to idle and loads it again when it is still wanted, and
+  `requestMediaFile` also restarts a ready entry whose URL `peekHostedAssetBlob` no longer returns.
+- Views: `useMediaItemFile` gains `onElementError(src)`. When the `<img>` or `<video>` fails on the current URL, that URL
+  reads as failed (`reason: "broken"`) with Retry, so the lightbox original and video, the panel image and the panel
+  video never stay dead. Retry fetches again when the blob is gone.
+- Tests: `useMediaFileSrcCache.test.ts` (request, evict with 7 x 60 MiB, request again: a new working URL; a subscriber
+  sees idle at once; a wanted file reloads), `MediaLightbox.test.tsx` (reopen after eviction, video and original error
+  with Retry, panel video error with Retry), and an eviction listener case in `hostedHttp.test.ts`. With the cache, hook
+  and view files at 2b6d3d7247, the six cache and lightbox cases fail and they pass with the fix (the panel case was
+  added after that run).
+- Removed a leftover `console.log` from `apps/web/src/MediaGalleryLoading.browser.test.tsx`.
+- Verification on this tree under a check receipt: typecheck exit 0; unit 716 passed; browser 19 passed;
+  `pnpm check:ratchets` exit 0 (64 PASS, 0 FAIL); `pnpm check:i18n` 0 problems. Screens in their normal states did
+  not change, so the uploaded screenshots stand.
+- NOT RUN: fast CI on this head (held until lane U's last fixes land; one run on the last head).

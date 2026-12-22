@@ -108,6 +108,7 @@ const blobCache = new Map<string, BlobEntry>();
 const pins = new Map<string, number>();
 const inFlightFetches = new Map<string, InFlightFetch>();
 const blobClearListeners = new Set<() => void>();
+const blobEvictListeners = new Set<(key: string) => void>();
 const httpReadyListeners = new Set<() => void>();
 let blobEpoch = 0;
 let clearingBlobs = false;
@@ -173,18 +174,34 @@ function dropEntry(key: string): void {
 }
 
 function evictOverBudget(): void {
+  const evicted: string[] = [];
   // Entry cap: oldest unpinned entries of any kind (unchanged for path-keyed callers, which never pin).
   if (blobCache.size > MAX_HOSTED_ASSET_BLOBS) {
     for (const key of [...blobCache.keys()]) {
       if (blobCache.size <= MAX_HOSTED_ASSET_BLOBS) break;
-      if (!pins.has(key)) dropEntry(key);
+      if (!pins.has(key)) {
+        dropEntry(key);
+        evicted.push(key);
+      }
     }
   }
   // Byte budget: oldest unpinned keyed entries only.
   if (keyedBytes > MAX_HOSTED_KEYED_BLOB_BYTES) {
     for (const [key, entry] of [...blobCache.entries()]) {
       if (keyedBytes <= MAX_HOSTED_KEYED_BLOB_BYTES) break;
-      if (entry.keyed && !pins.has(key)) dropEntry(key);
+      if (entry.keyed && !pins.has(key)) {
+        dropEntry(key);
+        evicted.push(key);
+      }
+    }
+  }
+  for (const key of evicted) {
+    for (const listener of blobEvictListeners) {
+      try {
+        listener(key);
+      } catch {
+        // Keep eviction resilient across listeners.
+      }
     }
   }
 }
@@ -194,6 +211,17 @@ export function onClearHostedAssetBlobs(listener: () => void): () => void {
   blobClearListeners.add(listener);
   return () => {
     blobClearListeners.delete(listener);
+  };
+}
+
+/**
+ * Registers a callback invoked with the key of each unpinned entry the cache evicts (and revokes) to stay within its
+ * entry and byte budgets, so a consumer that remembers the URL can drop it.
+ */
+export function onEvictHostedAssetBlob(listener: (key: string) => void): () => void {
+  blobEvictListeners.add(listener);
+  return () => {
+    blobEvictListeners.delete(listener);
   };
 }
 

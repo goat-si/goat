@@ -138,7 +138,8 @@ function PanelImage({ item, onExpand }: { readonly item: MediaLibraryItem; reado
   const attach = useStableCallback((node: HTMLElement | null) => preview.attach(node));
   const state = preview.state;
   if (state.kind === "ready") {
-    return <img ref={attach} src={state.src} alt={item.prompt} onClick={onExpand} draggable={false} />;
+    const src = state.src;
+    return <img ref={attach} src={src} alt={item.prompt} onClick={onExpand} draggable={false} onError={() => preview.onElementError(src)} />;
   }
   return (
     <div ref={attach} className="ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 1) }}>
@@ -186,7 +187,10 @@ function PanelVideoPlayer({ item }: { readonly item: MediaLibraryItem }) {
   const file = useMediaItemFile(item, "full", { when: "mounted", priority: "high" });
   const attach = useStableCallback((node: HTMLElement | null) => file.attach(node));
   const state = file.state;
-  if (state.kind === "ready") return <video ref={attach} src={state.src} controls autoPlay playsInline />;
+  if (state.kind === "ready") {
+    const src = state.src;
+    return <video ref={attach} src={src} controls autoPlay playsInline onError={() => file.onElementError(src)} />;
+  }
   return (
     <div ref={attach} className="ms-tile-still ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 16 / 9) }}>
       {state.kind === "tooLarge" ? (
@@ -200,7 +204,7 @@ function PanelVideoPlayer({ item }: { readonly item: MediaLibraryItem }) {
             <>
               <AlertSmallIcon className="size-3.5" />
               {t("mediaGen.video.failed")}
-              <button type="button" className="ms-lb-status-action" onClick={file.retry}>
+              <button type="button" className="ms-lb-status-action" data-media-action="retry-original" onClick={file.retry}>
                 <RerollIcon className="size-3.5" />
                 {t("mediaGen.action.retry")}
               </button>

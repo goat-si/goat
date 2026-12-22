@@ -2,13 +2,15 @@
 // and the chat panel read through useSyncExternalStore. Loads go through loadHostedAssetBlob with that identity as the
 // cache key, so a relist that re-mints every capability URL costs no request. Callers start and cancel loads from ref
 // and observer callbacks (no React effects); a cancel skips a load that has not started yet. A clear (host change,
-// sign-out) resets every entry, and entries still wanted load again once the hosted HTTP transport is ready.
+// sign-out) resets every entry, and entries still wanted load again once the hosted HTTP transport is ready. An entry
+// the hosted cache evicts to stay within its budget (its blob URL is revoked) goes back to idle the same way.
 import type { MediaLibraryItem } from "@goat2/client";
 import {
   HOSTED_ASSET_MAX_BYTES,
   isHostedWeb,
   loadHostedAssetBlob,
   onClearHostedAssetBlobs,
+  onEvictHostedAssetBlob,
   onHostedHttpReady,
   peekHostedAssetBlob,
   retainHostedAssetBlob,
@@ -22,7 +24,7 @@ export type MediaFileState =
   | { readonly kind: "idle" }
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly src: string }
-  | { readonly kind: "failed"; readonly reason: "http" | "type" | "empty" | "invalid" | "missing" }
+  | { readonly kind: "failed"; readonly reason: "http" | "type" | "empty" | "invalid" | "missing" | "broken" }
   | { readonly kind: "offline" }
   | { readonly kind: "tooLarge"; readonly sizeBytes: number };
 
@@ -140,6 +142,21 @@ function wire(): void {
       if (entry.demand > 0 && (entry.state.kind === "idle" || entry.state.kind === "offline")) start(key, entry);
     }
   });
+  onEvictHostedAssetBlob((key) => {
+    // The blob URL this entry handed out was just revoked: forget it, and load again if someone still wants the file
+    // (after the eviction pass, not inside it).
+    const entry = entries.get(key);
+    if (!entry || entry.state.kind !== "ready") return;
+    entry.generation += 1;
+    setState(entry, MEDIA_FILE_IDLE);
+    if (entry.demand > 0) {
+      queueMicrotask(() => {
+        if (entry.demand > 0 && entry.state.kind === "idle" && entries.get(key) === entry) start(key, entry);
+      });
+    } else {
+      prune(key, entry);
+    }
+  });
 }
 
 /** Subscribes to one file's state (useSyncExternalStore). */
@@ -169,8 +186,10 @@ export function requestMediaFile(key: string, url: () => string | null, priority
   entry.url = url;
   if (priority === "high") entry.priority = "high";
   const kind = entry.state.kind;
-  // A ready entry stays valid: a clear resets every entry to idle before anyone can read a revoked URL.
-  if (kind !== "ready" && kind !== "loading" && kind !== "tooLarge") {
+  // A ready entry is reused only while the hosted cache still holds its blob URL. A clear or an eviction normally
+  // resets the entry first; this check also covers a URL that left the cache any other way.
+  const stale = entry.state.kind === "ready" && peekHostedAssetBlob(key) !== entry.state.src;
+  if (stale || (kind !== "ready" && kind !== "loading" && kind !== "tooLarge")) {
     start(key, entry);
   }
   let withdrawn = false;
