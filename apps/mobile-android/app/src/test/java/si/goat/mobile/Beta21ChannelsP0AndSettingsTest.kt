@@ -1,8 +1,31 @@
 package si.goat.mobile
 
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import java.time.Duration
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -17,19 +40,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
+import si.goat.mobile.features.settings.AttachedLiveSettings
 import si.goat.mobile.features.settings.DEFAULT_MACHINE_KEY
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
@@ -41,6 +70,9 @@ import si.goat.mobile.features.settings.SettingsChannelPlatform
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
 import si.goat.mobile.features.settings.SettingsLocalPrefsStore
 import si.goat.mobile.features.settings.SettingsScope
+import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
 import si.goat.mobile.features.settings.bot.BotChannelFailure
 import si.goat.mobile.features.settings.bot.BotChannelOperationsClient
@@ -50,13 +82,17 @@ import si.goat.mobile.features.settings.bot.BotProfileDraft
 import si.goat.mobile.features.settings.bot.ChannelBotBinding
 import si.goat.mobile.features.settings.bot.ChannelConnectStarted
 import si.goat.mobile.features.settings.bot.ProactiveBotController
+import si.goat.mobile.features.settings.bot.ProactiveBotSettingsSection
+import si.goat.mobile.features.settings.bot.SettingsChannelsScreen
 import si.goat.mobile.features.settings.bot.SlackToolOptIns
 import si.goat.mobile.features.settings.bot.botProfilePatch
 import si.goat.mobile.features.settings.bot.channelLinkCommand
 import si.goat.mobile.features.settings.bot.defaultProactiveSettings
 import si.goat.mobile.features.settings.machines.DefaultMachineOption
+import si.goat.mobile.features.settings.machines.DefaultMachineSection
 import si.goat.mobile.features.settings.machines.defaultMachineOptions
 import si.goat.mobile.features.settings.pages.ComputerThemeChoice
+import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.computerThemeTokens
@@ -69,10 +105,12 @@ import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
 import si.goat.mobile.features.settings.scheduledtasks.isGoatBotRoutine
 
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h6000dp-mdpi")
 class Beta21ChannelsP0AndSettingsTest {
+
+    private var openUi: Ui? = null
 
     @Before
     fun setUp() {
@@ -83,6 +121,7 @@ class Beta21ChannelsP0AndSettingsTest {
 
     @After
     fun tearDown() {
+        openUi?.close()
         SettingsLiveSubscriptionStore.resetForTesting()
         RustPreferencesStoreAdapter.resetForTests()
         RustWave2SettingsAdapter.resetForTests()
@@ -514,7 +553,181 @@ class Beta21ChannelsP0AndSettingsTest {
         assertFalse(isGoatBotRoutine(null, setOf("thr_bot")))
     }
 
+    // ---- Rendered screens ----
+
+    private fun TestScope.screen(
+        bridge: FakeNativeClientBridge,
+        content: @Composable (SettingsSuiteSnapshot, SettingsSuiteViewModel) -> Unit,
+    ): Ui {
+        val client = attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        val viewModel = SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())
+        val ui = render {
+            val state by viewModel.uiState.collectAsState()
+            (state.loadState as? SettingsSuiteLoadState.Loaded)?.let { content(it.snapshot, viewModel) }
+        }
+        viewModel.load()
+        testScheduler.advanceUntilIdle()
+        ui.settle()
+        return ui
+    }
+
+    /** Lets coroutines on both the test scheduler and the main looper finish. */
+    private fun TestScope.awaitText(ui: Ui, text: String) = ui.await(text) {
+        testScheduler.advanceUntilIdle()
+        ui.has(text)
+    }
+
+    @Test
+    fun channelsPageConnectsForRealAndShowsTheRefusal() = runTest {
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            if (channelOp(rpc) == "start_oauth") {
+                false to "{}"
+            } else true to emptyAnswer(rpc)
+        }
+        val ui = screen(bridge) { snapshot, viewModel ->
+            SettingsChannelsScreen(snapshot, viewModel.uiState.collectAsState().value, viewModel)
+        }
+        awaitText(ui, "Connect Slack")
+        ui.click("Connect Slack")
+        // The fake bridge has no field for the computer's message, so the client's own refusal text shows.
+        awaitText(ui, "Host rejected 'bot_channel'")
+        assertEquals("slack", channelRequests(bridge).last { it.getString("op") == "start_oauth" }.getString("platform"))
+        assertFalse(ui.has("connected."))
+    }
+
+    @Test
+    fun goatBotPageHasProactiveSettingsAndMachinesPageHasTheDefaultMachine() = runTest {
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method == "proactive_action") true to JSONObject().put("proactive", JSONObject()).toString() else true to emptyAnswer(rpc)
+        }
+        val ui = screen(bridge) { snapshot, viewModel ->
+            val service = AttachedLiveSettings.service
+            ProactiveBotSettingsSection(service, ENV, "Mac Studio", connected = true, canWrite = true)
+            DefaultMachineSection(snapshot)
+        }
+        val socket = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitInboundFrame(
+            ENV, socket,
+            JSONObject().put("type", "settings").put("settings", JSONObject().put(DEFAULT_MACHINE_KEY, "last")).toString(),
+        )
+        awaitText(ui, "Enable Proactive Bot")
+        awaitText(ui, "Default machine on")
+        assertTrue(ui.has("Last used"))
+    }
+
+    @Test
+    fun computerThemeRecoloursTheAppWithoutResettingIt() = runTest {
+        val client = attachLiveClient(FakeNativeClientBridge(), UnconfinedTestDispatcher(testScheduler))
+        ComputerThemeChoice.set(true)
+        var compositions = 0
+        var screen = Color.Unspecified
+        val ui = render {
+            ComputerThemedApp(client, AppPreferences(), darkTheme = true) {
+                remember { compositions += 1 }
+                screen = GoatTheme.colors.screen
+            }
+        }
+        val phone = screen
+        SettingsLiveSubscriptionStore.acceptFrame(
+            ENV, JSONObject().put("type", "appearance_updated").put("appearance", customTheme("canvas" to "#102030")),
+        )
+        ui.await("the computer's colour") { screen == Color(0xFF102030) }
+        ComputerThemeChoice.set(false)
+        ui.await("the phone's own colour") { screen == phone }
+        assertEquals("The screens inside keep their state", 1, compositions)
+    }
+
     // ---- Harness ----
+
+    /**
+     * Renders with its own recomposer. Compose's default one is a process singleton bound to the first Robolectric
+     * test's looper, so a later test would draw one frame and then never recompose.
+     */
+    private class Ui(content: @Composable () -> Unit) {
+        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        private val frameClock = BroadcastFrameClock()
+        private val uiContext = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + frameClock
+        private val recomposer = Recomposer(uiContext)
+        private val recomposeJob = CoroutineScope(uiContext).launch(start = CoroutineStart.UNDISPATCHED) {
+            recomposer.runRecomposeAndApplyChanges()
+        }
+        private var frameNanos = 0L
+        private val view = ComposeView(controller.get())
+
+        init {
+            view.setParentCompositionContext(recomposer)
+            view.setContent { GoatNativeTheme { content() } }
+            controller.get().setContentView(view)
+            settle()
+        }
+
+        fun settle() = repeat(8) {
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+            frameNanos += 50_000_000L
+            frameClock.sendFrame(frameNanos)
+            composeRoots().forEach { it.measureAndLayoutForTest() }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        /** Loads hop through real IO threads, so poll with a bound instead of assuming one idle pass is enough. */
+        fun await(what: String, ready: () -> Boolean) {
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (!ready()) {
+                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${texts()}")
+                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
+                settle()
+            }
+        }
+
+        private fun nodes(): List<SemanticsNode> =
+            composeRoots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+
+        private fun composeRoots(): List<ViewRootForTest> = buildList {
+            fun walk(v: android.view.View) {
+                if (v is ViewRootForTest) add(v)
+                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+            // Dialogs live in their own windows, so walk every root.
+            android.view.inspector.WindowInspector.getGlobalWindowViews().forEach(::walk)
+        }
+
+        private fun textsOf(node: SemanticsNode): List<String> =
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+
+        fun texts(): List<String> = nodes().flatMap(::textsOf)
+
+        fun has(text: String): Boolean = texts().any { it.contains(text) }
+
+        private fun clickable(label: String) = nodes().filter { node ->
+            textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null
+        }
+
+        fun canClick(label: String): Boolean = clickable(label).isNotEmpty()
+
+        fun click(label: String) {
+            val target = clickable(label).lastOrNull() ?: throw AssertionError("No clickable '$label' in ${texts()}")
+            target.config[SemanticsActions.OnClick].action?.invoke()
+            settle()
+        }
+
+        fun close() {
+            view.disposeComposition()
+            shadowOf(Looper.getMainLooper()).idle()
+            recomposer.cancel()
+            recomposeJob.cancel()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun render(content: @Composable () -> Unit): Ui {
+        openUi?.close()
+        return Ui(content).also { openUi = it }
+    }
+
 
     private fun channelClient(
         sent: MutableList<Pair<String, JSONObject>>,

@@ -216,7 +216,7 @@ internal fun defaultMachineOptions(
 
 /** Where new work starts by default (RN HostExecutionMachineSetting.tsx). The choice belongs to the computer. */
 @Composable
-private fun DefaultMachineSection(snapshot: SettingsSuiteSnapshot) {
+internal fun DefaultMachineSection(snapshot: SettingsSuiteSnapshot) {
     val live = AttachedLiveSettings.service ?: return
     val colors = GoatTheme.colors
     val host = SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.takeIf { it.connected }
