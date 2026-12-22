@@ -8,6 +8,7 @@ sealed interface RustAgentAwarenessError {
     data class UnsupportedSchemaVersion(val version: Int) : RustAgentAwarenessError
     data class InvalidInput(val field: String, val reason: String) : RustAgentAwarenessError
     data class InvalidJson(val reason: String) : RustAgentAwarenessError
+    data class HostRejected(val code: String, val reason: String) : RustAgentAwarenessError
     data class MissingResponsePayload(val reason: String) : RustAgentAwarenessError
     data object LockPoisoned : RustAgentAwarenessError
 }

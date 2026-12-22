@@ -89,7 +89,11 @@ internal object DirectWave20UsageOmittedUniFfi : Wave20UsageOmittedFfi {
     ): RustFfiOutcome<List<RustTurnDiffStat>, RustUsageOmittedError> = RustFfiOutcome.Unavailable
 
     override fun fileChangeInlineDiffLineCount(patch: String): Int? = null
-    override fun fileChangeExtractFilePatch(patch: String, targetPaths: List<String>, workspaceRoot: String?): String? = null
+    override fun fileChangeExtractFilePatch(
+        patch: String,
+        targetPaths: List<String>,
+        workspaceRoot: String?,
+    ): RustFilePatchExtraction? = null
     override fun fileChangeParseInlineDiffJson(
         rawJson: String,
         targetPaths: List<String>,

@@ -95,6 +95,8 @@ enum class RustModelSwitchReconcileAction {
     HOLD_PENDING_STALE_BASELINE,
     HOLD_PENDING_STALE_SEQ,
     HOLD_PENDING_IN_FLIGHT,
+    /** The snapshot carries the target of a switch that the pending one replaced. */
+    HOLD_PENDING_SUPERSEDED_TARGET,
     SUPERSEDED_BY_EXTERNAL_SNAPSHOT,
     EXPIRED_ADOPT_SNAPSHOT,
 }

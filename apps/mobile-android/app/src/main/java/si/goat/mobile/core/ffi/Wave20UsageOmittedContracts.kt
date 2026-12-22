@@ -292,6 +292,9 @@ data class RustFileChangeInlineDiffResult(
 
 // ---- Shim contract ----
 
+/** [patch] is the matching sections, or the whole patch when no requested path [matched]. */
+data class RustFilePatchExtraction(val matched: Boolean, val patch: String)
+
 /**
  * Implemented by `DirectWave20UsageOmittedUniFfi` in both `uniffiDirect` and `uniffiStub`.
  * A null return means the native library is unavailable. Fallible and optional Rust answers use
@@ -380,7 +383,11 @@ interface Wave20UsageOmittedFfi {
     ): RustFfiOutcome<List<RustTurnDiffStat>, RustUsageOmittedError>
 
     fun fileChangeInlineDiffLineCount(patch: String): Int?
-    fun fileChangeExtractFilePatch(patch: String, targetPaths: List<String>, workspaceRoot: String?): String?
+    fun fileChangeExtractFilePatch(
+        patch: String,
+        targetPaths: List<String>,
+        workspaceRoot: String?,
+    ): RustFilePatchExtraction?
     fun fileChangeParseInlineDiffJson(
         rawJson: String,
         targetPaths: List<String>,

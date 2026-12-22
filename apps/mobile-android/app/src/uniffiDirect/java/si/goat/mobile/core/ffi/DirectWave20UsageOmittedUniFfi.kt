@@ -175,8 +175,13 @@ internal object DirectWave20UsageOmittedUniFfi : Wave20UsageOmittedFfi {
     override fun fileChangeInlineDiffLineCount(patch: String): Int? =
         orNull { nativeFileChangeInlineDiffLineCount(patch).toWave20Int() }
 
-    override fun fileChangeExtractFilePatch(patch: String, targetPaths: List<String>, workspaceRoot: String?): String? =
-        orNull { nativeFileChangeExtractFilePatch(patch, targetPaths, workspaceRoot) }
+    override fun fileChangeExtractFilePatch(
+        patch: String,
+        targetPaths: List<String>,
+        workspaceRoot: String?,
+    ): RustFilePatchExtraction? = orNull {
+        nativeFileChangeExtractFilePatch(patch, targetPaths, workspaceRoot).let { RustFilePatchExtraction(it.matched, it.patch) }
+    }
 
     override fun fileChangeParseInlineDiffJson(
         rawJson: String,

@@ -30,6 +30,7 @@ internal object DirectWave20AwarenessUniFfi : Wave20AwarenessFfi {
         is FfiConversationFindException.InvalidJson -> RustAgentAwarenessError.InvalidJson(e.reason)
         is FfiConversationFindException.MissingResponsePayload ->
             RustAgentAwarenessError.MissingResponsePayload(e.reason)
+        is FfiConversationFindException.HostRejected -> RustAgentAwarenessError.HostRejected(e.code, e.reason)
         is FfiConversationFindException.LockPoisoned -> RustAgentAwarenessError.LockPoisoned
     }
 }

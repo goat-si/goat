@@ -116,6 +116,7 @@ internal object DirectWave20ThreadControlMappers {
         FfiModelSwitchReconcileAction.HOLD_PENDING_STALE_BASELINE -> RustModelSwitchReconcileAction.HOLD_PENDING_STALE_BASELINE
         FfiModelSwitchReconcileAction.HOLD_PENDING_STALE_SEQ -> RustModelSwitchReconcileAction.HOLD_PENDING_STALE_SEQ
         FfiModelSwitchReconcileAction.HOLD_PENDING_IN_FLIGHT -> RustModelSwitchReconcileAction.HOLD_PENDING_IN_FLIGHT
+        FfiModelSwitchReconcileAction.HOLD_PENDING_SUPERSEDED_TARGET -> RustModelSwitchReconcileAction.HOLD_PENDING_SUPERSEDED_TARGET
         FfiModelSwitchReconcileAction.SUPERSEDED_BY_EXTERNAL_SNAPSHOT -> RustModelSwitchReconcileAction.SUPERSEDED_BY_EXTERNAL_SNAPSHOT
         FfiModelSwitchReconcileAction.EXPIRED_ADOPT_SNAPSHOT -> RustModelSwitchReconcileAction.EXPIRED_ADOPT_SNAPSHOT
     }

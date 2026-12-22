@@ -69,10 +69,6 @@ class Wave20RDirectAndStubUniFfiTest {
 
     @Test
     fun gradleGateListsExactlyTheRustExports() {
-        val counts = modules.keys.map { rustExports(it).size }
-        assertEquals(listOf(20, 24, 19), counts)
-
-        val buildGradle = File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText()
         for (condition in listOf(
             "missingWave20StandaloneExports.isEmpty()",
             "missingWave20UniFfiExports(sharedPenCoreBindingsFile).isEmpty()",
@@ -80,17 +76,30 @@ class Wave20RDirectAndStubUniFfiTest {
         )) {
             assertTrue("build.gradle.kts must still gate on $condition", buildGradle.contains(condition))
         }
-        val gate = buildGradle.substringAfter("val wave20RequiredUniFfiExports = listOf(").substringBefore("\n)")
-        val markers = Regex("\"([^\"]+)\"").findAll(gate).map { it.groupValues[1] }.toList()
-        assertEquals(63, markers.size)
-        assertEquals(modules.keys.flatMap(::rustExports).map { it.marker }.sorted(), markers.sorted())
+        assertTrue(buildGradle.contains("val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports"))
+        val wave20 = gradleExports("wave20")
+        val wave21 = gradleExports("wave21")
+        assertEquals(63, wave20.size)
+        assertEquals(55, wave21.size)
+        val rust = modules.keys.flatMap(::rustExports).map { it.marker }
+        assertEquals("Every Wave 20-R export is still in Rust", emptySet<String>(), wave20.toSet() - rust.toSet())
+        assertEquals("Every newer export of these modules is in the gate", emptySet<String>(), rust.toSet() - (wave20 + wave21).toSet())
+    }
+
+    private val buildGradle by lazy { File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText() }
+
+    private fun gradleExports(wave: String): List<String> {
+        val gate = buildGradle.substringAfter("val ${wave}RequiredUniFfiExports = listOf(").substringBefore("\n)")
+        return Regex("\"([^\"]+)\"").findAll(gate).map { it.groupValues[1] }.toList()
     }
 
     @Test
     fun directShimsCallEveryRustExportAndStubsDeclareTheSameOverrides() {
+        // Wave 21-R added exports to these modules that no screen calls yet; only the Wave 20-R ones have adapters.
+        val adapted = gradleExports("wave20").toSet()
         for ((module, file) in modules) {
             val direct = shim("uniffiDirect", file)
-            for (export in rustExports(module)) {
+            for (export in rustExports(module).filter { it.marker in adapted }) {
                 val k = export.kotlinName
                 val call = when {
                     export.owner == null -> "native${k.replaceFirstChar(Char::uppercase)}("
@@ -456,7 +465,9 @@ class Wave20RDirectAndStubUniFfiTest {
 
         val patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n line1\n+line2\n"
         assertEquals(2, usage.fileChangeInlineDiffLineCount(patch))
-        assertTrue(usage.fileChangeExtractFilePatch(patch, listOf("src/a.rs"), null)!!.contains("+line2"))
+        val found = checkNotNull(usage.fileChangeExtractFilePatch(patch, listOf("src/a.rs"), null))
+        assertTrue(found.matched && "+line2" in found.patch)
+        assertEquals(false, usage.fileChangeExtractFilePatch(patch, listOf("src/other.rs"), null)?.matched)
         val change = """{"type":"file_change","fileName":"src/a.rs","patch":"${patch.replace("\n", "\\n")}"}"""
         val diff = ok(usage.fileChangeParseInlineDiffJson(change, emptyList(), null, null, 400, false))
         assertEquals(RustFileChangeInlineDiffStatus.LOADED, diff.status)

@@ -163,10 +163,70 @@ val wave20RequiredUniFfiExports = listOf(
     "func_file_change_extract_file_patch",
     "func_file_change_parse_inline_diff_json",
 )
+// Every export Wave 21-R (#7025) added. The app calls none of them directly yet, but its adapters use types that changed
+// with them, so older bindings do not compile and an older library does not match.
+val wave21RequiredUniFfiExports = listOf(
+    "constructor_artifactstorehandle_open_with_shell_cache",
+    "constructor_botsessionstorehandle_open_with_shell_cache",
+    "func_apply_pull_request_filter_change",
+    "func_approval_mesh_join_approve_v1_transcript",
+    "func_approval_phone_bind_pair_v1_transcript",
+    "func_approval_phone_bind_session_v1_transcript",
+    "func_approval_temp_web_grant_v1_transcript",
+    "func_classify_approval_qr_payload",
+    "func_composer_rank_trigger_candidates",
+    "func_composer_score_trigger_fields",
+    "func_composer_serialize_app_link",
+    "func_composer_serialize_thread_link",
+    "func_git_action_gates",
+    "func_git_action_needs_default_branch_confirmation",
+    "func_note_canonical_path",
+    "func_note_classify_write_reply",
+    "func_note_file_path",
+    "func_parse_issue_link",
+    "func_parse_pull_request_link",
+    "func_parse_pull_request_query",
+    "func_parse_pull_request_search_text",
+    "func_pull_request_action_gates",
+    "func_pull_request_menu_filters",
+    "func_resolve_pull_request_author",
+    "func_resolve_pull_request_merge_method",
+    "func_rollup_pull_request_checks",
+    "func_sanitize_assistant_reply",
+    "func_should_offer_allow_replay_gap",
+    "func_strip_leading_no_reply_echo",
+    "func_summarize_mixed_fold_with_unfolded",
+    "func_usage_format_widget_timestamp",
+    "func_usage_parse_direct_machine_payload",
+    "func_usage_project_widget_summary_in_zone_json",
+    "func_wire_project_usage_limit_recovery",
+    "func_wire_resolve_thread_card_status_json",
+    "method_artifactstorehandle_attach_shell_cache",
+    "method_artifactstorehandle_cache_status",
+    "method_artifactstorehandle_read_detail_through",
+    "method_artifactstorehandle_read_list_through",
+    "method_artifactstorehandle_read_text_through",
+    "method_artifactstorehandle_reopen_environment",
+    "method_artifactstorehandle_retire_environment",
+    "method_botsessionstorehandle_apply_bot_outbox_event_json",
+    "method_botsessionstorehandle_clear_bot_outbox",
+    "method_botsessionstorehandle_project_bot_outbox",
+    "method_botsessionstorehandle_reopen_bot_outbox",
+    "method_diffreadstorehandle_load_unified_diff_truncated",
+    "method_modelswitchguardhandle_effective_config",
+    "method_modelswitchguardhandle_expire_switch",
+    "method_notesstorehandle_build_hub_note_request",
+    "method_notesstorehandle_clear_host_catalog",
+    "method_notesstorehandle_clear_host_in_flight",
+    "method_notesstorehandle_clear_host_outbox",
+    "method_notesstorehandle_clear_in_flight",
+    "method_usageandqueueopshandle_widget_summary_in_zone_json",
+)
+val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
-    if (file == null || !file.isFile) return wave20RequiredUniFfiExports
-    val missing = wave20RequiredUniFfiExports.toMutableSet()
+    if (file == null || !file.isFile) return requiredUniFfiExports
+    val missing = requiredUniFfiExports.toMutableSet()
     file.useLines { lines ->
         for (line in lines) {
             if (missing.isEmpty()) return@useLines
@@ -532,7 +592,7 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
             missing += "Wave-2/3/19-R UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / MediaStudioStoreHandle / PenMediaDiskCache / DeviceStreamSessionHandle / LiveVoiceV2TransportHandle / wireBuildRoutedRpcEnvelope / remoteCatalogLookupCardMetadata / routeHostFrameJson missing)"
         }
         if (hasStandaloneUniFfiBindings && missingWave20StandaloneExports.isNotEmpty()) {
-            missing += "Wave 20-R UniFFI exports in goat_client_core.kt (${missingWave20StandaloneExports.joinToString(" / ")} missing)"
+            missing += "Wave 20-R / 21-R UniFFI exports in goat_client_core.kt (${missingWave20StandaloneExports.joinToString(" / ")} missing)"
         }
         val jniDir = configuredJniLibsDir
         for (abi in requiredNativeAbis) {
