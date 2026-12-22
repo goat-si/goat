@@ -33,7 +33,7 @@ internal val SETTINGS_TEXT_CATALOG_CONNECTORS: Map<String, Int> = hashMapOf(
     "Approve action: %1\$s" to R.string.b24_conn_action_title,
     "This request has expired. Ask the bot to try again." to R.string.b24_conn_expired,
     "This approval does not offer that choice. Refresh and try again." to R.string.b24_conn_scope_not_offered,
-    "The bot can repeat these actions without asking. Revoke one to be asked again." to R.string.b24_conn_grants_footer,
+    "Bots can repeat these actions without asking. Revoke one to be asked again." to R.string.b24_conn_grants_footer,
     "Could not sign out of this connector." to R.string.b24_conn_sign_out_failed,
     "Could not revoke this grant." to R.string.b24_conn_revoke_failed,
     "Sign-in finished." to R.string.b24_conn_oauth_finished,

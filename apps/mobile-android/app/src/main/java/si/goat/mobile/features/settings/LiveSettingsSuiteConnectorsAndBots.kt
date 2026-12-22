@@ -385,7 +385,19 @@ private fun LiveSettingsSuiteService.commitFallbacksAfterUpdateImpl(
     else cachedFallbacksByBot[cacheKey] = fallbackExpected
 }
 
+/**
+ * True for a computer this phone reaches through another one. The connector routes name no machine, so a request for it
+ * would read and change the connectors of the computer in between.
+ */
+internal fun LiveSettingsSuiteService.isRelayedImpl(envId: String): Boolean = runtime.resolveTransportAndMachine(envId).second != null
+
 internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: String) {
+    if (isRelayedImpl(envId)) {
+        cachedConnectorsByEnv.remove(envId)
+        cachedApprovalsByEnv.remove(envId)
+        cachedConnectorGrantsByEnv.remove(envId)
+        return
+    }
     val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
     if (snapPair != null && snapPair.first in 200..299) {
         runCatching { JSONObject(snapPair.second) }.getOrNull()?.let { root ->
@@ -413,7 +425,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
                 SettingsConnector(
                     id = name,
                     name = entry.optString("displayName").ifBlank { name },
-                    status = if (enabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED,
+                    status = if (enabled) SettingsConnectorStatus.UNKNOWN else SettingsConnectorStatus.DISABLED,
                     access = connectorAccessOf(entry.optString("access")) ?: SettingsConnectorAccess.OFF,
                     accessKnown = connectorAccessOf(entry.optString("access")) != null,
                     enabled = enabled,
@@ -649,6 +661,7 @@ private suspend fun LiveSettingsSuiteService.postConnectorHttp(
     fallbackForStatus: (Int) -> String = { defaultError },
     onSuccess: suspend (String) -> M4CResult<SettingsSuiteSnapshot>,
 ): M4CResult<SettingsSuiteSnapshot> {
+    if (isRelayedImpl(envId)) return M4CResult.Failure(M4CServiceError.Offline("Connect to this computer directly first."))
     val httpRes = performHostHttp(envId, "POST", path, body)
         ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
     if (httpRes.first !in 200..299) {

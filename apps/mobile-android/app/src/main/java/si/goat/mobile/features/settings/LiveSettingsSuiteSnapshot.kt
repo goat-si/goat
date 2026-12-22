@@ -171,10 +171,11 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
         memoryFactsByEnvironment = memoryCache.facts(),
         goatBot = buildGoatBotPrefs(ws, targetEnvId, hostSettings, toggles, hostToggles),
         channels = channelsHomeComputer()?.let { cachedChannelsByEnv[it.environmentId].orEmpty() } ?: cachedChannelsByEnv.values.flatten(),
-        connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
-        connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
+        connectors = if (targetEnvId == null) cachedConnectorsByEnv.values.flatten() else cachedConnectorsByEnv[targetEnvId].orEmpty(),
+        connectorApprovals = if (targetEnvId == null) cachedApprovalsByEnv.values.flatten() else cachedApprovalsByEnv[targetEnvId].orEmpty(),
         connectorGrants = targetEnvId?.let { cachedConnectorGrantsByEnv[it] }.orEmpty(),
         connectorBotId = targetEnvId?.let(::connectorBotIdImpl),
+        connectorsReachable = targetEnvId == null || !isRelayedImpl(targetEnvId),
         scheduledTasks = targetEnvId?.let { cachedTasksByEnv[it] }.orEmpty(),
         providers = buildProviders(ws, targetEnvId),
         server = run {

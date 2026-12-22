@@ -29,7 +29,7 @@
     <string name="b24_conn_action_title">Aprovar ação: %1$s</string>
     <string name="b24_conn_expired">Esta solicitação expirou. Peça ao bot para tentar de novo.</string>
     <string name="b24_conn_scope_not_offered">Esta aprovação não oferece essa opção. Atualize e tente de novo.</string>
-    <string name="b24_conn_grants_footer">O bot pode repetir estas ações sem perguntar. Revogue uma para que ele volte a perguntar.</string>
+    <string name="b24_conn_grants_footer">Os bots podem repetir estas ações sem perguntar. Revogue uma para que eles voltem a perguntar.</string>
     <string name="b24_conn_sign_out_failed">Não foi possível sair deste conector.</string>
     <string name="b24_conn_revoke_failed">Não foi possível revogar esta permissão.</string>
     <string name="b24_conn_oauth_finished">Login concluído.</string>

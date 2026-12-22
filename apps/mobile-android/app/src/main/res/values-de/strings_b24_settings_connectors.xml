@@ -29,7 +29,7 @@
     <string name="b24_conn_action_title">Aktion freigeben: %1$s</string>
     <string name="b24_conn_expired">Diese Anfrage ist abgelaufen. Bitte den Bot, es erneut zu versuchen.</string>
     <string name="b24_conn_scope_not_offered">Diese Freigabe bietet diese Auswahl nicht an. Aktualisiere und versuche es erneut.</string>
-    <string name="b24_conn_grants_footer">Der Bot darf diese Aktionen ohne Nachfrage wiederholen. Nach dem Widerruf wirst du wieder gefragt.</string>
+    <string name="b24_conn_grants_footer">Bots dürfen diese Aktionen ohne Nachfrage wiederholen. Nach dem Widerruf wirst du wieder gefragt.</string>
     <string name="b24_conn_sign_out_failed">Abmeldung von diesem Connector fehlgeschlagen.</string>
     <string name="b24_conn_revoke_failed">Diese Freigabe konnte nicht widerrufen werden.</string>
     <string name="b24_conn_oauth_finished">Anmeldung abgeschlossen.</string>

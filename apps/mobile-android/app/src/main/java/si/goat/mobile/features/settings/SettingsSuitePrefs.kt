@@ -306,6 +306,7 @@ enum class SettingsConnectorStatus(val label: String) {
     UNREACHABLE("Unreachable"),
     DEGRADED("Degraded"),
     STOPPED("Stopped"),
+    UNKNOWN("Unknown"),
 }
 
 enum class SettingsConnectorAccess(val label: String) { OFF("Off"), READ("Read"), READ_WRITE("Read & Write") }
@@ -659,6 +660,8 @@ data class SettingsSuiteSnapshot(
     val connectorGrants: List<SettingsConnectorGrant> = emptyList(),
     /** The bot whose access the connectors show. */
     val connectorBotId: String? = null,
+    /** False for a computer behind another one: connector requests would reach that other computer instead. */
+    val connectorsReachable: Boolean = true,
     val scheduledTasks: List<SettingsScheduledTask> = emptyList(),
     val providers: List<SettingsProviderAccount> = emptyList(),
     val server: SettingsServerControls = SettingsServerControls(),

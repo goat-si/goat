@@ -195,7 +195,13 @@ internal fun SettingsConnectorsScreen(
                         .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
                 ) {
                     Text(
-                        text = localizedSettingsText("No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."),
+                        text = localizedSettingsText(
+                            if (snapshot.connectorsReachable) {
+                                "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."
+                            } else {
+                                "Connect to this computer directly first."
+                            },
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -238,7 +244,7 @@ internal fun SettingsConnectorsScreen(
             item(key = "standing-grants") {
                 AutomationInsetSection(
                     title = "Standing grants",
-                    footer = "The bot can repeat these actions without asking. Revoke one to be asked again.",
+                    footer = "Bots can repeat these actions without asking. Revoke one to be asked again.",
                 ) {
                     snapshot.connectorGrants.forEachIndexed { index, grant ->
                         if (index > 0) HorizontalDivider(color = colors.divider)

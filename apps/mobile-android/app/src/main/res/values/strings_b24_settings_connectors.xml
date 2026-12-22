@@ -29,7 +29,7 @@
     <string name="b24_conn_action_title">Approve action: %1$s</string>
     <string name="b24_conn_expired">This request has expired. Ask the bot to try again.</string>
     <string name="b24_conn_scope_not_offered">This approval does not offer that choice. Refresh and try again.</string>
-    <string name="b24_conn_grants_footer">The bot can repeat these actions without asking. Revoke one to be asked again.</string>
+    <string name="b24_conn_grants_footer">Bots can repeat these actions without asking. Revoke one to be asked again.</string>
     <string name="b24_conn_sign_out_failed">Could not sign out of this connector.</string>
     <string name="b24_conn_revoke_failed">Could not revoke this grant.</string>
     <string name="b24_conn_oauth_finished">Sign-in finished.</string>

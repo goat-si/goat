@@ -29,7 +29,7 @@
     <string name="b24_conn_action_title">Одобрить действие: %1$s</string>
     <string name="b24_conn_expired">Срок запроса истёк. Попросите бота повторить попытку.</string>
     <string name="b24_conn_scope_not_offered">Для этого запроса такой вариант недоступен. Обновите страницу и повторите попытку.</string>
-    <string name="b24_conn_grants_footer">Бот может повторять эти действия без запроса. Отзовите разрешение, чтобы он снова спрашивал.</string>
+    <string name="b24_conn_grants_footer">Боты могут повторять эти действия без запроса. Отзовите разрешение, чтобы они снова спрашивали.</string>
     <string name="b24_conn_sign_out_failed">Не удалось выйти из этого коннектора.</string>
     <string name="b24_conn_revoke_failed">Не удалось отозвать это разрешение.</string>
     <string name="b24_conn_oauth_finished">Вход завершён.</string>

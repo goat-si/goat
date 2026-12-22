@@ -29,7 +29,7 @@
     <string name="b24_conn_action_title">Aprobar acción: %1$s</string>
     <string name="b24_conn_expired">Esta solicitud ha caducado. Pide al bot que lo intente de nuevo.</string>
     <string name="b24_conn_scope_not_offered">Esta aprobación no ofrece esa opción. Actualiza e inténtalo de nuevo.</string>
-    <string name="b24_conn_grants_footer">El bot puede repetir estas acciones sin preguntar. Revoca una para que vuelva a preguntarte.</string>
+    <string name="b24_conn_grants_footer">Los bots pueden repetir estas acciones sin preguntar. Revoca una para que vuelvan a preguntarte.</string>
     <string name="b24_conn_sign_out_failed">No se pudo cerrar la sesión de este conector.</string>
     <string name="b24_conn_revoke_failed">No se pudo revocar este permiso.</string>
     <string name="b24_conn_oauth_finished">Inicio de sesión completado.</string>

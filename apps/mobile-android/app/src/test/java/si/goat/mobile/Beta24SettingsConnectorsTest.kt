@@ -134,6 +134,17 @@ class Beta24SettingsConnectorsTest {
         assertEquals("claude-haiku", live.sent("update_bot").last().getJSONObject("fastRouting").getString("fastModel"))
     }
 
+    @Test
+    fun bo01_aConfirmedChangeGivesWayToALaterOneOnTheComputer() = runTest {
+        val live = attachLive()
+        live.emitMainBot(JSONObject().put("enabled", false))
+        live.load()
+        live.service.apply(SettingsMutation.Toggle("goatBot.fastReplies", true))
+        assertEquals("The confirmed change shows at once", true, live.load().goatBot.fastReplies)
+        live.emitMainBot(JSONObject().put("enabled", false).put("fastModel", "claude-haiku"))
+        assertEquals("The computer has the last word", false, live.load().goatBot.fastReplies)
+    }
+
     // ---- ST-04: bot alerts ----
 
     @Test
@@ -153,6 +164,16 @@ class Beta24SettingsConnectorsTest {
         ui.click("Off")
         ui.await("the refusal to show") { ui.has("Host rejected") }
         assertTrue("A refused choice must not look saved", ui.isSelected("Needs you and results"))
+    }
+
+    @Test
+    fun st04_aLaterChangeOnTheComputerReplacesTheChoice() = runTest {
+        val live = attachLive()
+        live.emit("""{"type":"settings","settings":{"goatBotAlerts":"needs_you"}}""")
+        live.service.apply(SettingsMutation.Choose("goatBot.alerts", 1))
+        assertEquals("needs_you_and_results", live.load().goatBot.alerts?.wire)
+        live.emit("""{"type":"settings","settings":{"goatBotAlerts":"off"}}""")
+        assertEquals("off", live.load().goatBot.alerts?.wire)
     }
 
     // ---- ST-06: prompt suggestions ----
@@ -242,6 +263,47 @@ class Beta24SettingsConnectorsTest {
         })
         val shown = live.load().connectors.associate { it.id to it.status.label }
         assertEquals(expected.map { (key, label) -> "${key.first}-${key.second}" to label }.toMap(), shown)
+    }
+
+    @Test
+    fun gp02_aConnectorKnownOnlyFromSettingsIsNotCalledConnected() = runTest {
+        val live = attachLive()
+        live.emit("""{"type":"settings","settings":{"mcpServers":{"linear":{"enabled":true}}}}""")
+        live.snapshotStatus = 503
+        val connector = live.load().connectors.single()
+        assertEquals("Unknown", connector.status.label)
+        assertFalse(connector.accessKnown)
+    }
+
+    // ---- A computer behind another one ----
+
+    /** The connector routes name no machine, so every request for a relayed computer would act on the one in between. */
+    @Test
+    fun aRelayedComputerNeverShowsOrChangesTheConnectorsOfTheOneInBetween() = runTest {
+        val live = attachLive()
+        live.emitMainBot(JSONObject().put("enabled", true))
+        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected"))).put("pendingApprovals", JSONArray().put(heldAction("apr-1", "once")))
+        assertEquals(1, live.load().connectors.size)
+        fun machine(id: String, name: String) = JSONObject().put("interest", "on").put(
+            "status", JSONObject().put("machine", JSONObject().put("nodeId", id).put("name", name)).put("state", "online").put("online", true),
+        )
+        val machines = JSONArray().put(machine(ENV, "Mac Studio")).put(machine("node-2", "Laptop").put("penNodeId", "pen-2"))
+        live.emit(JSONObject().put("type", "fleet").put("subId", "fleet-1").put("snapshot", JSONObject().put("machines", machines)).toString())
+        LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope(selectedEnvironmentIds = setOf("node-2")))
+        live.requests.clear()
+
+        val laptop = live.load()
+        assertFalse(laptop.connectorsReachable)
+        assertTrue("Another computer's connectors: ${laptop.connectors}", laptop.connectors.isEmpty() && laptop.connectorApprovals.isEmpty())
+        assertEquals("Its fast replies are not known here", null, laptop.goatBot.fastReplies)
+        for (id in listOf("connector.signOut.linear", "connector.approve.apr-1", "connector.toggle.linear", "connector.oauth.login.linear")) {
+            val refused = live.service.apply(SettingsMutation.Act(id))
+            assertEquals(id, "Connect to this computer directly first.", (refused as? M4CResult.Failure)?.error?.message)
+        }
+        assertTrue("Nothing may reach the computer in between: ${live.requests}", live.requests.none { it.second.startsWith("/api/connectors/") })
+        val ui = renderPage(live, SettingsRoute.CONNECTORS)
+        ui.await("the explanation") { ui.has("Connect to this computer directly first.") }
+        assertFalse(ui.has("No connectors installed"))
     }
 
     // ---- GP-03: held actions ----
@@ -441,6 +503,7 @@ class Beta24SettingsConnectorsTest {
         lateinit var viewModel: SettingsSuiteViewModel
         lateinit var socketId: String
         val snapshot = JSONObject()
+        var snapshotStatus = 200
         var bots: JSONArray? = JSONArray()
         val refuse = mutableSetOf<String>()
         val requests = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String, String?>>()
@@ -449,7 +512,7 @@ class Beta24SettingsConnectorsTest {
         fun answer(method: String, path: String, body: String?): Pair<Int, String> {
             requests += Triple(method, path, body)
             return when {
-                method == "GET" && path == "/api/connectors/snapshot" -> 200 to snapshot.toString()
+                method == "GET" && path == "/api/connectors/snapshot" -> snapshotStatus to snapshot.toString()
                 method == "GET" && path == "/api/connectors/bots" -> bots?.let { 200 to JSONObject().put("bots", it).toString() } ?: (503 to "{}")
                 path == "/api/connectors/oauth/login" ->
                     200 to """{"server":"linear","authorizationUrl":"https://linear.app/oauth/authorize?state=st-1"}"""
