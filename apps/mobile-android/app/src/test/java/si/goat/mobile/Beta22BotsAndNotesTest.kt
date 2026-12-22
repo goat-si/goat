@@ -673,7 +673,7 @@ class Beta22BotsAndNotesTest {
     private fun waitFor(part: String) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
         while (!shows(part) && System.nanoTime() < deadline) {
-            Thread.sleep(50)
+            Thread.sleep(50) // discipline-allow: test-fixed-sleep polls with a deadline, because an effect delay runs on real time here
             idle(2)
         }
         assertTrue("'$part' never showed: ${texts()}", shows(part))
