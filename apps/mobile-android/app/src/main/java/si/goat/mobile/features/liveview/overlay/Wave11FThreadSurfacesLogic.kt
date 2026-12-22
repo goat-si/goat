@@ -409,6 +409,12 @@ class Wave11FStoreVoiceDraftBinding(
     }
 }
 
+/** Dictation writes the draft the composer shows, which is stored under the machine-scoped thread key. */
+internal fun Wave11FThreadSurfaces.storeVoiceDraftBinding(
+    store: si.goat.mobile.features.threads.detail.ThreadDraftStore,
+): Wave11FStoreVoiceDraftBinding =
+    Wave11FStoreVoiceDraftBinding(wave11fDictationOwnerKey(environmentId, threadId), scopedThreadKey, store)
+
 /** RN composerDraftKey scopes the dictation owner by environment and thread. */
 fun wave11fDictationOwnerKey(environmentId: String, threadId: String): String = "thread:$environmentId:$threadId"
 
