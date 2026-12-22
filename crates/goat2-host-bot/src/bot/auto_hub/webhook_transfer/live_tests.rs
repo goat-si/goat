@@ -25,7 +25,7 @@ async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         if done() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep pause of a bounded poll
     }
     panic!("timed out waiting for {what}");
 }
@@ -202,7 +202,7 @@ async fn registered(relay: &LiveRelay, hub: &Hub, world: &World) -> PublicWebhoo
         if known.is_ok_and(|b| b.hub_epoch == route.hub_epoch) {
             return route;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep pause of a bounded poll
     }
     panic!("the route never reached {}", relay.url);
 }
@@ -223,7 +223,7 @@ async fn a_sender_gets_200_only_after_the_commit_and_503_without_a_hub() {
     let blocker = rusqlite::Connection::open(world.source_dir.join("gateway.sqlite")).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     let sent = post(&relay, &route, &world.request("github-delivery-1"));
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await; // discipline-allow: test-fixed-sleep proves that no answer comes yet; the answer itself is awaited
     assert!(!sent.is_finished(), "answered before the commit");
     blocker.execute_batch("COMMIT").unwrap();
     let (status, text) = sent.await.unwrap();
@@ -251,7 +251,7 @@ async fn a_sender_gets_200_only_after_the_commit_and_503_without_a_hub() {
         {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep pause of a bounded poll
     }
     assert!(
         world

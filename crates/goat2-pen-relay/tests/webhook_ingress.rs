@@ -243,7 +243,7 @@ async fn a_delivery_is_200_only_after_the_hub_answers_and_the_next_waits_for_the
     assert_eq!(delivery.webhook_id, "hook-1");
     assert_eq!(delivery.path, "/v1/hooks/hook-1");
     let second = post(&live, b"two".to_vec());
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await; // discipline-allow: test-fixed-sleep proves that no answer comes yet; the answer itself is awaited
     assert!(!first.is_finished(), "no answer before the Hub's");
     assert!(hub.peer.msgs.try_recv().is_err(), "one frame at a time");
     hub.say(first_id, stored()).await;
