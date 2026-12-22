@@ -61,6 +61,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.features.usage.ProviderSlashCommandParser
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -129,8 +130,9 @@ fun NewTaskDraftScreen(
             navigator.replace(GoatRoute.NewTaskProject(params = GoatRouteParams(mapOf("draftId" to requestId))))
         }
     }
-    // Also when the machine returns: an offline one may have listed no models.
-    LaunchedEffect(project?.ref, catalog.connectionOf(catalog.environment(project?.environmentId.orEmpty()))?.phase) {
+    // Also when the machine returns and sends its providers: an offline one may have listed no models.
+    val providersVersion by ProviderSlashCommandParser.version.collectAsStateWithLifecycle()
+    LaunchedEffect(project?.ref, providersVersion, catalog.connectionOf(catalog.environment(project?.environmentId.orEmpty()))?.phase) {
         val ready = project ?: return@LaunchedEffect
         if (state.project != ready.ref) store.update(requestId) { it.copy(project = ready.ref) }
         controller.ensureLoaded(requestId, ready)
@@ -366,7 +368,8 @@ fun NewTaskDraftScreen(
         sendGate.reason?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
-        state.deliveryError?.let { reason ->
+        val warning = state.deliveryError ?: MAYBE_STARTED.takeIf { state.sent != null && state.queued == null && !state.submitting }
+        warning?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val canSend = (state.text.isNotBlank() || state.attachments.isNotEmpty()) &&

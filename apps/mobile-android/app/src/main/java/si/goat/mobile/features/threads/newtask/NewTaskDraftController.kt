@@ -625,10 +625,14 @@ class NewTaskDraftController(
         }
         when (result) {
             is CoreValueResult.Failure -> {
-                val alreadyStarted = result.errorCode == "idempotency_conflict"
+                // Only the host's code arrives here, not its reason. An edited request under the key of one that was sent
+                // before conflicts because the host knows the earlier one; an exact repeat never does.
+                val alreadyStarted = result.errorCode == "conflict" && state.sent != null && state.sent.params == null
+                val unknown = result.errorCode == "unknown_outcome"
                 val refused = NewTaskStartOutcome.Refused(
                     if (alreadyStarted) "Task already started" else "Could not queue task",
                     when {
+                        unknown -> MAYBE_STARTED
                         alreadyStarted -> "An earlier version of this task already started. It is in Threads. Sending again starts another one."
                         else -> result.message.ifBlank { "The task could not be saved to the outbox." }
                     },
@@ -637,7 +641,7 @@ class NewTaskDraftController(
                 )
                 store.updateExisting(requestId) {
                     // A definite answer ends this request; the next send is a new one.
-                    val next = if (alreadyStarted || (wasSent && !refused.retry)) it.withoutPendingStart() else it
+                    val next = if (alreadyStarted || (wasSent && !refused.retry && !unknown)) it.withoutPendingStart() else it
                     next.copy(submitting = false, startResult = refused.takeUnless { automatic })
                 }
                 refused

@@ -443,17 +443,25 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
     }
 
     @Test
-    fun p155_aConflictSaysThatTheTaskStarted() = runTest(mainDispatcher) {
-        val client = OutboxClient(connected = false)
-        client.answers += CoreValueResult.Failure("Conflict", errorCode = "idempotency_conflict")
-        val holder = newHolder()
-        val controller = holder.controller(client)
-        draftOn(holder)
-        controller.send("draft-1", PROJECT)
-        client.connect(true)
-        advanceTimeBy(600_000)
-        assertEquals(1, client.starts.size)
-        assertTrue(holder.store.get("draft-1").deliveryError.orEmpty().contains("already started"))
+    fun p155_theHostsOwnCodesDecideWhetherATaskMayHaveStarted() = runTest(mainDispatcher) {
+        // The app receives the host's code ("conflict"), never its reason ("idempotency_conflict").
+        for ((code, message) in listOf("conflict" to "already started", "unknown_outcome" to "may already have started")) {
+            val client = OutboxClient(connected = false)
+            client.answers += CoreValueResult.Failure("Host text", errorCode = code)
+            val holder = newHolder()
+            val controller = holder.controller(client)
+            draftOn(holder, code)
+            controller.send(code, PROJECT)
+            holder.store.update(code) { it.copy(sent = NewTaskSentStart(System.currentTimeMillis(), null)) }
+            client.connect(true)
+            advanceTimeBy(600_000)
+            val draft = holder.store.get(code)
+            assertEquals("no automatic resend after $code", 1, client.starts.size)
+            assertTrue("$code: ${draft.deliveryError}", draft.deliveryError.orEmpty().contains(message))
+            assertEquals("$code keeps its key", code == "unknown_outcome", draft.startKey == code && draft.sent != null)
+            holder.store.resetWorkspace(code)
+            assertEquals("choosing a project keeps it", code == "unknown_outcome", holder.store.get(code).sent != null)
+        }
     }
 
     @Test

@@ -308,9 +308,9 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
                 branchCheckout = null,
                 fleetOpen = null,
                 queued = null,
-                deliveryError = null,
-                sent = null,
-                startKey = UUID.randomUUID().toString(),
+                // A start that may have happened is not forgotten by choosing a project.
+                deliveryError = it.deliveryError.takeIf { _ -> it.sent != null },
+                sent = it.sent?.copy(params = null),
             )
         }
     }
