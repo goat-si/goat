@@ -33,9 +33,29 @@ private data class ThreadComposerFeedSlice(
     val errorMessage: String?,
     val hasOpenRequest: Boolean,
     val hasPendingApproval: Boolean,
+    /** A saved approval shows, and nobody knows yet whether it is still open. */
+    val isCheckingApproval: Boolean,
     val canOperateThread: Boolean,
     val heldTurnId: String?,
     val hasUsageLimitCard: Boolean,
+    val link: ThreadLinkPresentation,
+    val hasMessages: Boolean,
+    /** False for a thread that is gone, or on a computer this phone has to sign in to. */
+    val canReceive: Boolean,
+)
+
+private fun ThreadFeedUiState.composerSlice() = ThreadComposerFeedSlice(
+    errorMessage = errorMessage,
+    hasOpenRequest = question != null || approval != null || secretRequest != null || handoffRequest != null || pendingResend != null || usageLimitRecovery != null,
+    // A saved approval takes no answer yet, so what is typed stays an ordinary message.
+    hasPendingApproval = approval != null && !approvalClosed && presentation.confirmsRequests,
+    isCheckingApproval = approval != null && !presentation.confirmsRequests,
+    canOperateThread = canOperateThread,
+    heldTurnId = heldTurnId,
+    hasUsageLimitCard = usageLimitRecovery != null,
+    link = presentation.link,
+    hasMessages = presentation is ThreadContentPresentation.Ready,
+    canReceive = (presentation as? ThreadContentPresentation.Unavailable)?.problem.let { it != ThreadLoadProblem.DELETED && it != ThreadLoadProblem.SIGN_IN },
 )
 
 @Composable
@@ -57,30 +77,12 @@ internal fun ThreadComposerSection(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val feedSliceFlow = remember(feedController) {
         feedController.uiState
-            .map {
-                ThreadComposerFeedSlice(
-                    errorMessage = it.errorMessage,
-                    hasOpenRequest = it.question != null || it.approval != null || it.secretRequest != null || it.handoffRequest != null || it.pendingResend != null || it.usageLimitRecovery != null,
-                    hasPendingApproval = it.approval != null && !it.approvalClosed,
-                    canOperateThread = it.canOperateThread,
-                    heldTurnId = it.heldTurnId,
-                    hasUsageLimitCard = it.usageLimitRecovery != null,
-                )
-            }
+            .map { it.composerSlice() }
             .distinctUntilChanged()
     }
-    val initialFeedSlice = remember(feedController) {
-        val current = feedController.uiState.value
-        ThreadComposerFeedSlice(
-            errorMessage = current.errorMessage,
-            hasOpenRequest = current.question != null || current.approval != null || current.secretRequest != null || current.handoffRequest != null || current.pendingResend != null || current.usageLimitRecovery != null,
-            hasPendingApproval = current.approval != null && !current.approvalClosed,
-            canOperateThread = current.canOperateThread,
-            heldTurnId = current.heldTurnId,
-            hasUsageLimitCard = current.usageLimitRecovery != null,
-        )
-    }
+    val initialFeedSlice = remember(feedController) { feedController.uiState.value.composerSlice() }
     val feedSlice by feedSliceFlow.collectAsStateWithLifecycle(initialValue = initialFeedSlice)
+    ThreadLinkAnnouncements(feedSlice.link)
     val threadKey = coreClient.threadKey(ref.environmentId, ref.threadId)
     val providerSubagent = remember(coreClient, threadKey, feedSlice.canOperateThread, state.hasSnapshot) {
         if (state.hasSnapshot) providerSubagentThread(coreClient, threadKey, feedSlice.canOperateThread) else null
@@ -210,6 +212,7 @@ internal fun ThreadComposerSection(
 
     // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
     CompositionLocalProvider(
+        LocalThreadOpenNotice provides ThreadOpenNotice(feedSlice.link, feedSlice.hasMessages, onRetry = viewModel::retryLoad),
         LocalComposerLongPaste provides attachLongPaste,
         LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
     ) {
@@ -240,8 +243,10 @@ internal fun ThreadComposerSection(
             },
             dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
             dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
-            sendAllowed = feedSlice.canOperateThread,
+            sendAllowed = feedSlice.canOperateThread && feedSlice.canReceive,
             hasPendingApproval = feedSlice.hasPendingApproval,
+            // "Decline with feedback" would promise an answer that is not given yet.
+            placeholder = if (feedSlice.isCheckingApproval) ComposerCopy.placeholderAskAnything() else null,
             onStartLiveVoice = liveVoice?.let { entry -> entry::open },
             liveVoiceActive = rememberLiveVoiceCallRunning(),
         )

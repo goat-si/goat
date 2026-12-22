@@ -479,10 +479,18 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             }
             val replayed = rt.rpcCoordinator.replaySubscriptionsForEnvironment(id, attached.socketId, rpcEpoch)
             val replayedScopes = HashSet<String>(replayed.size)
+            val threadsWithoutPage = ArrayList<String>()
             var cardsSubOk = false
             for (sub in replayed) {
                 if (sub.scopeId.startsWith("ws:cards:list:") || sub.scopeId.startsWith("ws:cards:page:")) {
                     rt.rpcCoordinator.removeScope(id, sub.scopeId)
+                    continue
+                }
+                val threadScope = sub.scopeId.removePrefix("thread:").takeIf { sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && it != sub.scopeId }
+                // Its messages come first, as when it is opened. The live subscription follows once they are there.
+                if (!replaceSubscriptions && threadScope != null && rt.screenThreads[threadScope] == true && rt.outboxSync.needsPage(threadScope)) {
+                    rt.rpcCoordinator.removeScope(id, sub.scopeId)
+                    threadsWithoutPage += threadScope
                     continue
                 }
                 if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
@@ -501,14 +509,11 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 }
                 if (dispatchedSubId != null) {
                     if (isMainCardsScope) cardsSubOk = true
-                    if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && sub.scopeId.startsWith("thread:")) {
-                        val scopedId = sub.scopeId.removePrefix("thread:")
-                        rt.subscribedThreads.add(scopedId)
-                        rt.threadSubIdsByScopedId[scopedId] = id to dispatchedSubId
-                        val snap = rt.threadFlows[scopedId]?.value
-                        if (snap == null || !snap.hasLoadedHistory || snap.loadError != null) {
-                            rt.scope.launch { rt.outboxSync.loadThreadPage(scopedId) }
-                        }
+                    if (threadScope != null) {
+                        rt.subscribedThreads.add(threadScope)
+                        rt.threadSubIdsByScopedId[threadScope] = id to dispatchedSubId
+                        rt.outboxSync.openLoader.attach(rt)
+                        if (rt.outboxSync.needsPage(threadScope)) rt.scope.launch { rt.outboxSync.loadThreadPage(threadScope) }
                     }
                 }
             }
@@ -526,16 +531,16 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 val scopeId = "$prefix:$id"
                 if (scopeId !in replayedScopes) rt.subscribeOnHost(scopeId, id, topic, null)
             }
+            threadsWithoutPage.forEach { rt.ensureThreadSubscribed(HostScopedThreadId.parse(it, id), loadInitialPage = true) }
             for ((scopedKey, flow) in rt.threadFlows) {
                 val parsed = HostScopedThreadId.parse(scopedKey, id)
                 val parsedEnv = parsed.environmentId
                 val online = parsedEnv.isNotEmpty() && rt.isConnected(parsedEnv)
                 flow.update { cur -> if (cur == null || cur.isOffline == !online) cur else cur.copy(isOffline = !online) }
-                val snap = flow.value
                 val isObserved = flow.subscriptionCount.value > 0
                 val (transportEnv, _) = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(rt, parsedEnv)
                 if (online && isObserved && (parsedEnv == id || transportEnv == id) &&
-                    (snap == null || !snap.hasLoadedHistory || snap.loadError != null)
+                    (rt.outboxSync.needsPage(scopedKey) || (rt.screenThreads[scopedKey] == true && scopedKey !in rt.subscribedThreads))
                 ) {
                     rt.ensureThreadSubscribed(parsed, loadInitialPage = true)
                 }

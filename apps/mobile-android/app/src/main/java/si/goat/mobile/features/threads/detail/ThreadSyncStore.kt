@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -19,6 +20,11 @@ internal object ThreadSyncStore {
     fun observe(scopedThreadId: String): Flow<Boolean> = pending.map { scopedThreadId in it }.distinctUntilChanged()
 
     fun isSyncing(scopedThreadId: String): Boolean = scopedThreadId in pending.value
+
+    /** Returns once the thread's newest page arrived or failed. Everything else a thread screen reads can wait behind it. */
+    suspend fun awaitFirstPage(scopedThreadId: String) {
+        pending.first { scopedThreadId !in it }
+    }
 
     /** Runs [load] in [scope]. The thread counts as syncing before this returns, so a refresh can wait for the end. */
     fun launchTracked(scope: CoroutineScope, scopedThreadId: String, load: suspend () -> Unit): Job {

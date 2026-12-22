@@ -28,12 +28,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -41,6 +43,8 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
@@ -55,14 +59,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.WarningAmber
 import si.goat.mobile.features.adaptive.goatChatColumn
-import si.goat.mobile.designsystem.components.GoatEmptyState
-import si.goat.mobile.designsystem.components.GoatErrorState
-import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -90,25 +87,16 @@ internal fun ThreadFeedList(
     onThreadFeedListComposeForTests?.invoke(actions)
     val tapToDismiss = Modifier.dismissKeyboardOnTouch()
     if (presentation is ThreadContentPresentation.Unavailable) {
-        val retry = actions.onRetryLoad?.takeIf { canRetryThreadContentPresentation(presentation) }
-        ThreadFeedPlaceholder(
-            title = presentation.title,
-            detail = presentation.detail,
-            loading = false,
-            onRetry = retry,
-            isOffline = ThreadSheetActionHelper.isOfflineUncachedPresentation(presentation),
+        ThreadLoadFailure(
+            presentation = presentation,
+            onRetry = actions.onRetryLoad?.takeIf { canRetryThreadContentPresentation(presentation) },
+            onCopyDetails = actions.onCopy,
             modifier = modifier.then(tapToDismiss),
         )
         return
     }
     if (presentation is ThreadContentPresentation.Loading && rows.isEmpty()) {
-        ThreadFeedPlaceholder(
-            title = ThreadSheetActionHelper.syncingConversationTitle(),
-            detail = ThreadSheetActionHelper.syncingConversationDetail(),
-            loading = true,
-            onRetry = null,
-            modifier = modifier.then(tapToDismiss),
-        )
+        ThreadOpenSkeleton(isSlow = presentation.link.state == ThreadLinkState.SLOW, modifier = modifier.then(tapToDismiss))
         return
     }
     var readerText by remember { mutableStateOf<String?>(null) }
@@ -271,9 +259,10 @@ private fun ThreadFeedRowView(
     }
     if (plainUserRow != null) {
         val runId = (row as? ThreadFeedRow.Message)?.message?.runId ?: plainUserRow.item.runId
+        val waitingLabel = (row as? ThreadFeedRow.PendingMessage)?.let { waitingMessageLabel(it.item) }
         ThreadUserMessageRow(
             item = plainUserRow.item,
-            footer = plainUserRow.footer,
+            footer = if (waitingLabel == null) plainUserRow.footer else plainUserRow.footer.copy(pendingLabel = waitingLabel),
             onCopy = { onCopy(row.key, it) },
             onOpenThreadLink = actions.onOpenThread,
             onOpenActions = if (!plainUserRow.footer.pending) {
@@ -697,43 +686,13 @@ internal fun subagentStatusSummary(counts: Map<ThreadFeedSubagentStatus, Int>): 
     ).joinToString(" · ")
 }
 
-/**
- * RN `ThreadFeedPlaceholder` (`ThreadFeed.tsx:718-754`) on lane A4's shared states (look rows 19-20): the first
- * load is a skeleton under RN's two lines, an unavailable thread its title and detail with Retry where RN offers it.
- */
+/** What the time says under a message this phone still holds. One that waits in the computer's own queue keeps "Pending". */
 @Composable
-private fun ThreadFeedPlaceholder(
-    title: String,
-    detail: String,
-    loading: Boolean,
-    onRetry: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-    isOffline: Boolean = false,
-) {
-    val colors = GoatTheme.colors
-    when {
-        loading -> Column(modifier.fillMaxSize().padding(top = 24.dp)) {
-            Text(
-                detail,
-                style = GoatType.Caption.copy(textAlign = TextAlign.Center),
-                color = colors.foregroundMuted,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            )
-            GoatLoadingSkeleton(label = title)
-        }
-        onRetry != null -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            GoatErrorState(
-                title = title,
-                message = detail,
-                onRetry = onRetry,
-                retryLabel = ThreadSheetActionHelper.retryLoadLabel(),
-                icon = if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.WarningAmber,
-            )
-        }
-        else -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            GoatEmptyState(icon = Icons.Outlined.ChatBubbleOutline, title = title, subtitle = detail)
-        }
-    }
+private fun waitingMessageLabel(item: OutboxMessageItem): String? = when {
+    ThreadControlCoordinator.isServerQueuedInputId(item.id) || isDeliveryUnconfirmed(item) -> null
+    item.status == OutboxStatus.SENDING -> stringResource(R.string.b24o_queued_sending)
+    item.status == OutboxStatus.QUEUED -> stringResource(R.string.b24o_queued_waiting)
+    else -> null
 }
 
 /** RN floating-working-control.tsx:39-43,71-72. The overlay consumes 44 + 8 - 6 + 8 dp. */

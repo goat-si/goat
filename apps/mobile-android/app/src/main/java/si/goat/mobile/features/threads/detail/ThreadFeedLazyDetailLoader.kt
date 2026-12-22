@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
@@ -209,10 +208,3 @@ internal class ThreadFeedLazyDetailLoader(
 
 /** The host refusal reason for a request already settled elsewhere (RN `threadRequests.ts:43-60`). */
 internal const val REQUEST_NOT_FOUND_REASON = "request_not_found"
-
-internal fun CoreConnectionState.toThreadConnectionPhase(): ThreadConnectionPhase = when (this) {
-    is CoreConnectionState.Connected -> ThreadConnectionPhase.CONNECTED
-    is CoreConnectionState.Connecting -> ThreadConnectionPhase.CONNECTING
-    is CoreConnectionState.Reconnecting -> ThreadConnectionPhase.RECONNECTING
-    else -> ThreadConnectionPhase.DISCONNECTED
-}
