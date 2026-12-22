@@ -17,6 +17,9 @@ const APP_CONTEXT_PREFIX: &str = "app_";
 /// Longest app id, in UTF-8 bytes, an `app_<hex>` context id carries (`packages/shared/src/appContextId.ts`).
 const APP_CONTEXT_ID_MAX_BYTES: usize = 61;
 
+/// Shortest hash a host ends a thread id with.
+const THREAD_HASH_MIN_HEX: usize = 16;
+
 /// What a composer link points at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum ComposerLinkTarget {
@@ -58,6 +61,14 @@ impl ThreadRef {
     /// A machine id the wire refuses would leave a record that names a local thread instead.
     fn has_usable_machine(&self) -> bool {
         self.node_id.as_deref().is_none_or(valid_machine_id)
+    }
+
+    /// Leaves out the machine when it is the one the message goes to: the thread is local there.
+    pub(super) fn seen_from(mut self, target_environment_id: Option<&str>) -> Self {
+        if self.node_id.as_deref() == target_environment_id {
+            self.node_id = None;
+        }
+        self
     }
 
     pub(super) fn of_record(record: &ComposerContextRecordInput) -> Self {
@@ -112,7 +123,8 @@ pub(super) fn parse_direct_link(href: &str) -> Option<ComposerLinkTarget> {
     let encoded = href
         .strip_prefix(APP_LINK_PREFIX)
         .or_else(|| href.strip_prefix("t3-context://v1/app/"))?;
-    if encoded.contains(['/', '?', '#', '\\']) || encoded.chars().any(char::is_whitespace) {
+    // Phones leave the slashes of a path unescaped.
+    if encoded.contains(['?', '#', '\\']) || encoded.chars().any(char::is_whitespace) {
         return None;
     }
     let app_id = decode_uri_component(encoded)?;
@@ -137,22 +149,31 @@ fn app_id_of_context_id(context_id: &str) -> Option<String> {
     String::from_utf8(bytes).ok().filter(|id| is_app_id(id))
 }
 
-/// Whether `id` is a thread id GOAT mints (`thr_<32 hex>`) or an imported UUID. Context ids are also made from counters
-/// (`thread_1`), digests and ids with replaced characters, and those name no thread.
+/// Whether `id` has the shape of a thread id a host makes: `thr_<hash>`, with words before the hash for forks and channels
+/// (`thr_fork_<hash>`, `thr_slack_unlinked_<hash>`), `goat1-<hash>` or a UUID for imported threads. Context ids are also made
+/// from counters (`thread_1`), digests, ids with replaced characters and collision suffixes, and those name no thread.
 fn is_minted_thread_id(id: &str) -> bool {
-    let hex = |s: &str| {
+    let is_hex = |s: &str| {
         s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
     if let Some(rest) = id.strip_prefix("thr_") {
-        return rest.len() == 32 && hex(rest);
+        let (words, hash) = rest.rsplit_once('_').unwrap_or(("", rest));
+        let words_ok = words.is_empty()
+            || words
+                .split('_')
+                .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()));
+        return words_ok && hash.len() >= THREAD_HASH_MIN_HEX && is_hex(hash);
+    }
+    if let Some(hash) = id.strip_prefix("goat1-") {
+        return hash.len() == 32 && is_hex(hash);
     }
     let groups: Vec<&str> = id.split('-').collect();
     groups.len() == 5
         && groups
             .iter()
             .zip([8, 4, 4, 4, 12])
-            .all(|(group, len)| group.len() == len && hex(group))
+            .all(|(group, len)| group.len() == len && is_hex(group))
 }
 
 fn find_app_record(records: &[ComposerContextRecordInput], app_id: &str) -> Option<usize> {
@@ -165,12 +186,18 @@ fn find_app_record(records: &[ComposerContextRecordInput], app_id: &str) -> Opti
 fn find_thread_record(
     records: &[ComposerContextRecordInput],
     wanted: &ThreadRef,
+    target_environment_id: Option<&str>,
 ) -> Result<Option<usize>, ()> {
     let same_id: Vec<(usize, Option<String>)> = records
         .iter()
         .enumerate()
         .filter(|(_, r)| r.kind == ComposerContextRecordKind::Thread)
-        .map(|(idx, r)| (idx, ThreadRef::of_record(r)))
+        .map(|(idx, r)| {
+            (
+                idx,
+                ThreadRef::of_record(r).seen_from(target_environment_id),
+            )
+        })
         .filter(|(_, r)| r.thread_id == wanted.thread_id)
         .map(|(idx, r)| (idx, r.node_id))
         .collect();
@@ -187,14 +214,20 @@ fn find_thread_record(
     }
 }
 
-fn resolve_thread(records: &[ComposerContextRecordInput], written_id: &str) -> LinkResolution {
-    let written = ThreadRef::parse(written_id);
+fn resolve_thread(
+    records: &[ComposerContextRecordInput],
+    written_id: &str,
+    target_environment_id: Option<&str>,
+) -> LinkResolution {
+    let written = ThreadRef::parse(written_id).seen_from(target_environment_id);
     // Ids may hold percent escapes of their own, so the written id wins (`resolveThreadLinkRef`, threadLinks.ts).
     let decoded_id = decode_uri_component(written_id)
         .filter(|id| id != written_id && !id.chars().any(char::is_control));
-    let decoded = decoded_id.as_deref().map(ThreadRef::parse);
+    let decoded = decoded_id
+        .as_deref()
+        .map(|id| ThreadRef::parse(id).seen_from(target_environment_id));
     for candidate in std::iter::once(&written).chain(decoded.as_ref()) {
-        match find_thread_record(records, candidate) {
+        match find_thread_record(records, candidate, target_environment_id) {
             Ok(Some(idx)) => return LinkResolution::Record(idx),
             Ok(None) => {}
             Err(()) => return LinkResolution::Text,
@@ -232,9 +265,12 @@ fn resolve_app(
 pub(super) fn resolve_link(
     target: &ComposerLinkTarget,
     records: &[ComposerContextRecordInput],
+    target_environment_id: Option<&str>,
 ) -> LinkResolution {
     match target {
-        ComposerLinkTarget::Thread { written_id } => resolve_thread(records, written_id),
+        ComposerLinkTarget::Thread { written_id } => {
+            resolve_thread(records, written_id, target_environment_id)
+        }
         ComposerLinkTarget::App { app_id } => {
             resolve_app(records, app_id.clone(), format!("app_{app_id}"))
         }
@@ -258,7 +294,9 @@ pub(super) fn resolve_link(
                     LinkResolution::Text
                 }
                 "thread" => match context_id.strip_prefix("thread_") {
-                    Some(id) if is_minted_thread_id(id) => resolve_thread(records, id),
+                    Some(id) if is_minted_thread_id(id) => {
+                        resolve_thread(records, id, target_environment_id)
+                    }
                     _ => LinkResolution::Text,
                 },
                 _ => LinkResolution::Text,

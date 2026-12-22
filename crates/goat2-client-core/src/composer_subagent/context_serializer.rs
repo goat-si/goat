@@ -711,8 +711,15 @@ pub fn prepare_composer_message_for_send(
     records: &[ComposerContextRecordInput],
     options: ComposerSendSerializeOptions,
 ) -> Result<PreparedComposerMessage, ComposerContextError> {
+    let target_environment_id = options
+        .target_environment_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+
     // Links outside code blocks, first mention first, and the caller records they stand for.
     let mut links: Vec<(ComposerLinkTarget, String, LinkResolution)> = Vec::new();
+    let mut seen_links: HashSet<ComposerLinkTarget> = HashSet::new();
     let mut referenced: HashSet<usize> = HashSet::new();
     let mut referenced_ids: HashSet<String> = HashSet::new();
     let _ = replace_outside_code(text, |segment| {
@@ -723,7 +730,7 @@ pub fn prepare_composer_message_for_send(
                 by_id = true;
                 referenced_ids.insert(context_id.clone());
             }
-            let resolution = match resolve_link(&r.target, records) {
+            let resolution = match resolve_link(&r.target, records, target_environment_id) {
                 LinkResolution::Record(idx) if !r.is_image || by_id => LinkResolution::Record(idx),
                 _ if r.is_image => continue,
                 other => other,
@@ -731,7 +738,7 @@ pub fn prepare_composer_message_for_send(
             if let LinkResolution::Record(idx) = resolution {
                 referenced.insert(idx);
             }
-            if !links.iter().any(|(target, _, _)| *target == r.target) {
+            if seen_links.insert(r.target.clone()) {
                 links.push((r.target, r.label.to_owned(), resolution));
             }
         }
@@ -744,11 +751,6 @@ pub fn prepare_composer_message_for_send(
     let mut wire_records: Vec<WireContextRecord> = Vec::new();
     let mut fallback_xml_entries: Vec<String> = Vec::new();
     let mut wire_by_index: HashMap<usize, WireContextRecord> = HashMap::new();
-    let target_environment_id = options
-        .target_environment_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
     let mut stripped_record_count = 0u32;
     let mut bot_target_id: Option<String> = None;
     let mut accepted_record_count = 0usize;
@@ -798,7 +800,7 @@ pub fn prepare_composer_message_for_send(
 
     // Then the threads and apps only a link names. Past the limit they stay readable in the text, as on both phones.
     let mut wire_by_link: HashMap<ComposerLinkTarget, WireContextRecord> = HashMap::new();
-    let mut derived: Vec<(ComposerContextRecordInput, WireContextRecord)> = Vec::new();
+    let mut derived: HashMap<(bool, String, Option<String>), WireContextRecord> = HashMap::new();
     for (position, (target, label, resolution)) in links.into_iter().enumerate() {
         let input = match resolution {
             LinkResolution::Record(idx) => {
@@ -816,12 +818,12 @@ pub fn prepare_composer_message_for_send(
                 derived_input(ComposerContextRecordKind::App, app_id, mention_id)
             }
         };
-        let same_target = derived.iter().find(|(known, _)| {
-            known.kind == input.kind
-                && known.primary_id == input.primary_id
-                && known.machine_node_id == input.machine_node_id
-        });
-        if let Some((_, wire)) = same_target {
+        let names = (
+            input.kind == ComposerContextRecordKind::Thread,
+            input.primary_id.clone(),
+            input.machine_node_id.clone(),
+        );
+        if let Some(wire) = derived.get(&names) {
             wire_by_link.insert(target, wire.clone());
             continue;
         }
@@ -844,7 +846,7 @@ pub fn prepare_composer_message_for_send(
             }
         }
         wire_by_link.insert(target, wire.clone());
-        derived.push((labelled, wire));
+        derived.insert(names, wire);
     }
 
     // Validate non-bot wire records against the canonical host validator.

@@ -1,5 +1,5 @@
 //! Wave 21-R R2 regressions reachable through the Wave 20-R API: thread links, dotted app ids, turn card ids and
-//! titles, and search scores. Each one fails on the Wave 20-R code.
+//! titles, and search scores. The tests that keep something as text or out of a list guard what already held.
 
 use super::tests::base_fold_node;
 use super::*;
@@ -159,6 +159,15 @@ fn dotted_and_encoded_app_links_become_app_records() {
         prepared
             .text
             .starts_with("[@Code](app:com.microsoft.VSCode) [@Safari](app:com.apple.Safari)")
+    );
+}
+
+#[test]
+fn an_app_link_may_leave_a_path_unescaped() {
+    let prepared = send("[Editor](goat-context://v1/app//opt/editor.desktop)", &[]);
+    assert_eq!(
+        records_of(&prepared)[0]["appBundleId"],
+        "/opt/editor.desktop"
     );
 }
 
@@ -354,7 +363,10 @@ fn escaped_thread_ids_match_records_and_keep_their_own_escapes() {
 #[test]
 fn context_links_name_a_thread_only_by_a_minted_id() {
     let uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
-    for id in [MINTED, uuid] {
+    let fork = "thr_fork_0123456789abcdef01234567";
+    let imported = "goat1-0123456789abcdef0123456789abcdef";
+    let channel = "thr_slack_unlinked_0123456789abcdef";
+    for id in [MINTED, uuid, fork, imported, channel] {
         let prepared = send(&format!("[T](goat-context://v1/thread/thread_{id})"), &[]);
         assert_eq!(records_of(&prepared)[0]["threadId"], id);
         assert_eq!(
@@ -366,6 +378,9 @@ fn context_links_name_a_thread_only_by_a_minted_id() {
         "thread_1",
         "thread_goat2-remote_node_thr_a",
         "thread_env-thr-a-0123456789abcdef",
+        "thread_thr_fork_0123",
+        "thread_thr_0123456789abcdef0123456789abcdef_2",
+        "thread_goat1-0123",
         "thr_1",
     ] {
         let text = format!("[T](goat-context://v1/thread/{id})");
@@ -393,6 +408,22 @@ fn send_options_keep_links_and_leave_out_the_target_machine() {
         serde_json::json!([{"kind": "thread", "mentionId": "thread_thr_a", "threadId": "thr_a", "title": "T"}])
     );
     assert!(!prepared.has_remote_thread_context);
+
+    // The caller's record of that thread is the same thread, although it names no machine.
+    let mut record = thread_record("m", "thr_a", "Known");
+    record.always_attach = true;
+    let known = prepare_composer_message_for_send(
+        ComposerSendPath::SendInput,
+        text,
+        &[record],
+        ComposerSendSerializeOptions {
+            target_environment_id: Some("node-1".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(known.context_record_count, 1);
+    assert_eq!(known.text, "[Thread: Known](thread:thr_a)");
 
     // Hosts without structured records get the same threads and apps in the envelope.
     let inline = prepare_composer_message_for_send(
