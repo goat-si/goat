@@ -6,7 +6,7 @@ struct UsageLimitsPane: View {
     @Bindable var viewModel: UsageViewModel
     var onOpenUsageAccount: (SettingsRouteRequest) -> Void
     var canOpenUsageAccount: () -> Bool
-    @State private var pendingCredit: UsageLimitAccount?
+    @State private var pendingCredit: (account: UsageLimitAccount, option: UsageResetCreditOption?)?
     @State private var showEmptyPeers = false
 
     var body: some View {
@@ -137,9 +137,22 @@ struct UsageLimitsPane: View {
                     }
                     if let status = viewModel.resetCreditStatus {
                         Section {
-                            Text(status)
-                                .foregroundStyle(palette.foreground.color)
-                                .listRowBackground(palette.card.color)
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(status)
+                                    .font(GoatTokens.Typography.body)
+                                    .foregroundStyle(viewModel.resetCreditIsError ? palette.danger.color : palette.foreground.color)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button {
+                                    viewModel.dismissResetCreditStatus()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(GoatL10n.isKoreanLocale(effectiveLocale) ? "알림 닫기" : "Dismiss notice")
+                            }
+                            .listRowBackground(palette.card.color)
                         }
                     }
                 }
@@ -154,19 +167,31 @@ struct UsageLimitsPane: View {
         .background(palette.screen.color)
         .refreshable { await viewModel.refresh() }
         .confirmationDialog(
-            pendingCredit?.resetCredits.map { UsageResetCreditChoice.banked(count: $0.availableCount, expiresIn: $0.expiresIn).confirmTitle } ?? "Use a reset credit?",
+            pendingCredit?.account.resetCredits.map {
+                UsageResetCreditChoice.banked(count: $0.availableCount, expiresIn: $0.expiresIn, locale: effectiveLocale).confirmTitle
+            } ?? (GoatL10n.isKoreanLocale(effectiveLocale) ? "초기화 크레딧을 사용할까요?" : "Use a reset credit?"),
             isPresented: Binding(get: { pendingCredit != nil }, set: { if !$0 { pendingCredit = nil } }),
             titleVisibility: .visible
         ) {
-            Button("Use credit", role: nil) {
-                guard let account = pendingCredit else { return }
+            Button(GoatL10n.isKoreanLocale(effectiveLocale) ? "크레딧 사용" : "Use credit", role: nil) {
+                guard let pending = pendingCredit else { return }
                 pendingCredit = nil
-                Task { await viewModel.redeemResetCredit(accountID: account.id) }
+                let targetAccountID = pending.account.resetCredits?.providerInstanceID ?? pending.account.id
+                let envID = pending.account.resetCredits?.environmentID
+                let creditID = pending.option?.creditID ?? pending.account.resetCredits?.nextCreditID
+                Task {
+                    await viewModel.redeemResetCredit(
+                        accountID: targetAccountID,
+                        environmentID: envID,
+                        creditID: creditID,
+                        locale: effectiveLocale
+                    )
+                }
             }
-            Button("Cancel", role: .cancel) { pendingCredit = nil }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { pendingCredit = nil }
         } message: {
-            if let credits = pendingCredit?.resetCredits {
-                Text(UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn).confirmDescription)
+            if let pending = pendingCredit, let credits = pending.account.resetCredits {
+                Text(pending.option?.confirmDescription ?? UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale).confirmDescription)
             }
         }
     }
@@ -262,13 +287,20 @@ struct UsageLimitsPane: View {
 
     @ViewBuilder
     private func resetCredits(_ account: UsageLimitAccount, _ credits: UsageResetCredits) -> some View {
-        let choice = UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        let choice = UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale)
+        let targetID = credits.providerInstanceID ?? account.id
+        let isBusy = viewModel.resettingAccountID == account.id || viewModel.resettingAccountID == targetID
+        let primaryOption = credits.options.first(where: { $0.availableCount > 0 }) ?? credits.options.first
         UsageResetCreditsRow(
+            title: isKo ? "초기화 크레딧" : "Reset credits",
             summary: choice.summary,
-            actionLabel: credits.showsAction ? (viewModel.resettingAccountID == account.id ? "Using…" : choice.actionLabel) : nil,
+            actionLabel: credits.showsAction ? (isBusy ? (isKo ? "사용 중…" : "Using…") : choice.actionLabel) : nil,
             actionDisabled: credits.actionDisabled(busy: viewModel.resettingAccountID != nil),
-            canManage: credits.canManage
-        ) { pendingCredit = account }
+            canManage: credits.canManage,
+            cannotManageMessage: isKo ? "이 연결에서는 프로바이더 계정을 관리할 수 없습니다." : "This connection cannot manage provider accounts."
+        ) { pendingCredit = (account, primaryOption) }
     }
 
     private func statusColor(_ status: UsageLimitStatus) -> Color {
@@ -283,14 +315,17 @@ struct UsageLimitsPane: View {
 
 struct UsageAccountDetail: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     var account: UsageLimitAccount
     var now: Date
     var selectedWindow: UsageLimitWindow?
     var creditStatus: String?
+    var creditIsError: Bool = false
     var redeeming: Bool
-    var onRedeem: () -> Void
+    var onRedeem: (String?) -> Void
     @State private var revealed = false
-    @State private var confirmingCredit = false
+    @State private var confirmingOption: UsageResetCreditOption?
+    @State private var confirmingDefaultCredit = false
 
     var body: some View {
         List {
@@ -361,28 +396,41 @@ struct UsageAccountDetail: View {
                     .textCase(nil)
             }
             if let credits = account.resetCredits {
+                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
                 Section {
-                    let choice = UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn)
+                    let choice = UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale)
                     Text(choice.summary)
                         .listRowBackground(palette.card.color)
                     if credits.showsAction {
-                        Button(redeeming ? "Using…" : choice.actionLabel) { confirmingCredit = true }
-                            .disabled(credits.actionDisabled(busy: redeeming))
-                            .listRowBackground(palette.card.color)
+                        if !credits.options.isEmpty {
+                            ForEach(credits.options) { option in
+                                Button(redeeming ? (isKo ? "사용 중…" : "Using…") : option.label) {
+                                    confirmingOption = option
+                                }
+                                .disabled(credits.actionDisabled(busy: redeeming) || option.availableCount <= 0)
+                                .listRowBackground(palette.card.color)
+                            }
+                        } else {
+                            Button(redeeming ? (isKo ? "사용 중…" : "Using…") : choice.actionLabel) { confirmingDefaultCredit = true }
+                                .disabled(credits.actionDisabled(busy: redeeming))
+                                .listRowBackground(palette.card.color)
+                        }
                     }
                     // UsageLimitsSection.tsx:305-309.
                     if !credits.canManage {
-                        Text("This connection cannot manage provider accounts.")
+                        Text(isKo ? "이 연결에서는 프로바이더 계정을 관리할 수 없습니다." : "This connection cannot manage provider accounts.")
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .listRowBackground(palette.card.color)
                     }
                     if let creditStatus {
                         Text(creditStatus)
+                            .foregroundStyle(creditIsError ? palette.danger.color : palette.foreground.color)
                             .listRowBackground(palette.card.color)
                     }
                 } header: {
-                    Text("Reset credits")
+                    Text(isKo ? "초기화 크레딧" : "Reset credits")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textCase(nil)
@@ -395,9 +443,30 @@ struct UsageAccountDetail: View {
         #endif
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
-        .alert("Use a reset credit?", isPresented: $confirmingCredit) {
-            Button("Use credit", action: onRedeem)
-            Button("Cancel", role: .cancel) {}
+        .alert(
+            GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ? "초기화 크레딧을 사용할까요?" : "Use a reset credit?",
+            isPresented: Binding(
+                get: { confirmingDefaultCredit || confirmingOption != nil },
+                set: { if !$0 { confirmingDefaultCredit = false; confirmingOption = nil } }
+            )
+        ) {
+            Button(GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ? "크레딧 사용" : "Use credit") {
+                let cid = confirmingOption?.creditID ?? account.resetCredits?.nextCreditID
+                confirmingDefaultCredit = false
+                confirmingOption = nil
+                onRedeem(cid)
+            }
+            Button(GoatL10n.string(.actionCancel, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {
+                confirmingDefaultCredit = false
+                confirmingOption = nil
+            }
+        } message: {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            if let desc = confirmingOption?.confirmDescription {
+                Text(desc)
+            } else if let credits = account.resetCredits {
+                Text(UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale).confirmDescription)
+            }
         }
     }
 }
@@ -406,15 +475,17 @@ struct UsageAccountDetail: View {
 /// account can spend one, and the manage note.
 struct UsageResetCreditsRow: View {
     @Environment(\.goatPalette) private var palette
+    var title: String = "Reset credits"
     let summary: String
     /// Nil hides the button.
     let actionLabel: String?
     let actionDisabled: Bool
     let canManage: Bool
+    var cannotManageMessage: String = "This connection cannot manage provider accounts."
     let use: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Reset credits")
+            Text(title)
                 .foregroundStyle(palette.foreground.color)
             Text(summary)
                 .font(GoatTokens.Typography.caption)
@@ -425,7 +496,7 @@ struct UsageResetCreditsRow: View {
                     .disabled(actionDisabled)
             }
             if !canManage {
-                Text("This connection cannot manage provider accounts.")
+                Text(cannotManageMessage)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
