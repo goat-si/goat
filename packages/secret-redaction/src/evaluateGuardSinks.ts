@@ -149,7 +149,7 @@ function takesHost(tokens: ReadonlyArray<EvalTok>, paren: number, first: number,
 }
 
 
-/** Prefix counts of the places where a window or a document stands as a value, whatever is around it. */
+/** Prefix counts of the places where a window or a document stands as a value that is not just compared. */
 function countHosts(tokens: ReadonlyArray<EvalTok>, aliases: SensitiveAliases): Int32Array {
   const prefix = new Int32Array(tokens.length + 1);
   const readsOn = (pos: number): boolean => isDot(tokens[pos]) || tokens[pos]?.kind === "lBracket" || tokens[pos]?.kind === "lParen";
@@ -158,10 +158,10 @@ function countHosts(tokens: ReadonlyArray<EvalTok>, aliases: SensitiveAliases): 
     const before = tokens[i - 1]?.kind;
     let host = false;
     if (isDot(tokens[i - 1])) {
-      host = tok.kind === "ident" && (aliases.docProps.has(tok.value) || aliases.globalProps.has(tok.value)) && !readsOn(i + 1);
+      host = tok.kind === "ident" && (aliases.docProps.has(tok.value) || aliases.globalProps.has(tok.value)) && !readsOn(i + 1) && tokens[i + 1]?.kind !== "cmp";
     } else if (tok.kind === "ident" && !(tokens[i + 1]?.kind === "colon" && (before === "lBrace" || before === "comma"))) {
       const walk = walkHostChain(tokens, i, tokens.length, aliases);
-      host = isHost(walk.kind) && !readsOn(walk.cur);
+      host = isHost(walk.kind) && !readsOn(walk.cur) && tokens[walk.cur]?.kind !== "cmp" && before !== "cmp";
     }
     prefix[i + 1] = (prefix[i] as number) + (host ? 1 : 0);
   }

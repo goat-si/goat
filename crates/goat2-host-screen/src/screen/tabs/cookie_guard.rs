@@ -14,8 +14,8 @@ mod timers;
 mod tokenizer;
 
 use self::aliases::{
-    HostKind, Toks, build_sensitive_target_prefix, classify_host_expr, collect_sensitive_aliases,
-    ends_value, find_expr_end, find_matching_brace_end, find_matching_bracket_end,
+    HostKind, Toks, build_sensitive_target_prefix, classify_expr_at, classify_host_expr,
+    collect_sensitive_aliases, ends_value, find_matching_brace_end, find_matching_bracket_end,
     find_matching_paren_end, is_dot, is_type_tested, match_method_after, match_simple_member_name,
     skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
@@ -573,6 +573,117 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
         {
             return true;
         }
+        // Apart from the names below: a parameter list marks every name in it, `Reflect` in a default too.
+        match &tokens[i] {
+            EvalTok::Ident(id) if id == "Reflect" => {
+                if let Some(proto_paren) = match_method_after(tokens, i + 1, &["getPrototypeOf"])
+                    && let Some(after_paren) = find_matching_paren_end(tokens, proto_paren)
+                    && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
+                    && (matches_cookie_member_access(tokens, after_paren)
+                        || matches_member_in_set(
+                            tokens,
+                            after_paren,
+                            BLOCKED_REFLECT_PROPS,
+                            true,
+                            false,
+                        ))
+                {
+                    return true;
+                }
+                if let Some(open_paren) =
+                    match_method_after(tokens, i + 1, &["get", "set", "getOwnPropertyDescriptor"])
+                {
+                    let Some(args) = split_top_level_args(tokens, open_paren) else {
+                        return true;
+                    };
+                    if let Some(&(k_s, k_e)) = args.get(1)
+                        && slice_contains_any_str(&reflect_strs, k_s, k_e)
+                    {
+                        return true;
+                    }
+                    if let Some(&(t_s, t_e)) = args.first()
+                        && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
+                    {
+                        let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
+                            is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                        });
+                        if !safe_key {
+                            return true;
+                        }
+                    }
+                }
+            }
+            EvalTok::Ident(id) if id == "Object" => {
+                if let Some(proto_paren) = match_method_after(tokens, i + 1, &["getPrototypeOf"])
+                    && let Some(after_paren) = find_matching_paren_end(tokens, proto_paren)
+                    && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
+                    && (matches_cookie_member_access(tokens, after_paren)
+                        || matches_member_in_set(
+                            tokens,
+                            after_paren,
+                            BLOCKED_REFLECT_PROPS,
+                            true,
+                            false,
+                        ))
+                {
+                    return true;
+                }
+                if let Some(open_paren) =
+                    match_method_after(tokens, i + 1, &["getOwnPropertyDescriptor"])
+                {
+                    let Some(args) = split_top_level_args(tokens, open_paren) else {
+                        return true;
+                    };
+                    if let Some(&(k_s, k_e)) = args.get(1)
+                        && slice_contains_any_str(&reflect_strs, k_s, k_e)
+                    {
+                        return true;
+                    }
+                    if let Some(&(t_s, t_e)) = args.first()
+                        && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
+                    {
+                        let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
+                            is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                        });
+                        if !safe_key {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(open_paren) =
+                    match_method_after(tokens, i + 1, &["getOwnPropertyDescriptors"])
+                {
+                    match find_matching_paren_end(tokens, open_paren) {
+                        None => return true,
+                        Some(after)
+                            if slice_mentions_sensitive_target(
+                                &sensitive,
+                                open_paren + 1,
+                                after - 1,
+                            ) =>
+                        {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            EvalTok::Ident(id)
+                if (id == "__lookupGetter__" || id == "__lookupSetter__")
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+            {
+                let Some(args) = split_top_level_args(tokens, i + 1) else {
+                    return true;
+                };
+                let safe_key = args.first().is_some_and(|&(k_s, k_e)| {
+                    is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                });
+                if !safe_key {
+                    return true;
+                }
+            }
+            _ => {}
+        }
         match &tokens[i] {
             EvalTok::Ident(id)
                 if BLOCKED_GLOBALS.contains(&id.as_str())
@@ -763,113 +874,6 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                     }
                 }
             }
-            EvalTok::Ident(id) if id == "Reflect" => {
-                if let Some(proto_paren) = match_method_after(tokens, i + 1, &["getPrototypeOf"])
-                    && let Some(after_paren) = find_matching_paren_end(tokens, proto_paren)
-                    && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
-                    && (matches_cookie_member_access(tokens, after_paren)
-                        || matches_member_in_set(
-                            tokens,
-                            after_paren,
-                            BLOCKED_REFLECT_PROPS,
-                            true,
-                            false,
-                        ))
-                {
-                    return true;
-                }
-                if let Some(open_paren) =
-                    match_method_after(tokens, i + 1, &["get", "set", "getOwnPropertyDescriptor"])
-                {
-                    let Some(args) = split_top_level_args(tokens, open_paren) else {
-                        return true;
-                    };
-                    if let Some(&(k_s, k_e)) = args.get(1)
-                        && slice_contains_any_str(&reflect_strs, k_s, k_e)
-                    {
-                        return true;
-                    }
-                    if let Some(&(t_s, t_e)) = args.first()
-                        && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
-                    {
-                        let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
-                            is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
-                        });
-                        if !safe_key {
-                            return true;
-                        }
-                    }
-                }
-            }
-            EvalTok::Ident(id) if id == "Object" => {
-                if let Some(proto_paren) = match_method_after(tokens, i + 1, &["getPrototypeOf"])
-                    && let Some(after_paren) = find_matching_paren_end(tokens, proto_paren)
-                    && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
-                    && (matches_cookie_member_access(tokens, after_paren)
-                        || matches_member_in_set(
-                            tokens,
-                            after_paren,
-                            BLOCKED_REFLECT_PROPS,
-                            true,
-                            false,
-                        ))
-                {
-                    return true;
-                }
-                if let Some(open_paren) =
-                    match_method_after(tokens, i + 1, &["getOwnPropertyDescriptor"])
-                {
-                    let Some(args) = split_top_level_args(tokens, open_paren) else {
-                        return true;
-                    };
-                    if let Some(&(k_s, k_e)) = args.get(1)
-                        && slice_contains_any_str(&reflect_strs, k_s, k_e)
-                    {
-                        return true;
-                    }
-                    if let Some(&(t_s, t_e)) = args.first()
-                        && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
-                    {
-                        let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
-                            is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
-                        });
-                        if !safe_key {
-                            return true;
-                        }
-                    }
-                }
-                if let Some(open_paren) =
-                    match_method_after(tokens, i + 1, &["getOwnPropertyDescriptors"])
-                {
-                    match find_matching_paren_end(tokens, open_paren) {
-                        None => return true,
-                        Some(after)
-                            if slice_mentions_sensitive_target(
-                                &sensitive,
-                                open_paren + 1,
-                                after - 1,
-                            ) =>
-                        {
-                            return true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            EvalTok::Ident(id)
-                if (id == "__lookupGetter__" || id == "__lookupSetter__")
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
-            {
-                let Some(args) = split_top_level_args(tokens, i + 1) else {
-                    return true;
-                };
-                let safe_key = args.first().is_some_and(|&(k_s, k_e)| {
-                    is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
-                });
-                if !safe_key {
-                    return true;
-                }
-            }
             // Object destructuring: only a pattern followed by "=" is scanned, so nested object
             // literals are never rescanned.
             EvalTok::LBrace
@@ -919,8 +923,7 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                         _ => {}
                     }
                 }
-                let rhs_end = find_expr_end(tokens, j + 2);
-                let rhs_kind = classify_host_expr(tokens, j + 2, rhs_end, &aliases);
+                let rhs_kind = classify_expr_at(tokens, j + 2, &aliases);
                 match rhs_kind {
                     Some(HostKind::Doc) if saw_cookie || saw_dynamic_or_rest => return true,
                     Some(HostKind::Global) if saw_global_blocked || saw_dynamic_or_rest => {

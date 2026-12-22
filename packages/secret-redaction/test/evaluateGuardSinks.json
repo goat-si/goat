@@ -178,7 +178,13 @@
     "const k = ['coo', 'kie'].join('');\nlet d\nd = document\nd[k]",
     "const k = ['entr', 'ies'].join(''); !Object[k](window ? window : 0)",
     "const k = ['entr', 'ies'].join(''); Object[k](frame.contentWindow)",
-    "f.constructor[name](null, text)()"
+    "f.constructor[name](null, text)()",
+    "const k = ['coo', 'kie'].join(''); const d = $`iframe`.contentDocument; d[k]",
+    "const s = ['local', 'Storage'].join(''); const w = $`iframe`.contentWindow; w[s].getItem('t')",
+    "const k = ['coo', 'kie'].join(''); const f = () => $`iframe`.contentDocument; f()[k]",
+    "const s = ['local', 'Storage'].join(''); const w = new function () { this.x = window }().x; w[s].getItem('t')",
+    "const k = ['coo', 'kie'].join(''); const d = $\n`iframe`.contentDocument\nd[k]",
+    "const k = ['coo', 'kie'].join(''); ((a = Reflect.get(document, k)) => a)()"
   ],
   "allowed": [
     "new Proxy({}, { get: () => 1 }).x",
@@ -247,6 +253,8 @@
     "const t = document.title\nconst n = t.length\nn",
     "const f = async function g() { return 1 }\nf()",
     "typeof window === 'object' && Object.keys({ a: 1 }).length",
-    "x.constructor.name + x['constructor'].name"
+    "x.constructor.name + x['constructor'].name",
+    "rows.map(Object.values); if (window.parent !== window) 1",
+    "rows.map(Object.entries); document.addEventListener('x', (e) => e.target === document)"
   ]
 }

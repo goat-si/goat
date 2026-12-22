@@ -10,7 +10,7 @@ import {
   classifyHostExpr,
   collectSensitiveAliases,
   endsValue,
-  findExprEnd,
+  classifyExprAt,
   findMatchingBracketEnd,
   findMatchingDelimEnd,
   findMatchingParenEnd,
@@ -879,8 +879,7 @@ function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: 
           if (BLOCKED_PERF_METHODS.has(cur.value)) sawPerf = true;
         }
       }
-      const rhsEnd = findExprEnd(tokens, j + 2);
-      const rhsKind = classifyHostExpr(tokens, j + 2, rhsEnd, aliases);
+      const rhsKind = classifyExprAt(tokens, j + 2, aliases);
       if (rhsKind === "doc" && (sawCookie || sawDynamicOrRest)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }

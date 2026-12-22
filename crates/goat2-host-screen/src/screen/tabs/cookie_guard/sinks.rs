@@ -218,7 +218,7 @@ fn takes_host(tokens: &Toks, paren: usize, first: usize, aliases: &SensitiveAlia
     })
 }
 
-/// Prefix counts of the places where a window or a document stands as a value, whatever is around it.
+/// Prefix counts of the places where a window or a document stands as a value that is not just compared.
 fn count_hosts(tokens: &Toks, aliases: &SensitiveAliases) -> Vec<u32> {
     let reads_on = |pos: usize| {
         is_dot(tokens.get(pos))
@@ -233,10 +233,14 @@ fn count_hosts(tokens: &Toks, aliases: &SensitiveAliases) -> Vec<u32> {
             Some(name) if is_dot(before) => {
                 (aliases.doc_props.contains(name) || aliases.global_props.contains(name))
                     && !reads_on(i + 1)
+                    && tokens.get(i + 1) != Some(&EvalTok::Cmp)
             }
             Some(_) if !is_key => {
                 let walk = walk_host_chain(tokens, i, tokens.len(), aliases, None, None);
-                is_host(walk.kind) && !reads_on(walk.cur)
+                is_host(walk.kind)
+                    && !reads_on(walk.cur)
+                    && tokens.get(walk.cur) != Some(&EvalTok::Cmp)
+                    && before != Some(&EvalTok::Cmp)
             }
             _ => false,
         };

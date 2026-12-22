@@ -8,7 +8,7 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 137 of the 179 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+- Observed: 138 of the 185 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
   and 7 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
@@ -30,8 +30,9 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 - (lane) A value only counts as compared or type-tested when nothing calls or indexes it (`1 === Object[k](window)`).
 - (lane) A method named `eval` may be defined in an object literal only. In a class body the guard cannot tell a definition from a
   call before a block (a field named `class`, then `static {`), so that stays refused, as on the baseline.
-- (lane) An expression ends where two values stand side by side, which JavaScript allows only across a line break. Before,
-  `const d = document` with `d[k]` on the next line hid the alias.
+- (lane) Two values side by side are two statements across a line break (`const d = document`, then `d[k]`), or one expression (a
+  tag and its template). An alias is read from the whole expression, as on the baseline, and from its first statement only where
+  the whole names no window or document.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
   copy buttons in a person's embedded frames keep working unless an agent's tab shows the same embedding site.
@@ -57,19 +58,21 @@ Linux x64, 2026-12-22, on the reviewed tree:
   `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 865 passed, 0 failed, 1 skipped,
   2 cancelled. The cancelled two (`reclaims after an abandoned admission expires` and
   `forgets in-memory certificate approvals and clears session hooks on release`) are cancelled on the baseline too.
-- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 30 ms at 4K characters, 154 ms at 15K, 156 ms at 60K, 264 ms at 180K, with a build
-  running beside it.
-- 2,769 evaluate expressions and code spans found in this repository, old guard against new: 13 newly refused, 1 newly allowed (an
-  object that defines methods named `eval`, on purpose).
-- Scratch fuzz (300,000 mutations of the shared cases): the two guards never differed. The 40,346 valid expressions they allowed ran
-  in an empty context with fake secrets. None that the baseline refuses read one or ran hidden text. 14 that the baseline allows
-  too did: 12 cannot in a browser (`JSON.stringify(window)` without a replacer throws there, and a real document keeps `cookie`
-  on its prototype), and the others are listed under Open Gaps. The same run finds the reviewers' P1 forms in the earlier commits.
+- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 24 ms at 4K characters, 132 ms at 15K, 98 ms at 60K, 271 ms at 180K. The
+  slowest shape found, a chain of aliases in reverse order without semicolons, takes 225 ms at 10K and 607 ms at 47K.
+- 2,775 evaluate expressions and code spans found in this repository, old guard against new: 13 newly refused, 0 newly allowed.
+- Scratch fuzz (450,000 mutations of the shared cases): the two guards never differed. The 59,538 valid expressions they allowed ran
+  in an empty context with fake secrets. 9 read one, and the baseline allows all 9: `JSON.stringify` of a window or document without
+  a replacer, which throws in a browser or gives only the location. The same run finds the reviewers' P1 forms in the commits
+  they reviewed.
 - One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
 - First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
 - Second independent review (`68712bd555`): 0 P0, 3 P1 (`o.class` before a block, `Object[k](window)` after `;` or `?`, raw text of tagged
   templates). All three are fixed in both guards, and their expressions are cases.
-- Its second round (`f0d376ba33`): 0 P0, 1 P1 (`eval` in a static block after a field named `class`). Fixed by the decision above.
+- Its second round (`f0d376ba33`): 0 P0, 1 P1 (`eval` in a static block after a field named `class`). Fixed by refusing `eval`
+  definitions in class bodies.
+- Its third round (`0e81b394ad`): 0 P0, 1 P1 (the first version of the line-break rule lost the alias in
+  ``const d = $`iframe`.contentDocument; d[k]``). Fixed by the decision on two values side by side.
 
 NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 
@@ -84,6 +87,7 @@ NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN:
 - The evaluate guard remains a static check. It cannot see values that arrive from the page itself, nor text built at run time.
   Still allowed, as on the baseline: active HTML in pieces (`[...].join('')`, or around a value it cannot read), nodes moved in from a
   `DOMParser` document, `Object` or `Function` stored from `x.constructor` under another name,
-  and an alias set through a condition or a parenthesised target (`const o = c ? document : 0; o[k]`). Some harmless expressions
+  an alias set through a condition, a parenthesised target or a function called where it is written
+  (`const o = c ? document : 0; o[k]`, `const d = (() => document)(); d[k]`), and `{ __proto__: window }` read directly. Some harmless expressions
   stay refused: a computed tag name, and a constant `innerHTML` write beside a decoder such as `decodeURIComponent`. The refusal
   now names the rules, so the expression can be changed.
