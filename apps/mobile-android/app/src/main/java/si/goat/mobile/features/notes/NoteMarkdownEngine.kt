@@ -1,5 +1,20 @@
 package si.goat.mobile.features.notes
 
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallError
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.core.media.MediaBinaryPayload
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.media.parseMarkdownImageMatches
+
 data class NoteCheckboxSlot(
     val offset: Int,
     val lineStart: Int,
@@ -16,12 +31,14 @@ enum class NoteFormatCommand {
     TASK,
 }
 
+/** A formatted text with the selection to keep: [anchor] to [cursor], equal when nothing is selected. */
 data class NoteTextEdit(
     val text: String,
     val cursor: Int,
+    val anchor: Int = cursor,
 )
 
-private val FENCE_REGEX = Regex("^\\s{0,3}(`{3,}|~{3,})")
+internal val FENCE_REGEX = Regex("^\\s{0,3}(`{3,}|~{3,})")
 private val TASK_LINE_REGEX = Regex("^(\\s*(?:[-+*]|\\d{1,9}[.)])\\s+)\\[([ xX])\\](?:[ \\t]+(.*)|\\s*)$")
 
 /**
@@ -87,7 +104,11 @@ fun toggleNoteCheckbox(
     return markdown.substring(0, offset) + replacement + markdown.substring(offset + 1)
 }
 
-/** Applies one RN `NoteEditorToolbar` formatting command to markdown source + selection. */
+/**
+ * Applies one RN `NoteEditorToolbar` command to markdown source + selection. Commands toggle like RN
+ * `note-editor-state.ts:75-178`: repeating one removes its marks, Heading cycles # to ### and back to text, and the
+ * list commands act on every selected line.
+ */
 fun applyNoteFormatCommand(
     text: String,
     selectionStart: Int,
@@ -97,31 +118,116 @@ fun applyNoteFormatCommand(
     val start = selectionStart.coerceIn(0, text.length)
     val end = selectionEnd.coerceIn(start, text.length)
     return when (command) {
-        NoteFormatCommand.BOLD -> wrapSelection(text, start, end, "**", "**")
-        NoteFormatCommand.ITALIC -> wrapSelection(text, start, end, "*", "*")
-        NoteFormatCommand.HEADING -> prefixLine(text, start, "# ")
-        NoteFormatCommand.BULLET -> prefixLine(text, start, "- ")
-        NoteFormatCommand.TASK -> prefixLine(text, start, "- [ ] ")
+        NoteFormatCommand.BOLD -> toggleStarMark(text, start, end, size = 2)
+        NoteFormatCommand.ITALIC -> toggleStarMark(text, start, end, size = 1)
+        NoteFormatCommand.HEADING -> replaceInLines(text, start, end, touchedLines(text, start, end).map(::cycleHeading))
+        NoteFormatCommand.BULLET -> replaceInLines(text, start, end, toggleBullets(touchedLines(text, start, end)))
+        NoteFormatCommand.TASK -> replaceInLines(text, start, end, toggleTasks(touchedLines(text, start, end)))
     }
 }
 
-private fun wrapSelection(
-    text: String,
-    start: Int,
-    end: Int,
-    prefix: String,
-    suffix: String,
-): NoteTextEdit {
+/** Three stars are bold and italic together, so a run carries italic when odd and bold from two up. */
+private fun starRunHas(run: Int, size: Int): Boolean = if (size == 1) run % 2 == 1 else run >= 2
+
+private fun toggleStarMark(text: String, start: Int, end: Int, size: Int): NoteTextEdit {
+    val mark = "*".repeat(size)
+    val before = text.substring(0, start).takeLastWhile { it == '*' }.length
+    val after = text.substring(end).takeWhile { it == '*' }.length
+    if (starRunHas(before, size) && starRunHas(after, size)) {
+        val updated = text.removeRange(end, end + size).removeRange(start - size, start)
+        return NoteTextEdit(updated, cursor = end - size, anchor = start - size)
+    }
     val selected = text.substring(start, end)
-    val updated = text.substring(0, start) + prefix + selected + suffix + text.substring(end)
-    val cursor = if (selected.isEmpty()) start + prefix.length else end + prefix.length + suffix.length
-    return NoteTextEdit(updated, cursor)
+    val leading = selected.takeWhile { it == '*' }.length
+    val trailing = selected.takeLastWhile { it == '*' }.length
+    if (selected.length > size * 2 && starRunHas(leading, size) && starRunHas(trailing, size)) {
+        val inner = selected.substring(size, selected.length - size)
+        return NoteTextEdit(text.replaceRange(start, end, inner), cursor = start + inner.length, anchor = start)
+    }
+    return NoteTextEdit(
+        text = text.replaceRange(start, end, mark + selected + mark),
+        cursor = end + size,
+        anchor = start + size,
+    )
 }
 
-private fun prefixLine(text: String, cursor: Int, prefix: String): NoteTextEdit {
-    val lineStart = text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it == -1 || cursor == 0) 0 else it + 1 }
-    val updated = text.substring(0, lineStart) + prefix + text.substring(lineStart)
-    return NoteTextEdit(updated, cursor + prefix.length)
+private data class NoteLine(val start: Int, val text: String) {
+    val indent: Int get() = text.length - text.trimStart(' ', '\t').length
+}
+
+private data class NoteReplacement(val from: Int, val to: Int, val insert: String)
+
+/** The lines a selection touches. A multi-line selection skips blank lines so a list gains no empty items. */
+private fun touchedLines(text: String, start: Int, end: Int): List<NoteLine> {
+    val lines = mutableListOf<NoteLine>()
+    var lineStart = if (start == 0) 0 else text.lastIndexOf('\n', start - 1) + 1
+    while (true) {
+        val newline = text.indexOf('\n', lineStart)
+        val lineEnd = if (newline == -1) text.length else newline
+        lines.add(NoteLine(lineStart, text.substring(lineStart, lineEnd).removeSuffix("\r")))
+        if (newline == -1 || newline >= end) break
+        lineStart = newline + 1
+    }
+    return if (lines.size > 1) lines.filter { it.text.isNotBlank() } else lines
+}
+
+private val HEADING_PREFIX_REGEX = Regex("^(#{1,6})(?:[ \\t]+|$)")
+private val BULLET_PREFIX_REGEX = Regex("^([ \\t]*)([-*+])([ \\t]+)(\\[[ xX]](?:[ \\t]+|$))?")
+
+/** Groups: 1 indent, 2 marker, 3 ordered number, 4 ordered delimiter, 5 space, 6 task marker. */
+internal val NOTE_LIST_PREFIX_REGEX =
+    Regex("^([ \\t]*)([-*+]|(\\d{1,9})([.)]))([ \\t]+)(\\[[ xX]](?:[ \\t]+|$))?")
+
+private fun cycleHeading(line: NoteLine): NoteReplacement {
+    val match = HEADING_PREFIX_REGEX.find(line.text) ?: return NoteReplacement(line.start, line.start, "# ")
+    val level = match.groupValues[1].length
+    return if (level >= 3) {
+        NoteReplacement(line.start, line.start + match.value.length, "")
+    } else {
+        NoteReplacement(line.start, line.start + level, "#".repeat(level + 1))
+    }
+}
+
+private fun toggleBullets(lines: List<NoteLine>): List<NoteReplacement> {
+    val bullets = lines.map { BULLET_PREFIX_REGEX.find(it.text) }
+    if (bullets.all { it != null }) {
+        return lines.zip(bullets) { line, match ->
+            NoteReplacement(line.start + line.indent, line.start + match!!.value.length, "")
+        }
+    }
+    return lines.zip(bullets).filter { it.second == null }.map { (line, _) ->
+        val at = line.start + line.indent
+        val ordered = NOTE_LIST_PREFIX_REGEX.find(line.text)
+        if (ordered != null) NoteReplacement(at, at + ordered.groupValues[2].length, "-") else NoteReplacement(at, at, "- ")
+    }
+}
+
+private fun toggleTasks(lines: List<NoteLine>): List<NoteReplacement> {
+    val items = lines.map { NOTE_LIST_PREFIX_REGEX.find(it.text) }
+    if (items.all { it != null && it.groupValues[6].isNotEmpty() }) {
+        return lines.zip(items) { line, match ->
+            val end = line.start + match!!.value.length
+            NoteReplacement(end - match.groupValues[6].length, end, "")
+        }
+    }
+    return lines.zip(items).filter { it.second?.groupValues?.get(6).isNullOrEmpty() }.map { (line, match) ->
+        val at = line.start + (match?.value?.length ?: line.indent)
+        NoteReplacement(at, at, if (match != null) "[ ] " else "- [ ] ")
+    }
+}
+
+private fun replaceInLines(text: String, start: Int, end: Int, changes: List<NoteReplacement>): NoteTextEdit {
+    fun moved(position: Int): Int = changes.fold(position) { result, change ->
+        when {
+            position >= change.to -> result + change.insert.length - (change.to - change.from)
+            position > change.from -> result - (position - change.from) + minOf(position - change.from, change.insert.length)
+            else -> result
+        }
+    }
+    val updated = changes.asReversed().fold(text) { result, change ->
+        result.replaceRange(change.from, change.to, change.insert)
+    }
+    return NoteTextEdit(updated, cursor = moved(end), anchor = moved(start))
 }
 
 /** Bounded undo/redo stack backing RN `NoteEditorToolbar` Undo and Redo controls. */
@@ -174,6 +280,7 @@ sealed interface NoteMarkdownBlock {
     data class Quote(val text: String) : NoteMarkdownBlock
     data class CodeBlock(val language: String, val code: String) : NoteMarkdownBlock
     data class MediaLink(val label: String, val href: String) : NoteMarkdownBlock
+    data class Image(val alt: String, val href: String) : NoteMarkdownBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : NoteMarkdownBlock
     data class Paragraph(val text: String) : NoteMarkdownBlock
     data object HorizontalRule : NoteMarkdownBlock
@@ -181,12 +288,56 @@ sealed interface NoteMarkdownBlock {
 
 private val HEADING_BLOCK_REGEX = Regex("^(#{1,6})\\s+(.+)$")
 private val BULLET_BLOCK_REGEX = Regex("^\\s*(?:[-+*]|\\d{1,9}[.)])\\s+(.+)$")
-private val IMAGE_BLOCK_REGEX = Regex("^!\\[([^\\]]*)\\]\\(([^)]+)\\)$")
 private val HR_BLOCK_REGEX = Regex("^\\s*(?:---+|\\*\\*\\*+|___+)\\s*$")
 private val NOTE_TABLE_SEP_REGEX = Regex("^\\s*\\|?(\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$")
 
 private fun parseNoteTableRow(line: String): List<String> =
     line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+
+private val LINKED_IMAGE_TAIL_REGEX = Regex("^]\\([^)]*\\)")
+
+/**
+ * Adds [text] as prose, with each image it contains as a block of its own between the text around it. Only the first
+ * text uses [asBlock] and the rest [afterImage], so one list item does not turn into two.
+ */
+private fun MutableList<NoteMarkdownBlock>.addProse(
+    text: String,
+    afterImage: (String) -> NoteMarkdownBlock = NoteMarkdownBlock::Paragraph,
+    asBlock: (String) -> NoteMarkdownBlock,
+) {
+    val images = parseMarkdownImageMatches(text)
+    if (images.isEmpty()) {
+        add(asBlock(text))
+        return
+    }
+    var cursor = 0
+    var block = asBlock
+    fun addText(part: String) {
+        if (part.isBlank()) return
+        add(block(part.trim('\n', ' ')))
+        block = afterImage
+    }
+    for (image in images) {
+        var before = text.substring(cursor, image.range.first)
+        cursor = image.range.last + 1
+        // An image used as link text keeps the image; its link brackets would otherwise show as text.
+        val tail = LINKED_IMAGE_TAIL_REGEX.find(text.substring(cursor))
+        if (before.endsWith("[") && tail != null) {
+            before = before.dropLast(1)
+            cursor += tail.value.length
+        }
+        addText(before)
+        val media = playableMediaLabel(image.ref.source, image.ref.alt)
+        add(
+            if (media != null) {
+                NoteMarkdownBlock.MediaLink(media, image.ref.source)
+            } else {
+                NoteMarkdownBlock.Image(image.ref.alt, image.ref.source)
+            },
+        )
+    }
+    addText(text.substring(cursor))
+}
 
 /** Parses markdown into lightweight reader blocks while preserving exact checkbox offsets. */
 fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
@@ -209,7 +360,7 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
 
     fun flushParagraph() {
         if (paragraphBuffer.isNotEmpty()) {
-            blocks.add(NoteMarkdownBlock.Paragraph(paragraphBuffer.joinToString("\n")))
+            blocks.addProse(paragraphBuffer.joinToString("\n"), asBlock = NoteMarkdownBlock::Paragraph)
             paragraphBuffer.clear()
         }
     }
@@ -271,18 +422,7 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
             }
             trimmed.startsWith(">") -> {
                 flushParagraph()
-                blocks.add(NoteMarkdownBlock.Quote(trimmed.removePrefix(">").trim()))
-                idx++
-            }
-            IMAGE_BLOCK_REGEX.matches(trimmed) -> {
-                val m = IMAGE_BLOCK_REGEX.matchEntire(trimmed)!!
-                val mediaLabel = playableMediaLabel(m.groupValues[2], m.groupValues[1])
-                if (mediaLabel != null) {
-                    flushParagraph()
-                    blocks.add(NoteMarkdownBlock.MediaLink(mediaLabel, m.groupValues[2]))
-                } else {
-                    paragraphBuffer.add(line)
-                }
+                blocks.addProse(trimmed.removePrefix(">").trim(), NoteMarkdownBlock::Quote, NoteMarkdownBlock::Quote)
                 idx++
             }
             line.contains("|") && idx + 1 < lineEntries.size && NOTE_TABLE_SEP_REGEX.matches(lineEntries[idx + 1].first) -> {
@@ -301,7 +441,7 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
             BULLET_BLOCK_REGEX.matches(line) -> {
                 flushParagraph()
                 val m = BULLET_BLOCK_REGEX.matchEntire(line)!!
-                blocks.add(NoteMarkdownBlock.BulletItem(m.groupValues[1].trim()))
+                blocks.addProse(m.groupValues[1].trim(), asBlock = NoteMarkdownBlock::BulletItem)
                 idx++
             }
             else -> {
@@ -315,4 +455,130 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
     }
     flushParagraph()
     return blocks
+}
+
+private val REMOTE_IMAGE_REGEX = Regex("^https?://", RegexOption.IGNORE_CASE)
+private val DATA_IMAGE_REGEX = Regex("^data:image/", RegexOption.IGNORE_CASE)
+private const val REMOTE_IMAGE_TIMEOUT_MS = 15_000
+private const val REMOTE_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
+/** Whether the note can show [href] as an image. Anything else keeps its label (RN `useNoteFiles.ts:95-103`). */
+internal fun isNoteImageSource(notePath: String, href: String): Boolean =
+    REMOTE_IMAGE_REGEX.containsMatchIn(href) ||
+        DATA_IMAGE_REGEX.containsMatchIn(href) ||
+        resolveNoteFilePath(notePath, href) != null
+
+/** A note attachment behind its signed URL: downloaded bytes, or an address another app has to open. */
+internal sealed interface NoteFile {
+    data class Downloaded(val payload: MediaBinaryPayload) : NoteFile
+    data class External(val url: String) : NoteFile
+}
+
+/** Signs a URL for the attachment at [filePath] and downloads it over the host connection. */
+internal suspend fun loadNoteFile(
+    coreClient: GoatCoreClient,
+    environmentId: String,
+    filePath: String,
+    disposition: String?,
+): CoreValueResult<NoteFile> {
+    val url = when (val minted = coreClient.mintNoteFileUrl(environmentId, filePath, disposition)) {
+        is CoreValueResult.Failure -> return minted
+        is CoreValueResult.Success -> minted.value.url.trim()
+    }
+    if (REMOTE_IMAGE_REGEX.containsMatchIn(url)) return CoreValueResult.Success(NoteFile.External(url))
+    if (!url.startsWith("/")) return CoreValueResult.Failure("")
+    val downloadEnvironmentId = resolveNoteAssetDownloadEnvId(environmentId, coreClient.newTaskCatalog.value)
+    return when (val fetched = coreClient.fetchMediaBytes(downloadEnvironmentId, url)) {
+        is CoreValueResult.Failure -> fetched
+        is CoreValueResult.Success -> CoreValueResult.Success(NoteFile.Downloaded(fetched.value))
+    }
+}
+
+/**
+ * Loads the images of one note for `RichMarkdownImage`: attachments through a signed note-file URL, web images
+ * directly and data images through the host client. RN: `useNoteImageSource` (`useNoteFiles.ts:87-105`).
+ */
+internal class NoteImageHost(
+    private val coreClient: GoatCoreClient,
+    private val notePath: String,
+    private val fetchRemote: suspend (String) -> MediaBinaryPayload = ::fetchRemoteNoteImage,
+) : GoatRichContentHost by coreClient, DirectDiskRichMediaHost {
+
+    override suspend fun loadThreadImage(
+        environmentId: String,
+        threadId: String?,
+        source: String,
+    ): HostCallResult<HostMediaPayload> {
+        val filePath = resolveNoteFilePath(notePath, source)
+            ?: return if (REMOTE_IMAGE_REGEX.containsMatchIn(source)) {
+                remoteImage(source, source)
+            } else {
+                coreClient.loadThreadImage(environmentId, threadId, source)
+            }
+        return when (val loaded = loadNoteFile(coreClient, environmentId, filePath, disposition = null)) {
+            is CoreValueResult.Failure -> HostCallResult.Failure(HostCallError(loaded.errorCode, loaded.message))
+            is CoreValueResult.Success -> when (val file = loaded.value) {
+                is NoteFile.Downloaded -> HostCallResult.Success(payload(filePath, file.payload))
+                is NoteFile.External -> remoteImage(file.url, filePath)
+            }
+        }
+    }
+
+    /** `RichMarkdownImage` calls this on its IO dispatcher. */
+    override suspend fun fetchThreadImageToFile(
+        environmentId: String,
+        threadId: String?,
+        source: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> = when (val loaded = loadThreadImage(environmentId, threadId, source)) {
+        is HostCallResult.Failure -> loaded
+        is HostCallResult.Success -> {
+            sinkFile.writeBytes(loaded.value.bytes)
+            HostCallResult.Success(loaded.value.name to loaded.value.mimeType)
+        }
+    }
+
+    override suspend fun fetchThreadAttachmentToFile(
+        environmentId: String,
+        threadId: String?,
+        attachmentId: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> = GoatRichContentHost.notAttached()
+
+    private suspend fun remoteImage(url: String, nameSource: String): HostCallResult<HostMediaPayload> = try {
+        HostCallResult.Success(payload(nameSource, fetchRemote(url)))
+    } catch (error: java.io.IOException) {
+        HostCallResult.Failure(HostCallError(message = error.message))
+    }
+
+    private fun payload(source: String, media: MediaBinaryPayload) = HostMediaPayload(
+        name = source.substringBefore('?').substringBefore('#').substringAfterLast('/').ifBlank { "image" },
+        mimeType = media.mimeType,
+        bytes = media.bytes,
+    )
+}
+
+private suspend fun fetchRemoteNoteImage(url: String): MediaBinaryPayload = withContext(Dispatchers.IO) {
+    val connection = URL(url).openConnection() as HttpURLConnection
+    try {
+        connection.connectTimeout = REMOTE_IMAGE_TIMEOUT_MS
+        connection.readTimeout = REMOTE_IMAGE_TIMEOUT_MS
+        val mimeType = connection.contentType.orEmpty().substringBefore(';').trim()
+        if (connection.responseCode !in 200..299) throw java.io.IOException("HTTP ${connection.responseCode}")
+        if (!mimeType.startsWith("image/", ignoreCase = true)) throw java.io.IOException("Not an image.")
+        val bytes = connection.inputStream.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > REMOTE_IMAGE_MAX_BYTES) throw java.io.IOException("Image is too large.")
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        MediaBinaryPayload(bytes, mimeType)
+    } finally {
+        connection.disconnect()
+    }
 }
