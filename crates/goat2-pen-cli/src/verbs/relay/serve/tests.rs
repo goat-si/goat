@@ -703,3 +703,60 @@ fn p3int_valid_command_line_starts_real_relay_and_shuts_down_cleanly() {
         "pen: choose exactly one of --autocert <host>, --cert/--key or --plain\n"
     );
 }
+
+#[test]
+fn webhook_flags_need_a_listener_keys_a_host_and_a_state_file() {
+    let key = key_arg(1);
+    let base = [
+        "--plain",
+        "--listen",
+        "127.0.0.1:0",
+        "--allow-anonymous-uplink",
+        "--entitlement-key",
+        &key,
+    ];
+    let with = |extra: &[&str]| {
+        let mut a: Vec<&str> = base.to_vec();
+        a.extend_from_slice(extra);
+        parse(&a)
+    };
+    assert!(with(&[]).unwrap().config.webhook_ingress.is_none());
+    let full = [
+        "--webhook-listen",
+        "127.0.0.1:0",
+        "--webhook-host",
+        "Hooks.Example.com",
+        "--webhook-state",
+        "routes.json",
+    ];
+    let w = with(&full).unwrap().config.webhook_ingress.unwrap();
+    assert_eq!(
+        (w.public_host.as_str(), w.store_deadline_ms, w.tls.is_none()),
+        ("hooks.example.com", 5000, true)
+    );
+    let mut public = full;
+    public[1] = "0.0.0.0:8443";
+    let tls = ["--webhook-cert", "c.pem", "--webhook-key", "k.pem"];
+    assert!(with(&[&public[..], &tls[..]].concat()).is_ok());
+    for (args, says) in [
+        (&full[2..], "need --webhook-listen"),
+        (&full[..2], "--webhook-host wants a DNS name"),
+        (&full[..4], "--webhook-state"),
+        (&public[..], "loopback only"),
+        (&[&full[..], &tls[..2]].concat()[..], "go together"),
+        (
+            &[&full[..], &["--webhook-store-deadline-ms", "1999"]].concat()[..],
+            "2000 to 10000",
+        ),
+        (
+            &[&full[..], &["--webhook-store-deadline-ms", "10001"]].concat()[..],
+            "2000 to 10000",
+        ),
+    ] {
+        let err = with(args).err().unwrap_or_default();
+        assert!(err.contains(says), "{args:?}: {err}");
+    }
+    // Without keys no account is entitled, so nobody could ever register.
+    let open = [&base[..3], &full[..]].concat();
+    assert!(parse(&open).err().unwrap().contains("entitlement keys"));
+}

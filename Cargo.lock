@@ -3447,6 +3447,7 @@ dependencies = [
 name = "goat2-pen-cli"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "goat2-engine-api",
  "goat2-pen-discovery",

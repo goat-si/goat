@@ -391,7 +391,7 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         last_run_error: None,
         run_count: 0,
         last_run_at: None,
-        webhook_url: None,
+        webhook_url: Some("https://hooks.example.com/v1/hooks/PUBLIC_ADDRESS_CANARY_9917".into()),
         webhook_url_unavailable_reason: None,
         webhook_signature: None,
         webhook_signature_secret_ref: None,
@@ -427,6 +427,11 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
     }
     let single = value.scheduled_task.as_deref().unwrap();
     assert_eq!(single.gate_script, None);
+    assert!(
+        !serde_json::to_string(&value)
+            .unwrap()
+            .contains("PUBLIC_ADDRESS_CANARY_9917")
+    );
     assert_eq!(single.gate_timeout_ms, None);
     let run_task = &value.scheduled_task_run.as_deref().unwrap().task;
     assert_eq!(run_task.gate_script, None);
@@ -624,7 +629,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         last_run_error: None,
         run_count: 0,
         last_run_at: None,
-        webhook_url: None,
+        webhook_url: Some("https://hooks.example.com/v1/hooks/PUBLIC_ADDRESS_CANARY_9917".into()),
         webhook_url_unavailable_reason: None,
         webhook_signature: Some("set".into()),
         webhook_signature_secret_ref: None,
