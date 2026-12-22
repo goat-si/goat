@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 public enum ThreadMediaGenStatus: String, Sendable, Equatable, Hashable {
@@ -40,6 +41,16 @@ public struct ThreadMediaGenCardModel: Sendable, Equatable, Hashable {
         if let attachmentID { return .attachment(id: attachmentID, mimeType: mimeType) }
         if kind == .image { return .toolOutput }
         return savedPath.map { .workspace(path: $0) } ?? .none
+    }
+
+    /// The finished video as a file the player accepts: its name must end in a video type, which a saved path may not.
+    var playableVideo: ThreadMessageAttachment? {
+        guard status == .completed, kind == .video, let attachmentID else { return nil }
+        let mime = mimeType.lowercased().hasPrefix("video/") ? mimeType.lowercased() : "video/mp4"
+        let leaf = savedPath.map { ($0 as NSString).lastPathComponent } ?? "video"
+        let known = ["mp4", "mov", "m4v", "webm"].contains((leaf as NSString).pathExtension.lowercased())
+        let suffix = mime == "video/quicktime" ? "mov" : (mime == "video/webm" ? "webm" : "mp4")
+        return ThreadMessageAttachment(id: attachmentID, kind: .file, name: known ? leaf : "\(leaf).\(suffix)", mimeType: mime, sizeBytes: 0)
     }
 
     var heading: String {
@@ -390,9 +401,15 @@ private struct ThreadMediaGenPreview: View {
     var body: some View {
         switch media.preview {
         case .attachment(let id, let mimeType):
-            attachmentPreview(ThreadMessageAttachment(
-                id: id, kind: media.kind == .image ? .image : .file, name: fileName, mimeType: mimeType, sizeBytes: 0
-            ))
+            if let video = media.playableVideo {
+                if let attachmentLoader, let threadRef {
+                    ThreadMediaGenVideo(media: media, video: video, loader: attachmentLoader, thread: threadRef, height: Self.imageHeight)
+                } else {
+                    unavailable
+                }
+            } else {
+                attachmentPreview(ThreadMessageAttachment(id: id, kind: .image, name: fileName, mimeType: mimeType, sizeBytes: 0))
+            }
         case .workspace(let path):
             workspacePreview(path)
         case .toolOutput:
@@ -403,21 +420,17 @@ private struct ThreadMediaGenPreview: View {
     }
 
     private var fileName: String {
-        media.savedPath.map { ($0 as NSString).lastPathComponent } ?? (media.kind == .video ? "video.mp4" : "image.png")
+        media.savedPath.map { ($0 as NSString).lastPathComponent } ?? "image.png"
     }
 
     @ViewBuilder
     private func attachmentPreview(_ attachment: ThreadMessageAttachment) -> some View {
         if let attachmentLoader, let threadRef {
             Button { isPresented = true } label: {
-                if media.kind == .image {
-                    WorkItemImageThumbnail(
-                        image: .attachment(ThreadScreenCellImage(attachmentID: attachment.id, mimeType: attachment.mimeType)),
-                        loader: attachmentLoader, threadRef: threadRef, height: Self.imageHeight
-                    )
-                } else {
-                    videoTile
-                }
+                WorkItemImageThumbnail(
+                    image: .attachment(ThreadScreenCellImage(attachmentID: attachment.id, mimeType: attachment.mimeType)),
+                    loader: attachmentLoader, threadRef: threadRef, height: Self.imageHeight
+                )
             }
             .buttonStyle(.plain)
             .accessibilityLabel(media.prompt ?? media.heading)
@@ -440,18 +453,6 @@ private struct ThreadMediaGenPreview: View {
         ThreadMarkdownImageGallery(images: [ThreadMarkdownImage(
             alt: media.prompt ?? media.heading, source: path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         )])
-    }
-
-    /// Videos load on tap: a poster would need the whole file.
-    private var videoTile: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.recessedTray.color)
-            Image(systemName: "play.fill")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-        }
-        .aspectRatio(media.aspect, contentMode: .fit)
-        .frame(maxHeight: Self.imageHeight)
     }
 
     @ViewBuilder
@@ -490,5 +491,82 @@ private struct ThreadMediaGenPreview: View {
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)
             .frame(maxWidth: .infinity, minHeight: 56)
+    }
+}
+
+
+/// A finished video. It loads on the first tap, because even a poster needs the whole file, and then plays in the thread's
+/// media viewer.
+private struct ThreadMediaGenVideo: View {
+    @Environment(\.goatPalette) private var palette
+    let media: ThreadMediaGenCardModel
+    let video: ThreadMessageAttachment
+    let loader: any SentAttachmentLoading
+    let thread: GoatThreadRef
+    let height: CGFloat
+    @State private var file: SentAttachmentFile?
+    @State private var isLoading = false
+    @State private var failed = false
+    @State private var isPresented = false
+    @StateObject private var viewerLoader = ThreadMediaLoader(loadWorkspace: nil)
+
+    var body: some View {
+        Button {
+            if file != nil { isPresented = true } else { isLoading = true }
+        } label: { tile }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+            .accessibilityLabel(media.prompt ?? media.heading)
+            .accessibilityValue(isLoading ? ThreadLiveFeedL10n.loadingVideo : (failed ? ThreadLiveFeedL10n.videoFailed : ""))
+            .accessibilityHint(ThreadLiveFeedL10n.playsVideo)
+            .task(id: isLoading) { await load() }
+            .threadMediaViewer(
+                isPresented: $isPresented,
+                items: file.map { [ThreadMediaItem(id: 0, title: video.name, source: .localExport($0.url), kind: .video)] } ?? [],
+                index: 0, loader: viewerLoader
+            )
+    }
+
+    private var tile: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.recessedTray.color)
+            if isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(palette.foreground.color)
+                    if failed {
+                        Text(ThreadLiveFeedL10n.videoFailed)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .aspectRatio(media.aspect, contentMode: .fit)
+        .frame(maxHeight: height)
+    }
+
+    private func load() async {
+        guard isLoading else { return }
+        failed = false
+        do {
+            let data = try await loader.loadSentAttachment(thread: thread, attachment: video)
+            try Task.checkCancellation()
+            let name = video.name
+            let loaded = try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
+            guard try await AVURLAsset(url: loaded.url).load(.isPlayable) else { throw CocoaError(.fileReadCorruptFile) }
+            try Task.checkCancellation()
+            file = loaded
+            isPresented = true
+        } catch {
+            // Scrolling away cancels the load, which is no failure.
+            failed = !Task.isCancelled && !(error is CancellationError)
+        }
+        isLoading = false
     }
 }

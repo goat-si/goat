@@ -28,6 +28,13 @@ enum ThreadLiveFeedL10n {
     static var audio: String { pick("Audio", "오디오") }
     static var alpha: String { pick("Alpha", "투명 배경") }
     static var openPreview: String { pick("Opens the full preview", "전체 미리보기를 엽니다") }
+    static var playsVideo: String { pick("Plays the video", "동영상을 재생합니다") }
+    static var loadingVideo: String { pick("Loading video", "동영상 불러오는 중") }
+    static var videoFailed: String { pick("Could not play the video. Tap to try again.", "동영상을 재생할 수 없습니다. 탭하여 다시 시도하세요.") }
+    static var forkFromHere: String { pick("Fork from here", "여기에서 포크") }
+    static var forkInPlace: String { pick("Fork in this workspace", "이 작업 공간에서 포크") }
+    static var forkInWorktree: String { pick("Fork in a new worktree", "새 워크트리에서 포크") }
+    static var cancel: String { pick("Cancel", "취소") }
     static var previewUnavailable: String { pick("Preview unavailable", "미리보기를 사용할 수 없음") }
     static func references(_ count: Int) -> String { pick(count == 1 ? "1 ref" : "\(count) refs", "참조 \(count)개") }
     static func keyframes(_ count: Int) -> String { pick(count == 1 ? "1 keyframe" : "\(count) keyframes", "키프레임 \(count)개") }

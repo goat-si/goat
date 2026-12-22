@@ -239,6 +239,8 @@ extension LiveGoatCoreClientFeedProjection {
             let screenCell = ThreadScreenCellParser.parseDynamicToolScreenCell(item, toolName: name, hostTitle: hostTitle, lifecycle: lifecycle)
             let action: ThreadFeedToolAction = {
                 if let screenCell {
+                    // A step that names no target yet opens the desktop, so its glyph says so.
+                    if screenCell.targetKind == nil, screenCell.status == .running { return .device }
                     return (screenCell.targetKind == .phone || screenCell.targetKind == .desktop || screenCell.targetKind == .app)
                         ? .device : .browser
                 }
@@ -464,7 +466,8 @@ extension LiveGoatCoreClientFeedProjection {
             )))
 
         case "todo_list":
-            guard seenEntryIDs.insert(id).inserted else { return }
+            // Codex sends each update of a turn's plan as a new line with the same id, so the last one wins.
+            let isUpdate = !seenEntryIDs.insert(id).inserted
             let steps = (item["steps"] as? [[String: Any]]) ?? []
             let completedCount = steps.filter { (($0["status"] as? String)?.lowercased()) == "completed" }.count
             let anyRunning = steps.contains { (($0["status"] as? String)?.lowercased()) == "running" }
@@ -477,13 +480,28 @@ extension LiveGoatCoreClientFeedProjection {
             let explanation = (item["explanation"] as? String)?.feedTrimmedNonEmpty
             let detail = formattedSteps.isEmpty ? explanation : formattedSteps.joined(separator: "\n")
             let label = hostTitle.isEmpty ? (steps.isEmpty ? "Plan" : "Plan (\(completedCount)/\(steps.count))") : hostTitle
-            entries.append(.activity(ThreadFeedActivity(
-                id: id, createdAt: fallbackDate, runID: runID,
-                kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
-                label: label,
-                detail: detail,
-                taskList: ThreadFeedTaskList(item: item)
-            )))
+            func list(createdAt: Date) -> ThreadFeedSourceEntry {
+                .activity(ThreadFeedActivity(
+                    id: id, createdAt: createdAt, runID: runID,
+                    kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
+                    label: label,
+                    detail: detail,
+                    taskList: ThreadFeedTaskList(item: item)
+                ))
+            }
+            guard isUpdate else {
+                entries.append(list(createdAt: fallbackDate))
+                return
+            }
+            // A line of the log is newer than the start of the same item.
+            guard !isRunning, let index = entries.lastIndex(where: { $0.id == id }),
+                  case .activity(let earlier) = entries[index], earlier.kind == .proposedPlan else { return }
+            if earlier.runID == runID {
+                entries[index] = list(createdAt: earlier.createdAt)
+            } else {
+                entries.remove(at: index)
+                entries.append(list(createdAt: fallbackDate))
+            }
 
         case "screen_cell":
             guard seenEntryIDs.insert(id).inserted else { return }

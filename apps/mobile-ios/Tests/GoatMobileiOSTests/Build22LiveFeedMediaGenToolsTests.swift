@@ -352,11 +352,34 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
         let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
             lines: Self.openRunLines, foldedTurns: nil, messages: [], isStreamingActive: true, threadID: "t",
             runningTools: [LiveRunningToolItem(itemID: "s", runID: "run-1", startedAt: nil, order: 1, completedSeq: nil, item: [
-                "id": "s", "type": "dynamic_tool", "status": status, "toolName": "screen_run",
-                "output": ["screenRun": ["status": status, "targets": [["kind": target, "label": "Finder", "iconHash": Self.iconHash]]]],
+                "id": "s", "type": "dynamic_tool", "status": status, "toolName": "goat_screen_run", "title": "Screen tool", "input": NSNull(),
+                "outputMeta": ["screenRun": ["status": status, "targets": [["kind": target, "label": "Finder", "iconHash": Self.iconHash]]]],
             ])]
         )
         return try XCTUnwrap(activities(feed).first)
+    }
+
+    /// The host clears a screen call's input and output, and a step that just started has no targets yet
+    /// (turn_item/sanitize.rs redact_screen_tool).
+    func testStartedScreenStepWithoutTargetsIsALiveStep() throws {
+        func step(_ status: String, meta: [String: Any]?) throws -> ThreadFeedActivity {
+            var item: [String: Any] = ["id": "s", "type": "dynamic_tool", "status": status, "toolName": "goat_screen_run", "title": "Screen tool", "input": NSNull()]
+            if let meta { item["outputMeta"] = ["screenRun": meta] }
+            return try XCTUnwrap(activities(LiveGoatCoreClientFeedProjection.projectFeedSource(
+                lines: Self.openRunLines, foldedTurns: nil, messages: [], isStreamingActive: true, threadID: "t",
+                runningTools: [LiveRunningToolItem(itemID: "s", runID: "run-1", startedAt: nil, order: 1, completedSeq: nil, item: item)]
+            )).first)
+        }
+        let registry = GoatDestinationRegistry()
+        let navigator = GoatNavigator(registry: registry)
+        LiveSurfaceDestinations.register(into: registry, navigator: navigator, clients: .previewDemo)
+        for started in [try step("running", meta: nil), try step("running", meta: ["title": "Check the page"])] {
+            XCTAssertEqual(started.screenCell?.status, .running)
+            XCTAssertTrue(ThreadRunningToolRowView.handles(started))
+            XCTAssertNotNil(LiveSurfaceActions.liveStepAction(for: started, thread: GoatThreadRef(environmentId: "env", threadId: "t"), navigator: navigator))
+            XCTAssertEqual(started.action, .device, "the row's glyph names the screen it opens")
+        }
+        XCTAssertNil(try step("completed", meta: nil).screenCell, "a finished call with no recorded step stays an ordinary tool")
     }
 
     func testRunningComputerUseStepOpensItsLiveScreen() throws {
@@ -406,11 +429,35 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
         XCTAssertTrue(payloads.allSatisfy { $0["runId"] as? String == "run-1" })
     }
 
+    func testReplyForkOffersANewWorktree() async throws {
+        let fake = FakeNativeClientBridge()
+        let (client, scoped) = try await makeConnectedHubClient(fake: fake)
+        fake.rpcResponder = { _, _ in (true, #"{"forkedThread":{"threadId":"thr_fork"}}"#, nil) }
+        let model = ThreadDetailViewModel(threadID: scoped, client: client)
+        let inPlace = await model.forkThread(runID: "run-1")
+        XCTAssertNotNil(inPlace)
+        let inWorktree = await model.forkThread(runID: "run-1", worktree: ThreadForkWorktreeOptions())
+        XCTAssertNotNil(inWorktree)
+        let payloads = fake.recordedRPCs.filter { $0.method == "fork_thread" }
+            .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
+        XCTAssertEqual(payloads.count, 2)
+        XCTAssertNil(payloads.first?["worktree"])
+        XCTAssertNotNil(payloads.last?["worktree"] as? [String: Any])
+        XCTAssertTrue(payloads.allSatisfy { ($0["runId"] as? String) == "run-1" })
+    }
+
+    func testReplyForkAsksWhereOnlyWhenAWorktreeIsPossible() async throws {
+        let (live, _) = try await makeConnectedHubClient(fake: FakeNativeClientBridge())
+        XCTAssertTrue(ThreadDetailViewModel.offersForkIntoWorktree(client: live, isMainThread: true))
+        XCTAssertFalse(ThreadDetailViewModel.offersForkIntoWorktree(client: live, isMainThread: false), "a side chat forks in place")
+        XCTAssertFalse(ThreadDetailViewModel.offersForkIntoWorktree(client: PreviewGoatCoreClient(), isMainThread: true), "this client cannot send the choice")
+    }
+
     // MARK: - P2-14 Tasks banner
 
-    private nonisolated static func todo(_ seq: Int, run: String, _ statuses: [String]) -> [String: Any] {
+    private nonisolated static func todo(_ seq: Int, run: String, id: String? = nil, _ statuses: [String]) -> [String: Any] {
         ["seq": seq, "type": "item.completed", "runId": run, "item": [
-            "id": "todo-\(seq)", "type": "todo_list", "explanation": "Ship it",
+            "id": id ?? "todo-\(seq)", "type": "todo_list", "explanation": "Ship it",
             "steps": statuses.enumerated().map { ["text": "Step \($0.offset + 1)", "status": $0.element] },
         ] as [String: Any]]
     }
@@ -428,6 +475,14 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
         XCTAssertEqual(live.explanation, "Ship it")
         XCTAssertEqual(live.steps.map(\.status), [.completed, .running, .pending])
         XCTAssertTrue(live.isLive)
+
+        // Codex sends every update of a turn's plan under one id (plan:<turn>), so the last one wins.
+        let updates = [(2, ["running", "pending", "pending"]), (3, ["completed", "running", "pending"]), (4, ["completed", "completed", "running"])]
+        let codex = feed([start] + updates.map { Self.todo($0.0, run: "r1", id: "plan:t1", $0.1) })
+        let plan = try XCTUnwrap(ThreadTasksProgressSnapshot.latest(in: codex, isBusy: true))
+        XCTAssertEqual([plan.completed, plan.total], [2, 3])
+        XCTAssertEqual(plan.currentStep, "Step 3")
+        XCTAssertEqual(activities(codex).filter { $0.id == "plan:t1" }.count, 1, "one row for the plan")
 
         let done = [start, Self.todo(2, run: "r1", ["completed", "completed"])]
         XCTAssertNotNil(ThreadTasksProgressSnapshot.latest(in: feed(done), isBusy: true), "stays up while the run works")
@@ -545,6 +600,22 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
         let summarized = try XCTUnwrap(media(["status": "completed", "toolSummary": "Done. Looks good"]))
         XCTAssertNil(summarized.savedPath)
         XCTAssertNil(media(["status": "completed"], tool: "Read"))
+    }
+
+    func testGeneratedVideoAttachmentIsPlayable() throws {
+        for (mime, path) in [("video/mp4", nil), ("application/octet-stream", "/tmp/clip"), (nil, "/tmp/clip.mov")] as [(String?, String?)] {
+            var meta: [String: Any] = ["kind": "video", "status": "completed", "attachmentId": "att-1"]
+            meta["mimeType"] = mime
+            meta["savedPath"] = path
+            let media = try XCTUnwrap(ThreadMediaGenCardModel(item: ["outputMeta": ["mediaGen": meta]], itemID: "v", toolName: "media.generate_video"))
+            let item = try XCTUnwrap(media.playableVideo)
+            XCTAssertEqual(item.id, "att-1")
+            XCTAssertTrue(SentAttachmentMediaClassifier.isVideo(item))
+            XCTAssertTrue(["mp4", "mov"].contains((item.name as NSString).pathExtension), "the player reads the type from the file name")
+        }
+        let image = ThreadMediaGenCardModel(item: ["outputMeta": ["mediaGen": ["kind": "image", "attachmentId": "a"]]], itemID: "i", toolName: "x")
+        XCTAssertNotNil(image)
+        XCTAssertNil(image?.playableVideo)
     }
 
     func testReuseAndEditFillTheStudioDraft() throws {
