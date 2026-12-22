@@ -214,7 +214,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     activeRunIDByEnvThread.removeValue(forKey: key)
                     settleActiveRunsLocked(threadKey: key)
                     if let latestRun = fold?["latestRunId"] as? String, !latestRun.isEmpty {
-                        upsertRunLocked(threadKey: key, runID: latestRun, status: .completed, startedAt: Date())
+                        upsertRunLocked(threadKey: key, runID: latestRun, status: .completed, startedAt: Date(), preserveTerminalStatus: true)
                     }
                 }
             }
@@ -248,7 +248,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                         let ts = (card?["latestRunCompletedAt"] as? String).flatMap(Self.parseRFC3339)
                             ?? (card?["updatedAt"] as? String).flatMap(Self.parseRFC3339)
                             ?? Date()
-                        upsertRunLocked(threadKey: key, runID: latestRun, status: outcome, startedAt: ts)
+                        upsertRunLocked(threadKey: key, runID: latestRun, status: outcome, startedAt: ts, preserveTerminalStatus: true)
                     }
                 }
                 if hasNativeAgents || !projected.nativeAgents.isEmpty {
@@ -349,7 +349,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 let completedAt = (card["latestRunCompletedAt"] as? String).flatMap(Self.parseRFC3339)
                     ?? (card["updatedAt"] as? String).flatMap(Self.parseRFC3339)
                     ?? Date()
-                upsertRunLocked(threadKey: key, runID: latestRun, status: outcome, startedAt: completedAt)
+                upsertRunLocked(threadKey: key, runID: latestRun, status: outcome, startedAt: completedAt, preserveTerminalStatus: true)
             }
         }
         // Side chats, archived cards, and deleted cards never belong in the live subagents/subthreads roster.
@@ -470,7 +470,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     activeRunIDByEnvThread.removeValue(forKey: threadKey)
                     settleActiveRunsLocked(threadKey: threadKey)
                     if let latestRun = (fold["latestRunId"] as? String)?.feedTrimmedNonEmpty {
-                        upsertRunLocked(threadKey: threadKey, runID: latestRun, status: .completed, startedAt: Date())
+                        upsertRunLocked(threadKey: threadKey, runID: latestRun, status: .completed, startedAt: Date(), preserveTerminalStatus: true)
                     }
                 }
                 if let nativeArr = fold["nativeAgents"] as? [[String: Any]] {

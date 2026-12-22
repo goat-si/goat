@@ -1173,9 +1173,59 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         }
         let remoteUnwrapped = try XCTUnwrap(remoteRoster)
         XCTAssertEqual(remoteUnwrapped.agents.map(\.id), ["thr_rsub"])
+        XCTAssertEqual(remoteUnwrapped.agents.first?.threadID, "goat2-remote:node-mbp2:thr_remote_coord", "AgentSnapshot.threadID must preserve goat2-remote prefix so stopThreadAgent routes to the remote peer")
         XCTAssertEqual(remoteUnwrapped.agents.first?.runID, "run-r2", "Out-of-order seq 5 child.started must not overwrite seq 11 run-r2")
         let remoteTurn = try XCTUnwrap(deriveAgentTurnRoster(runs: remoteUnwrapped.runs, agents: remoteUnwrapped.agents))
         XCTAssertEqual(resolveAgentPillSegment(remoteTurn)?.label, "1/1")
+
+        // P1-R2-1: `stopThreadAgent` on a hub-relayed remote thread resolves targets and includes `"machine"` + `"threadId"`.
+        runtime.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_rsub",
+                    "title": "Remote Active Subagent",
+                    "status": "running",
+                    "activeRunId": "child-run-r2",
+                    "machine": ["nodeId": "node-mbp2", "name": "macbookpro2"],
+                    "parent": ["threadId": "thr_remote_coord"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        bridge.rpcResponder = { _, _ in (true, #"{"stopAgents":[]}"#, nil) }
+        let stopTarget = try XCTUnwrap(resolveAgentStopTarget(try XCTUnwrap(remoteUnwrapped.agents.first)))
+        try await client.stopThreadAgent(environmentID: "env-hub", target: stopTarget)
+        let stopRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "stop_agents" }))
+        let params = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(stopRPC.paramsJSON))
+        XCTAssertEqual(params["threadId"] as? String, "thr_remote_coord")
+        let machineObj = try XCTUnwrap(params["machine"] as? [String: Any])
+        XCTAssertEqual(machineObj["nodeId"] as? String, "node-mbp2")
+
+        // P2-R2-1: `.rolledBack` terminal status must NOT be overwritten by later `card_changed` / `thread_caught_up` / `checkpoint`
+        // carrying `latestRunId` without an explicit `latestRunOutcome`.
+        runtime.handleFrame(
+            "thread_event_batch",
+            root: [
+                "threadId": "thr_rb",
+                "lines": [
+                    ["type": "run.started", "runId": "run-rb", "at": "2026-12-22T04:00:00Z"],
+                    ["type": "run.finished", "runId": "run-rb", "outcome": "rolled_back", "at": "2026-12-22T04:01:00Z"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        runtime.handleFrame(
+            "card_changed",
+            root: ["card": ["id": "thr_rb", "status": "idle", "latestRunId": "run-rb"]],
+            environmentID: "env-hub"
+        )
+        runtime.handleFrame(
+            "thread_event",
+            root: ["threadId": "thr_rb", "line": ["type": "checkpoint", "fold": ["latestRunId": "run-rb"]]],
+            environmentID: "env-hub"
+        )
+        XCTAssertEqual(runtime.runs(environmentID: "env-hub", rawThreadID: "thr_rb").first?.status, .rolledBack)
     }
 
     func testTurnThreadCardJSONExtractionParsesGoatCallDelegateTaskAndThreadLaunch() {

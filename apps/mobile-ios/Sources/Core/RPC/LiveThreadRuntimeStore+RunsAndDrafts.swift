@@ -58,10 +58,18 @@ extension LiveThreadRuntimeStore {
         }
     }
 
-    func upsertRunLocked(threadKey: String, runID: String, status: AgentRunStatus, startedAt: Date) {
+    func upsertRunLocked(
+        threadKey: String,
+        runID: String,
+        status: AgentRunStatus,
+        startedAt: Date,
+        preserveTerminalStatus: Bool = false
+    ) {
         var list = runsByEnvThread[threadKey] ?? []
         if let idx = list.firstIndex(where: { $0.id == runID }) {
-            list[idx].status = status
+            if !preserveTerminalStatus || list[idx].status.isActive {
+                list[idx].status = status
+            }
             if list[idx].startedAt == nil { list[idx].startedAt = startedAt }
         } else {
             list.append(AgentRun(id: runID, status: status, ordinal: list.count + 1, startedAt: startedAt))

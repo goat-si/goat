@@ -337,7 +337,7 @@ extension LiveGoatCoreClient {
                 continue
             }
             agents.append(AgentSnapshot(
-                id: snapshotID, threadID: bareThreadID, runID: resolvedChildRunID,
+                id: snapshotID, threadID: rawThreadID, runID: resolvedChildRunID,
                 title: child.title, prompt: child.title, status: child.status,
                 progress: nil, result: nil,
                 childThreadID: isRemote ? nil : scopedChildID,
@@ -359,7 +359,7 @@ extension LiveGoatCoreClient {
                 continue
             }
             agents.append(AgentSnapshot(
-                id: native.subagentID, threadID: bareThreadID,
+                id: native.subagentID, threadID: rawThreadID,
                 runID: native.runID.isEmpty ? nil : native.runID,
                 title: native.title, prompt: native.task.isEmpty ? native.title : native.task,
                 status: native.status, progress: nil, result: nil, childThreadID: nil,
