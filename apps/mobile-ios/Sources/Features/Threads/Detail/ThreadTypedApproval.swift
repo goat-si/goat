@@ -50,19 +50,24 @@ extension ThreadDetailViewModel {
     /// Nil when the draft is not an answer, so the message goes on as before. "Yes" never goes on: without a card it can
     /// answer, it would decline the request.
     func answerOpenApproval(draft: String, attachments: [ComposerAttachmentItem]) async -> ThreadApprovalRedirect? {
-        guard attachments.isEmpty, GoatBotTypedApproval.isAnswer(draft) else { return nil }
+        guard GoatBotTypedApproval.isAnswer(draft) else { return nil }
         let locale = GoatL10n.activeLocale
         func needsTap() -> ThreadApprovalRedirect? {
             guard ThreadTypedApproval.accepts(draft) else { return nil }
             sendErrorMessage = ThreadTypedApproval.needsTapMessage(locale: locale)
             return .blocked
         }
+        // A file is no part of an answer.
+        guard attachments.isEmpty else { return needsTap() }
         let approvals = ThreadPendingRequests.approvals(in: messages)
         guard approvals.count == 1, let card = approvals.first, card.canRespond,
               ThreadPendingRequests.questions(in: messages).isEmpty,
               ThreadPendingRequests.secretRequests(in: messages).isEmpty,
               !messages.contains(where: { $0.humanHandoff?.isPending == true }),
               let live = try? await mobileLiveClient(client) else { return needsTap() }
+
+        // A child's request is drawn above this one, so the word could mean either.
+        guard await !childIsWaiting(client: live) else { return needsTap() }
 
         let id = card.decisionID, scopeKey = loadTaskKey
         inFlightDecisionIDs.insert(id)
@@ -99,5 +104,14 @@ extension ThreadDetailViewModel {
         if draftText == draft { draftText = "" }
         await refreshSilently()
         return .responded
+    }
+
+    /// True as well when the children cannot be read, so the word is never taken for the wrong request.
+    private func childIsWaiting(client live: LiveGoatCoreClient) async -> Bool {
+        guard case .loaded(let detail) = loadState else { return true }
+        let remote = LiveGoatCoreClient.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: threadID))
+        let machines = Set([detail.summary.machineID, remote?.nodeID].compactMap { $0 })
+        guard let found = try? await live.waitingChildren(of: threadID, machines: machines, since: nil) else { return true }
+        return !found.threads.isEmpty
     }
 }

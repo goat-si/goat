@@ -18,7 +18,7 @@ struct ThreadComputerUseActivity: Equatable {
     static func usesComputer(_ item: [String: Any]) -> Bool {
         if item["type"] as? String == "screen_cell" { return true }
         let tool = ((item["toolName"] as? String) ?? "").lowercased()
-        if tool.range(of: #"screen[._]run|cua[-_]driver|cua_repl"#, options: .regularExpression) != nil { return true }
+        if tool.range(of: #"screen[._]run|cua[-_]driver|cua_repl|(^|goat(__|[-_.:/ ]))preview[._]"#, options: .regularExpression) != nil { return true }
         guard tool.hasSuffix("goat_call") else { return false }
         let input = item["input"] as? [String: Any]
         let call = (input?["arguments"] as? [String: Any]) ?? input

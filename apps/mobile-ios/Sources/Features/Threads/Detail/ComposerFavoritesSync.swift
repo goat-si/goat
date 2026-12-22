@@ -106,11 +106,15 @@ final class ComposerFavoritesSync {
         errorMessage = nil
         return Task {
             defer { pending[key] = nil }
+            // Read before saving: the first load may have failed, and saving rewrites the phone's list.
+            let defaults = source.defaults()
+            let unsaved = Self.phoneOnlyStars(in: defaults)
             do {
                 let change = HostModelFavoriteChange(provider: key.provider, model: key.model, favorite: next)
                 favorites = Set(try await source.update([change]))
+                phoneOnly.formUnion(unsaved)
                 phoneOnly.remove(model.id)
-                keepPhoneOnly(in: source.defaults())
+                keepPhoneOnly(in: defaults)
             } catch {
                 errorMessage = GoatCoreError.userFacingMessage(for: error)
             }

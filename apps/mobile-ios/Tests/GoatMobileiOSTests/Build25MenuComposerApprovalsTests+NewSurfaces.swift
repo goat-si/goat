@@ -36,6 +36,14 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         XCTAssertTrue(view.contains("ThreadChromeLiveMenus(chrome: chrome)"))
     }
 
+    func testScriptsStayWhenThePhoneHasNoCardForTheThread() async throws {
+        let live = try await Base.connected()
+        await live.emit(Base.projects([["id": "dev", "name": "Dev", "command": "pnpm dev"]]))
+        let route = try live.client.resolveDevSurfaceThreadRoute(scopedOrRawThreadID: "\(Base.env)::thr-nocard")
+        XCTAssertNil(live.client.frames.threadCardMetadata(environmentID: Base.env, rawThreadID: route.rawThreadID, remoteMachineNodeID: nil))
+        XCTAssertEqual(live.client.threadChromeMenus(threadID: "\(Base.env)::thr-nocard", knownProjectID: "proj-1")?.projectScripts.map(\.id), ["dev"])
+    }
+
     // MARK: - TD-04 Where the parent opens
 
     func testTheParentOpensOnTheComputerThatLaunchedTheThread() async throws {
@@ -160,6 +168,7 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         for (tool, input, uses): (String, [String: Any], Bool) in [
             ("goat_screen_run", [:], true), ("mcp__goat__goat_call", ["path": "screen.run"], true),
             ("mcp__goat__goat_call", ["path": "thread.send"], false), ("Bash", [:], false),
+            ("goat_preview_click", [:], true), ("mcp__goat__preview_navigate", [:], true), ("mcp__other__preview_page", [:], false),
         ] {
             XCTAssertEqual(ThreadComputerUseActivity.usesComputer(["type": "dynamic_tool", "toolName": tool, "input": input]), uses, tool)
         }
@@ -231,6 +240,7 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         private let lock = NSLock()
         private var stars: [HostModelFavorite]
         private var refusal: String?
+        private var isOffline = false
         private var recorded: [HostModelFavoriteChange] = []
         let suite = "b25-stars-\(UUID().uuidString)"
         let canWrite: Bool
@@ -241,6 +251,7 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         }
         var changes: [HostModelFavoriteChange] { lock.withLock { recorded } }
         func refuse(_ message: String) { lock.withLock { refusal = message } }
+        func setOffline(_ offline: Bool) { lock.withLock { isOffline = offline } }
         func defaults() -> UserDefaults { UserDefaults(suiteName: suite) ?? .standard }
         func stored() -> Set<String> {
             Set((defaults().string(forKey: HostModelFavoritesStore.composerFavoriteModelIDsKey) ?? "").split(separator: "\n").map(String.init))
@@ -249,7 +260,10 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         func source() -> ComposerFavoritesSource {
             ComposerFavoritesSource(
                 load: { [self] in
-                    let now = lock.withLock { stars }
+                    let now = try lock.withLock {
+                        if isOffline { throw GoatCoreError.environmentOffline(environmentID: "env") }
+                        return stars
+                    }
                     HostModelFavoritesStore(userDefaults: defaults()).save(now, for: "env")
                     return (now, canWrite)
                 },
@@ -315,6 +329,21 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
             XCTAssertEqual(sync.modelIDs, ["luna", "sol", "not-here"])
             XCTAssertEqual(host.stored(), ["luna", "sol", "not-here"], "a model this computer lacks keeps its star here")
         }
+    }
+
+    /// The picker opened while the computer was reconnecting, and a star was tapped after it came back.
+    func testAStarTappedAfterAFailedLoadLosesNoPhoneStar() async {
+        let host = StarHost([])
+        defer { host.defaults().removePersistentDomain(forName: host.suite) }
+        host.defaults().set("not-here", forKey: HostModelFavoritesStore.composerFavoriteModelIDsKey)
+        let sync = ComposerFavoritesSync(source: host.source())
+        host.setOffline(true)
+        await sync.load(models: [])
+        XCTAssertNil(sync.modelIDs)
+        host.setOffline(false)
+        await sync.toggle(model("sol", "codex"), isStarred: false)?.value
+        XCTAssertEqual(sync.modelIDs, ["sol", "not-here"])
+        XCTAssertEqual(host.stored(), ["sol", "not-here"])
     }
 
     func testAStarRemovedOnTheComputerIsNotBroughtBack() async {

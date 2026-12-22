@@ -284,6 +284,34 @@ final class Build25MenuComposerApprovalsTests: XCTestCase {
         XCTAssertNotNil(model.sendErrorMessage)
     }
 
+    /// A child's approval is drawn above the thread's own, so the word could mean either.
+    func testTypedYesAsksForATapWhileAChildAlsoWaits() async throws {
+        let live = try await Self.connected()
+        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card("thr-kid", [
+            "status": "running", "openRequestKind": "approval", "openAsks": 1,
+            "parent": ["threadId": "thr-1", "relationship": "subagent"],
+        ])])
+        let model = await openThread(live, [Self.approval("req-with-child")])
+        model.draftText = "yes"
+        let sent = await model.sendDraft()
+        XCTAssertFalse(sent)
+        XCTAssertTrue(live.host.calls("send_chat_approval").isEmpty)
+        XCTAssertTrue(live.host.calls("resolve_request").isEmpty)
+        XCTAssertEqual(model.draftText, "yes")
+    }
+
+    func testTypedYesWithAFileNeitherAnswersNorDeclines() async throws {
+        let live = try await Self.connected()
+        let model = await openThread(live, [Self.approval("req-with-file")])
+        model.draftText = "yes"
+        model.stagedAttachments = [ComposerAttachmentItem(id: "a", fileName: "n.txt", mimeType: "text/plain", sizeLabel: "1 KB", localURI: "")]
+        let sent = await model.sendDraft()
+        XCTAssertFalse(sent)
+        XCTAssertTrue(live.host.calls("send_chat_approval").isEmpty)
+        XCTAssertTrue(live.host.calls("resolve_request").isEmpty)
+        XCTAssertEqual(model.sendErrorMessage, ThreadTypedApproval.needsTapMessage(locale: GoatL10n.activeLocale))
+    }
+
     func testMoreThanTheWordStillDeclinesWithFeedback() async throws {
         let live = try await Self.connected()
         let model = await openThread(live, [Self.approval("req-feedback")])

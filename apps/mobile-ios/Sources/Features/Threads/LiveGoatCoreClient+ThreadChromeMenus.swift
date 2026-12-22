@@ -8,12 +8,12 @@ struct ThreadChromeMenus: Sendable, Equatable {
 
 extension LiveGoatCoreClient {
     /// The project's saved scripts and the thread's terminals, from what the host already sent. Nil when the thread's
-    /// computer is unknown.
-    func threadChromeMenus(threadID: String) -> ThreadChromeMenus? {
+    /// computer is unknown. A thread this phone holds no card for has the project it was loaded with.
+    func threadChromeMenus(threadID: String, knownProjectID: String? = nil) -> ThreadChromeMenus? {
         guard let route = try? resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID) else { return nil }
         let projectID = frames.threadCardMetadata(
             environmentID: route.transportEnvID, rawThreadID: route.rawThreadID, remoteMachineNodeID: route.remoteMachine?.nodeID
-        )?.projectID
+        )?.projectID ?? knownProjectID
         return threadChromeMenus(route: route, projectID: projectID)
     }
 

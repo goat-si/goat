@@ -27,13 +27,18 @@ the slow connection lane.
   that request, so the card reads its text. A code cell's request stays a single call.
 - **Typed answers (NQ-06).** Same words and binding as Web and the bot chats, sent with `send_chat_approval`. One difference from
   Web: when "yes" cannot answer the card (computer use, several requests, a thread behind a hub, a phone without owner trust),
-  Web declines the request and sends the word. iOS keeps the text and asks for a tap. "No" still declines there.
+  Web declines the request and sends the word. iOS keeps the text and asks for a tap. "No" still declines there. The same goes
+  for "yes" with a file attached, and while a child thread also waits, because its card is drawn above this one.
 - **`/status` (TD-01).** One Context row. The composer stays without a usage row, as decided on 2026-12-22.
 
 ## Not in this lane
 
 - RP-01. The first page and the subscription moved to `LiveGoatCoreClient+ThreadOpen.swift` and `ensureThreadSubscribed`.
   `buildReadPageParamsJSON` already takes `includeInherited`.
+- New Task still preselects a signed-out provider's model when it is the project default or the last one used. The two lookups
+  in `NewTaskDraftViewModel.resolveConfiguration` need `&& !$0.isUnavailable`. That file belongs to another lane.
+- Opening Settings > Threads can still drop stars that only the phone has, because `HostModelFavoritesStore.save` rewrites the
+  phone's list from the computers alone. This was so before this lane.
 - New Task and bot model pickers keep stars on the phone until their owners pass `favorites:` to `ComposerModelPickerSheet`.
 - Bot chat approval cards have their own copy of the GP-11 fallback in `GoatBotApprovalModels.swift`.
 - A star set on another device while the picker is open shows the next time it opens.
@@ -41,6 +46,25 @@ the slow connection lane.
 
 ## Verification
 
-- Red on the base: 8 of the 9 cases in `Build25MenuComposerApprovalsTests` failed there. The ninth guards that longer text still
-  declines with feedback. The stop strip, star sync, history reader and context row had no API on the base to fail against.
+- Red on the base: 8 of the 9 cases first written in `Build25MenuComposerApprovalsTests` failed there. The ninth guards that
+  longer text still declines with feedback. The stop strip, star sync, history reader and context row had no API on the base to
+  fail against.
 - `swift build --build-tests`: 0 warnings.
+- `swift test`: 5175 tests, 85 skipped, 2 failures. Both fail the same way on the base on macOS:
+  `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway` and `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
+- `GOAT2Native` Debug simulator build: passed, no `.dSYM`.
+- `ios-swift-file-lines-over-800`: 0 / 0. `check-discipline`: 0 findings.
+- Headless pictures of the stop strip, history, status, model picker and approval card were looked at in Light, Dark and Korean.
+- NOT RUN: a paired simulator session against a live host.
+- NOT RUN: `scripts/check-ratchets.ts`, because `typescript` is not installed in this checkout. The native part ran on its own.
+
+## Review
+
+Round 1 found one P0 and one P1.
+
+- P0: a star tapped after a failed first load erased the stars only the phone had. Fixed, with a test that failed before.
+- P1: the New Task default, listed above. Handed to the integrator as a patch with a test.
+- P2, fixed with tests that failed before: scripts vanished for a thread without a card, "yes" was ambiguous beside a child's
+  card, and the stop strip missed direct preview tools.
+- P3, left: the stopped notice updates on the next redraw after a resume on the desktop, and the strip reads the whole feed when
+  no screen call is running.

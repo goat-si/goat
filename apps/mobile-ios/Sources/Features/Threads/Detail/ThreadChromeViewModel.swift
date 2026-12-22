@@ -114,14 +114,16 @@ public final class ThreadChromeViewModel {
         defer { isReadingMenus = false }
         repeat {
             needsMenuRead = false
-            guard let menus = await Self.menus(of: threadID, client: live) else { return }
+            guard let menus = await Self.menus(of: threadID, projectID: snapshot.projectId, client: live) else { return }
             if snapshot.projectScripts != menus.projectScripts { snapshot.projectScripts = menus.projectScripts }
             if snapshot.terminalSessions != menus.terminalSessions { snapshot.terminalSessions = menus.terminalSessions }
         } while needsMenuRead
     }
 
-    private nonisolated static func menus(of threadID: String, client: LiveGoatCoreClient) async -> ThreadChromeMenus? {
-        client.threadChromeMenus(threadID: threadID)
+    private nonisolated static func menus(
+        of threadID: String, projectID: String?, client: LiveGoatCoreClient
+    ) async -> ThreadChromeMenus? {
+        client.threadChromeMenus(threadID: threadID, knownProjectID: projectID)
     }
 
     /// Side-effect-free board availability probe: on live hosts sends a read-only `board_action`
