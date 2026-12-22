@@ -114,11 +114,16 @@ internal fun OpenSuggestedProject(route: GoatRoute.NewTaskProject, view: Default
     LaunchedEffect(view is DefaultMachineView.Ready) {
         if (view !is DefaultMachineView.Ready) return@LaunchedEffect
         val target = coreClient.newTaskCatalog.value.defaultMachine as? NewTaskDefaultMachine.Ready ?: return@LaunchedEffect
-        // The catalog may list the projects of a machine that just opened a moment later.
-        val catalog = withTimeoutOrNull(CATALOG_WAIT_MS) {
-            coreClient.newTaskCatalog.first { catalog -> catalog.projects.any { it.environmentId == target.environmentId } }
-        } ?: coreClient.newTaskCatalog.value
-        catalog.project(NewTaskProjectRef(environment, project))?.let { onOpen(projectOnDefaultMachine(catalog, it, target.environmentId)) }
+        val id = target.environmentId
+        val catalog = if (coreClient.newTaskCatalog.value.environment(id)?.fleet == null) {
+            // A paired computer that just connected still sends its projects; the chooser stays usable meanwhile.
+            coreClient.newTaskCatalog.first { id !in it.pendingProjectEnvironmentIds }
+        } else {
+            // The catalog may list the projects of a relayed machine that just opened a moment later; it may have none.
+            withTimeoutOrNull(CATALOG_WAIT_MS) { coreClient.newTaskCatalog.first { catalog -> catalog.projects.any { it.environmentId == id } } }
+                ?: coreClient.newTaskCatalog.value
+        }
+        catalog.project(NewTaskProjectRef(environment, project))?.let { onOpen(projectOnDefaultMachine(catalog, it, id)) }
     }
 }
 

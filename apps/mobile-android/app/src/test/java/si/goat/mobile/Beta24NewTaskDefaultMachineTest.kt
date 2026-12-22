@@ -446,6 +446,22 @@ class Beta24NewTaskDefaultMachineTest {
         assertTrue("nothing opens on another machine by itself", chooser.opened.isEmpty() && chooser.view is DefaultMachineView.Notice)
     }
 
+    @Test
+    fun st02_aPairedDefaultMachineThatStillSendsItsProjectsIsWaitedFor() = runBlocking<Unit> {
+        val phone = Phone()
+        phone.connect(BOX, "Linux box")
+        phone.live.switchActiveHost(HUB)
+        phone.projects(project())
+        phone.live.rememberNewTaskProject(NewTaskProjectRef(HUB, "goat"))
+        phone.settings("defaultExecutionMachine" to BOX)
+        val entry = resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1") as NewTaskEntry.OpenDefaultMachine
+        val chooser = Chooser(phone, defaultMachineRoute(entry.suggested))
+        assertTrue("opened before its projects are known", chooser.opened.isEmpty())
+        phone.projects(project("goat-on-box", root = "/srv/goat"), env = BOX)
+        chooser.settle()
+        assertEquals(listOf(BOX to "goat-on-box"), chooser.opened.map { it.environmentId to it.id })
+    }
+
     // ---- NQ-02: "Start from remote" ----
 
     @Test

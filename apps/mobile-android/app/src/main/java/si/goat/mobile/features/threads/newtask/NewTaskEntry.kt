@@ -177,7 +177,8 @@ fun resolveNewTaskEntry(
     val default = catalog.defaultMachine
     val chosenMachine = (default as? NewTaskDefaultMachine.Ready)?.takeIf { it.chosen }?.environmentId
     if (matched != null) {
-        val opened = chosenMachine == null || catalog.environment(chosenMachine)?.fleet == null || catalog.projects.any { it.environmentId == chosenMachine }
+        val opened = chosenMachine == null || catalog.projects.any { it.environmentId == chosenMachine } ||
+            (catalog.environment(chosenMachine)?.fleet == null && chosenMachine !in catalog.pendingProjectEnvironmentIds)
         if (default is NewTaskDefaultMachine.Unavailable || !opened) return NewTaskEntry.OpenDefaultMachine(matched.ref)
         val project = if (chosenMachine != null) projectOnDefaultMachine(catalog, matched, chosenMachine) else projectScopeSelectionTarget(projectScopeOf(catalog, matched), matched.environmentId, connectedIds)
         return NewTaskEntry.Draft(

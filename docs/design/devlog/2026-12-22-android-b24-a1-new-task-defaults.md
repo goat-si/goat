@@ -62,6 +62,8 @@ Mounted screens need a JVM of their own and a list in `app/build.gradle.kts`, so
 - Review round 1 of `4466fc3a50` (separate session, read-only): FAIL with three P1. The project ignored the chosen default machine,
   relayed machines ignored "Start from remote", and the last project was lost at a restart. All three are fixed, and so are a lost
   answer that froze the defaults, a runtime mode that pinned the model, and queued drafts of an earlier version.
+- Review round 2 of `179ad8662f`: PASS, no P0 or P1. Two P2 and one P3 were fixed afterwards and not reviewed again: a paired default
+  machine is waited for until its projects arrived, and the automatic open gives way once the person left, picked or searches.
 - Full `testPreviewDebugUnitTest` on `4466fc3a50`, JDK 17: 3787 tests and 641 isolated screen tests, 0 failures, 14 skipped.
 - Choose project was drawn headless in Light (machine not available) and Dark (machine did not open) and looked at.
 - NOT RUN: a real phone or emulator, the dev and production flavors, a release build.
