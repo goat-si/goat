@@ -8,7 +8,7 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 140 of the 191 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+- Observed: 150 of the 203 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
   and 7 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
@@ -30,9 +30,10 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 - (lane) A value only counts as compared or type-tested when nothing calls or indexes it (`1 === Object[k](window)`).
 - (lane) A method named `eval` may be defined in an object literal only. In a class body the guard cannot tell a definition from a
   call before a block (a field named `class`, then `static {`), so that stays refused, as on the baseline.
-- (lane) Five rules find aliases the baseline did not: `Object.create`, `new Proxy`, a name in `?.['name']`, a statement ended by a line break
+- (lane) Six rules find aliases the baseline did not: `Object.create`, `new Proxy`, a name in `?.['name']`, a callback after a
+  spread, a statement ended by a line break
   (`const d = document`, then `d[k]`), and a frame's window or document read off a known document. A name can stand for a document and
-  a window, and a new alias of one kind can hide the other. So where one of the five applied, the guard judges the expression a
+  a window, and a new alias of one kind can hide the other. So where one of the six applied, the guard judges the expression a
   second time without them, and refuses it if either look does. It then finds at least what the baseline finds.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
@@ -51,21 +52,23 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 | `goat2_bu2_desktop_sec_eval_perms_stealth` | Browser hardening lane | All of the above | see the PR (2026-12-23) |
 
 ## Verification Proofs
-Linux x64, 2026-12-22, on the reviewed tree:
-- `cd packages/secret-redaction && npx tsc -p tsconfig.json && npx vitest run`: 597 passed, 0 failed.
-- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo test -p goat2-host-screen --lib`: 879 passed,
-  0 failed, 1 ignored. Both guards run the same case file.
+Linux x64, 2026-12-22, with `origin/goat2` at `43f8894414` (#7069, #7073) merged in:
+- `cd packages/secret-redaction && npx tsc -p tsconfig.json && npx vitest run`: 602 passed, 0 failed.
+- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo test -p goat2-host-screen --lib`: 918 passed,
+  0 failed, 1 ignored. `cargo test -p goat2-secret-redaction`: 23 passed. Both guards run the same case file.
 - `cd apps/desktop && npx tsc -p tsconfig.json`: clean.
-  `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 865 passed, 0 failed, 1 skipped,
+  `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 905 passed, 0 failed, 1 skipped,
   2 cancelled. The cancelled two (`reclaims after an abandoned admission expires` and
   `forgets in-memory certificate approvals and clears session hooks on release`) are cancelled on the baseline too.
-- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 12 ms at 4K characters, 67 ms at 15K, 70 ms at 60K, 154 ms at 180K. The
-  slowest shape found, a chain of aliases in reverse order without semicolons, takes 119 ms at 10K and 464 ms at 47K.
-- 2,779 evaluate expressions and code spans found in this repository, old guard against new: 13 newly refused, 0 newly allowed.
-- Scratch fuzz (600,000 mutations of the shared cases): the two guards never differed. The 78,039 valid expressions they allowed ran
-  in an empty context with fake secrets. 5 read one, and the baseline allows all 5: `JSON.stringify` of a window without a replacer,
-  which throws in a browser, and a spread document, which holds no `cookie` there. The same run finds the reviewers' P1 forms in
-  the commits they reviewed.
+  In one of two runs the suite in `ScreenTabChromium.test.ts` could not remove its temporary Chrome profile after its four tests
+  had passed. Run alone it passed 4 of 4 times.
+- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 10 ms at 4K characters, 33 ms at 15K, 59 ms at 60K, 129 ms at 180K. The
+  slowest shape found, a chain of aliases in reverse order without semicolons, takes 113 ms at 10K and 450 ms at 47K.
+- 2,869 evaluate expressions and code spans found in this repository, old guard against new: 14 newly refused, 0 newly allowed.
+- Scratch fuzz (600,000 mutations of the shared cases): the two guards never differed. The 74,569 valid expressions they allowed ran
+  in an empty context with fake secrets. None that a baseline guard refuses read one or ran hidden text. 19 that the baseline
+  allows too did: most call `JSON.stringify` on a window without a replacer, which throws in a browser, and the rest are forms
+  listed under Open Gaps. The same run finds the reviewers' P1 forms in the commits they reviewed.
 - One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
 - First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
 - Second independent review (`68712bd555`): 0 P0, 3 P1 (`o.class` before a block, `Object[k](window)` after `;` or `?`, raw text of tagged
@@ -79,8 +82,8 @@ Linux x64, 2026-12-22, on the reviewed tree:
   `let w = document`, `w.title`, `w = window; w.document[k]`). Fixed by the second look above. Its P2, a frame's window read off
   `document.querySelector(...)`, is closed too.
 - Its fifth round (`51b6ea3485`): 0 P0, 1 P1 (`window?.['frame1'][s]`, which only the baseline's TypeScript guard refused). Fixed by making
-  the reading of `?.['name']` the fifth rule above. While checking it, the fuzz found that `window?.[s]` passed both guards, on the
-  baseline too. That is closed as well.
+  the reading of `?.['name']` one of the rules above. While checking it, the fuzz found that `window?.[s]` passed both guards, on the
+  baseline too, and later that a spread hid what follows it (`[...document[k]]`, `[...localStorage.t]`). Both are closed as well.
 
 NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 
