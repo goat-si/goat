@@ -43,6 +43,8 @@ struct FakeHelper {
     start_delay: Mutex<Duration>,
     /// How long slack/stop takes (to hold a bridge stop open while shutdown races it).
     stop_delay: Mutex<Duration>,
+    /// Requests of this method never answer.
+    held: Mutex<Option<&'static str>>,
 }
 
 #[derive(Default)]
@@ -89,6 +91,10 @@ impl SlackTransport for FakeHelper {
         let delay = *self.stop_delay.lock().unwrap();
         if method == "slack/stop" && !delay.is_zero() {
             tokio::time::sleep(delay).await;
+        }
+        let held = *self.held.lock().unwrap() == Some(method);
+        if held {
+            std::future::pending::<()>().await;
         }
         answer
     }
@@ -183,6 +189,7 @@ async fn harness_build(
         answer: Mutex::new(Box::new(default_answer)),
         start_delay: Mutex::new(Duration::ZERO),
         stop_delay: Mutex::new(Duration::ZERO),
+        held: Mutex::default(),
     });
     let events: Arc<Mutex<Option<mpsc::UnboundedSender<SlackBridgeEvent>>>> = Arc::default();
     let factory: TransportFactory = {
