@@ -73,7 +73,10 @@ internal object ThreadLiveCommandOutput {
 
     /** The newest lines that hold text. */
     fun tail(raw: String, maxLines: Int = PREVIEW_LINES): List<String> {
-        return plainText(raw.takeLast(PREVIEW_SOURCE_CHARS)).lineSequence().filter { it.isNotBlank() }.toList().takeLast(maxLines)
+        val recent = raw.takeLast(PREVIEW_SOURCE_CHARS)
+        // A cut can land inside a line or an escape sequence, so start at the next line when there is one.
+        val whole = if (recent.length == raw.length) recent else recent.substringAfter('\n', "").ifBlank { recent }
+        return plainText(whole).lineSequence().filter { it.isNotBlank() }.toList().takeLast(maxLines)
     }
 
     /** The index after the escape sequence at [start]; the end of the text when its rest has not arrived yet. */
@@ -140,7 +143,10 @@ internal fun ThreadCommandOutputBlock(output: String, running: Boolean, modifier
             snapshotFlow { Triple(scroll.value, scroll.maxValue, scroll.isScrollInProgress) }.collect { (value, end, moving) ->
                 if (moving) {
                     if (value != last) following = value >= end
-                } else if (following && value < end) {
+                } else if (value >= end) {
+                    // A quick flick can reach the end between two frames, so resting there counts too.
+                    following = true
+                } else if (following) {
                     try {
                         scroll.scrollTo(end)
                     } catch (_: CancellationException) {

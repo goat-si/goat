@@ -317,6 +317,12 @@ class Beta22ToolsMediaTextSizeTablesTest {
             shown.value = true
             screen.settle()
             assertEquals("stays when the row comes back", place, screen.outputScroll().value)
+
+            screen.flickOutput(-90f)
+            screen.outputScroll().let { assertEquals("the flick reaches the end", it.max, it.value) }
+            grow(340)
+            screen.settle()
+            screen.outputScroll().let { assertEquals("follows again after a flick to the end", it.max, it.value) }
         }
     }
 
@@ -375,6 +381,8 @@ class Beta22ToolsMediaTextSizeTablesTest {
         assertEquals(listOf("c", "d", "e"), ThreadLiveCommandOutput.tail("a\nb\nc\n\nd\n  \ne\n"))
         assertEquals(listOf("line 9998", "line 9999", "line 10000"), ThreadLiveCommandOutput.tail(lines(10_000)))
         assertEquals(emptyList<String>(), ThreadLiveCommandOutput.tail("\n\n"))
+        val colored = "\u001b[38;5;196m".repeat(2_000) + "red\nnewest"
+        assertEquals("no half of a color code", listOf("newest"), ThreadLiveCommandOutput.tail(colored))
         assertEquals("a line longer than the scan still shows", 1, ThreadLiveCommandOutput.tail("x".repeat(20_000) + "\n").size)
     }
 

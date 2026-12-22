@@ -134,6 +134,20 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         settle()
     }
 
+    /** One quick swipe of [dy] dp; every touch arrives before the next frame. */
+    fun flickOutput(dy: Float) {
+        val (view, area) = outputArea()
+        val center = area.boundsInRoot.center
+        val distance = dy * activity.resources.displayMetrics.density
+        fun touch(action: Int, step: Int) {
+            view.dispatchTouchEvent(MotionEvent.obtain(0L, step * 5L, action, center.x, center.y + distance * step / 4f, 0))
+        }
+        touch(MotionEvent.ACTION_DOWN, 0)
+        for (step in 1..4) touch(MotionEvent.ACTION_MOVE, step)
+        touch(MotionEvent.ACTION_UP, 4)
+        repeat(10) { settle() }
+    }
+
     /** The scroll area around the command output, not the feed's own list. */
     fun outputScroll(): OutputScroll {
         val area = outputArea().second
