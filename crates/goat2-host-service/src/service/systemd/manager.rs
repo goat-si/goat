@@ -371,19 +371,23 @@ pub(in crate::service) fn bad_binary(exe: &Path) -> bool {
         || in_cargo_build_dir(exe)
 }
 
-/// Cargo tags the root of every build directory with a `CACHEDIR.TAG`, whatever
+/// A test or dev binary in a Cargo build directory is refused like one under `target/`, whatever
 /// `CARGO_TARGET_DIR` names it (the lidge CI cache `~/.cache/goat-ci-target` has no `target`
-/// component), so a test or dev binary built there is refused like one under `target/`.
+/// component). Cargo writes `CACHEDIR.TAG` only into a target directory it created itself, and
+/// lidge pre-creates its folder, so the profile directory's build lock (`.cargo-lock`) and
+/// fingerprint folder (`.fingerprint`), written on every build, mark it as well.
 fn in_cargo_build_dir(exe: &Path) -> bool {
     exe.ancestors().skip(1).any(|dir| {
-        std::fs::read_to_string(dir.join("CACHEDIR.TAG"))
-            .is_ok_and(|tag| tag.contains("created by cargo"))
+        dir.join(".cargo-lock").is_file()
+            || dir.join(".fingerprint").is_dir()
+            || std::fs::read_to_string(dir.join("CACHEDIR.TAG"))
+                .is_ok_and(|tag| tag.contains("created by cargo"))
     })
 }
 
 #[cfg(test)]
 mod bad_binary_tests {
-    use super::in_cargo_build_dir;
+    use super::{bad_binary, in_cargo_build_dir};
 
     #[test]
     fn a_binary_in_a_cargo_tagged_build_dir_of_any_name_is_refused() {
@@ -398,6 +402,32 @@ mod bad_binary_tests {
         )
         .unwrap();
         assert!(in_cargo_build_dir(&exe));
+    }
+
+    /// lidge pre-creates `~/.cache/goat-ci-target`, so Cargo never tags it: its profile
+    /// directory's build lock alone refuses the binary. The fixture lives in the crate folder,
+    /// outside every temporary directory and `target` component, so only the lock can refuse it.
+    #[test]
+    fn a_binary_in_a_precreated_untagged_build_dir_is_refused_by_its_cargo_lock() {
+        let root = tempfile::Builder::new()
+            .prefix(".bad-binary-fixture-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let profile = root.path().join("goat-ci-target/debug");
+        std::fs::create_dir_all(&profile).unwrap();
+        let exe = profile.join("goat2-host");
+        assert!(!bad_binary(&exe), "no Cargo marker yet: {}", exe.display());
+        std::fs::write(profile.join(".cargo-lock"), "").unwrap();
+        assert!(!root.path().join("goat-ci-target/CACHEDIR.TAG").exists());
+        assert!(bad_binary(&exe));
+    }
+
+    #[test]
+    fn a_binary_beside_a_cargo_fingerprint_folder_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("goat-ci-target/debug");
+        std::fs::create_dir_all(profile.join(".fingerprint")).unwrap();
+        assert!(in_cargo_build_dir(&profile.join("goat2-host")));
     }
 
     #[test]
