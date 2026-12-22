@@ -40,6 +40,10 @@ struct ThreadDetailLiveStateModifier: ViewModifier {
         "\(viewModel.loadTaskKey)|\(viewModel.isDetailLoaded)|\(viewModel.isMachineOffline)|\(viewModel.connection.phase)"
     }
 
+    private var missingBranchKey: String? {
+        viewModel.branchState.projection.isActiveBranchMissing ? "\(viewModel.loadTaskKey)|\(viewModel.oldestHistorySeq ?? 0)" : nil
+    }
+
     private var queueHoldKey: String {
         "\(viewModel.loadTaskKey)|\(viewModel.canHoldQueue)|\(viewModel.queueRevision ?? 0)"
     }
@@ -51,6 +55,7 @@ struct ThreadDetailLiveStateModifier: ViewModifier {
                 await viewModel.refreshContextUsage()
             }
             .task(id: branchSupportKey) { await viewModel.refreshBranchSupport() }
+            .task(id: missingBranchKey) { await viewModel.loadActiveBranch() }
             .task(id: queueHoldKey) { await viewModel.refreshQueueHold() }
             .onChange(of: viewModel.loadState) { _, _ in
                 viewModel.applyBranchProjection()

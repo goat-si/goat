@@ -30,6 +30,9 @@ struct ThreadBranchProjection: Sendable, Equatable {
     /// Runs known to sit on another branch. A run the loaded page does not know is never listed.
     var hiddenRunIDs: Set<String> = []
     var hiddenMessageIDs: Set<String> = []
+    /// The loaded page has nothing of the active branch, only turns of the one that was left.
+    var isActiveBranchMissing = false
+    var steerMessageIDs: Set<String> = []
     /// Inputs seen in the log. The feed can lend a queued input the run before it, so the map above wins over the feed.
     var knownInputIDs: Set<String> = []
 
@@ -45,9 +48,10 @@ struct ThreadBranchProjection: Sendable, Equatable {
         return runID.map(hiddenRunIDs.contains) ?? false
     }
 
-    /// The loaded thread with only its active branch, for the feed, Find and the scroll target.
+    /// The loaded thread with only its active branch, for the feed, Find and the scroll target. While that branch is not
+    /// loaded the thread stays as it is: hiding the rest would leave a blank page that cannot scroll to older turns.
     func visible(_ detail: ThreadDetailSnapshot) -> ThreadDetailSnapshot {
-        guard hasBranches, !(hiddenRunIDs.isEmpty && hiddenMessageIDs.isEmpty) else { return detail }
+        guard hasBranches, !isActiveBranchMissing, !(hiddenRunIDs.isEmpty && hiddenMessageIDs.isEmpty) else { return detail }
         var removedIDs = hiddenMessageIDs
         let entries = detail.feed?.entries.filter { entry in
             let hidden: Bool = switch entry {
@@ -106,6 +110,8 @@ private struct ThreadBranchTreeBuilder {
     private var headByInput: [String: String?] = [:]
     private var personInputs: Set<String> = []
     private var steers: Set<String> = []
+    /// Runs with a line on this page, as opposed to runs a branch line only names.
+    private var loadedRuns: Set<String> = []
 
     mutating func read(_ line: [String: Any]) {
         let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) ?? 0
@@ -131,6 +137,7 @@ private struct ThreadBranchTreeBuilder {
             if let activeHead { touch(activeHead, seq) }
         case "run.started":
             guard let runID else { return }
+            loadedRuns.insert(runID)
             for id in (line["inputIds"] as? [String]) ?? [] { runByInput[id] = runID }
             if nodes[runID] == nil { addNode(runID, parent: headParent, seq: seq) } else { touch(runID, seq) }
             activeHead = runID
@@ -178,6 +185,7 @@ private struct ThreadBranchTreeBuilder {
 
     /// A page that starts inside a turn has that turn's work but not its `run.started`.
     private mutating func adoptRunningTurn(_ runID: String, _ seq: UInt64) {
+        loadedRuns.insert(runID)
         guard !headIsKnown, nodes[runID] == nil else { return }
         addNode(runID, parent: .unknown, seq: seq)
         activeHead = runID
@@ -199,6 +207,7 @@ private struct ThreadBranchTreeBuilder {
     func projection() -> ThreadBranchProjection {
         var result = ThreadBranchProjection()
         result.runIDByMessageID = runByInput
+        result.steerMessageIDs = steers
         result.knownInputIDs = Set(runByInput.keys).union(headByInput.keys)
         result.editableMessageIDs = Set(personInputs.filter { id in
             !steers.contains(id) && runByInput[id].map { nodes[$0] != nil } ?? false
@@ -239,6 +248,11 @@ private struct ThreadBranchTreeBuilder {
 
         result.hiddenRunIDs = Set(nodes.keys).subtracting(result.activeRunIDs)
         let hiddenRuns = result.hiddenRunIDs
+        result.isActiveBranchMissing = !hiddenRuns.isEmpty && activeHead.map { !loadedRuns.contains($0) } ?? false
+        if result.isActiveBranchMissing, result.rejoinRunID == nil {
+            // Nothing of the active branch is here to switch from, so the way back is the newest turn on the page.
+            result.rejoinRunID = ordered.last { hiddenRuns.contains($0.key) }?.key
+        }
         result.hiddenMessageIDs = result.knownInputIDs.filter { id in
             if let run = runByInput[id] { return hiddenRuns.contains(run) }
             // An input no run took yet belongs to the branch it was written on.

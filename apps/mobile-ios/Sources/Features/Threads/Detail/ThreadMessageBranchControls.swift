@@ -34,6 +34,10 @@ enum ThreadBranchL10n {
         pick("Rewound to an earlier point. Send a message to start a new branch.",
              "이전 시점으로 되돌아왔습니다. 메시지를 보내면 새 분기가 시작됩니다.", locale)
     }
+    static func notLoaded(_ locale: Locale) -> String {
+        pick("The selected branch is further back and is not loaded yet. These messages are from another branch.",
+             "선택한 분기는 더 이전에 있어 아직 불러오지 못했습니다. 지금 보이는 메시지는 다른 분기의 내용입니다.", locale)
+    }
     static func goBack(_ locale: Locale) -> String { pick("Return", "원래 분기로 돌아가기", locale) }
     static func rewindFailed(_ locale: Locale) -> String { pick("Could not rewind conversation", "대화를 되돌리지 못했어요", locale) }
     static func switchFailed(_ locale: Locale) -> String { pick("Could not switch branch", "분기를 전환하지 못했어요", locale) }
@@ -84,30 +88,34 @@ struct ThreadMessageBranchSwitcher: View {
     }
 }
 
-/// Shown while the thread is rewound and no new message was sent (web `RewoundBranchBanner`).
+/// Shown while the active branch is not on the loaded page, or while the thread is rewound and no new message was sent (web `RewoundBranchBanner`).
 struct ThreadRewoundBranchBannerView: View {
     let viewModel: ThreadDetailViewModel
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var environmentLocale
 
     var body: some View {
-        if viewModel.canShowBranchControls, let target = viewModel.branchState.projection.rejoinRunID {
+        let projection = viewModel.branchState.projection
+        let target = viewModel.canShowBranchControls ? projection.rejoinRunID : nil
+        if projection.isActiveBranchMissing || target != nil {
             let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale)
             HStack(spacing: 10) {
                 Image(systemName: "arrow.uturn.backward")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
-                Text(ThreadBranchL10n.rewound(locale))
+                Text(projection.isActiveBranchMissing ? ThreadBranchL10n.notLoaded(locale) : ThreadBranchL10n.rewound(locale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(ThreadBranchL10n.goBack(locale)) {
-                    Task { await viewModel.switchBranch(targetRunID: target) }
+                if let target {
+                    Button(ThreadBranchL10n.goBack(locale)) {
+                        Task { await viewModel.switchBranch(targetRunID: target) }
+                    }
+                    .font(GoatTokens.Typography.caption.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .buttonStyle(.plain)
+                    .disabled(!viewModel.canUseBranchControls)
                 }
-                .font(GoatTokens.Typography.caption.weight(.semibold))
-                .foregroundStyle(palette.foreground.color)
-                .buttonStyle(.plain)
-                .disabled(!viewModel.canUseBranchControls)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

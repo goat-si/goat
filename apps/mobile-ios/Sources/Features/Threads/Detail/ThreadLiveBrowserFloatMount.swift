@@ -39,7 +39,7 @@ struct ThreadLiveBrowserFloatMount: View {
                 .id("\(thread.environmentId)|\(thread.threadId)")
                 .padding(.top, 8)
                 .padding(.trailing, 12)
-                .onAppear { layersAtAppear = navigator.presentations.count }
+                .onAppear { if layersAtAppear == nil { layersAtAppear = navigator.presentations.count } }
             }
         }
     }

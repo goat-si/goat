@@ -228,6 +228,7 @@ public final class ThreadBranchState {
     /// The paired host owns this thread, rather than a peer it relays to.
     var isDirectHostThread = false
     var hostSupportsBranching = false
+    @ObservationIgnored var lastVisible: (input: ThreadDetailSnapshot, projection: ThreadBranchProjection, output: ThreadDetailSnapshot)?
 
     public init() {}
 }
@@ -274,20 +275,39 @@ extension ThreadDetailViewModel {
         branchState.hostSupportsBranching = serves
     }
 
+    /// Pages back until the active branch's own turns are loaded. Stops when the host or the phone's page cache has no more.
+    func loadActiveBranch() async {
+        while branchState.projection.isActiveBranchMissing, hasMoreHistory, !Task.isCancelled {
+            guard await loadOlderHistory() else { return }
+            await refreshBranchProjection()
+        }
+    }
+
     /// The feed's messages on the active branch, queued ones last.
     var branchVisibleMessages: [ThreadMessageItem] { feedDetail.map(branchVisibleDetail)?.messages ?? [] }
 
-    func branchVisibleDetail(_ detail: ThreadDetailSnapshot) -> ThreadDetailSnapshot { branchState.projection.visible(detail) }
+    /// Keeps the last result, so scrolling and typing hand the feed the same arrays instead of filtering again.
+    func branchVisibleDetail(_ detail: ThreadDetailSnapshot) -> ThreadDetailSnapshot {
+        let state = branchState
+        let projection = state.projection
+        guard projection.hasBranches else { return detail }
+        if let last = state.lastVisible, last.projection == projection, last.input == detail { return last.output }
+        let output = projection.visible(detail)
+        state.lastVisible = (detail, projection, output)
+        return output
+    }
 
     /// The run an edit of this message replaces, or nil when the message cannot be edited here.
     func branchEditRunID(forMessageID id: String) -> String? {
-        guard canShowBranchControls, branchState.projection.editableMessageIDs.contains(id) else { return nil }
-        return branchState.projection.runIDByMessageID[id]
+        let projection = branchState.projection
+        guard canShowBranchControls, projection.editableMessageIDs.contains(id),
+              let runID = projection.runIDByMessageID[id], !projection.hiddenRunIDs.contains(runID) else { return nil }
+        return runID
     }
 
     func branchSiblings(forMessageID id: String) -> ThreadBranchSiblings? {
         let projection = branchState.projection
-        guard canShowBranchControls, projection.editableMessageIDs.contains(id), let runID = projection.runIDByMessageID[id] else { return nil }
+        guard canShowBranchControls, !projection.steerMessageIDs.contains(id), let runID = projection.runIDByMessageID[id] else { return nil }
         return projection.siblingsByRunID[runID]
     }
 

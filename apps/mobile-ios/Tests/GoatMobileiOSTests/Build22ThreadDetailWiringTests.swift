@@ -77,7 +77,7 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
                 .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
                 .first { $0["type"] as? String == "subscribe_host_status" }?["subId"] as? String
         }
-        guard await waitUntilPolled("host status subscription", timeout: .seconds(3), { subscription() != nil }) else {
+        guard await waitUntilPolled("host status subscription", { subscription() != nil }) else {
             refresh.cancel()
             return
         }
@@ -260,6 +260,39 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         let back = vm.branchVisibleDetail(try XCTUnwrap(vm.feedDetail))
         XCTAssertEqual(back.messages.map(\.id), ["in_1", "reply-run_1", "in_2", "reply-run_2"])
         XCTAssertNotEqual(back.feed?.latestRun?.runID, "run_4")
+    }
+
+    /// The newest page can hold only the branch that was left. Hiding all of it would leave a blank thread with no way back.
+    func testThreadIsNeverBlankWhileItsActiveBranchIsNotLoaded() async throws {
+        let host = try await makeHost()
+        let servesOlder = LockedBox(false)
+        host.bridge.rpcResponder = { method, params in
+            guard method == "read_page" else { return (true, "{}", nil) }
+            let before = LiveGoatCoreClientProjections.uint64Value(LiveGoatCoreClientProjections.parseJSONObject(params)?["before"])
+            let isOlder = before.map { $0 <= 8 } ?? false
+            let rewind = Self.switched(7, head: nil, before: "run_1")
+            let lines = isOlder ? (servesOlder.value ? Self.olderBranchLines + [rewind] : []) : Self.newestBranchLines
+            return (true, Self.json(["type": "page", "threadId": "thr-1", "lines": lines, "hasMore": !isOlder]), nil)
+        }
+        let vm = ThreadDetailViewModel(threadID: "env-1::thr-1", machineID: "env-1", client: host.client)
+        await vm.load()
+        await vm.refreshBranchProjection()
+        XCTAssertTrue(vm.branchState.projection.isActiveBranchMissing)
+        XCTAssertEqual(vm.branchVisibleMessages.map(\.id), ["in_2", "reply-run_2"], "The other branch stays readable until the active one loads")
+        XCTAssertNil(vm.branchEditRunID(forMessageID: "in_2"), "A turn of the branch that was left is not edited")
+
+        servesOlder.withLock { $0 = true }
+        await vm.loadActiveBranch()
+        XCTAssertFalse(vm.branchState.projection.isActiveBranchMissing)
+        XCTAssertEqual(vm.branchVisibleMessages.map(\.id), ["in_1", "reply-run_1"])
+    }
+
+    private nonisolated static var olderBranchLines: [[String: Any]] {
+        [created] + turn(2, run: "run_1", input: "in_1", text: "First try")
+    }
+
+    private nonisolated static var newestBranchLines: [[String: Any]] {
+        turn(8, run: "run_2", input: "in_2", text: "Second try") + [switched(13, head: "run_1")]
     }
 
     func testBranchControlsNeedTheThreadsOwnHostAndItsBranchingFlag() async throws {

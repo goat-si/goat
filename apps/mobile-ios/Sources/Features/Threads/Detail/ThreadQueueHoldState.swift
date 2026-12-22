@@ -44,6 +44,7 @@ extension ThreadDetailViewModel {
             let snapshot = try await queue.listThreadQueuedInputs(threadID: inlineDiffScopedThreadID)
             guard request == state.request else { return }
             state.isHeld = snapshot.held
+            if snapshot.queueRevision > state.answeredRevision { state.showsConflict = false }
             adoptQueueRevision(snapshot.queueRevision)
         } catch {
             GoatCoreLog.info("Queue hold state not read for \(threadID): \(error.localizedDescription)")
