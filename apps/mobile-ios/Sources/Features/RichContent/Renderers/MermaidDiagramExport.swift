@@ -47,3 +47,73 @@ enum MermaidDiagramExport {
         try? FileManager.default.removeItem(at: folder)
     }
 }
+
+/// Fullscreen sheet displaying a Pele-rendered or pre-rendered Mermaid SVG via hardened `LiveHtmlWebView`.
+/// Dismisses cleanly if `fragment` becomes unavailable while presented.
+struct MermaidSVGFullscreenSheet: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    let fragment: String?
+    let diagramType: MermaidDiagramType
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
+        let title = "Mermaid · \(diagramType.displayName)"
+
+        NavigationStack {
+            Group {
+                if let fragment {
+                    LiveHtmlWebView(
+                        fragment: fragment,
+                        mode: .svg,
+                        chromeStyle: .embedded,
+                        title: title,
+                        fullscreen: true
+                    )
+                    .background(palette.screen.color.ignoresSafeArea())
+                } else {
+                    Color.clear
+                        .onAppear { onDismiss() }
+                }
+            }
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isKorean ? "완료" : "Done") {
+                        onDismiss()
+                    }
+                    .accessibilityLabel(isKorean ? "\(title) 닫기" : "Close \(title)")
+                }
+            }
+        }
+        .presentationSizing(.page)
+    }
+}
+
+/// Observes `LiveHtmlWebViewPoolCoordinator.shared` solely for SVG-backed Mermaid cards so
+/// tap-to-expand is disabled at render time (`isEnabled: isActive`) whenever the slot is LRU-evicted,
+/// preventing a synchronous tap-up race with `LiveHtmlWebView`'s Restore button.
+struct MermaidSVGTapExpandHost<Content: View>: View {
+    @ObservedObject private var pool = LiveHtmlWebViewPoolCoordinator.shared
+    let slotID: String
+    let onExpand: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let isActive = MermaidDiagramView.shouldTriggerSVGTapExpand(
+            slotID: slotID,
+            isSlotActive: pool.isActive(slotID: slotID)
+        )
+        content()
+            .simultaneousGesture(
+                TapGesture().onEnded { onExpand() },
+                isEnabled: isActive
+            )
+    }
+}

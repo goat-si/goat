@@ -8,7 +8,7 @@ import AppKit
 
 // MARK: - Mermaid Diagram Types & Theme Variables (RN MermaidCodeBlock Parity)
 
-/// Supported Mermaid diagram families matching `DESIGN.md` and RN `MermaidCodeBlock.tsx`.
+/// Supported Mermaid diagram families matching `DESIGN.md`, RN `MermaidCodeBlock.tsx`, and `pele 1.8.0` (all 33 types).
 public enum MermaidDiagramType: String, Sendable, Equatable, Hashable, CaseIterable {
     case flowchart
     case sequence
@@ -16,7 +16,37 @@ public enum MermaidDiagramType: String, Sendable, Equatable, Hashable, CaseItera
     case classDiagram
     case erDiagram
     case xyChart
+    case pie
+    case gantt
+    case gitGraph
+    case mindmap
+    case timeline
+    case journey
+    case quadrantChart
+    case requirement
+    case c4
+    case sankey
+    case block
+    case packet
+    case kanban
+    case architecture
+    case radar
+    case treemap
+    case info
+    case agentflow
+    case usecase
+    case railroad
+    case treeView
+    case venn
+    case cynefin
+    case wardley
+    case swimlane
+    case ishikawa
+    case eventmodeling
     case unknown
+
+    /// All 33 concrete Mermaid diagram families supported offline via `pele 1.8.0`.
+    public static let allSupportedTypes: [MermaidDiagramType] = allCases.filter { $0 != .unknown }
 
     public var displayName: String {
         switch self {
@@ -26,8 +56,204 @@ public enum MermaidDiagramType: String, Sendable, Equatable, Hashable, CaseItera
         case .classDiagram: return "Class"
         case .erDiagram: return "ER Diagram"
         case .xyChart: return "XY Chart"
+        case .pie: return "Pie Chart"
+        case .gantt: return "Gantt"
+        case .gitGraph: return "Git Graph"
+        case .mindmap: return "Mindmap"
+        case .timeline: return "Timeline"
+        case .journey: return "User Journey"
+        case .quadrantChart: return "Quadrant Chart"
+        case .requirement: return "Requirement"
+        case .c4: return "C4 Diagram"
+        case .sankey: return "Sankey"
+        case .block: return "Block"
+        case .packet: return "Packet"
+        case .kanban: return "Kanban"
+        case .architecture: return "Architecture"
+        case .radar: return "Radar Chart"
+        case .treemap: return "Treemap"
+        case .info: return "Info"
+        case .agentflow: return "Agentflow"
+        case .usecase: return "Use Case"
+        case .railroad: return "Railroad"
+        case .treeView: return "Tree View"
+        case .venn: return "Venn"
+        case .cynefin: return "Cynefin"
+        case .wardley: return "Wardley Map"
+        case .swimlane: return "Swimlane"
+        case .ishikawa: return "Ishikawa"
+        case .eventmodeling: return "Event Modeling"
         case .unknown: return "Diagram"
         }
+    }
+
+    /// Canonical `pele 1.8.0` `DiagramType` string identifier.
+    public var peleTypeName: String? {
+        switch self {
+        case .flowchart: return "flowchart"
+        case .sequence: return "sequence"
+        case .state: return "state"
+        case .classDiagram: return "class"
+        case .erDiagram: return "er"
+        case .xyChart: return "xychart"
+        case .pie: return "pie"
+        case .gantt: return "gantt"
+        case .gitGraph: return "gitGraph"
+        case .mindmap: return "mindmap"
+        case .timeline: return "timeline"
+        case .journey: return "journey"
+        case .quadrantChart: return "quadrantChart"
+        case .requirement: return "requirement"
+        case .c4: return "c4"
+        case .sankey: return "sankey"
+        case .block: return "block"
+        case .packet: return "packet"
+        case .kanban: return "kanban"
+        case .architecture: return "architecture"
+        case .radar: return "radar"
+        case .treemap: return "treemap"
+        case .info: return "info"
+        case .agentflow: return "agentflow"
+        case .usecase: return "usecase"
+        case .railroad: return "railroad"
+        case .treeView: return "treeView"
+        case .venn: return "venn"
+        case .cynefin: return "cynefin"
+        case .wardley: return "wardley"
+        case .swimlane: return "swimlane"
+        case .ishikawa: return "ishikawa"
+        case .eventmodeling: return "eventmodeling"
+        case .unknown: return nil
+        }
+    }
+
+    /// Maps a `pele 1.8.0` `DiagramType` identifier back to `MermaidDiagramType`.
+    public init(peleType: String) {
+        switch peleType {
+        case "flowchart": self = .flowchart
+        case "sequence": self = .sequence
+        case "state": self = .state
+        case "class": self = .classDiagram
+        case "er": self = .erDiagram
+        case "xychart": self = .xyChart
+        case "pie": self = .pie
+        case "gantt": self = .gantt
+        case "gitGraph": self = .gitGraph
+        case "mindmap": self = .mindmap
+        case "timeline": self = .timeline
+        case "journey": self = .journey
+        case "quadrantChart": self = .quadrantChart
+        case "requirement": self = .requirement
+        case "c4": self = .c4
+        case "sankey": self = .sankey
+        case "block": self = .block
+        case "packet": self = .packet
+        case "kanban": self = .kanban
+        case "architecture": self = .architecture
+        case "radar": self = .radar
+        case "treemap": self = .treemap
+        case "info": self = .info
+        case "agentflow": self = .agentflow
+        case "usecase": self = .usecase
+        case "railroad": self = .railroad
+        case "treeView": self = .treeView
+        case "venn": self = .venn
+        case "cynefin": self = .cynefin
+        case "wardley": self = .wardley
+        case "swimlane": self = .swimlane
+        case "ishikawa": self = .ishikawa
+        case "eventmodeling": self = .eventmodeling
+        default: self = .unknown
+        }
+    }
+
+    // Hoisted detectors matching `pele 1.8.0` `detect.js` order.
+    private static let detectors: [(type: MermaidDiagramType, regex: NSRegularExpression)] = {
+        let specs: [(MermaidDiagramType, String, NSRegularExpression.Options)] = [
+            (.flowchart, #"^\s*flowchart-elk\b"#, []),
+            (.mindmap, #"^\s*mindmap\b"#, []),
+            (.architecture, #"^\s*architecture\b"#, []),
+            (.agentflow, #"^\s*agentflow-beta\b"#, []),
+            (.c4, #"^\s*(?:C4Context|C4Container|C4Component|C4Dynamic|C4Deployment)\b"#, []),
+            (.kanban, #"^\s*kanban\b"#, []),
+            (.classDiagram, #"^\s*classDiagram\b"#, []),
+            (.erDiagram, #"^\s*erDiagram\b"#, []),
+            (.gantt, #"^\s*gantt\b"#, []),
+            (.info, #"^\s*info\b"#, []),
+            (.pie, #"^\s*pie\b"#, []),
+            (.requirement, #"^\s*requirement(?:Diagram)?\b"#, []),
+            (.sequence, #"^\s*sequenceDiagram\b"#, []),
+            (.swimlane, #"^\s*swimlane-beta\b"#, []),
+            (.flowchart, #"^\s*(?:graph|flowchart)\b"#, []),
+            (.timeline, #"^\s*timeline\b"#, []),
+            (.gitGraph, #"^\s*gitGraph\b"#, []),
+            (.state, #"^\s*stateDiagram(?:-v2)?\b"#, []),
+            (.journey, #"^\s*journey\b"#, []),
+            (.quadrantChart, #"^\s*quadrantChart\b"#, []),
+            (.sankey, #"^\s*sankey(?:-beta)?\b"#, []),
+            (.packet, #"^\s*packet(?:-beta)?\b"#, []),
+            (.xyChart, #"^\s*xychart(?:-beta)?\b"#, []),
+            (.block, #"^\s*block(?:-beta)?\b"#, []),
+            (.eventmodeling, #"^\s*eventmodeling\b"#, []),
+            (.treeView, #"^\s*treeView-beta\b"#, []),
+            (.radar, #"^\s*radar-beta\b"#, []),
+            (.ishikawa, #"^\s*ishikawa(?:-beta)?\b"#, [.caseInsensitive]),
+            (.treemap, #"^\s*treemap(?:-beta)?\b"#, []),
+            (.railroad, #"^\s*railroad(?:-(?:ebnf|abnf|peg))?-beta\b"#, [.caseInsensitive]),
+            (.venn, #"^\s*venn-beta\b"#, []),
+            (.wardley, #"^\s*wardley-beta\b"#, [.caseInsensitive]),
+            (.cynefin, #"^\s*cynefin-beta(?:[\s:]|$)"#, []),
+            (.usecase, #"^\s*usecase-beta(?:\s|$)"#, []),
+        ]
+        return specs.compactMap { type, pattern, options in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+            return (type, regex)
+        }
+    }()
+
+    /// Detects the Mermaid diagram family from raw source (skipping YAML frontmatter and `%%` comments/directives).
+    public static func detect(from rawSource: String) -> MermaidDiagramType {
+        guard let header = firstDirectiveLine(in: rawSource) else { return .unknown }
+        let range = NSRange(header.startIndex..., in: header)
+        for entry in detectors where entry.regex.firstMatch(in: header, range: range) != nil {
+            return entry.type
+        }
+        return .unknown
+    }
+
+    private static func firstDirectiveLine(in rawSource: String) -> String? {
+        let normalized = rawSource
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var inFrontmatter = false
+        var inDirectiveBlock = false
+        var sawContent = false
+
+        for line in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if !sawContent && trimmed == "---" {
+                inFrontmatter = true
+                sawContent = true
+                continue
+            }
+            if inFrontmatter {
+                if trimmed == "---" { inFrontmatter = false }
+                continue
+            }
+            sawContent = true
+            if inDirectiveBlock {
+                if trimmed.contains("}%%") { inDirectiveBlock = false }
+                continue
+            }
+            if trimmed.hasPrefix("%%{") {
+                if !trimmed.contains("}%%") { inDirectiveBlock = true }
+                continue
+            }
+            if trimmed.hasPrefix("%%") { continue }
+            return trimmed
+        }
+        return nil
     }
 }
 
