@@ -578,18 +578,18 @@ function noteAgentHold(dispatcher: SessionEgressDispatcher, entry: SessionGuardE
 /**
  * Whether a request without contents (a service or shared worker's) stays under the agent rules once no agent tab is
  * left. For WORKER_LINGER_MS every one does, since a worker an agent's page started may still run. After that only a
- * worker of a site an agent showed, while no open tab shows that site: the browser can wake it for a sync event. The
+ * worker of a site an agent showed, while no open tab shows that site: the browser can wake it for a sync event. A
+ * request that names no site may come from such a worker, so it stays guarded as long as there is such a site. The
  * person's own pages and their workers are free again.
  */
 function guardsLeftoverWorker(dispatcher: SessionEgressDispatcher, details: AgentWebRequestDetails): boolean {
   if (dispatcher.agentLeftAt === null) return false;
   if (Date.now() - dispatcher.agentLeftAt < WORKER_LINGER_MS) return true;
   const origin = resolveSubrequestInitiatorOrigin(details, "", webOrigin);
-  if (origin === null) return false;
-  if (dispatcher.agentOrigins.size <= MAX_AGENT_ORIGINS && !dispatcher.agentOrigins.has(origin)) return false;
-  return ![...dispatcher.entries.values()].some(
-    (entry) => webOrigin(safeGetUrl(entry.wc, entry.options.fallbackOriginUrl)) === origin,
-  );
+  const shown = new Set([...dispatcher.entries.values()].map((entry) => webOrigin(safeGetUrl(entry.wc, entry.options.fallbackOriginUrl))));
+  const tooManySites = dispatcher.agentOrigins.size > MAX_AGENT_ORIGINS;
+  if (origin === null) return tooManySites || [...dispatcher.agentOrigins].some((site) => !shown.has(site));
+  return (tooManySites || dispatcher.agentOrigins.has(origin)) && !shown.has(origin);
 }
 
 function resolveEntryAllowedLoopback(entry: SessionGuardEntry): string | null {

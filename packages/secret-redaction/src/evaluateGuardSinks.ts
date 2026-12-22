@@ -10,6 +10,8 @@ import {
   findOpeningDelim,
   isDot,
   isIdent,
+  isMemberName,
+  isTypeTested,
   matchSimpleMemberName,
   skipOptDot,
   splitTopLevel,
@@ -24,13 +26,22 @@ import type { EvalTok } from "./evaluateGuardTokenizer.ts";
 const ENUMERATORS: Readonly<Record<string, ReadonlySet<string>>> = {
   Object: new Set(["entries", "values", "getOwnPropertyNames", "assign"]),
   Reflect: new Set(["ownKeys"]),
+  // `({}).constructor` is `Object`.
+  constructor: new Set(["entries", "values", "getOwnPropertyNames"]),
+  // Its replacer sees every key and value.
+  JSON: new Set(["stringify"]),
 };
-const FUNCTION_CALLERS: ReadonlySet<string> = new Set(["call", "apply", "bind"]);
+/** Methods that call the function they are read from. */
+export const FUNCTION_CALLERS: ReadonlySet<string> = new Set(["call", "apply", "bind"]);
 /** Document calls that parse their text as HTML and run the scripts in it. */
 const HTML_WRITERS: ReadonlySet<string> = new Set(["write", "writeln", "parseHTMLUnsafe"]);
 /** HTML setters: a <script> in them stays inert, an inline handler runs. */
 const HTML_SETTERS: ReadonlySet<string> = new Set(["innerHTML", "outerHTML", "srcdoc"]);
 const HTML_SETTER_CALLS: ReadonlySet<string> = new Set(["insertAdjacentHTML", "setHTMLUnsafe"]);
+/** Calls that name an attribute, and which argument holds the name. */
+const ATTRIBUTE_NAMERS: ReadonlyMap<string, number> = new Map([
+  ["setAttribute", 0], ["setAttributeNS", 1], ["createAttribute", 0], ["createAttributeNS", 1],
+]);
 /** Decoders that can hide script text from the string checks. */
 const TEXT_DECODERS: ReadonlySet<string> = new Set([
   "atob", "fromCharCode", "fromCodePoint", "decodeURIComponent", "decodeURI", "unescape", "TextDecoder",
@@ -127,20 +138,19 @@ function takesHost(tokens: ReadonlyArray<EvalTok>, paren: number, first: number,
   return args.slice(first).some((arg) => holdsHost(tokens, arg.start, arg.end, aliases));
 }
 
-/** Whether the value at i is only compared (`x === Object`): one operator before it, where `||` and `&&` are two tokens. */
-function isCompared(tokens: ReadonlyArray<EvalTok>, i: number): boolean {
-  return tokens[i - 1]?.kind === "other" && tokens[i - 2] !== undefined && tokens[i - 2]?.kind !== "other";
-}
 
 /** How the Object or Reflect at i, ending before next, is used: to enumerate a host, as a value, or neither. */
 function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, next: number, owner: string, aliases: SensitiveAliases): "host" | "value" | null {
   const member = matchSimpleMemberName(tokens, next);
   if (member === null) {
-    // `const { entries } = Object`, `const O = Object`, `Object[name]`; a call, a type test and a comparison read nothing.
+    // `Object[name]`, whatever stands before it.
+    if (tokens[skipOptDot(tokens, next)]?.kind === "lBracket") return "value";
+    if (owner === "constructor") return null;
+    // `const { entries } = Object`, `const O = Object`; a call, a type test and a comparison read nothing.
     const before = tokens[i - 1]?.kind;
     if (tokens[next]?.kind === "colon") return before === "lBrace" || before === "comma" ? null : "value";
-    if (callParenAt(tokens, next) !== -1 || isIdent(tokens[i - 1], "instanceof")) return null;
-    return isCompared(tokens, i) ? null : "value";
+    if (callParenAt(tokens, next) !== -1 || isTypeTested(tokens, i, next)) return null;
+    return before === "cmp" ? null : "value";
   }
   if (!ENUMERATORS[owner]?.has(member.name)) return null;
   const paren = callParenAt(tokens, member.next);
@@ -170,8 +180,24 @@ function spreadsWindow(tokens: ReadonlyArray<EvalTok>, open: number, aliases: Se
   );
 }
 
+/** Whether what ends before next is a loop's target: `for (x.y of list)`. */
+const isLoopTarget = (tokens: ReadonlyArray<EvalTok>, next: number): boolean => isIdent(tokens[next], "of") || isIdent(tokens[next], "in");
+
+/** Per token: whether it opens a group that is assigned to, `[a.b] = list` or `({ c: a.b } = o)`, or one nested in it. */
+function findPatterns(tokens: ReadonlyArray<EvalTok>): ReadonlyArray<boolean> {
+  const patterns = new Array<boolean>(tokens.length).fill(false);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const kind = tokens[i]?.kind;
+    if (kind !== "lBracket" && kind !== "lBrace") continue;
+    const end = findMatchingDelimEnd(tokens, i, kind, kind === "lBracket" ? "rBracket" : "rBrace");
+    patterns[i] = (end !== -1 && (tokens[end]?.kind === "eq" || isLoopTarget(tokens, end))) || patterns[findOpeningDelim(tokens, i)] === true;
+  }
+  return patterns;
+}
+
 /** Whether the member name ending before next is assigned to (`=`, `+=`, `||=`). */
 function isAssigned(tokens: ReadonlyArray<EvalTok>, next: number): boolean {
+  if (isLoopTarget(tokens, next)) return true;
   const kinds = [0, 1, 2].map((step) => tokens[next + step]?.kind);
   if (kinds[0] === "eq") return true;
   if (kinds[0] === "plus") return kinds[1] === "eq";
@@ -186,7 +212,7 @@ function hidesProxy(tokens: ReadonlyArray<EvalTok>, i: number, aliases: Sensitiv
     return host?.kind === "ident" && (aliases.global.has(host.value) || aliases.globalProps.has(host.value));
   }
   if (tokens[i]?.kind !== "ident" || tokens[i + 1]?.kind === "colon") return false;
-  if (isIdent(before, "typeof") || isIdent(before, "instanceof")) return false;
+  if (isTypeTested(tokens, i, i + 1)) return false;
   return !(isIdent(before, "new") && tokens[i + 1]?.kind === "lParen");
 }
 
@@ -197,7 +223,9 @@ export function definesEvalMethod(tokens: ReadonlyArray<EvalTok>, i: number): bo
   if (close === -1 || tokens[close]?.kind !== "lBrace") return false;
   const open = findOpeningDelim(tokens, i);
   if (tokens[open]?.kind !== "lBrace") return false;
-  if (isIdent(tokens[open - 1], "class") || isIdent(tokens[open - 2], "class")) return true;
+  // The keyword only: after `o.class` and a line break the brace opens a block.
+  if (isIdent(tokens[open - 1], "class")) return !isMemberName(tokens, open - 1);
+  if (isIdent(tokens[open - 2], "class") && tokens[open - 1]?.kind === "ident") return !isMemberName(tokens, open - 2);
   // A block's `{ eval(x)` + line break + `{} }` reads the same; only a literal in value position is certain.
   const before = tokens[open - 1]?.kind;
   const separator = tokens[i - 1]?.kind;
@@ -225,6 +253,7 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
   let namesHtmlKey = false;
   let assignsKeys = false;
   let hidesText = false;
+  const patterns = findPatterns(tokens);
   const htmlWriterAt = (pos: number, kind: HostKind): boolean => {
     const member = kind === "doc" ? matchSimpleMemberName(tokens, pos) : null;
     if (member === null || !HTML_WRITERS.has(member.name)) return false;
@@ -247,10 +276,11 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
     if (kind === "str" && hasActiveHtml(word)) hidesText = true;
     if (TEXT_DECODERS.has(word)) hidesText = true;
     if (word === "assign") assignsKeys = true;
-    if ((kind === "ident" || bracketed) && (word === "Object" || word === "Reflect")) {
+    if ((kind === "ident" || bracketed) && (word === "Object" || word === "Reflect" || word === "JSON" || word === "constructor")) {
       const use = enumeratorUse(tokens, i, next, word, aliases);
       if (use === "host") return true;
-      if (use === "value") enumeratorValue = true;
+      // `map(JSON.stringify)` is common beside a call that takes the document, so only a direct call counts.
+      if (use === "value" && word !== "JSON") enumeratorValue = true;
     } else if (word === "Proxy") {
       if (hidesProxy(tokens, i, aliases)) return true;
     } else if (word === "createElement" || word === "createElementNS") {
@@ -262,13 +292,17 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
       // A write on a value that is not known to be a document (`document.open().write(...)`) counts only with hidden text.
       setsHtml = true;
     } else if (HTML_SETTERS.has(word)) {
-      if (isAssigned(tokens, next) || (kind === "str" && !bracketed && tokens[next]?.kind !== "colon")) setsHtml = true;
+      if (isAssigned(tokens, next) || patterns[findOpeningDelim(tokens, i)] === true || (kind === "str" && !bracketed && tokens[next]?.kind !== "colon")) setsHtml = true;
       // `{ innerHTML: ... }` is usually output; Object.assign can write it to an element.
       if (tokens[next]?.kind === "colon") namesHtmlKey = true;
-    } else if (word === "setAttribute" || word === "setAttributeNS") {
+    } else if (word === "execCommand") {
+      const paren = callParenAt(tokens, next);
+      const command = paren === -1 ? undefined : tokens[paren + 1];
+      if (command?.kind !== "str" || tokens[paren + 2]?.kind === "plus" || command.value.toLowerCase() === "inserthtml") setsHtml = true;
+    } else if (ATTRIBUTE_NAMERS.has(word)) {
       const paren = callParenAt(tokens, next);
       const args = paren === -1 ? null : splitTopLevelArgs(tokens, paren);
-      const nameArg = args?.[word === "setAttribute" ? 0 : 1];
+      const nameArg = args?.[ATTRIBUTE_NAMERS.get(word) as number];
       const name = nameArg !== undefined && nameArg.end === nameArg.start + 1 ? tokens[nameArg.start] : undefined;
       if (nameArg !== undefined && tokens[nameArg.start]?.kind === "dot") return true;
       if (name?.kind !== "str") setsHtml = true;

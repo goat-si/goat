@@ -743,6 +743,7 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
     assert.equal(await blocks(devWorker), false, "the person's dev server worker reaches its other port again");
     assert.equal(await blocks({ url: "http://10.0.0.1/internal", initiatorOrigin: "https://person.example" }), false);
     assert.equal(await blocks(agentSiteWorker), true, "a sync event can still wake the worker of a site the agent showed");
+    assert.equal(await blocks({ url: "http://10.0.0.1/internal" }), true, "that worker may send its request without naming its site");
     personUrl = "https://frame.agent.example/";
     assert.equal(await blocks(agentSiteWorker), false, "the person opened that site themselves");
 

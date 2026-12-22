@@ -17,6 +17,10 @@ pub(super) enum EvalTok {
     Comma,
     Colon,
     Arrow,
+    /// `==`, `!=`, `===`, `!==`, `<=` or `>=`.
+    Cmp,
+    /// The `#` of a private name.
+    Hash,
     Num,
     TmplStart,
     TmplExprStart,
@@ -193,6 +197,25 @@ pub(super) struct Tokenized {
     /// The bodies of the regular expressions read in operand position. Should V8 read a division
     /// there (a token this tokenizer misreads), the body is code, so the guard judges it as code too.
     pub(super) regex_bodies: Vec<String>,
+    /// Whether a tagged template holds an escape: its tag can use the raw text or the decoded one, so both
+    /// are judged.
+    pub(super) raw_tags_differ: bool,
+}
+
+/// Whether a template after this token may have a tag; a keyword before it counts too, which only costs a
+/// second look.
+fn may_be_tag(tok: Option<&EvalTok>) -> bool {
+    matches!(
+        tok,
+        Some(
+            EvalTok::Ident(_)
+                | EvalTok::RParen
+                | EvalTok::RBracket
+                | EvalTok::RBrace
+                | EvalTok::Str(_)
+                | EvalTok::TmplEnd
+        )
+    )
 }
 
 /// JS line terminators (ECMA-262 LineTerminator).
@@ -354,7 +377,8 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
     RegexScan::NotRegex
 }
 
-pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
+/// With `raw_tags`, a tagged template reads as its raw text, as `String.raw` gives it.
+pub(super) fn tokenize_js_for_cookie_guard(expression: &str, raw_tags: bool) -> Tokenized {
     let chars: Vec<char> = expression.chars().collect();
     let len = chars.len();
     #[cfg(test)]
@@ -378,11 +402,19 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     // Only white space and comments since the last line terminator (an HTML-like `-->` comment).
     let mut line_start = true;
 
+    // Per template open in a substitution: whether it may have a tag.
+    let mut template_tags: Vec<bool> = Vec::new();
+    let mut raw_tags_differ = false;
+
     let scan_template_chunk = |i: &mut usize,
                                raw_tokens: &mut Vec<EvalTok>,
                                template_brace_stack: &mut Vec<usize>,
-                               brace_depth: &mut usize| {
+                               template_tags: &mut Vec<bool>,
+                               brace_depth: &mut usize,
+                               tagged: bool,
+                               raw_tags_differ: &mut bool| {
         let mut buf = String::new();
+        let mut substitution = false;
         while *i < len {
             let c = chars[*i];
             if c == '\\' && *i + 1 < len {
@@ -391,24 +423,32 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                 *i += 2;
                 continue;
             }
-            if c == '$' && *i + 1 < len && chars[*i + 1] == '{' {
-                raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-                raw_tokens.push(EvalTok::TmplExprStart);
-                template_brace_stack.push(*brace_depth);
-                *brace_depth += 1;
+            if c == '$' && chars.get(*i + 1) == Some(&'{') {
                 *i += 2;
-                return;
+                substitution = true;
+                break;
             }
             *i += 1;
             if c == '`' {
-                raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-                raw_tokens.push(EvalTok::TmplEnd);
-                return;
+                break;
             }
             buf.push(c);
         }
-        raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-        raw_tokens.push(EvalTok::TmplEnd);
+        *raw_tags_differ |= tagged && buf.contains('\\');
+        let text = if tagged && raw_tags {
+            buf
+        } else {
+            decode_js_escapes(&buf)
+        };
+        raw_tokens.push(EvalTok::Str(text));
+        if substitution {
+            raw_tokens.push(EvalTok::TmplExprStart);
+            template_brace_stack.push(*brace_depth);
+            template_tags.push(tagged);
+            *brace_depth += 1;
+        } else {
+            raw_tokens.push(EvalTok::TmplEnd);
+        }
     };
 
     while i < len {
@@ -555,12 +595,16 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
         }
         if ch == '`' {
             i += 1;
+            let tagged = may_be_tag(raw_tokens.last());
             raw_tokens.push(EvalTok::TmplStart);
             scan_template_chunk(
                 &mut i,
                 &mut raw_tokens,
                 &mut template_brace_stack,
+                &mut template_tags,
                 &mut brace_depth,
+                tagged,
+                &mut raw_tags_differ,
             );
             continue;
         }
@@ -576,11 +620,15 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                 brace_depth -= 1;
                 i += 1;
                 raw_tokens.push(EvalTok::TmplExprEnd);
+                let tagged = template_tags.pop().unwrap_or(true);
                 scan_template_chunk(
                     &mut i,
                     &mut raw_tokens,
                     &mut template_brace_stack,
+                    &mut template_tags,
                     &mut brace_depth,
+                    tagged,
+                    &mut raw_tags_differ,
                 );
                 continue;
             }
@@ -664,7 +712,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             } else {
                 2
             };
-            raw_tokens.push(EvalTok::Other);
+            raw_tokens.push(EvalTok::Cmp);
             continue;
         }
         let tok = match ch {
@@ -675,9 +723,10 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             '+' => EvalTok::Plus,
             ',' => EvalTok::Comma,
             ':' => EvalTok::Colon,
+            '#' => EvalTok::Hash,
             _ => EvalTok::Other,
         };
-        if tok == EvalTok::Other && !OPERATOR_CHARS.contains(&ch) {
+        if tok == EvalTok::Hash || (tok == EvalTok::Other && !OPERATOR_CHARS.contains(&ch)) {
             last_unknown = Some(raw_tokens.len());
         }
         raw_tokens.push(tok);
@@ -697,5 +746,6 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
         tokens: collapse_string_concat(tokens).0,
         ambiguous_regex,
         regex_bodies,
+        raw_tags_differ,
     }
 }

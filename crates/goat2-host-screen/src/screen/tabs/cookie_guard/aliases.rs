@@ -517,13 +517,47 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
         }
         if matches!(
             tok,
-            Some(EvalTok::Comma | EvalTok::Other | EvalTok::Colon | EvalTok::Eq | EvalTok::Arrow)
+            Some(
+                EvalTok::Comma
+                    | EvalTok::Other
+                    | EvalTok::Cmp
+                    | EvalTok::Hash
+                    | EvalTok::Colon
+                    | EvalTok::Eq
+                    | EvalTok::Arrow
+            )
         ) {
             break;
         }
         i += 1;
     }
     i
+}
+
+/// Whether the word at `pos` is a member or a private name (`o.class`, `this.#class`), so never a keyword.
+pub(super) fn is_member_name(tokens: &Toks, pos: usize) -> bool {
+    pos.checked_sub(1)
+        .is_some_and(|p| matches!(tokens[p], EvalTok::Dot | EvalTok::OptDot | EvalTok::Hash))
+}
+
+/// Whether the value at `i`, ending before `next`, is only what `typeof` or `instanceof` looks at. Called,
+/// indexed, read further or used as a tag, it runs first.
+pub(super) fn is_type_tested(tokens: &Toks, i: usize, next: usize) -> bool {
+    let operator = i.checked_sub(1).filter(
+        |&p| matches!(&tokens[p], EvalTok::Ident(word) if word == "typeof" || word == "instanceof"),
+    );
+    operator.is_some_and(|p| !is_member_name(tokens, p))
+        && !matches!(
+            tokens.get(next),
+            Some(
+                EvalTok::LParen
+                    | EvalTok::LBracket
+                    | EvalTok::Dot
+                    | EvalTok::OptDot
+                    | EvalTok::Str(_)
+                    | EvalTok::TmplStart
+            )
+        )
 }
 
 /// True when the token before pos ends a value, so "[" / "(" at pos indexes or calls it.

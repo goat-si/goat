@@ -17,6 +17,7 @@ import {
   GET_PROTOTYPE_OF_METHODS,
   isDot,
   isIdent,
+  isTypeTested,
   isStr,
   matchMethodAfter,
   matchSimpleMemberName,
@@ -26,7 +27,7 @@ import {
   walkHostChain,
   type HostKind,
 } from "./evaluateGuardAliases.ts";
-import { definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
+import { FUNCTION_CALLERS, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -427,7 +428,7 @@ function isJavascriptUrl(text: string): boolean {
  */
 function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: ReadonlySet<string>, inString: boolean): boolean {
   if (tokens[at + 1]?.kind !== "lParen") {
-    return !inString && tokens[at + 1]?.kind !== "colon" && identAt(tokens, at - 1) !== "typeof";
+    return !inString && tokens[at + 1]?.kind !== "colon" && !isTypeTested(tokens, at, at + 1);
   }
   const args = splitTopLevelArgs(tokens, at + 1);
   if (args === null) return true;
@@ -491,10 +492,12 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
         !inString &&
         tok.value === "Function" &&
         tokens[i + 1]?.kind !== "colon" &&
-        (precededByDot || (!isDot(tokens[i + 1]) && identAt(tokens, i - 1) !== "instanceof"))
+        (precededByDot || (isDot(tokens[i + 1]) ? FUNCTION_CALLERS.has(identAt(tokens, i + 2) ?? "") : !isTypeTested(tokens, i, i + 1)))
       ) {
         return true;
       }
+      // `f.constructor.call(null, text)` is `Function(text)`.
+      if (!inString && tok.value === "constructor" && precededByDot && isDot(tokens[i + 1]) && FUNCTION_CALLERS.has(identAt(tokens, i + 2) ?? "")) return true;
       if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
       // A PerformanceObserver hands back the entries performance.getEntries* is refused for.
       if (!inString && tok.value === "PerformanceObserver") return true;
@@ -534,15 +537,16 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
  * at the same depth too, because should V8 read a division where the tokenizer read a regular expression (a token it
  * misreads), that body runs (`x++ /(c = document.cookie)/ 1`).
  */
-function verdictAtDepth(expression: string, depth: number, regexDepth: number): EvaluateGuardVerdict {
+function verdictAtDepth(expression: string, depth: number, regexDepth: number, rawTags = false): EvaluateGuardVerdict {
   if (expression.length === 0) return { blocked: false };
-  const tokenized = tokenizeJsForCookieGuard(expression);
+  const tokenized = tokenizeJsForCookieGuard(expression, rawTags);
   // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
   if (tokenized.ambiguousRegex) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   for (const body of tokenized.regexBodies) {
     if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body, depth, regexDepth + 1)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   }
-  return checkTokens(tokenized.tokens, depth, regexDepth);
+  const verdict = checkTokens(tokenized.tokens, depth, regexDepth);
+  return !verdict.blocked && tokenized.rawTagsDiffer && !rawTags ? verdictAtDepth(expression, depth, regexDepth, true) : verdict;
 }
 
 function isBlockedAtDepth(expression: string, depth: number, regexDepth: number): boolean {

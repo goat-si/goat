@@ -5,8 +5,9 @@
 
 use super::aliases::{
     HostKind, SensitiveAliases, Toks, classify_spreadable_host, find_expr_end,
-    find_matching_brace_end, find_matching_paren_end, find_opening_delim, is_dot,
-    match_simple_member_name, skip_opt_dot, split_top_level, split_top_level_args, walk_host_chain,
+    find_matching_brace_end, find_matching_bracket_end, find_matching_paren_end,
+    find_opening_delim, is_dot, is_member_name, is_type_tested, match_simple_member_name,
+    skip_opt_dot, split_top_level, split_top_level_args, walk_host_chain,
 };
 use super::ident_at;
 use super::tokenizer::EvalTok;
@@ -14,12 +15,24 @@ use super::tokenizer::EvalTok;
 /// Methods that hand back a value's own property names or values, so a store is reached without being named.
 const OBJECT_ENUMERATORS: &[&str] = &["entries", "values", "getOwnPropertyNames", "assign"];
 const REFLECT_ENUMERATORS: &[&str] = &["ownKeys"];
-const FUNCTION_CALLERS: &[&str] = &["call", "apply", "bind"];
+/// `({}).constructor` is `Object`.
+const CONSTRUCTOR_ENUMERATORS: &[&str] = &["entries", "values", "getOwnPropertyNames"];
+/// Its replacer sees every key and value.
+const JSON_ENUMERATORS: &[&str] = &["stringify"];
+/// Methods that call the function they are read from.
+pub(super) const FUNCTION_CALLERS: &[&str] = &["call", "apply", "bind"];
 /// Document calls that parse their text as HTML and run the scripts in it.
 const HTML_WRITERS: &[&str] = &["write", "writeln", "parseHTMLUnsafe"];
 /// HTML setters: a `<script>` in them stays inert, an inline handler runs.
 const HTML_SETTERS: &[&str] = &["innerHTML", "outerHTML", "srcdoc"];
 const HTML_SETTER_CALLS: &[&str] = &["insertAdjacentHTML", "setHTMLUnsafe"];
+/// Calls that name an attribute, and which argument holds the name.
+const ATTRIBUTE_NAMERS: &[(&str, usize)] = &[
+    ("setAttribute", 0),
+    ("setAttributeNS", 1),
+    ("createAttribute", 0),
+    ("createAttributeNS", 1),
+];
 /// Decoders that can hide script text from the string checks.
 const TEXT_DECODERS: &[&str] = &[
     "atob",
@@ -191,12 +204,6 @@ fn takes_host(tokens: &Toks, paren: usize, first: usize, aliases: &SensitiveAlia
     })
 }
 
-/// Whether the value at `i` is only compared (`x === Object`): one operator before it, where `||` and `&&` are
-/// two tokens.
-fn is_compared(tokens: &Toks, i: usize) -> bool {
-    i >= 2 && tokens[i - 1] == EvalTok::Other && tokens[i - 2] != EvalTok::Other
-}
-
 /// How the `Object` or `Reflect` at `i`, ending before `next`, is used.
 fn enumerator_use(
     tokens: &Toks,
@@ -206,15 +213,21 @@ fn enumerator_use(
     aliases: &SensitiveAliases,
 ) -> EnumeratorUse {
     let Some((name, next)) = match_simple_member_name(tokens, next) else {
-        // `const { entries } = Object`, `const O = Object`, `Object[name]`; a call, a type test and a comparison
-        // read nothing.
+        // `Object[name]`, whatever stands before it.
+        if tokens.get(skip_opt_dot(tokens, next)) == Some(&EvalTok::LBracket) {
+            return EnumeratorUse::Value;
+        }
+        if enumerators == CONSTRUCTOR_ENUMERATORS {
+            return EnumeratorUse::Neither;
+        }
+        // `const { entries } = Object`, `const O = Object`; a call, a type test and a comparison read nothing.
         let before = i.checked_sub(1).map(|p| &tokens[p]);
         let inert = if tokens.get(next) == Some(&EvalTok::Colon) {
             matches!(before, Some(EvalTok::LBrace | EvalTok::Comma))
         } else {
             call_paren_at(tokens, next).is_some()
-                || is_compared(tokens, i)
-                || matches!(before, Some(EvalTok::Ident(word)) if word == "instanceof")
+                || is_type_tested(tokens, i, next)
+                || before == Some(&EvalTok::Cmp)
         };
         return if inert {
             EnumeratorUse::Neither
@@ -275,8 +288,33 @@ fn spreads_window(tokens: &Toks, open: usize, aliases: &SensitiveAliases) -> boo
     })
 }
 
+/// Whether what ends before `next` is a loop's target: `for (x.y of list)`.
+fn is_loop_target(tokens: &Toks, next: usize) -> bool {
+    matches!(ident_at(tokens, next), Some("of" | "in"))
+}
+
+/// Per token: whether it opens a group that is assigned to, `[a.b] = list` or `({ c: a.b } = o)`, or one nested in
+/// it.
+fn find_patterns(tokens: &Toks) -> Vec<bool> {
+    let mut patterns = vec![false; tokens.len()];
+    for i in 0..tokens.len() {
+        let end = match tokens[i] {
+            EvalTok::LBracket => find_matching_bracket_end(tokens, i),
+            EvalTok::LBrace => find_matching_brace_end(tokens, i),
+            _ => continue,
+        };
+        patterns[i] = end
+            .is_some_and(|e| tokens.get(e) == Some(&EvalTok::Eq) || is_loop_target(tokens, e))
+            || find_opening_delim(tokens, i).is_some_and(|o| patterns[o]);
+    }
+    patterns
+}
+
 /// Whether the member name ending before `next` is assigned to (`=`, `+=`, `||=`).
 fn is_assigned(tokens: &Toks, next: usize) -> bool {
+    if is_loop_target(tokens, next) {
+        return true;
+    }
     let at = |step: usize| tokens.get(next + step);
     match at(0) {
         Some(EvalTok::Eq) => true,
@@ -302,7 +340,7 @@ fn hides_proxy(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
         return false;
     }
     match before {
-        Some(EvalTok::Ident(word)) if word == "typeof" || word == "instanceof" => false,
+        _ if is_type_tested(tokens, i, i + 1) => false,
         Some(EvalTok::Ident(word)) if word == "new" => tokens.get(i + 1) != Some(&EvalTok::LParen),
         _ => true,
     }
@@ -320,8 +358,12 @@ pub(super) fn defines_eval_method(tokens: &Toks, i: usize) -> bool {
         return false;
     };
     let word_before = |back: usize| open.checked_sub(back).and_then(|p| ident_at(tokens, p));
-    if word_before(1) == Some("class") || word_before(2) == Some("class") {
-        return true;
+    // The keyword only: after `o.class` and a line break the brace opens a block.
+    if word_before(1) == Some("class") {
+        return !is_member_name(tokens, open - 1);
+    }
+    if word_before(2) == Some("class") && word_before(1).is_some() {
+        return !is_member_name(tokens, open - 2);
     }
     // A block's `{ eval(x)` + line break + `{} }` reads the same; only a literal in value position is certain.
     let in_value_position = open
@@ -354,6 +396,7 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
     let (mut enumerator_value, mut host_handed_over) = (false, false);
     let (mut sets_html, mut hides_text) = (false, false);
     let (mut names_html_key, mut assigns_keys) = (false, false);
+    let patterns = find_patterns(tokens);
     let html_writer_at = |pos: usize, kind: HostKind| {
         kind == HostKind::Doc
             && match_simple_member_name(tokens, pos).is_some_and(|(name, next)| {
@@ -399,12 +442,15 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
         let enumerators = match word {
             "Object" if is_ident || bracketed => Some(OBJECT_ENUMERATORS),
             "Reflect" if is_ident || bracketed => Some(REFLECT_ENUMERATORS),
+            "JSON" if is_ident || bracketed => Some(JSON_ENUMERATORS),
+            "constructor" if is_ident || bracketed => Some(CONSTRUCTOR_ENUMERATORS),
             _ => None,
         };
         if let Some(enumerators) = enumerators {
             match enumerator_use(tokens, i, next, enumerators, aliases) {
                 EnumeratorUse::Host => return true,
-                EnumeratorUse::Value => enumerator_value = true,
+                // `map(JSON.stringify)` is common beside a call that takes the document, so only a direct call counts.
+                EnumeratorUse::Value => enumerator_value |= word != "JSON",
                 EnumeratorUse::Neither => {}
             }
             continue;
@@ -426,15 +472,24 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
             }
             _ if HTML_SETTERS.contains(&word) => {
                 let is_key = tokens.get(next) == Some(&EvalTok::Colon);
-                sets_html |= is_assigned(tokens, next) || (!is_ident && !bracketed && !is_key);
+                sets_html |= is_assigned(tokens, next)
+                    || find_opening_delim(tokens, i).is_some_and(|o| patterns[o])
+                    || (!is_ident && !bracketed && !is_key);
                 // `{ innerHTML: ... }` is usually output; `Object.assign` can write it to an element.
                 names_html_key |= is_key;
                 false
             }
-            "setAttribute" | "setAttributeNS" => {
+            "execCommand" => {
+                let command = call_paren_at(tokens, next)
+                    .filter(|p| tokens.get(p + 2) != Some(&EvalTok::Plus))
+                    .and_then(|p| const_str(tokens, (p + 1, p + 2)));
+                sets_html |= command.is_none_or(|name| name.eq_ignore_ascii_case("insertHTML"));
+                false
+            }
+            _ if let Some(&(_, at)) = ATTRIBUTE_NAMERS.iter().find(|(name, _)| *name == word) => {
                 let name_arg = call_paren_at(tokens, next)
                     .and_then(|p| split_top_level_args(tokens, p))
-                    .and_then(|args| args.get(usize::from(word == "setAttributeNS")).copied());
+                    .and_then(|args| args.get(at).copied());
                 let spread = name_arg.is_some_and(|(s, _)| tokens.get(s) == Some(&EvalTok::Dot));
                 let name = name_arg.and_then(|arg| const_str(tokens, arg));
                 sets_html |= name.is_none();

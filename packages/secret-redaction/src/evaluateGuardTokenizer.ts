@@ -18,6 +18,10 @@ export type EvalTok =
         | "comma"
         | "colon"
         | "arrow"
+        /** `==`, `!=`, `===`, `!==`, `<=` or `>=`. */
+        | "cmp"
+        /** The `#` of a private name. */
+        | "hash"
         | "num"
         | "tmplStart"
         | "tmplExprStart"
@@ -156,7 +160,13 @@ export interface Tokenized {
   readonly tokens: EvalTok[];
   readonly ambiguousRegex: boolean;
   readonly regexBodies: string[];
+  /** Whether a tagged template holds an escape: its tag can use the raw text or the decoded one, so both are judged. */
+  readonly rawTagsDiffer: boolean;
 }
+
+/** Whether a template after this token may have a tag; a keyword before it counts too, which only costs a second look. */
+const mayBeTag = (tok: EvalTok | undefined): boolean =>
+  tok?.kind === "ident" || tok?.kind === "rParen" || tok?.kind === "rBracket" || tok?.kind === "rBrace" || tok?.kind === "str" || tok?.kind === "tmplEnd";
 
 /** JS line terminators (ECMA-262 LineTerminator). */
 const isLineTerminator = (ch: string | undefined): boolean =>
@@ -223,10 +233,14 @@ function scanRegex(expression: string, start: number, budget: { left: number }):
   return { kind: "notRegex" };
 }
 
-export function tokenizeJsForCookieGuard(expression: string): Tokenized {
+/** With rawTags, a tagged template reads as its raw text, as `String.raw` gives it. */
+export function tokenizeJsForCookieGuard(expression: string, rawTags = false): Tokenized {
   const raw: EvalTok[] = [];
   const len = expression.length;
   const templateBraceStack: number[] = [];
+  // Per template open in a substitution: whether it may have a tag.
+  const templateTags: boolean[] = [];
+  let rawTagsDiffer = false;
   let braceDepth = 0;
   let i = 0;
   let ambiguousRegex = false;
@@ -245,8 +259,13 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
   let lineStart = true;
 
   // A template chunk is the source text up to its substitution start or closing backtick (escape pairs kept as written).
-  const scanTemplateChunk = (): void => {
+  const scanTemplateChunk = (tagged: boolean): void => {
     const start = i;
+    const pushText = (end: number): void => {
+      const text = expression.slice(start, end);
+      if (tagged && text.includes("\\")) rawTagsDiffer = true;
+      raw.push({ kind: "str", value: tagged && rawTags ? text : decodeJsEscapes(text) });
+    };
     while (i < len) {
       const ch = expression[i] as string;
       if (ch === "\\" && i + 1 < len) {
@@ -254,21 +273,22 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
         continue;
       }
       if (ch === "$" && expression[i + 1] === "{") {
-        raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, i)) });
+        pushText(i);
         raw.push({ kind: "tmplExprStart" });
         templateBraceStack.push(braceDepth);
+        templateTags.push(tagged);
         braceDepth += 1;
         i += 2;
         return;
       }
       i += 1;
       if (ch === "`") {
-        raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, i - 1)) });
+        pushText(i - 1);
         raw.push({ kind: "tmplEnd" });
         return;
       }
     }
-    raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, i)) });
+    pushText(i);
     raw.push({ kind: "tmplEnd" });
   };
 
@@ -393,8 +413,9 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     }
     if (ch === "`") {
       i += 1;
+      const tagged = mayBeTag(raw[raw.length - 1]);
       raw.push({ kind: "tmplStart" });
-      scanTemplateChunk();
+      scanTemplateChunk(tagged);
       continue;
     }
     if (ch === "{") {
@@ -413,7 +434,7 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
         braceDepth -= 1;
         i += 1;
         raw.push({ kind: "tmplExprEnd" });
-        scanTemplateChunk();
+        scanTemplateChunk(templateTags.pop() ?? true);
         continue;
       }
       if (braceDepth > 0) braceDepth -= 1;
@@ -478,7 +499,7 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     }
     if ((ch === "=" || ch === "!" || ch === "<" || ch === ">") && next === "=") {
       i += expression[i + 2] === "=" ? 3 : 2;
-      raw.push({ kind: "other" });
+      raw.push({ kind: "cmp" });
       continue;
     }
     switch (ch) {
@@ -503,6 +524,10 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
       case ":":
         raw.push({ kind: "colon" });
         break;
+      case "#":
+        lastUnknown = raw.length;
+        raw.push({ kind: "hash" });
+        break;
       default:
         if (!OPERATOR_CHARS.includes(ch)) lastUnknown = raw.length;
         raw.push({ kind: "other" });
@@ -518,5 +543,5 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     tokens = c2.tokens;
     if (!c1.changed && !c2.changed) break;
   }
-  return { tokens: collapseStringConcat(tokens).tokens, ambiguousRegex, regexBodies };
+  return { tokens: collapseStringConcat(tokens).tokens, ambiguousRegex, regexBodies, rawTagsDiffer };
 }

@@ -8,8 +8,8 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 88 of the 122 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
-  and 8 of its allowed ones (methods named `eval`) were refused.
+- Observed: 114 of the 153 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+  and 9 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
 - Observed (Electron 45.7.0, Chromium 156, scratch probes with a local server):
@@ -25,6 +25,10 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
   window the analysis cannot see, and then even `obj.eval('document')` hands back a value whose keys are not checked.
 - (lane) String escapes are decoded as V8 reads them. Before, `document['cook\ie']`, octal escapes, an escaped line break and a
   zero-padded `\u{...}` passed both guards.
+- (lane) A tagged template is judged by its decoded text and by its raw text, because the tag can use either
+  (`String.raw` gives the raw one).
+- (lane) A keyword only counts as one when it is no member name (`o.class`), and a value only counts as compared or type-tested
+  when nothing calls or indexes it (`1 === Object[k](window)`).
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
   copy buttons in a person's embedded frames keep working unless an agent's tab shows the same embedding site.
@@ -32,7 +36,8 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 - (lane) An agent-driven page needs no gesture for `window.open()` and may hold 12 live popups (a person's page: 4). The next
   one is refused with a notice in the tab's recent alerts.
 - (lane) Worker requests stay under the agent rules for 5 minutes after the last agent tab leaves, Chromium's longest service
-  worker event. After that only workers of a site an agent showed stay guarded, while no open tab shows that site.
+  worker event. After that only workers of a site an agent showed stay guarded, while no open tab shows that site. A request without contents
+  that names no site stays guarded as long as there is such a site.
 - (lane) Downloads refused before they start are kept apart from the person's history (64 at most).
 
 ## Active Branches/SHAs
@@ -49,10 +54,16 @@ Linux x64, 2026-12-22, on the reviewed tree:
   `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 865 passed, 0 failed, 1 skipped,
   2 cancelled. The cancelled two (`reclaims after an abandoned admission expires` and
   `forgets in-memory certificate approvals and clears session hooks on release`) are cancelled on the baseline too.
-- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 13 ms at 4K characters, 65 ms at 15K, 129 ms at 60K, 210 ms at 180K.
-- 2,755 evaluate expressions found in this repository, old guard against new: 10 newly refused, 0 newly allowed.
+- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 18 ms at 4K characters, 64 ms at 15K, 70 ms at 60K, 141 ms at 180K.
+- 2,761 evaluate expressions found in this repository, old guard against new: 11 newly refused, 1 newly allowed (an object that
+  defines methods named `eval`, on purpose).
+- Scratch fuzz (mutations of the shared cases, 450,000 expressions): the two guards never differed. Each of the 60,237 valid
+  expressions they allowed ran in an empty context with fake secrets, and none read one or ran hidden text. On 60,000 expressions
+  the same run found 268 leaks in the baseline guard and 80 in `68712bd555`.
 - One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
 - First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
+- Second independent review (`68712bd555`): 0 P0, 3 P1 (`o.class` before a block, `Object[k](window)` after `;` or `?`, raw text of tagged
+  templates). All three are fixed in both guards, and their expressions are cases.
 
 NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 
@@ -64,6 +75,8 @@ NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN:
 - Console messages of a document that was left before anyone read the logs are gone.
 - While an agent's tab shows a site, a cross-origin frame in a person's tab of that same site cannot write the clipboard either:
   Electron names only the origins for that check, and both tabs give the same ones.
-- The evaluate guard remains a static check. It cannot see values that arrive from the page itself. Some harmless expressions
+- The evaluate guard remains a static check. It cannot see values that arrive from the page itself, nor text built at run time.
+  Still allowed, as on the baseline: active HTML in pieces (`[...].join('')`, or around a value it cannot read), nodes moved in from a
+  `DOMParser` document, and `Object` or `Function` stored from `x.constructor` under another name. Some harmless expressions
   stay refused: a computed tag name, and a constant `innerHTML` write beside a decoder such as `decodeURIComponent`. The refusal
   now names the rules, so the expression can be changed.

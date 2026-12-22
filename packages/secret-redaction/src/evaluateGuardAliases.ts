@@ -154,6 +154,22 @@ export function isIdent(tok: EvalTok | undefined, name: string): boolean {
   return tok?.kind === "ident" && tok.value === name;
 }
 
+/** Whether the word at pos is a member or a private name (`o.class`, `this.#class`), so never a keyword. */
+export function isMemberName(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  return isDot(tokens[pos - 1]) || tokens[pos - 1]?.kind === "hash";
+}
+
+/**
+ * Whether the value at i, ending before next, is only what `typeof` or `instanceof` looks at. Called, indexed, read
+ * further or used as a tag, it runs first.
+ */
+export function isTypeTested(tokens: ReadonlyArray<EvalTok>, i: number, next: number): boolean {
+  const before = tokens[i - 1];
+  if (!(isIdent(before, "typeof") || isIdent(before, "instanceof")) || isMemberName(tokens, i - 1)) return false;
+  const after = tokens[next]?.kind;
+  return after !== "lParen" && after !== "lBracket" && after !== "dot" && after !== "optDot" && after !== "str" && after !== "tmplStart";
+}
+
 export function isStr(tok: EvalTok | undefined, value: string): boolean {
   return tok?.kind === "str" && tok.value === value;
 }
@@ -307,7 +323,7 @@ export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): numb
     }
     if (isCloser(tok)) break;
     const k = tok?.kind;
-    if (k === "comma" || k === "other" || k === "colon" || k === "eq" || k === "arrow") break;
+    if (k === "comma" || k === "other" || k === "cmp" || k === "hash" || k === "colon" || k === "eq" || k === "arrow") break;
     i += 1;
   }
   return i;
