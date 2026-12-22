@@ -572,12 +572,17 @@ async fn forget_scrubs_staged_base_preimages_manifests_and_blocks_recovery_resur
     let staging_dir = sess.staging_dir().to_path_buf();
     drop(sess);
 
-    // Confirm the staged base pre-image exists on disk before `forget`.
-    assert!(
-        staging_dir
-            .join("files/0001-base-concepts-sensitive.md")
-            .exists()
-    );
+    // Read the exact staged & base-preimage relative paths from manifest.json before `forget`.
+    let before_manifest: DreamStagingManifest =
+        serde_json::from_str(&fs::read_to_string(staging_dir.join("manifest.json")).unwrap())
+            .unwrap();
+    let sens_staged_rel = before_manifest.entries[1].staged_rel.clone();
+    let sens_before_rel = before_manifest.entries[1]
+        .before_rel
+        .clone()
+        .expect("before_rel must be populated");
+    assert!(staging_dir.join(&sens_before_rel).exists());
+    assert!(staging_dir.join(&sens_staged_rel).exists());
 
     // Execute permanent `forget` while the `Committing` manifest is on disk.
     svc.forget(goat2_memory::ForgetRequest {
@@ -593,16 +598,8 @@ async fn forget_scrubs_staged_base_preimages_manifests_and_blocks_recovery_resur
 
     // Both the staged proposal AND staged base pre-image for the forgotten entry must be gone,
     // and manifest.json must no longer contain the forgotten phrase!
-    assert!(
-        !staging_dir
-            .join("files/0001-base-concepts-sensitive.md")
-            .exists()
-    );
-    assert!(
-        !staging_dir
-            .join("files/0001-concepts-sensitive.md")
-            .exists()
-    );
+    assert!(!staging_dir.join(&sens_before_rel).exists());
+    assert!(!staging_dir.join(&sens_staged_rel).exists());
     let manifest_raw = fs::read_to_string(staging_dir.join("manifest.json")).unwrap();
     assert!(!manifest_raw.contains("SECRET_FORGET_STAGED_TOKEN_991"));
 
