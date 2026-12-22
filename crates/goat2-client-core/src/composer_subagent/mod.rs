@@ -8,6 +8,7 @@
 //!   validation/serialization (`context_links` reads and writes thread and app links) and `<goat_context version="1">` expander, extractor, and collapser.
 
 pub mod child_kind;
+mod composer_file_links;
 pub mod composer_scoring;
 pub mod composer_triggers;
 pub mod context_envelope;
@@ -30,6 +31,7 @@ pub use child_kind::{
     summarize_mixed_fold, summarize_mixed_fold_with_host_counts,
     summarize_mixed_fold_with_unfolded,
 };
+pub use composer_file_links::serialize_composer_file_link;
 pub use composer_scoring::{
     ComposerRankCandidate, ComposerRankedCandidate, WeightedSearchField, rank_composer_candidates,
     score_composer_fields, score_composer_text,
@@ -40,7 +42,7 @@ pub use composer_triggers::{
     MentionPrefixKind, ParsedMentionQuery, ProviderSlashCommandInput, SlashSkillInput,
     TokenReplacement, bare_at_categories, detect_composer_trigger, is_currency_amount_query,
     is_cursor_in_markdown_code_context, parse_mention_query, replace_trigger_range_cleanly,
-    serialize_composer_file_link, should_fetch_computer_use_targets,
+    should_fetch_computer_use_targets,
 };
 pub use context_envelope::{
     collapse_goat_context_for_draft, expand_capability_chips_for_send,
