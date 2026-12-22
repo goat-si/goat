@@ -24,8 +24,9 @@ Base: 489e0e1c2d (Build 24), which already protects saved pages from streaming f
 
 - **Order.** Saved page, then `read_page` with 30 lines, then `subscribe_thread` with `compactWindow` and `acceptBatches`,
   then the 70 lines before the first page. After a failed page the thread still subscribes. `foldSettledTurns` stays off.
-  The gate is in `ensureThreadSubscribed`, because the agent roster and background work feeds of the same screen ask for the
-  same subscription at once. Their request waits for the end of the load.
+  The gate is in `ensureThreadSubscribed`, because the agent roster, background work and browser tab feeds of the same screen
+  ask for the same subscription at once. Their request waits for the end of the load. The browser tab feed used to send its
+  own `subscribe_thread` for a thread behind a hub. It now shares the screen's.
 - **Wait.** 30 seconds, and up to 60 while a frame arrived on the socket in the last 5.
 - **Refreshes.** Live refreshes wait until the first page and the replay are done. Then at most one runs for all of them.
 - **Open request behind the first page.** When the card waits for an answer and the 30 lines do not hold the question, the
@@ -33,7 +34,9 @@ Base: 489e0e1c2d (Build 24), which already protects saved pages from streaming f
 - **Saved age.** The store has no time column, so a saved page carries `savedAtMs` as its first field. Older rows have no
   age, and the row then says "Showing saved messages". An unchanged page is written again after 5 minutes to keep its age.
 - **Short page over a longer saved one.** The lines already held are saved with it, so an offline open does not shrink.
-- **Gap wider than a short page.** When 30 lines do not reach the ones on screen, a refresh reads the 70 before them first.
+- **Later refreshes** ask for 100 lines, as before, once the screen holds a page from the machine. A shorter page could miss
+  the messages being read and drop them. Over saved messages a refresh asks for 30, and reads the 70 before them when the
+  page does not reach the saved ones.
 - **Rows without lines** count as not saved.
 - **Client protocol.** `GoatCoreClientProtocol` is unchanged. `ThreadOpenClientResolver` finds the live client behind the
   gates, as history paging does. Preview and the test clients keep loading whole threads.
@@ -56,11 +59,14 @@ Base: 489e0e1c2d (Build 24), which already protects saved pages from streaming f
   screen's other feeds, and refreshes that dropped messages after more than 30 new lines. Four new tests failed on that
   commit and pass now. They cover both P1s, a connection that arrives during an offline load, and a send held by a saved
   approval. The first two P2s and three of the P3s are fixed. The rest is under Open Gaps.
-- iPhone simulator, iOS 27: the 45 slow-connection tests pass, and the whole thread screen was drawn in eight states, Light
+- Round 2 on f8611e8497: both P1s were only partly closed. The browser tab feed of a thread behind a hub still subscribed on
+  its own, and a refresh across 50 new lines still dropped 50 older messages. Both are fixed after that round, each with a
+  test that failed before. No third round was run, so nobody but the author has read these last fixes.
+- iPhone simulator, iOS 27: the 47 slow-connection tests pass, and the whole thread screen was drawn in eight states, Light
   and Dark, in English and Korean, by `Build25SlowNetRenderTests`.
 - Every source file of the core module type-checks for the iOS simulator against Swift bindings generated from this branch's
   Rust source, with no errors or warnings. This covers the bridge code that a build without the Rust core leaves out.
-- Full suite: 5,145 tests, 85 skipped, 2 failures. Both also fail on the base on this Mac and run on macOS only: `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway` and
+- Full suite: 5,147 tests, 85 skipped, 2 failures. Both also fail on the base on this Mac and run on macOS only: `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway` and
   `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
 
 NOT RUN: an app linked to the Rust core, because the iOS Rust targets are not installed on the build machine. Also not run:

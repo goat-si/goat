@@ -193,10 +193,12 @@ extension ThreadDetailViewModel {
         if wasOffline, case .up = status, isDetailLoaded { requestLiveRefresh(debounceMs: 150) }
     }
 
-    func readOpenPage(fillsGap: Bool) async throws -> ThreadOpenPage {
+    var heldMessages: ThreadOpenHeld { !isDetailLoaded ? .nothing : opening.isFromHost ? .machinePage : .savedPage }
+
+    func readOpenPage(over held: ThreadOpenHeld) async throws -> ThreadOpenPage {
         try await resolveOpenClient()
         if let opener = opening.client {
-            return try await opener.readThread(threadID: threadID, machineID: machineID, fillsGap: fillsGap)
+            return try await opener.readThread(threadID: threadID, machineID: machineID, over: held)
         }
         let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
         return ThreadOpenPage(

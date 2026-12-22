@@ -440,7 +440,7 @@ public final class ThreadDetailViewModel {
                 onFirstContent?()
             }
             // Without messages on screen the short page shows at once and the window behind it fills afterwards.
-            let page = try await readOpenPage(fillsGap: hadMessages)
+            let page = try await readOpenPage(over: hadMessages ? heldMessages : .nothing)
             guard gen == explicitLoadGeneration else {
                 _ = opening.endHold(hold)
                 return
@@ -488,7 +488,7 @@ public final class ThreadDetailViewModel {
         let request = opening.beginRequest(announcesSync: isAsked)
         defer { opening.endRequest(request) }
         do {
-            let page = try await readOpenPage(fillsGap: true)
+            let page = try await readOpenPage(over: heldMessages)
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
             show(page, requestedAt: requested)
         } catch {
