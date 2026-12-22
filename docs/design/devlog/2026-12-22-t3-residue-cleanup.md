@@ -18,6 +18,9 @@ GOAT 2 started from T3 Code and still named itself T3 Code in places. Everything
 - GOAT 2 writes only `goat2-merge-base`. It still reads `t3-merge-base`. GOAT 1 does not read the new key and falls back to the default branch for branches GOAT 2 creates.
 - Each generation of merge-base keys resolves as a pair, so a stale old ref cannot override a new base.
 - Closing a device session also removes the credential file an earlier build left under the old name.
+- `T3CODE_PROJECT_ROOT` and `T3CODE_WORKTREE_PATH` are removed from scripts and terminals, so a value inherited from GOAT 1 cannot name another project's folder.
+- A fork pull request reuses any branch that already carries its marker, including fallback names.
+- A session mode saved as `_t3/session-mode` is still accepted by the host. The apps show the default until it is picked again.
 
 ## Remaining matches
 

@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::composer::validate_attachment_path;
 use crate::contracts::CoreContractError;
-use crate::outbox_delivery::{OutboxDeliveryError, OutboxEntryKind, OutboxEntryStatus};
+use crate::outbox_delivery::{
+    OutboxDeliveryError, OutboxEntryKind, OutboxEntryStatus, OutboxUncertainCause,
+};
 
 const OUTBOX_CHANGE_OVERHEAD_BYTES: u64 = 128;
 
@@ -77,6 +79,13 @@ pub struct OutboxEntry {
     /// Typed reason the entry is waiting or requires user action (persisted across restarts).
     #[serde(default)]
     pub wait_reason: Option<OutboxWaitReason>,
+    /// Why the last send has an unknown outcome. Read it through
+    /// [`crate::outbox_delivery::OutboxDeliveryEngine::list_uncertain`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) uncertain_cause: Option<OutboxUncertainCause>,
+    /// A Check of the uncertain send is running. Never survives a restart.
+    #[serde(skip)]
+    pub(crate) uncertain_checking: bool,
     /// Subset of `attachment_paths` that still need upload replay after an upload failure.
     #[serde(default)]
     pub failed_attachment_paths: Vec<String>,

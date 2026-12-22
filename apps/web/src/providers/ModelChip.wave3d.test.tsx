@@ -8,15 +8,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
 import { ModelPicker } from "./ModelPickerPanel.tsx";
 import { ProvidersProvider } from "./context.tsx";
+import { setProvidersOpener } from "./navigation.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// The picker offers + and setup buttons only where Settings can open (Workspace installs the opener).
+beforeAll(() => setProvidersOpener(() => {}));
+afterAll(() => setProvidersOpener(null));
 
 async function mount(element: ReactElement) {
   const container = document.createElement("div");

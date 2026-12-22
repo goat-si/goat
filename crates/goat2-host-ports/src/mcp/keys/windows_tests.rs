@@ -62,11 +62,14 @@ fn untrusted_folders(data: &Path) -> Vec<PathBuf> {
 /// A completed key ("done") and an unsettled one ("open", a call a stopped host never
 /// answered), written by an earlier start.
 fn write_outcomes(data: &Path) -> (Value, SurfaceResult, i64) {
+    let handle = open_handle(Some(data.to_path_buf()));
+    write_outcomes_in(handle.durable().expect("durable keys on Windows"))
+}
+
+fn write_outcomes_in(store: &KeyStore) -> (Value, SurfaceResult, i64) {
     let args = json!({"task": "t", "clientRequestId": "done"});
     let ok = SurfaceResult::ok(json!({"threadId": "t1"}));
     let t0 = now_ms();
-    let handle = open_handle(Some(data.to_path_buf()));
-    let store = handle.durable().expect("durable keys on Windows");
     assert!(matches!(
         store.reserve(&key("done"), &args, t0).unwrap(),
         Found::Reserved
@@ -576,4 +579,197 @@ fn an_unreadable_store_folder_is_refused_and_recorded() {
         assert!(matches!(handle.0, Keys::Unavailable), "{deny}: reopened");
         assert!(reason.unwrap().contains("mcp-keys.refused"));
     }
+}
+
+use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+
+fn verdict(path: &Path) -> Verdict {
+    Pinned::open_readonly(path, Kind::File)
+        .unwrap()
+        .verdict()
+        .unwrap()
+}
+
+fn side_file(data: &Path, suffix: &str) -> PathBuf {
+    data.join(DIR).join(format!("{FILE}{suffix}"))
+}
+
+/// A side file as SQLite leaves it: this user's, with the one entry inherited from the folder.
+/// (An elevated test process would make Administrators the owner.)
+fn leave_side_file(path: &Path, content: &[u8]) {
+    std::fs::write(path, content).unwrap();
+    icacls(path, &["/setowner", &format!("*{}", user_sid())]);
+    assert_eq!(verdict(path), Verdict::Inherited);
+}
+
+/// The outcomes of [write_outcomes], then the files a host that was killed leaves: the database and the log as
+/// they were while the store was open.
+fn write_outcomes_and_crash(data: &Path) -> (Value, SurfaceResult, i64) {
+    let handle = open_handle(Some(data.to_path_buf()));
+    let written = write_outcomes_in(handle.durable().expect("durable keys on Windows"));
+    let db = std::fs::read(data.join(DIR).join(FILE)).unwrap();
+    let wal = std::fs::read(side_file(data, "-wal")).unwrap();
+    assert!(!wal.is_empty(), "the outcomes are in the log");
+    drop(handle);
+    assert!(!side_file(data, "-wal").exists(), "closed cleanly");
+    std::fs::write(data.join(DIR).join(FILE), db).unwrap();
+    leave_side_file(&side_file(data, "-wal"), &wal);
+    written
+}
+
+/// #7004: side files left by a killed host, with the inherited entry or with a second one for
+/// the same user, are made exact before SQLite opens them, and every outcome is still there.
+#[test]
+fn side_files_left_by_a_crash_are_made_exact_and_the_store_opens() {
+    for second_entry in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let (args, ok, t0) = write_outcomes_and_crash(data.path());
+        leave_side_file(&side_file(data.path(), "-shm"), b"");
+        if second_entry {
+            for suffix in ["-wal", "-shm"] {
+                let file = side_file(data.path(), suffix);
+                icacls(&file, &["/grant", &format!("*{}:F", user_sid())]);
+                assert_eq!(verdict(&file), Verdict::Other, "two entries");
+            }
+        }
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let in_hook = seen.clone();
+        let root = data.path().to_path_buf();
+        windows::BEFORE_SQLITE_OPEN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                for suffix in ["-wal", "-shm"] {
+                    in_hook
+                        .borrow_mut()
+                        .push(verdict(&side_file(&root, suffix)));
+                }
+            }));
+        });
+        let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+        windows::BEFORE_SQLITE_OPEN.with(|hook| hook.borrow_mut().take());
+        assert!(handle.durable().is_some(), "refused: {reason:?}");
+        assert_eq!(*seen.borrow(), [Verdict::Exact, Verdict::Exact]);
+        assert!(!marker(data.path()).exists());
+        drop(handle);
+        assert_outcomes_kept(data.path(), &args, &ok, t0);
+    }
+}
+
+/// The side files SQLite makes are exact as soon as the store is open, so a crash from then on
+/// leaves nothing the next start has to judge.
+#[test]
+fn the_side_files_of_an_open_store_are_exact() {
+    let data = tempfile::tempdir().unwrap();
+    let handle = open_handle(Some(data.path().to_path_buf()));
+    handle.durable().expect("durable keys on Windows");
+    for suffix in ["-wal", "-shm"] {
+        assert_eq!(verdict(&side_file(data.path(), suffix)), Verdict::Exact);
+    }
+}
+
+/// A side file that lets another account in, or denies one, is still refused for good, and
+/// nothing else in the store is changed first.
+#[test]
+fn a_side_file_with_a_foreign_or_deny_entry_is_refused_and_recorded() {
+    for (args, reason, sid) in [
+        (["/grant", "*S-1-1-0:R"], "foreign_account", "S-1-1-0"),
+        (
+            ["/grant", "*S-1-5-32-545:R"],
+            "foreign_account",
+            "S-1-5-32-545",
+        ),
+        (["/grant", "*S-1-5-18:F"], "foreign_account", "S-1-5-18"),
+        (
+            ["/grant", "*S-1-5-32-544:F"],
+            "foreign_account",
+            "S-1-5-32-544",
+        ),
+        (["/deny", "*S-1-5-32-546:W"], "deny_entry", "S-1-5-32-546"),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        write_outcomes_and_crash(data.path());
+        let shm = side_file(data.path(), "-shm");
+        leave_side_file(&shm, b"");
+        icacls(&shm, &args);
+        let line = Pinned::open_readonly(&shm, Kind::File)
+            .unwrap()
+            .describe_acl()
+            .unwrap();
+        assert!(line.starts_with(&format!("reason={reason} ")), "{line}");
+        assert!(line.contains(&format!("sid={sid})")), "{line}");
+        assert_fails_closed(data.path());
+        assert!(marker(data.path()).exists(), "{sid}: not recorded");
+        assert_eq!(
+            verdict(&side_file(data.path(), "-wal")),
+            Verdict::Inherited,
+            "{sid}: the good side file was changed"
+        );
+    }
+}
+
+#[test]
+fn a_junction_in_place_of_a_side_file_is_refused_and_recorded() {
+    let data = tempfile::tempdir().unwrap();
+    write_outcomes(data.path());
+    let elsewhere = data.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    junction(&side_file(data.path(), "-wal"), &elsewhere);
+    assert_fails_closed(data.path());
+    assert!(marker(data.path()).exists(), "not recorded");
+}
+
+/// A database or side file another program holds is no refusal: nothing is recorded, the reason
+/// does not ask for a reset, and the store opens once the file is free.
+#[test]
+fn a_file_in_use_is_not_recorded_and_the_store_opens_later() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    for suffix in ["", "-wal"] {
+        let data = tempfile::tempdir().unwrap();
+        let (args, ok, t0) = write_outcomes_and_crash(data.path());
+        // Read and write: an exclusive open that only reads may be shared with other readers.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(side_file(data.path(), suffix))
+            .unwrap();
+        let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+        assert!(matches!(handle.0, Keys::Unavailable), "{suffix}: opened");
+        let reason = reason.unwrap();
+        assert!(reason.contains("another program is using"), "{reason}");
+        assert!(!reason.contains("quit GOAT"), "{reason}");
+        assert!(!marker(data.path()).exists(), "{suffix}: recorded");
+        drop(held);
+        assert_outcomes_kept(data.path(), &args, &ok, t0);
+    }
+}
+
+/// A recorded refusal holds, whatever the side files look like now, and they are left alone.
+#[test]
+fn a_recorded_refusal_holds_with_owner_only_side_files() {
+    let data = tempfile::tempdir().unwrap();
+    write_outcomes_and_crash(data.path());
+    std::fs::write(marker(data.path()), b"").unwrap();
+    assert_fails_closed(data.path());
+    assert!(marker(data.path()).exists());
+    assert_eq!(verdict(&side_file(data.path(), "-wal")), Verdict::Inherited);
+}
+
+/// A side file that appears between the checks and SQLite's open and lets another account in is
+/// not taken for SQLite's own: the store is refused, and the refusal is recorded and holds.
+#[test]
+fn a_foreign_side_file_that_appears_after_the_check_fails_the_open() {
+    let data = tempfile::tempdir().unwrap();
+    write_outcomes(data.path());
+    let wal = side_file(data.path(), "-wal");
+    windows::BEFORE_SQLITE_OPEN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+            std::fs::write(&wal, b"").unwrap();
+            icacls(&wal, &["/grant", "*S-1-1-0:R"]);
+        }));
+    });
+    let handle = open_handle(Some(data.path().to_path_buf()));
+    windows::BEFORE_SQLITE_OPEN.with(|hook| hook.borrow_mut().take());
+    assert!(matches!(handle.0, Keys::Unavailable), "opened");
+    assert!(marker(data.path()).exists(), "not recorded");
+    assert_fails_closed(data.path());
 }

@@ -59,6 +59,8 @@ pub mod rpc_ffi;
 pub mod secret_store_ffi;
 mod shell_store_ffi;
 mod shell_store_methods;
+pub mod steer_order_ffi;
+pub use steer_order_ffi::*;
 pub mod supervisor_ffi;
 pub mod thread_control_ffi;
 pub use thread_control_ffi::*;

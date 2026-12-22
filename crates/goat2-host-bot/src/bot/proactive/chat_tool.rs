@@ -27,6 +27,8 @@ use crate::bot::guards::{self, reply_sink};
 
 const INPUT_PAGES: usize = 20;
 const PAGE: usize = 500;
+/// How long an answer waits for the Hub's copy.
+const HUB_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const HOUR_MS: i64 = 3_600_000;
 /// The longest pause with an end. A longer stop is "turn off".
 const MAX_PAUSE_HOURS: u32 = 24 * 30;
@@ -390,11 +392,11 @@ pub async fn proactive_update(
     // This machine follows the change now, also while a Hub move holds other writes back. The Hub's
     // copy learns of it next, or a later move could undo a stop.
     host.bot_services().proactive.note_copied(&saved);
-    let hub_copied = !crate::bot::pool::automatic(host)
-        || match host.bot_runtime().begin_bot_write(host).await {
-            Ok(write) => write.seal(host).await.is_ok(),
-            Err(_) => false,
-        };
+    // A copy to a slow machine can take minutes, so it goes on after the answer.
+    let hub_copied = match super::hub_copy::reseal(host) {
+        Some(copy) => matches!(tokio::time::timeout(HUB_WAIT, copy).await, Ok(Ok(true))),
+        None => true,
+    };
     let store = host.bot_services().proactive.opened();
     if let Some(store) = &store {
         publish_status_change(host, store);
@@ -402,7 +404,7 @@ pub async fn proactive_update(
     let mut value = answer(host, &saved, Some(&before));
     if !hub_copied {
         value["warning"] = json!(
-            "Saved on this machine, but the Hub copy was not updated. If the bot moves to another machine, check there again."
+            "Saved on this machine, but the copy on the other machine is not confirmed yet. If the bot moves there soon, check again."
         );
     }
     SurfaceResult::ok(value)

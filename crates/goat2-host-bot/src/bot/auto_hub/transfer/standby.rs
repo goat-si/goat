@@ -3,7 +3,6 @@
 //! verified copy exists, so no other machine can take the Hub over until a person moves it.
 use super::*;
 use crate::api::WsHost as _;
-use crate::bot::HostBots as _;
 
 /// How long a move whose copy keeps failing may hold bot writes before it is called off.
 const MOVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -38,7 +37,10 @@ fn enabled(host: &Host) -> bool {
 }
 
 /// The chosen machines other than the owner. None while GOAT chooses.
-fn chosen(host: &Host, v: &View) -> Option<Vec<String>> {
+pub(super) fn chosen(host: &Host, v: &View) -> Option<Vec<String>> {
+    if !enabled(host) {
+        return None;
+    }
     let mut ids = host.watch_settings().borrow().hub_standby_machines.clone();
     if ids.is_empty() {
         return None;
@@ -58,24 +60,27 @@ fn nobody_chosen(host: &Host, v: &View) -> bool {
         .load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The chosen machines that answer, asked by an owner that does not lead and so hears no peers.
+pub(super) async fn answering(host: &Host, v: &View) -> BTreeSet<String> {
+    let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
+    let ids = chosen(host, v).unwrap_or_default().into_iter();
+    let asked = ids.map(|id| async move {
+        let reply = tokio::time::timeout(budget, call(host, v, &id, Request::Probe {})).await;
+        reply.is_ok_and(|reply| reply.is_ok()).then_some(id)
+    });
+    let answers = futures_util::future::join_all(asked).await;
+    answers.into_iter().flatten().collect()
+}
+
 /// Note at each pass whether any chosen machine answers. An owner that does not lead asks them.
 pub(super) async fn look(host: &Host, v: &View) {
     if v.me != v.hub.owner {
         return;
     }
-    let silent = match chosen(host, v).filter(|_| enabled(host)) {
+    let silent = match chosen(host, v) {
         None => false,
         Some(_) if v.me == v.leader => nobody_chosen(host, v),
-        Some(ids) => {
-            let budget =
-                std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
-            let asked = ids.iter().map(|id| async move {
-                tokio::time::timeout(budget, call(host, v, id, Request::Probe {}))
-                    .await
-                    .is_ok_and(|reply| reply.is_ok())
-            });
-            !futures_util::future::join_all(asked).await.contains(&true)
-        }
+        Some(_) => answering(host, v).await.is_empty(),
     };
     memory(host)
         .silent
@@ -99,6 +104,44 @@ pub(super) fn receives(host: &Host, v: &View, peer: &str) -> bool {
         || settings.hub_standby_machines.iter().any(|id| id == peer)
         || v.hub.transfer.as_ref().is_some_and(|t| t.target == peer)
         || v.hub.grant.as_ref().is_some_and(|g| g.machine == peer)
+}
+
+/// How many computers besides the owner hold a Hub copy. With the owner they are a majority of
+/// the voters, so any majority left without the owner still includes a holder.
+pub(super) fn standby_count(v: &View) -> usize {
+    (v.voters.len() / 2).max(1)
+}
+
+/// Candidates for the Hub copy, best first: a joining machine's adoption, then online before offline, voters before learners, then a
+/// computer that already holds or awaits the copy, so it does not move without a reason. Only the
+/// leader knows who is online; elsewhere this starts with the leader and the other voters.
+pub(super) fn ranked<'a>(v: &View, from: &'a BTreeSet<String>) -> Vec<&'a String> {
+    let holds = |m: &String| {
+        let clean = v.hub.clean.as_ref();
+        clean.is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
+            || v.hub.dirty.as_ref().is_some_and(|d| d.replicas.contains(m))
+    };
+    let mut ranked: Vec<_> = from.iter().filter(|m| **m != v.hub.owner).collect();
+    let online = |m: &String| v.online.contains(m) || *m == v.leader;
+    // Stable: equals keep the set's name order.
+    let joins = |m: &String| v.hub.grant.as_ref().is_some_and(|g| &g.machine == m);
+    ranked.sort_by_key(|m| (!joins(m), !online(m), !v.voters.contains(*m), !holds(m)));
+    ranked
+}
+
+/// The computers that should hold the Hub copy, chosen from these. A person's own list
+/// (hubStandbyMachines) is taken whole. Without one, GOAT chooses as many as the quorum needs. Only
+/// the owner knows that list.
+pub(super) fn standbys(host: &Host, v: &View, from: &BTreeSet<String>) -> BTreeSet<String> {
+    let owner = v.me == v.hub.owner;
+    let allowed = |m: &&String| !owner || receives(host, v, m);
+    let count = if owner && chosen(host, v).is_some() {
+        usize::MAX
+    } else {
+        standby_count(v)
+    };
+    let chosen = ranked(v, from).into_iter().filter(allowed).take(count);
+    chosen.cloned().collect()
 }
 
 /// Prove the owner's lease at the quorum. With nothing certified there is nothing to invalidate.

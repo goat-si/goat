@@ -159,3 +159,9 @@ Round 2 on the fixes: GO, no P0 or P1. Its three P2 cases, where the bot could n
 cause and are fixed: the answer now compares the settings before and after. Left open as P3: a joined message the engine
 declined still blocks that run, other bots and chat tabs carry the rule although the tool refuses them, and an email
 address in an outside title can still become a link.
+
+## Merge with `goat2` at `0d6a765007`
+
+#7041 lets bot writes go on while a Hub copy is sent and gives every copy call a time limit. The settings request uses
+the same limit. A copy to a slow machine can now take minutes, so `bot.proactive_update` answers after at most five
+seconds, says when the copy is not confirmed yet, and leaves the copy running.

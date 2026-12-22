@@ -185,6 +185,18 @@ describe("board seed", () => {
     assert.ok(turn.steps.some((step) => "thought" in step));
     assert.ok(turn.steps.some((step) => "text" in step && step.text.includes("## Release readiness")));
   });
+
+  it("seeds a 40-item numbered list with a paragraph after it", () => {
+    const list = SEED_THREADS.find((t) => t.key === "list");
+    const turn = pickTurn(replayScript(), list!.prompt);
+    assert.equal(turn.match, "[seed:list]");
+    const text = turn.steps.map((step) => ("text" in step ? step.text : "")).join("");
+    assert.deepEqual(
+      [...text.matchAll(/^(\d+)\. /gm)].map((marker) => Number(marker[1])),
+      Array.from({ length: 40 }, (_, index) => index + 1),
+    );
+    assert.ok(text.endsWith("\n\nThat is all 40 checks."));
+  });
 });
 
 describe("usage-limit Codex fixture", () => {

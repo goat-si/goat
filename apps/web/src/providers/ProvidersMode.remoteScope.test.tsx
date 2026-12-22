@@ -20,6 +20,7 @@ import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import { hostProviderPort } from "./hostProviderPort.ts";
 import { ProvidersContent } from "./ProvidersMode.tsx";
+import { openProviders, providersSearch, setProvidersOpener, type ProvidersTarget } from "./navigation.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -264,6 +265,7 @@ function mountProviders(opts: {
   remoteProviders?: ServerProviderEntry[];
   fleet?: FleetSnapshot;
   initialScopeMachine?: string;
+  initialSearch?: Record<string, string>;
 }) {
   const localProviders = makeProviders("Local A");
   const remoteProviders = opts.remoteProviders ?? makeProviders("Remote B");
@@ -282,7 +284,7 @@ function mountProviders(opts: {
       ...DEFAULT_UI,
       mode: "settings",
       settingsPath: "/settings/providers",
-      settingsSearch: opts.initialScopeMachine ? { scopeMachine: opts.initialScopeMachine } : {},
+      settingsSearch: opts.initialSearch ? opts.initialSearch : opts.initialScopeMachine ? { scopeMachine: opts.initialScopeMachine } : {},
     }));
     const setUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
       setUiState((prev) => ({ ...prev, ...(typeof patch === "function" ? patch(prev) : patch) }));
@@ -331,6 +333,45 @@ function mountProviders(opts: {
   });
   return { container, transport, client };
 }
+
+describe("Settings > Providers opened from a model picker", () => {
+  const claude = () => demoProviderEntries("2026-12-04T00:00:00.000Z").filter((e) => e.instanceId === "codex" || e.instanceId === "claudeAgent");
+  /** What Workspace does with the picker's target, from a Settings that last showed another machine. */
+  const jump = (target: ProvidersTarget) => {
+    let search: Record<string, string> = {};
+    setProvidersOpener((wanted) => { search = providersSearch({ scopeMachine: MAC_OFFLINE.nodeId }, wanted); });
+    openProviders(target);
+    setProvidersOpener(null);
+    return search;
+  };
+
+  it("shows the provider on that machine and focuses its Sign in once its list arrives", async () => {
+    const scrolled = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrolled;
+    const { container, transport } = mountProviders({
+      remoteSettings: true, remoteProviderFlows: true, remoteProviders: claude(),
+      initialSearch: jump({ scopeMachine: MAC_B.nodeId, instanceId: "claudeAgent" }),
+    });
+    await waitForUi(() => {
+      expect(container.querySelector('[data-provider-detail="claudeAgent"]')).not.toBeNull();
+      expect(document.activeElement?.textContent).toBe("Sign in");
+    });
+    expect(container.querySelector('[data-provider-row="claudeAgent"]')?.getAttribute("aria-current")).toBe("page");
+    expect(scrolled.mock.contexts).toContain(container.querySelector('[data-provider-row="claudeAgent"]'));
+    expect(transport.sent.some((frame) => frame.type === "provider_auth_start")).toBe(false);
+    // The request is used up: picking another provider leaves focus with the person.
+    const row = container.querySelector<HTMLButtonElement>('[data-provider-row="codex"]')!;
+    act(() => { row.focus(); row.click(); });
+    await waitForUi(() => expect(container.querySelector('[data-provider-detail="codex"]')).not.toBeNull());
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("does not move focus when the page was not opened from a picker", async () => {
+    const { container } = mountProviders({ remoteSettings: true, remoteProviders: claude(), initialSearch: { scopeMachine: MAC_B.nodeId, instanceId: "claudeAgent" } });
+    await waitForUi(() => expect(container.querySelector('[data-provider-detail="claudeAgent"]')).not.toBeNull());
+    expect(document.activeElement).toBe(document.body);
+  });
+});
 
 describe("Settings > Providers machine scope", () => {
   it("hides the scope picker when connected to an older host without remoteSettings", async () => {

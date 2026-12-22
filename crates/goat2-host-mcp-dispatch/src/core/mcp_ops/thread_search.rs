@@ -44,10 +44,14 @@ impl McpSurface {
             Err(e) => return e,
         };
         let searched = match &remote {
-            Some(peer) => match self.search_peer_threads(peer, plan.request.clone()).await {
-                Ok(res) => Some(Ok(res)),
-                Err(e) => return e,
-            },
+            Some(peer) => {
+                match super::peer_search::search_peer_threads(self, peer, plan.request.clone())
+                    .await
+                {
+                    Ok(res) => Some(Ok(res)),
+                    Err(e) => return e,
+                }
+            }
             None => self.search_threads(plan.request.clone()).await,
         };
         let results = match searched {

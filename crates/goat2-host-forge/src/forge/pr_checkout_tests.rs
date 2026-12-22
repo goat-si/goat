@@ -95,6 +95,52 @@ async fn fork_branch_from_an_earlier_build_is_reused() {
 }
 
 #[tokio::test]
+async fn fork_checkout_reuses_the_branch_that_carries_its_marker() {
+    let root = repo("checkout_branch_marked");
+    let info = CheckoutInfo {
+        number: NonZeroU32::new(7).unwrap(),
+        title: "Fix".into(),
+        url: "https://example.test/team/repo/pull/7".into(),
+        base_branch: "main".into(),
+        head_branch: "topic/fix".into(),
+        head_sha: None,
+        head_repository_name_with_owner: None,
+        is_cross_repository: true,
+        head_ref: "refs/pull/7/head".into(),
+        head_repository_clone_url: None,
+    };
+    let mark = |branch: &str, marker: &str| {
+        git(&root, &["branch", branch]);
+        git(
+            &root,
+            &[
+                "config",
+                &format!("branch.{branch}.goatPullRequest"),
+                marker,
+            ],
+        );
+    };
+    let chosen = async || {
+        checkout_branch(&Git::default(), &root, &info)
+            .await
+            .unwrap()
+    };
+
+    // An unmarked fallback branch and another repository's are not this pull request's.
+    git(&root, &["branch", "goat-pr-7-topic-fix"]);
+    mark("goat-pr-7-topic-fix-2", "example.test/other/repo#7");
+    assert_eq!(chosen().await, "goat2/pr-7/topic/fix");
+    // The first free number does not end the search.
+    mark("goat-pr-7-topic-fix-4", "example.test/team/repo#7");
+    assert_eq!(chosen().await, "goat-pr-7-topic-fix-4");
+    // An ordinary name wins over a fallback, and the current name over the earlier one.
+    mark("t3code/pr-7/topic/fix", "example.test/team/repo#7");
+    assert_eq!(chosen().await, "t3code/pr-7/topic/fix");
+    mark("goat2/pr-7/topic/fix", "example.test/team/repo#7");
+    assert_eq!(chosen().await, "goat2/pr-7/topic/fix");
+}
+
+#[tokio::test]
 async fn fork_branch_uses_v1_sanitized_head_name() {
     let root = repo("checkout_branch_sanitize");
     let branch = choose_branch(&Git::default(), &root, 7, "Feature/Fix.Bug", true)

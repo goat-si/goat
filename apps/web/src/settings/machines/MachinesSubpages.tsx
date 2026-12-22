@@ -22,6 +22,7 @@ import {
   type SetHomeHandler,
   type StepDownHandler,
 } from "./HubRoleControls.tsx";
+import { HubStandbySection } from "./HubStandbySection.tsx";
 import { HubVoterSection, type SetVotersHandler } from "./HubVoterControls.tsx";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
 
@@ -35,7 +36,7 @@ export function parseMachinesSubpage(
 ): MachinesSubpage {
   if (subpage === "home" || subpage === "relay") return subpage;
   const normalizedHash = (hash ?? "").replace(/^#/, "").trim().toLowerCase();
-  if (normalizedHash === "home" || normalizedHash === "machines-home") return "home";
+  if (["home", "machines-home", "machines-standby"].includes(normalizedHash)) return "home";
   if (normalizedHash === "relay" || normalizedHash === "machines-relay") return "relay";
   return null;
 }
@@ -527,6 +528,7 @@ export function MachinesHomeSubpage({
               onVotersSubmit={handleSetVoters}
             />
           ) : null}
+          <HubStandbySection snapshot={snapshot} live={live} />
         </>
       )}
     </div>

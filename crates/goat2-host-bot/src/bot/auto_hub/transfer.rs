@@ -1,6 +1,7 @@
 //! Generation-bound clean copies and prepared Hub moves. Only the Raft leader can
 //! change authority. A durable spool can resume transport, never confer a lease.
 use super::{archive, rank};
+use crate::bot::HostBots as _;
 use crate::core::Host;
 use goat2_control::status::MemberRole;
 use goat2_control::{
@@ -31,6 +32,7 @@ use migration::*;
 pub(super) use migration::{adopt, cancel, switch};
 use replication::*;
 pub(super) use standby::Standby;
+use standby::{ranked, standby_count, standbys};
 use store::{CHUNK, Store, hash};
 pub(super) use wire::receive;
 use wire::*;
@@ -237,13 +239,30 @@ struct Gates {
     #[cfg(test)]
     offered: tokio::sync::Notify,
     copying: tokio::sync::Mutex<()>,
+    /// Held from a timer claim until it is sealed or released. A move that starts in between
+    /// would install the claim's saved copy and skip the occurrences released after it.
+    claim: tokio::sync::Mutex<()>,
+    /// Replaces [replication::STALL] (tests).
+    #[cfg(test)]
+    stall: Mutex<Option<std::time::Duration>>,
     /// A failed export of the roster waits before reading every conversation again.
     export: retry::Backoff<Roster>,
     /// The same for a late solo's own export (adoption.rs).
     solo: retry::Backoff<Roster>,
-    /// A failed background replication waits while the Hub, its leader and its online members
-    /// stay as they were; any change retries at once.
-    background: retry::Backoff<(HubState, String, u64, BTreeSet<String>)>,
+    background: retry::Backoff<Attempt>,
+}
+
+/// A failed background replication waits while all of this stays as it was. The revision is left
+/// out: replacing a failed standby advances it, and that must not restart the export at once.
+#[derive(PartialEq)]
+struct Attempt {
+    generation: u64,
+    roster_revision: u64,
+    pending: Option<String>,
+    transfer: Option<HubTransfer>,
+    leader: String,
+    term: u64,
+    online: BTreeSet<String>,
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
@@ -344,7 +363,7 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
         let dirty = if unprotected {
             unprotected_reservation(&v, v.fence.ok_or("Hub needs a live lease")?)
         } else {
-            local_reservation(&v, sealed)?
+            local_reservation(host, &v, sealed)?
         };
         v.apply(HubCommand::Dirty { dirty }).await?;
     } else if v.me == v.leader {
@@ -353,7 +372,8 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
         let reply = if local {
             reserve_follower(host, &v, sealed, paused).await?
         } else {
-            call(host, &v, &v.leader, Request::Reserve {}).await?
+            // Callers can hold the exclusive guard here, so a slow leader gets a short budget.
+            leader_rpc(host, &v, Request::Reserve {}, RESERVE_ROUNDS).await?
         };
         let Reply::Reserved { dirty, index } = reply else {
             return Err("Hub did not reserve a write".into());
@@ -416,12 +436,15 @@ impl Gates {
     }
 }
 
-// A timer advances its durable watermark in claim(). Establish exclusive
-// admission first. A solo Hub needs only the regular shared lease check.
+// A timer advances its durable watermark in claim(). Exclusive admission lasts
+// from before claim() until the immutable copy holding it is saved, never across
+// the network: bot writes continue while receivers answer, and one that commits
+// a new revision makes this seal fail. A solo Hub needs only the shared lease check.
 // When the seal fails nothing has fired yet: release() puts the claimed
-// occurrences back under the same exclusive admission (#6215). Firing stays at
-// most once, because only an owner whose later claim seals can dispatch it.
-// The sender may already hold an immutable copy of the claim. Like any write
+// occurrences back (#6215). copying is held until then, so no copy is taken
+// between the claim and its release. Firing stays at most once, because only an
+// owner whose later claim seals can dispatch it.
+// The sender already holds an immutable copy of the claim. Like any write
 // after a sealed copy, the release then needs a revision of its own, so no
 // move or takeover installs that stale copy over the released occurrence.
 // Where that reservation is refused (logged), the stale copy can still be
@@ -455,13 +478,16 @@ pub(super) async fn claim_timers(
         claim();
         return Ok(());
     }
-    let _guard = g.drain()?;
+    let _claim = g.claim.try_lock().map_err(|_| "Hub move in progress")?;
+    let guard = g.drain()?;
     reserve_write(host, &g, false).await?;
     let v = View::read(host).await?;
     require(v.hub.dirty.is_some(), "Hub timer has no reserved revision")?;
     claim();
-    let sealed = seal_pending(host, &v).await;
+    let sealed = seal_pending(host, &v, guard).await;
     if let Err(error) = &sealed {
+        // Shared admission keeps exclusive users out until the release has its revision.
+        let _active = g.writes.clone().read_owned().await;
         release(error);
         if let Err(reason) = reserve_write(host, &g, true).await {
             tracing::warn!(%reason, "released Hub timer claim awaits a new revision");
@@ -472,10 +498,14 @@ pub(super) async fn claim_timers(
 
 // A confirmed pending revision suffices for background work only. Neither
 // a timer nor a channel delivery may claim success on that evidence.
-async fn seal_pending(host: &Host, v: &View) -> Outcome<()> {
-    if !solo(v) && v.hub.dirty.is_some() {
-        replicate(host, v, None).await?;
-    }
+async fn seal_pending(host: &Host, v: &View, writes: OwnedRwLockWriteGuard<()>) -> Outcome<()> {
+    // Copying releases admission once the copy is saved. With nothing to copy, keep it.
+    let _idle = if !solo(v) && v.hub.dirty.is_some() {
+        replicate(host, v, writes).await?;
+        None
+    } else {
+        Some(writes)
+    };
     if v.me == v.leader {
         live(v, v.fence.ok_or("Hub needs a live lease")?).await?;
     } else {
@@ -504,13 +534,26 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
     let v = View::read(host).await?;
     require(v.me == v.hub.owner, "Hub owner changed")?;
     if background && v.hub.dirty.is_some() {
-        return replicate(host, &v, Some(guard)).await;
+        return replicate(host, &v, guard).await;
     }
     // Without standby copies only a roster edit still needs a pending revision certified.
     if standby::paused(host, &v) && (_producer.is_some() || v.hub.dirty.is_none()) {
         return standby::lease(host, &v).await;
     }
-    seal_pending(host, &v).await
+    seal_pending(host, &v, guard).await
+}
+
+/// Fewer online computers hold the Hub copy than the quorum needs. Others without one are fine:
+/// they join, return or keep failing without starting a copy, and the next write selects again.
+fn uncovered(host: &Host, v: &View) -> bool {
+    let owner = v.me == v.hub.owner;
+    let receipts = v.hub.clean.iter().flat_map(|c| &c.receipts);
+    let holds = |m: &String| v.online.contains(m) && (!owner || standby::receives(host, v, m));
+    let held = receipts.filter(|r| holds(&r.replica)).count();
+    // The owner picks its standbys, and only it knows the machines the person chose. Another
+    // leader steps in once no holder is left online.
+    let enough = if owner { standby_count(v) } else { 1 };
+    held < standbys(host, v, &v.online).len().min(enough)
 }
 
 pub(super) async fn tick(host: &Host) -> Outcome<()> {
@@ -520,11 +563,13 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         return standby::idle(host, &v).await;
     }
     standby::request(host, &v).await?;
+    // A holder that only lags behind the last write must not lose its place to another computer.
+    if v.hub.ready() && v.hub.dirty.is_none() && uncovered(host, &v) && settle(&v).await {
+        v = View::read(host).await?;
+    }
     if v.me == v.leader && v.hub.ready() {
         let clean = v.hub.clean.as_ref();
-        let missing = v.online.iter().any(|m| {
-            m != &v.hub.owner && !clean.is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
-        });
+        let missing = uncovered(host, &v);
         let recover = v
             .hub
             .dirty
@@ -536,8 +581,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             let unknown_boards = (v.me != v.hub.owner).then_some(true);
             if !recover
                 && let Some(clean) = clean
-                && reachable(host, &v, unknown_boards)
-                    .await?
+                && standbys(host, &v, &reachable(host, &v, unknown_boards).await?)
                     .iter()
                     .all(|peer| clean.receipts.iter().any(|r| &r.replica == peer))
             {
@@ -565,8 +609,25 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
     }
     if !solo(&v) && v.me == v.hub.owner && v.hub.dirty.is_some() {
         let g = gates(host)?;
-        let key = (v.hub.clone(), v.leader.clone(), v.term, v.online.clone());
+        // Without an owner the delays below would be gone by the next pass.
+        let keep = &host.bot_services().auto_hub.gates;
+        keep.get_or_init(|| g.clone());
+        // The delay is kept per online set, so do not mistake a lagging member for an absent one.
+        if settle(&v).await {
+            v = View::read(host).await?;
+        }
+        let key = Attempt {
+            generation: v.hub.generation,
+            roster_revision: v.hub.roster_revision,
+            pending: v.hub.dirty.as_ref().map(|d| d.operation.clone()),
+            transfer: v.hub.transfer.clone(),
+            leader: v.leader.clone(),
+            term: v.term,
+            online: v.online.clone(),
+        };
         if let Some(error) = g.background.wait(&key) {
+            // A move that keeps failing is called off on time, also between two attempts.
+            standby::give_up(host, &v, true).await?;
             return Err(error);
         }
         let flushed = flush_pending(host, true).await;

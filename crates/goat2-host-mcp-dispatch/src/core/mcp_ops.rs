@@ -52,6 +52,7 @@ mod handoffs;
 mod inbox_watch;
 mod mailbox;
 mod organize;
+mod peer_search;
 mod projects;
 mod providers_worktrees;
 mod repo_map;

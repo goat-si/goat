@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "Globaler SnapShot-Kurzbefehl",
   "settings.search.snoozeLimited.description": "Threads auf Wiedervorlage setzen, bis die Nutzungslimits ihres Anbieters zurückgesetzt werden.",
   "settings.search.snoozeOptions.description": "Schnelle Wiedervorlage-Dauern und -Zeiten für alle Wiedervorlage-Menüs festlegen.",
+  "settings.search.standbyBackup.description": "Eine Kopie deiner Bots auf einem anderen Rechner halten",
+  "settings.search.standbyBackup.title": "Automatische Standby-Sicherung",
   "settings.search.startFromOrigin.description": "Neue Git-Worktrees nach Möglichkeit auf dem Remote-Tracking-Branch aufbauen.",
   "settings.search.terminalFont.description": "Monospace-Schriftart und -größe für die Ausgabe im integrierten Terminal.",
   "settings.search.terminalFont.title": "Schriftart des Terminals",

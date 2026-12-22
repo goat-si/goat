@@ -1,10 +1,13 @@
 //! PERF-P1-07 on a real Linux machine: an agent child is adopted into a limited scope in the
 //! background, a session process joins it, and dropping the owning placement stops the scope,
-//! ending a process that still runs in it. Where the machine cannot do it, the child stays where it
-//! is and the status says why.
+//! ending a process that still runs in it. A command that runs out of memory in its own scope dies
+//! alone. Where the machine cannot do it, the child stays where it is and the status says why; with
+//! `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1` that is a failure, so a run meant to prove scopes cannot pass
+//! without them.
 #![cfg(target_os = "linux")]
 
 use goat2_engine_api::agent_memory_limit::{self, LimitState, MemoryLimit};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -18,6 +21,14 @@ fn sleeper() -> Child {
         .stderr(Stdio::null());
     command.process_group(0);
     goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).expect("sleep starts")
+}
+
+fn require_scopes(status: &agent_memory_limit::LimitStatus) {
+    let required = std::env::var_os("GOAT2_TEST_REQUIRE_MEMORY_SCOPES").is_some_and(|v| v == "1");
+    assert!(
+        !required || status.state == LimitState::Available,
+        "memory scopes are required here: {status:?}"
+    );
 }
 
 fn cgroup(pid: u32) -> String {
@@ -50,6 +61,7 @@ async fn agent_scope_applies_joins_and_stops_with_its_owner() {
         "agent memory limit on this machine: {:?} ({:?})",
         status.state, status.reason
     );
+    require_scopes(&status);
     let mut agent = sleeper();
     let mut detached = sleeper();
     let before = cgroup(agent.id());
@@ -115,4 +127,217 @@ async fn agent_scope_applies_joins_and_stops_with_its_owner() {
         .await
         .unwrap();
     assert!(after.confined >= status.confined + 2, "{after:?}");
+}
+
+const RUNAWAY_TEST: &str = "a_runaway_command_is_killed_without_its_agent_or_siblings";
+/// The part this process plays in the test: `host`, `allocate`, or unset for the test itself.
+const RUNAWAY_ROLE: &str = "GOAT2_TEST_RUNAWAY_ROLE";
+/// What the runaway takes at most, eight times its limit: without a working limit it ends instead
+/// of filling the machine.
+const RUNAWAY_MIB: usize = 512;
+/// The runaway's exit code when nothing stopped it.
+const NOT_KILLED: i32 = 3;
+
+/// The settings are read once per process, so this test runs itself again with a 64M command limit.
+#[test]
+fn a_runaway_command_is_killed_without_its_agent_or_siblings() {
+    match std::env::var(RUNAWAY_ROLE).as_deref() {
+        Ok("allocate") => {
+            // Every page is written, so all of it counts.
+            let taken: Vec<Vec<u8>> = (0..RUNAWAY_MIB).map(|_| vec![1; 1 << 20]).collect();
+            std::hint::black_box(&taken);
+            std::process::exit(NOT_KILLED);
+        }
+        Ok(_) => {
+            return tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(runaway_command());
+        }
+        Err(_) => {}
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([RUNAWAY_TEST, "--exact", "--nocapture"])
+        .env(RUNAWAY_ROLE, "host")
+        .env("GOAT2_TOOL_MEMORY_MAX", "64M")
+        .env_remove("GOAT2_TOOL_MEMORY_HIGH")
+        .stdin(Stdio::null());
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+async fn runaway_command() {
+    let status = || async {
+        tokio::task::spawn_blocking(agent_memory_limit::status)
+            .await
+            .unwrap()
+    };
+    let before = status().await;
+    eprintln!("command memory limit on this machine: {before:?}");
+    require_scopes(&before);
+    if before.state != LimitState::Available {
+        assert!(before.reason.is_some(), "{before:?}");
+        return;
+    }
+    assert_eq!(before.tool_memory_max.as_deref(), Some("64M"));
+
+    let mut agent = sleeper();
+    let agent_placement = agent_memory_limit::place(agent.id(), &MemoryLimit::Own);
+    let agent_scope = agent_placement.wait().await.expect("the agent's scope");
+    let agent_score = file(agent.id(), "oom_score_adj");
+    let mut sibling = sleeper();
+    let limit = MemoryLimit::ToolOf(agent_scope.clone());
+    // Below the score under test even where the runner's own is 500 (allowed down to its minimum).
+    let lower_score = |pid: u32| {
+        let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), "0");
+    };
+    lower_score(sibling.id());
+    let sibling_placement = agent_memory_limit::place(sibling.id(), &limit);
+    let sibling_scope = sibling_placement.wait().await.expect("the sibling's scope");
+
+    // The command waits for a line, then a child of its shell takes memory without end.
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(format!(
+            r#"read go; {RUNAWAY_ROLE}=allocate "$0" {RUNAWAY_TEST} --exact >/dev/null
+echo "ended $?"
+exec sleep 60"#
+        ))
+        .arg(std::env::current_exe().unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut runaway =
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).expect("sh starts");
+    lower_score(runaway.id());
+    let runaway_placement = agent_memory_limit::place(runaway.id(), &limit);
+    let scope = runaway_placement.wait().await.expect("the command's scope");
+    assert!(scope.unit().starts_with("goat2-tool-"), "{scope:?}");
+    assert_ne!(scope, sibling_scope);
+    let dir = |pid: u32| format!("/sys/fs/cgroup{}", cgroup(pid));
+    let (agent_dir, sibling_dir, runaway_dir) =
+        (dir(agent.id()), dir(sibling.id()), dir(runaway.id()));
+    assert!(runaway_dir.ends_with(scope.unit()), "{runaway_dir}");
+    assert!(agent_dir.ends_with(agent_scope.unit()), "{agent_dir}");
+    let read = |path: String| std::fs::read_to_string(path).unwrap().trim().to_owned();
+    assert_eq!(
+        read(format!("{runaway_dir}/memory.max")),
+        (64 << 20).to_string()
+    );
+    for dir in [&agent_dir, &sibling_dir, &runaway_dir] {
+        assert_eq!(read(format!("{dir}/memory.oom.group")), "0");
+    }
+    assert_eq!(file(runaway.id(), "oom_score_adj"), "500");
+    assert_eq!(file(sibling.id(), "oom_score_adj"), "500");
+    assert_eq!(file(agent.id(), "oom_score_adj"), agent_score);
+    // On a machine with swap the kernel would fill that first.
+    forbid_swap(scope.unit(), &runaway_dir);
+
+    runaway.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let stdout = runaway.stdout.take().unwrap();
+    let line = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).map(|_| line)
+    });
+    let line = match tokio::time::timeout(Duration::from_secs(60), line).await {
+        Ok(line) => line.unwrap().unwrap(),
+        Err(_) => {
+            let state = memory_state(&runaway_dir);
+            // Ends the command, so its open output does not hold up the runtime.
+            drop(runaway_placement);
+            panic!("the command did not run out of memory in time: {state}");
+        }
+    };
+    // SIGKILL from the kernel; the command's own shell goes on (OOMPolicy=continue).
+    assert_eq!(
+        line.trim(),
+        "ended 137",
+        "{NOT_KILLED} means it got {RUNAWAY_MIB} MiB: {}",
+        memory_state(&runaway_dir)
+    );
+    let kills = |dir: &str| -> u64 {
+        let events = read(format!("{dir}/memory.events"));
+        let line = events.lines().find_map(|l| l.strip_prefix("oom_kill "));
+        line.unwrap().parse().unwrap()
+    };
+    eprintln!(
+        "oom kills: command {}, sibling {}, agent {}",
+        kills(&runaway_dir),
+        kills(&sibling_dir),
+        kills(&agent_dir)
+    );
+    assert!(kills(&runaway_dir) >= 1);
+    assert_eq!((kills(&sibling_dir), kills(&agent_dir)), (0, 0));
+    assert_eq!(runaway.try_wait().unwrap(), None);
+    assert_eq!(sibling.try_wait().unwrap(), None);
+    assert_eq!(agent.try_wait().unwrap(), None);
+
+    // Dropping one command's placement stops only its scope.
+    drop(runaway_placement);
+    assert!(eventually(|| runaway.try_wait().unwrap().is_some()));
+    assert!(eventually(|| !std::path::Path::new(&runaway_dir).exists()));
+    assert_eq!(sibling.try_wait().unwrap(), None);
+    assert_eq!(agent.try_wait().unwrap(), None);
+
+    // Dropping the agent's stops the agent and, though its placement is still held, the sibling.
+    drop(agent_placement);
+    assert!(eventually(|| agent.try_wait().unwrap().is_some()));
+    assert!(
+        eventually(|| sibling.try_wait().unwrap().is_some()),
+        "the command outlived its agent's scope"
+    );
+    for dir in [&agent_dir, &sibling_dir] {
+        assert!(eventually(|| !std::path::Path::new(dir).exists()), "{dir}");
+    }
+    drop(sibling_placement);
+    let after = status().await;
+    assert_eq!(after.tool_scopes_confined, before.tool_scopes_confined + 2);
+    assert_eq!(after.confined, before.confined + 3);
+}
+
+/// Set `MemorySwapMax=0` on the scope `unit` through systemd. A direct write to `memory.swap.max` is not
+/// enough: the cgroup tree can be read-only here, and systemd replaces the value when it reloads.
+fn forbid_swap(unit: &str, dir: &str) {
+    let mut command = Command::new("busctl");
+    command
+        .args(["--user", "--timeout=5", "call"])
+        .args(["org.freedesktop.systemd1", "/org/freedesktop/systemd1"])
+        .args(["org.freedesktop.systemd1.Manager", "SetUnitProperties"])
+        .args(["sba(sv)", unit, "true", "1", "MemorySwapMax", "t", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "MemorySwapMax=0 was refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Without swap accounting the kernel has no such file.
+    let file = format!("{dir}/memory.swap.max");
+    if std::path::Path::new(&file).exists() {
+        let is_zero = || std::fs::read_to_string(&file).is_ok_and(|text| text.trim() == "0");
+        assert!(eventually(is_zero), "{}", memory_state(dir));
+    }
+}
+
+/// A scope's memory limits and use, for failure messages.
+fn memory_state(dir: &str) -> String {
+    ["max", "current", "swap.max", "swap.current", "events"]
+        .map(|name| {
+            let text = std::fs::read_to_string(format!("{dir}/memory.{name}"));
+            let text = text.map_or_else(|e| e.to_string(), |t| t.trim().replace('\n', ", "));
+            format!("memory.{name}: {text}")
+        })
+        .join("; ")
+}
+
+fn file(pid: u32, name: &str) -> String {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap();
+    text.trim().to_owned()
 }

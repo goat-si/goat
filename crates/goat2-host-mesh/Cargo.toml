@@ -60,6 +60,8 @@ libc.workspace = true
 
 [dev-dependencies]
 goat2-host-testkit.workspace = true
+# host_process::process_gone for the Pen supervisor tests.
+goat2-host-service.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

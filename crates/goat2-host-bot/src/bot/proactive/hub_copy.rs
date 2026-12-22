@@ -164,21 +164,32 @@ pub(crate) fn install(host: &Host, bytes: &[u8]) -> Result<(), String> {
 /// The Hub's copy learns of a changed setting, so a later move cannot undo a stop. In the
 /// background: the change already holds on this machine.
 pub(crate) fn follow_settings(host: &Host, now: &ProactiveBotSettings) {
-    if !crate::bot::pool::automatic(host) || !host.bot_services().proactive.note_copied(now) {
-        return;
+    if host.bot_services().proactive.note_copied(now) {
+        reseal(host);
+    }
+}
+
+/// Starts a new Hub copy, and says later whether it was completed. None without a Hub.
+pub(crate) fn reseal(host: &Host) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    if !crate::bot::pool::automatic(host) {
+        return None;
     }
     let copy = host.clone();
+    let (done, result) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let sealed = match copy.bot_runtime().begin_bot_write(&copy).await {
             Ok(write) => write.seal(&copy).await,
             Err(why) => Err(why),
         };
-        if let Err(error) = sealed {
+        if let Err(error) = &sealed {
             // The next bot write carries the settings of that moment.
             tracing::debug!(%error, "Hub copy will take the proactive settings later");
         }
+        // Nobody may be waiting for it any more.
+        let _ = done.send(sealed.is_ok());
     });
     host.track(&task);
+    Some(result)
 }
 
 #[cfg(test)]

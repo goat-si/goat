@@ -231,6 +231,20 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     keywords: ["machines", "home", "voters", "quorum", "fleet", "sync", "tailscale"],
   }),
   defineExtraEntry({
+    id: "machines-standby",
+    titleKey: "settings.search.standbyBackup.title",
+    descriptionKey: "settings.search.standbyBackup.description",
+    sectionKey: "settings.section.machines",
+    path: SETTINGS_MACHINES_PATH,
+    pageLabelKey: "settings.section.machines",
+    targetId: "machines-standby",
+    keywords: [
+      "standby", "backup", "failover", "replication", "replica", "hub", "bots", "백업", "복제", "대기", "장애 조치",
+      "バックアップ", "複製", "备份", "复制", "respaldo", "replicación", "sauvegarde", "réplication", "sicherung",
+      "replikation", "réplica", "replicação", "резерв", "репликация",
+    ],
+  }),
+  defineExtraEntry({
     id: "machines-relay",
     titleKey: "settings.search.relayTransfer.title",
     descriptionKey: "settings.search.relayTransfer.description",

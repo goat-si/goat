@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "SnapShot global shortcut",
   "settings.search.snoozeLimited.description": "Snooze threads until their provider usage limits reset.",
   "settings.search.snoozeOptions.description": "Configure quick snooze durations and times shown in every snooze menu.",
+  "settings.search.standbyBackup.description": "Keep a copy of your bots on another machine",
+  "settings.search.standbyBackup.title": "Automatic standby backup",
   "settings.search.startFromOrigin.description": "Base new git worktrees on the remote tracked branch when available.",
   "settings.search.terminalFont.description": "Monospace font family and size for embedded terminal output.",
   "settings.search.terminalFont.title": "Terminal font",

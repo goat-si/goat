@@ -567,7 +567,7 @@ export function unlockedSpawnSites(file: string, code: string): RatchetFinding[]
  * cannot leave room for a new one.
  */
 export const PRE_EXEC_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
-  "crates/goat2-host/src/shell_environment.rs": {
+  "crates/goat2-host-kit/src/shell_environment.rs": {
     maxMatches: 1,
     reason: "setsid for the login-shell probe: once in main before the runtime; std's setsid also forks on macOS",
   },

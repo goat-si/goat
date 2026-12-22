@@ -63,7 +63,7 @@ impl RemoteDispatchService {
     /// launcher's mailbox (never across the actor's answer), so a completed wake is either in the
     /// launcher's mailbox before an unwatch answers or never sent, and a busy launcher actor never
     /// holds up an unwatch.
-    pub(crate) fn wake_admission(&self, launcher: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn wake_admission(&self, launcher: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .wake_admission
             .lock()
@@ -91,7 +91,7 @@ impl RemoteDispatchService {
     }
 
     /// A point a test can hold with [Self::pause_at]; does nothing outside tests.
-    pub(crate) async fn pause_point(&self, point: &str) {
+    pub async fn pause_point(&self, point: &str) {
         #[cfg(any(test, feature = "test-support"))]
         {
             let pause = self
@@ -128,14 +128,14 @@ impl RemoteDispatchService {
         *self.rpc_timeout.lock().unwrap_or_else(|p| p.into_inner()) = timeout;
     }
 
-    pub(crate) fn current_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
+    pub fn current_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
         self.dialer
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
 
-    pub(super) fn timeout(&self) -> Duration {
+    pub fn timeout(&self) -> Duration {
         *self.rpc_timeout.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -160,7 +160,7 @@ impl RemoteDispatchService {
             .is_some_and(|b| !b.notify_on_completion)
     }
 
-    pub(crate) fn completion_wake_covered(
+    pub fn completion_wake_covered(
         &self,
         caller: &ThreadId,
         target: &ThreadId,
@@ -211,7 +211,7 @@ impl RemoteDispatchService {
             .collect()
     }
 
-    pub(super) fn has_pending_cancel(&self, correlation_id: &str) -> bool {
+    pub fn has_pending_cancel(&self, correlation_id: &str) -> bool {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.persisted.pending_cancels.contains_key(correlation_id)
     }
@@ -278,7 +278,7 @@ impl RemoteDispatchService {
 
     /// Queue a cancel of the dispatched thread `correlation_id` (kept, with its attempts, when
     /// one is queued already) and write it down.
-    pub(crate) fn queue_cancel(
+    pub fn queue_cancel(
         &self,
         correlation_id: &str,
         reason: &str,
@@ -577,7 +577,7 @@ impl RemoteDispatchService {
 
     /// [Self::persist_locked] that tells the caller when the state did not reach the disk (a write
     /// that must be durable before its effect: a keyed local launch's reservation).
-    pub(super) fn persist_checked(&self, persisted: &PersistedState) -> std::io::Result<()> {
+    pub fn persist_checked(&self, persisted: &PersistedState) -> std::io::Result<()> {
         if self.persist_blocked {
             return Err(std::io::Error::other(
                 "remote dispatch state is unreadable; refusing to overwrite it",

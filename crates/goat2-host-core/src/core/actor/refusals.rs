@@ -126,7 +126,7 @@ pub(super) enum OnRefused {
 }
 
 /// `invalid_params` for a send mode this build does not know (P0 2026-12-03: `mode: "queue"`).
-pub(crate) fn unknown_send_mode() -> Refusal {
+pub fn unknown_send_mode() -> Refusal {
     Refusal::passing(
         Reason::InvalidParams,
         "mode must be one of steer, followup, collect or interrupt",

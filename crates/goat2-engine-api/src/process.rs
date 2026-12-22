@@ -41,6 +41,10 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
     // This host's idle timeout for emulators it booted (goat2-host-device `emulator_idle`).
     "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
+    // GOAT 1 set these in its terminals and scripts. GOAT 2 no longer sets them, so a value inherited from there
+    // would name another project's folder.
+    "T3CODE_PROJECT_ROOT",
+    "T3CODE_WORKTREE_PATH",
 ];
 
 /// Returns `true` when `name` matches one of [HOST_RUNTIME_ENV_KEYS] (ASCII case-insensitive).
@@ -673,6 +677,8 @@ mod tests {
             "GOAT2_SPEECH_ENGINE_DIR",
             "GOAT2_CUA_HELPER",
             "GOAT2_CUA_DRIVER",
+            "T3CODE_PROJECT_ROOT",
+            "T3CODE_WORKTREE_PATH",
         ] {
             assert!(is_host_runtime_env_key(key), "{key} must be recognized");
         }
@@ -695,11 +701,12 @@ mod tests {
     fn scrub_host_runtime_env_strips_inherited_goat2_host_vars_from_child() {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.arg("-c").arg(
-            "printf '[%s][%s][%s][%s][%s][%s][%s]' \
+            "printf '[%s][%s][%s][%s][%s][%s][%s][%s][%s]' \
              \"${GOAT2_DATA_DIR:-}\" \"${GOAT2_HOST_PORT:-}\" \"${GOAT2_HOST_OWNER:-}\" \
              \"${GOAT2_APP_OWNER_ID:-}\" \"${GOAT2_ENGINE_HELPER_ENTRY:-}\" \
              \"${GOAT2_FORGE_HELPER_ENTRY:-}\" \
-             \"${ELECTRON_RUN_AS_NODE:-}\"",
+             \"${ELECTRON_RUN_AS_NODE:-}\" \
+             \"${T3CODE_PROJECT_ROOT:-}\" \"${T3CODE_WORKTREE_PATH:-}\"",
         );
         // Simulate an enclosing GOAT 2 session before scrubbing.
         cmd.env("GOAT2_DATA_DIR", "/tmp/live-goat2")
@@ -708,10 +715,12 @@ mod tests {
             .env("GOAT2_APP_OWNER_ID", "live-owner")
             .env("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine.js")
             .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge.js")
-            .env("ELECTRON_RUN_AS_NODE", "1");
+            .env("ELECTRON_RUN_AS_NODE", "1")
+            .env("T3CODE_PROJECT_ROOT", "/tmp/other-project")
+            .env("T3CODE_WORKTREE_PATH", "/tmp/other-worktree");
         scrub_host_runtime_env(&mut cmd);
         let out = cmd.output().expect("spawn sh");
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][]");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][][][]");
     }
 }

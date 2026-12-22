@@ -317,6 +317,12 @@ pub struct AgentMemoryLimitReport {
     pub memory_max: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_high: Option<String>,
+    /// What an out-of-memory kill does to the rest of a scope: `continue` or `kill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_policy: Option<String>,
+    /// The limit of each command's own scope; absent when commands share their agent's scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_memory_max: Option<String>,
     /// The host's service unit the scopes stop after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_to: Option<String>,
@@ -324,7 +330,10 @@ pub struct AgentMemoryLimitReport {
     pub reason: Option<String>,
     /// Agent processes placed in a scope since the host started.
     pub confined: u64,
-    /// Of those, agents some of whose early processes stayed outside their scope.
+    /// Of those, commands of an agent session that got a scope of their own.
+    #[serde(default)]
+    pub tool_scopes_confined: u64,
+    /// Of those placed, agents some of whose early processes stayed outside their scope.
     #[serde(default)]
     pub partial: u64,
     /// Agent processes that asked for a limit and run without one.
@@ -339,9 +348,12 @@ impl From<goat2_engine_api::agent_memory_limit::LimitStatus> for AgentMemoryLimi
             state: status.state.as_str().to_owned(),
             memory_max: status.memory_max,
             memory_high: status.memory_high,
+            oom_policy: status.oom_policy,
+            tool_memory_max: status.tool_memory_max,
             bound_to: status.bound_to,
             reason: status.reason,
             confined: status.confined,
+            tool_scopes_confined: status.tool_scopes_confined,
             partial: status.partial,
             fell_back: status.fell_back,
             last_fallback: status.last_fallback,
