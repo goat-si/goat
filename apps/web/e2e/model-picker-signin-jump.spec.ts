@@ -107,8 +107,8 @@ test("a picker for this machine leaves the machine Settings showed last", async 
   await runOn(page, "studio-node");
   await (await openClaude(page)).locator("[data-needs-you-action]").click();
   await expect(frame(page)).toHaveAttribute("data-settings-scope-frame", "remote", { timeout: 30_000 });
-  await page.goBack();
-  if (!(await page.locator("[data-new-thread-toolbar]").isVisible())) await page.getByRole("button", { name: "Threads", exact: true }).first().click();
+  // Leaving Settings by its own button keeps the machine it showed; Back would restore the place from before the jump.
+  await page.getByRole("button", { name: "Back to Threads" }).click();
   await page.locator("[data-new-thread-toolbar]").getByLabel("Run on").click();
   await page.locator('[data-machine-row="this-machine"]').click();
   await page.evaluate(() => { window.open = () => null; });
