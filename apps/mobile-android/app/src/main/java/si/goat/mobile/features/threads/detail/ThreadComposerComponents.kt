@@ -385,26 +385,28 @@ private fun ThreadComposerBarContent(
                     }
                 },
                 field = {
-                    ThreadComposerInlineField(
-                        value = slice.draftText,
-                        onValueChange = onDraftChange,
-                        placeholder = slice.placeholder,
-                        enabled = slice.hasSnapshot && !slice.isSending,
-                        externalRevision = effectiveRevision,
-                        resetKey = slice.threadId,
-                        onSelectionChange = onSelectionChange,
-                        onPasteImageUris = onPasteImageUris,
-                        // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
-                        modifier = Modifier
-                            .adaptiveComposerInput()
-                            .composerHardwareEnterKey(
-                                enterBehavior = slice.enterBehavior,
-                                canSend = slice.canSend,
-                                onHardwareSend = { alternate ->
-                                    if (alternate && onAlternateSend != null) onAlternateSend() else onSend()
-                                },
-                            ),
-                    )
+                    ThreadComposerPasteHost(onPasteImageUris) {
+                        ThreadComposerInlineField(
+                            value = slice.draftText,
+                            onValueChange = onDraftChange,
+                            placeholder = slice.placeholder,
+                            enabled = slice.hasSnapshot && !slice.isSending,
+                            externalRevision = effectiveRevision,
+                            resetKey = slice.threadId,
+                            onSelectionChange = onSelectionChange,
+                            onPasteImageUris = onPasteImageUris,
+                            // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
+                            modifier = Modifier
+                                .adaptiveComposerInput()
+                                .composerHardwareEnterKey(
+                                    enterBehavior = slice.enterBehavior,
+                                    canSend = slice.canSend,
+                                    onHardwareSend = { alternate ->
+                                        if (alternate && onAlternateSend != null) onAlternateSend() else onSend()
+                                    },
+                                ),
+                        )
+                    }
                 },
                 rail = if (!showModelTrigger && dictation == null) {
                     null

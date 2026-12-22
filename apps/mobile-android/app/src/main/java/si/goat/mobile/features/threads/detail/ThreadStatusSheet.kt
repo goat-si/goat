@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
@@ -51,6 +53,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
+import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -135,6 +138,8 @@ data class ThreadSessionStatusSnapshot(
     val machine: String,
     val workspace: String,
     val contextUsage: String,
+    /** Set by /usage only. */
+    val usageSummary: String? = null,
     val dispatchModeLabel: String? = null,
     val isStreaming: Boolean = false,
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
@@ -190,7 +195,7 @@ fun buildThreadSessionStatusSnapshot(
         if (state.localWorkspaceAvailable) "Local workspace" else "No workspace"
     }
 
-    val contextUsage = usageSummaryText?.trim()?.takeIf { it.isNotEmpty() } ?: when {
+    val contextUsage = when {
         state.isStreaming -> "Active turn"
         state.outbox.isNotEmpty() -> "${state.outbox.size} queued"
         else -> "No context usage yet"
@@ -201,6 +206,7 @@ fun buildThreadSessionStatusSnapshot(
         machine = machine,
         workspace = workspace,
         contextUsage = contextUsage,
+        usageSummary = usageSummaryText?.trim()?.takeIf { it.isNotEmpty() },
         dispatchModeLabel = if (state.isStreaming) state.followUpBehavior.label else null,
         isStreaming = state.isStreaming,
         runStopPhase = state.runStopPhase,
@@ -222,6 +228,8 @@ fun ThreadStatusSheet(
     canSteerActiveTurn: Boolean = true,
     onSelectFollowUpBehavior: ((ComposerDispatchMode) -> Unit)? = null,
     onForceStop: (() -> Unit)? = null,
+    contextFraction: Float? = null,
+    onPreCompactFork: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -239,6 +247,7 @@ fun ThreadStatusSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
@@ -290,6 +299,16 @@ fun ThreadStatusSheet(
                 StatusSheetField(label = "Machine", value = snapshot.machine)
                 StatusSheetField(label = "Workspace", value = snapshot.workspace)
                 StatusSheetField(label = "Context", value = snapshot.contextUsage)
+                contextFraction?.let { ThreadContextMeter(it) }
+                if (onPreCompactFork != null) {
+                    Text(
+                        text = ThreadContextUsageCopy.forkHint(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                    GoatPillButton(text = ThreadContextUsageCopy.fork(), onClick = onPreCompactFork)
+                }
+                snapshot.usageSummary?.let { StatusSheetField(label = ThreadContextUsageCopy.usage(), value = it) }
             }
 
             if (snapshot.isStreaming && onSelectFollowUpBehavior != null && canSteerActiveTurn) {

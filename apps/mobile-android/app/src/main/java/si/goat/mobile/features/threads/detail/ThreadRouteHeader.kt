@@ -662,12 +662,15 @@ internal fun ThreadRouteHeader(
         } else {
             null
         }
-    val defaultResumeQueue: (() -> Unit)? =
-        if (hasQueuedMessages && controlCoordinator?.isAvailable == true) {
-            { controlCoordinator.resumeQueue() }
-        } else {
-            null
-        }
+    val operations = LocalThreadOperations.current
+    val operationalCard = operations?.let { it.card.collectAsStateWithLifecycle().value }
+    val resumeTarget = resolveThreadResumeTarget(operationalCard, hasQueuedMessages, state.isStreaming, meta?.canOperate != false)
+    val defaultResumeQueue: (() -> Unit)? = when {
+        resumeTarget == null -> null
+        resumeTarget != ThreadResumeTarget.QUEUE -> operations?.let { { it.resume(resumeTarget) } }
+        controlCoordinator?.isAvailable == true -> ({ controlCoordinator.resumeQueue() })
+        else -> null
+    }
     val defaultRevertCheckpoint: (() -> Unit)? =
         if (
             baseChrome.localWorkspaceAvailable &&
@@ -683,7 +686,7 @@ internal fun ThreadRouteHeader(
     val canControlGoal = controlCoordinator?.isAvailable == true && !isBotSession && meta?.canOperate != false
     val goalActions = resolveDefaultGoalMenuActions(
         canControlGoal = canControlGoal,
-        goalState = goalState,
+        goalState = goalState.takeUnless { it == ThreadGoalMenuState.NONE } ?: operationalCard?.goal?.menuState ?: ThreadGoalMenuState.NONE,
         onControl = { action -> controlCoordinator?.goalControl(action) },
     )
 
@@ -732,6 +735,7 @@ internal fun ThreadRouteHeader(
             "find-in-thread" -> item.copy(title = localizedFindTitle)
             "side-chat-open" -> item.copy(title = localizedSideChatTitle)
             "input-history" -> item.copy(title = localizedComputerUseTitle)
+            "resume-queue" -> if (resumeTarget == ThreadResumeTarget.QUEUE) item else item.copy(title = ThreadOperationalCopy.resumeRun())
             else -> item
         }
     }

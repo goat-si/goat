@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.TransferableContent
@@ -32,8 +33,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -280,6 +286,16 @@ fun GoatComposerAttachButton(
 }
 
 /**
+ * The other ways to send while a run is active. A long press on [GoatComposerSendButton] opens [items] as a menu (RN
+ * SendActionButton.tsx); a tap keeps the default.
+ */
+@Immutable
+data class GoatComposerSendChoice(val label: String, val items: List<GoatMenuItem>)
+
+/** Set by a composer whose run takes a follow-up in more than one way, for the send button inside its capsule. */
+val LocalGoatComposerSendChoice = compositionLocalOf<GoatComposerSendChoice?> { null }
+
+/**
  * Monochrome circular Send / Stop primary action button for [GoatComposerCapsule].
  *
  * Mirrors `trailingActionButton` (`ThreadComposerComponents.swift:556-623`) and
@@ -300,6 +316,7 @@ fun GoatComposerAttachButton(
  * TalkBack `Role.Button` with [sendContentDescription] / [stopContentDescription] on the clickable
  * node.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GoatComposerSendButton(
     canSend: Boolean,
@@ -311,6 +328,7 @@ fun GoatComposerSendButton(
     stopContentDescription: String = "Stop run",
     stopPending: Boolean = false,
     sendIcon: ImageVector = Icons.Rounded.ArrowUpward,
+    sendChoice: GoatComposerSendChoice? = LocalGoatComposerSendChoice.current,
 ) {
     val colors = GoatTheme.colors
     // A sendable draft always sends, even while a run streams; Stop shows only when there is
@@ -323,6 +341,9 @@ fun GoatComposerSendButton(
         canSend -> colors.primary
         else -> colors.iconMuted
     }
+    val choice = sendChoice.takeIf { isRunning && canSend }
+    // Starts closed again after the choice goes away, so a menu left open by an ending run does not come back.
+    var choosing by remember(choice != null) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -332,14 +353,19 @@ fun GoatComposerSendButton(
             )
             .clip(CircleShape)
             .semantics { contentDescription = description }
-            .clickable(
+            .combinedClickable(
                 enabled = enabled,
                 role = Role.Button,
                 onClickLabel = description,
+                onLongClickLabel = choice?.label,
+                onLongClick = choice?.let { { choosing = true } },
                 onClick = if (showsStop) onStop else onSend,
             ),
         contentAlignment = Alignment.Center,
     ) {
+        if (choice != null) {
+            GoatMenu(expanded = choosing, onDismissRequest = { choosing = false }, items = choice.items, title = choice.label)
+        }
         Box(
             modifier = Modifier
                 .size(GoatLayout.ComposerActionCircle)
