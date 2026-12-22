@@ -131,12 +131,13 @@ where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
-        self.run_admitted(key, std::future::ready(()), work).await
+        self.run_admitted(key, std::future::ready(()), |()| work())
+            .await
     }
 
     /// As [Self::run], once `admission` answers (a permit of a limit over all keys). The caller waits
-    /// for it, so one that leaves before then starts nothing; the work holds the answer to its end,
-    /// so one that leaves later frees no place. Callers join until the work begins.
+    /// for it, so one that leaves before then starts nothing. The work owns the answer, so one that
+    /// leaves later takes no permit away from it. Callers join until the work begins.
     pub async fn run_admitted<A, F, Fut>(
         &self,
         key: K,
@@ -145,7 +146,7 @@ where
     ) -> T
     where
         A: Send + 'static,
-        F: FnOnce() -> Fut + Send + 'static,
+        F: FnOnce(A) -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
         let caller = self.enter(key);
@@ -156,9 +157,8 @@ where
         let admitted = admission.await;
         let task = tokio::spawn(async move {
             let _turn = turn;
-            let _admitted = admitted;
             let began = caller.begin();
-            let answer = work().await;
+            let answer = work(admitted).await;
             caller.publish(began, &answer);
             answer
         });

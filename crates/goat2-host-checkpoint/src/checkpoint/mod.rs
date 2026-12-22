@@ -40,7 +40,9 @@ mod restore_plan_ops;
 mod reverts;
 mod shadow;
 pub mod turn_start;
+mod viewer_lock;
 
+pub use lists::ListCaller;
 pub use patches::{serve_diff_file_contents_in_cwd, serve_patch_in_cwd};
 pub use pr_scope::{LinkedPullRequestBranches, LinkedPullRequests};
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
@@ -72,7 +74,10 @@ use diff::{
 };
 use git::{Git, GitError};
 use goat2_host_kit::coalesce::Coalescer;
-use lists::{RUN_LISTS_AT_ONCE, RunListKey, turn_files, turn_files_with_filter};
+use lists::{
+    LOCAL_RUN_LISTS_AT_ONCE, PEER_RUN_LISTS_AT_ONCE, RunListKey, turn_files, turn_files_with_filter,
+};
+use viewer_lock::Place;
 
 /// v1 `CheckpointService.ts:36` (`BASELINE_CAPTURE_BUDGET`).
 pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
@@ -359,8 +364,11 @@ pub struct CheckpointService {
     /// Folders seen not to be git work trees: their runs reserve no turn (no index file appears in
     /// the threads of a bot folder).
     not_repositories: Mutex<std::collections::HashSet<PathBuf>>,
-    /// Bumped whenever a seal ends: a list read that saw it move reads again (review r2).
-    seal_seq: std::sync::atomic::AtomicU64,
+    /// Bumped whenever a restore rewrote a folder: a list read that saw it move reads again.
+    restore_seq: std::sync::atomic::AtomicU64,
+    /// How many seals of each thread ended: a list of that thread that saw it move reads again
+    /// (review r2). A neighbour's seal changes nothing a thread's list shows.
+    seals_ended: Mutex<HashMap<ThreadId, u64>>,
     /// Commit pairs a list answered with, per thread, and the paths it listed (newest last).
     issued: Mutex<HashMap<ThreadId, std::collections::VecDeque<IssuedRange>>>,
     /// v1 review.ts:48 (`patchReads`, 4 at once).
@@ -375,10 +383,12 @@ pub struct CheckpointService {
     live_inflight: Mutex<HashMap<ThreadId, LiveInflightRx>>,
     /// Identical lists of one run asked at the same time share one read (see [RunListKey]).
     run_lists: Coalescer<RunListKey, DiffList>,
-    /// How many of those reads run at once, for all callers. A read holds its place to its end, also
-    /// when its caller left, so asking and leaving again cannot pile up git processes.
+    /// How many of those reads run at once, for this machine's windows and for other machines. A read
+    /// holds its place to its end, also when its caller left, so asking and leaving again cannot pile
+    /// up git processes.
     run_list_places: Arc<tokio::sync::Semaphore>,
-    /// Taken by a viewer's read before it queues for a folder's lock (see [CheckpointService::lock_for_viewer]).
+    peer_run_list_places: Arc<tokio::sync::Semaphore>,
+    /// Taken by a viewer's read before it queues for a folder's lock (see viewer_lock.rs).
     viewer_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Baseline commit last restored onto disk per thread (cleared when a new turn starts or seals)
     /// so post-restore `restore_safety` checks compare against the restored commit rather than a
@@ -562,7 +572,8 @@ impl Drop for RestoringGuard<'_> {
 /// A run's end capture whose seal has not finished.
 struct Pending {
     run_id: RunId,
-    cwd: PathBuf,
+    /// The folder it seals: as written, then resolved before the seal queues for the folder.
+    folder: PathBuf,
     sealed: tokio::sync::watch::Sender<bool>,
     abort: tokio::task::AbortHandle,
 }

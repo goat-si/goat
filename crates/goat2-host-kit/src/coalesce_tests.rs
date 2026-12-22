@@ -135,7 +135,8 @@ async fn a_limit_over_all_keys_counts_work_whose_callers_left() {
         let (shared, work, places) = (Arc::clone(&shared), work.clone(), Arc::clone(&places));
         tokio::spawn(async move {
             let place = async move { places.acquire_owned().await.unwrap() };
-            let count = move || async move {
+            let count = move |place| async move {
+                let _place: tokio::sync::OwnedSemaphorePermit = place;
                 let number = work.began.fetch_add(1, Ordering::SeqCst) + 1;
                 let _ = work.open.subscribe().wait_for(|open| *open).await;
                 number

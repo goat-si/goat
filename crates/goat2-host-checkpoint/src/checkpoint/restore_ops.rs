@@ -72,10 +72,12 @@ impl CheckpointService {
                 "Checkpoint capture is still in progress.".into(),
             ));
         }
-        let Some(_folder) = self.lock_for_viewer(thread, cwd).await else {
-            return Err(RestoreCheckpointError::Busy(
-                "A run is starting or ending in this folder.".into(),
-            ));
+        // The list that asks bounds this with the baseline budget.
+        let _folder = loop {
+            match self.lock_for_viewer(thread, cwd).await {
+                Ok(folder) => break folder,
+                Err(ahead) => ahead.ended().await,
+            }
         };
         let last_restored = self
             .last_restored
@@ -368,7 +370,7 @@ impl CheckpointService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        self.seal_seq
+        self.restore_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         // backlog P1.md:318: the markers change in the same restore, after the files did.

@@ -3758,7 +3758,7 @@ async fn an_unindexed_latest_run_whose_seal_is_pending_reads_as_waiting() {
         fx.thread.clone(),
         Pending {
             run_id: run2.clone(),
-            cwd: fx.repo.clone(),
+            folder: fx.repo.clone(),
             sealed,
             abort: seal.abort_handle(),
         },

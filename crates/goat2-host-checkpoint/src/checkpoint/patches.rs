@@ -78,21 +78,24 @@ impl CheckpointService {
     /// Capture (or coalesce onto a waiting capture of) a live mid-turn snapshot for `thread`,
     /// serialized under `lock_for(cwd)` and deduplicated by tree OID. A caller joins only a capture
     /// that still waits for the folder: one that reads already could miss the caller's change.
-    /// `budget` bounds the wait for the folder and the capture each. `None` also when a seal or a run
-    /// start wants the folder: the list then reads as waiting.
+    /// `budget` bounds the wait for the folder and the capture each. A seal or a run start that wants
+    /// the folder goes first: the capture waits for its end, without `place`, and tries again.
     pub(super) async fn capture_live_snapshot(
         &self,
         thread: &ThreadId,
         cwd: &Path,
         start: u32,
         budget: Duration,
+        place: &mut Place,
     ) -> Option<String> {
         enum Role<'a> {
             Leader(LiveInflightGuard<'a>),
             Waiter(LiveInflightRx),
         }
 
-        let deadline = tokio::time::Instant::now() + 2 * budget;
+        let asked = tokio::time::Instant::now();
+        let deadline = asked + 2 * budget;
+        let mut folder_by = asked + budget;
         loop {
             let role = {
                 let mut inflight = self.live_inflight.lock().unwrap_or_else(|e| e.into_inner());
@@ -119,21 +122,44 @@ impl CheckpointService {
                         Ok(Ok(answer)) => {
                             return answer.as_ref().and_then(|res| res.as_ref().ok().cloned());
                         }
-                        // The capturing caller left without an answer: take over.
-                        Ok(Err(_)) => continue,
+                        // The capturing caller left or gave way without an answer: take over.
+                        Ok(Err(_)) => {
+                            folder_by = deadline.min(tokio::time::Instant::now() + budget);
+                            continue;
+                        }
                         Err(_) => return None,
                     }
                 }
             };
-            let to = async {
-                let lock = tokio::time::timeout(budget, self.lock_for_viewer(thread, cwd));
-                let _folder = lock.await.ok()??;
-                leader.close();
-                tokio::time::timeout(budget, self.live_snapshot(thread, cwd, start))
-                    .await
-                    .ok()?
-            }
-            .await;
+            let to =
+                match tokio::time::timeout_at(folder_by, self.lock_for_viewer(thread, cwd)).await {
+                    Err(_) => None,
+                    Ok(Ok(_folder)) => {
+                        leader.close();
+                        tokio::time::timeout(budget, self.live_snapshot(thread, cwd, start))
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                    Ok(Err(ahead)) => {
+                        // Whoever waits for this capture gets the same choice.
+                        drop(leader);
+                        place.leave();
+                        let own_seal = ahead.own_seal;
+                        let retry = async {
+                            ahead.ended().await;
+                            place.take().await;
+                        };
+                        let in_time = tokio::time::timeout_at(folder_by, retry).await.is_ok();
+                        if in_time && !own_seal {
+                            continue;
+                        }
+                        // The own turn is sealed now: the list is read again and shows that. The seal's end
+                        // is counted under this lock, so the list sees it.
+                        drop(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+                        return None;
+                    }
+                };
             leader.tx.send_replace(Some(to.clone().ok_or(())));
             return to;
         }
