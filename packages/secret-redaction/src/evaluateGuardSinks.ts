@@ -4,13 +4,13 @@
 // crates/goat2-host-screen/src/screen/tabs/cookie_guard/sinks.rs rule for rule.
 import {
   classifySpreadableHost,
+  endsValue,
   findExprEnd,
   findMatchingDelimEnd,
   findMatchingParenEnd,
   findOpeningDelim,
   isDot,
   isIdent,
-  isMemberName,
   isTypeTested,
   matchSimpleMemberName,
   skipOptDot,
@@ -32,7 +32,7 @@ const ENUMERATORS: Readonly<Record<string, ReadonlySet<string>>> = {
   JSON: new Set(["stringify"]),
 };
 /** Methods that call the function they are read from. */
-export const FUNCTION_CALLERS: ReadonlySet<string> = new Set(["call", "apply", "bind"]);
+const FUNCTION_CALLERS: ReadonlySet<string> = new Set(["call", "apply", "bind"]);
 /** Document calls that parse their text as HTML and run the scripts in it. */
 const HTML_WRITERS: ReadonlySet<string> = new Set(["write", "writeln", "parseHTMLUnsafe"]);
 /** HTML setters: a <script> in them stays inert, an inline handler runs. */
@@ -69,6 +69,16 @@ function namesScriptUrl(lower: string): boolean {
     return code < 128 ? String.fromCharCode(code).toLowerCase() : " ";
   });
   return decoded.replace(/[\t\n\r]/g, "").includes("javascript:");
+}
+
+/** Whether the function ending before next is called: `f(...)`, `f?.(...)`, or through `call`, `apply` or `bind`. */
+export function callsFunction(tokens: ReadonlyArray<EvalTok>, next: number): boolean {
+  return callParenAt(tokens, next) !== -1 || FUNCTION_CALLERS.has(matchSimpleMemberName(tokens, next)?.name ?? "");
+}
+
+/** Whether `x.constructor` ending before next runs text as `Function` does; a computed key may name a caller. */
+export function callsConstructor(tokens: ReadonlyArray<EvalTok>, next: number): boolean {
+  return callsFunction(tokens, next) || (tokens[skipOptDot(tokens, next)]?.kind === "lBracket" && matchSimpleMemberName(tokens, next) === null);
 }
 
 const HANDLER_LEADS = " \t\n\f\r/\"'";
@@ -139,8 +149,40 @@ function takesHost(tokens: ReadonlyArray<EvalTok>, paren: number, first: number,
 }
 
 
+/** Prefix counts of the places where a window or a document stands as a value, whatever is around it. */
+function countHosts(tokens: ReadonlyArray<EvalTok>, aliases: SensitiveAliases): Int32Array {
+  const prefix = new Int32Array(tokens.length + 1);
+  const readsOn = (pos: number): boolean => isDot(tokens[pos]) || tokens[pos]?.kind === "lBracket" || tokens[pos]?.kind === "lParen";
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i] as EvalTok;
+    const before = tokens[i - 1]?.kind;
+    let host = false;
+    if (isDot(tokens[i - 1])) {
+      host = tok.kind === "ident" && (aliases.docProps.has(tok.value) || aliases.globalProps.has(tok.value)) && !readsOn(i + 1);
+    } else if (tok.kind === "ident" && !(tokens[i + 1]?.kind === "colon" && (before === "lBrace" || before === "comma"))) {
+      const walk = walkHostChain(tokens, i, tokens.length, aliases);
+      host = isHost(walk.kind) && !readsOn(walk.cur);
+    }
+    prefix[i + 1] = (prefix[i] as number) + (host ? 1 : 0);
+  }
+  return prefix;
+}
+
+/** Whether JSON.stringify at paren hands a window or a document to a replacer, which sees every key and value in it. */
+function stringifiesHost(tokens: ReadonlyArray<EvalTok>, paren: number, hosts: () => Int32Array): boolean {
+  const args = splitTopLevelArgs(tokens, paren);
+  if (args === null) return true;
+  const [value, replacer] = args;
+  if (value === undefined) return false;
+  const spread = args.some((arg) => tokens[arg.start]?.kind === "dot");
+  const inert = replacer === undefined || (replacer.end === replacer.start + 1 && (isIdent(tokens[replacer.start], "null") || isIdent(tokens[replacer.start], "undefined")));
+  if (inert && !spread) return false;
+  const end = spread ? (args[args.length - 1] ?? value).end : value.end;
+  return (hosts()[end] as number) > (hosts()[value.start] as number);
+}
+
 /** How the Object or Reflect at i, ending before next, is used: to enumerate a host, as a value, or neither. */
-function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, next: number, owner: string, aliases: SensitiveAliases): "host" | "value" | null {
+function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, next: number, owner: string, aliases: SensitiveAliases, hosts: () => Int32Array): "host" | "value" | null {
   const member = matchSimpleMemberName(tokens, next);
   if (member === null) {
     // `Object[name]`, whatever stands before it.
@@ -154,6 +196,7 @@ function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, next: number, 
   }
   if (!ENUMERATORS[owner]?.has(member.name)) return null;
   const paren = callParenAt(tokens, member.next);
+  if (paren !== -1 && owner === "JSON") return stringifiesHost(tokens, paren, hosts) ? "host" : null;
   // Object.assign(window, {...}) writes to the window; only its sources are read.
   if (paren !== -1) return takesHost(tokens, paren, member.name === "assign" ? 1 : 0, aliases) ? "host" : null;
   const caller = matchSimpleMemberName(tokens, member.next);
@@ -162,13 +205,12 @@ function enumeratorUse(tokens: ReadonlyArray<EvalTok>, i: number, next: number, 
   return "value";
 }
 
-/** Whether a window or document stands alone as an argument or an array element: `e(window)`, `[window]`. */
-function handsOverHost(tokens: ReadonlyArray<EvalTok>, i: number, aliases: SensitiveAliases): boolean {
-  const before = tokens[i - 1]?.kind;
-  if (before !== "lParen" && before !== "lBracket" && before !== "comma") return false;
-  const walk = walkHostChain(tokens, i, tokens.length, aliases);
-  const after = tokens[walk.cur]?.kind;
-  return isHost(walk.kind) && (after === "rParen" || after === "rBracket" || after === "comma");
+/** Whether a window or a document stands anywhere in an argument, a group or an array: `e(window)`, `e(c ? window : 0)`. */
+function handsOverHost(tokens: ReadonlyArray<EvalTok>, counts: Int32Array): boolean {
+  return tokens.some((_tok, i) => {
+    const opener = tokens[findOpeningDelim(tokens, i)]?.kind;
+    return (counts[i + 1] as number) > (counts[i] as number) && (opener === "lParen" || opener === "lBracket") && !isIdent(tokens[i - 1], "typeof");
+  });
 }
 
 /** Whether the object literal at open copies a window's own properties: `{ ...window }`. */
@@ -188,6 +230,13 @@ function findPatterns(tokens: ReadonlyArray<EvalTok>): ReadonlyArray<boolean> {
   const patterns = new Array<boolean>(tokens.length).fill(false);
   for (let i = 0; i < tokens.length; i += 1) {
     const kind = tokens[i]?.kind;
+    if (kind === "lParen") {
+      // `[(a.b)] = list`; after a value or `=` the parenthesis is a call or a default.
+      const before = tokens[i - 1]?.kind;
+      const target = before === "lBracket" || before === "comma" || before === "colon" || before === "dot" || before === "lParen";
+      patterns[i] = target && patterns[findOpeningDelim(tokens, i)] === true;
+      continue;
+    }
     if (kind !== "lBracket" && kind !== "lBrace") continue;
     const end = findMatchingDelimEnd(tokens, i, kind, kind === "lBracket" ? "rBracket" : "rBrace");
     patterns[i] = (end !== -1 && (tokens[end]?.kind === "eq" || isLoopTarget(tokens, end))) || patterns[findOpeningDelim(tokens, i)] === true;
@@ -195,8 +244,11 @@ function findPatterns(tokens: ReadonlyArray<EvalTok>): ReadonlyArray<boolean> {
   return patterns;
 }
 
-/** Whether the member name ending before next is assigned to (`=`, `+=`, `||=`). */
-function isAssigned(tokens: ReadonlyArray<EvalTok>, next: number): boolean {
+/** Whether the member name ending before nameEnd is assigned to (`=`, `+=`, `||=`). */
+function isAssigned(tokens: ReadonlyArray<EvalTok>, nameEnd: number): boolean {
+  let next = nameEnd;
+  // `(a.b) = x`.
+  while (tokens[next]?.kind === "rParen") next += 1;
   if (isLoopTarget(tokens, next)) return true;
   const kinds = [0, 1, 2].map((step) => tokens[next + step]?.kind);
   if (kinds[0] === "eq") return true;
@@ -216,16 +268,13 @@ function hidesProxy(tokens: ReadonlyArray<EvalTok>, i: number, aliases: Sensitiv
   return !(isIdent(before, "new") && tokens[i + 1]?.kind === "lParen");
 }
 
-/** Whether `eval` at i names a method being defined in an object literal or a class body, so no code runs. */
+/** Whether `eval` at i names a method being defined in an object literal, so no code runs. A class body is not told from a block. */
 export function definesEvalMethod(tokens: ReadonlyArray<EvalTok>, i: number): boolean {
   if (tokens[i + 1]?.kind !== "lParen") return false;
   const close = findMatchingParenEnd(tokens, i + 1);
   if (close === -1 || tokens[close]?.kind !== "lBrace") return false;
   const open = findOpeningDelim(tokens, i);
   if (tokens[open]?.kind !== "lBrace") return false;
-  // The keyword only: after `o.class` and a line break the brace opens a block.
-  if (isIdent(tokens[open - 1], "class")) return !isMemberName(tokens, open - 1);
-  if (isIdent(tokens[open - 2], "class") && tokens[open - 1]?.kind === "ident") return !isMemberName(tokens, open - 2);
   // A block's `{ eval(x)` + line break + `{} }` reads the same; only a literal in value position is certain.
   const before = tokens[open - 1]?.kind;
   const separator = tokens[i - 1]?.kind;
@@ -248,12 +297,13 @@ export function takesOnlyArithmetic(tokens: ReadonlyArray<EvalTok>, next: number
 /** Whether code reaches a guarded value by enumeration or an untracked Proxy, or has the page run script text. */
 export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: SensitiveAliases): boolean {
   let enumeratorValue = false;
-  let hostHandedOver = false;
   let setsHtml = false;
   let namesHtmlKey = false;
   let assignsKeys = false;
   let hidesText = false;
   const patterns = findPatterns(tokens);
+  let hostCounts: Int32Array | null = null;
+  const hosts = (): Int32Array => (hostCounts ??= countHosts(tokens, aliases));
   const htmlWriterAt = (pos: number, kind: HostKind): boolean => {
     const member = kind === "doc" ? matchSimpleMemberName(tokens, pos) : null;
     if (member === null || !HTML_WRITERS.has(member.name)) return false;
@@ -266,7 +316,6 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
     if (kind === "lBrace" && spreadsWindow(tokens, i, aliases)) return true;
     if (!dotted && (kind === "ident" || kind === "lBracket" || kind === "lParen")) {
       if (walkHostChain(tokens, i, tokens.length, aliases, { isBlockedAt: htmlWriterAt }).blocked) return true;
-      if (!hostHandedOver) hostHandedOver = handsOverHost(tokens, i, aliases);
     }
     const word = wordAt(tokens, i);
     if (word === null) continue;
@@ -277,7 +326,7 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
     if (TEXT_DECODERS.has(word)) hidesText = true;
     if (word === "assign") assignsKeys = true;
     if ((kind === "ident" || bracketed) && (word === "Object" || word === "Reflect" || word === "JSON" || word === "constructor")) {
-      const use = enumeratorUse(tokens, i, next, word, aliases);
+      const use = enumeratorUse(tokens, i, next, word, aliases, hosts);
       if (use === "host") return true;
       // `map(JSON.stringify)` is common beside a call that takes the document, so only a direct call counts.
       if (use === "value" && word !== "JSON") enumeratorValue = true;
@@ -292,7 +341,9 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
       // A write on a value that is not known to be a document (`document.open().write(...)`) counts only with hidden text.
       setsHtml = true;
     } else if (HTML_SETTERS.has(word)) {
-      if (isAssigned(tokens, next) || patterns[findOpeningDelim(tokens, i)] === true || (kind === "str" && !bracketed && tokens[next]?.kind !== "colon")) setsHtml = true;
+      // `[a.innerHTML] = list` writes it, `const { innerHTML } = a` reads it.
+      const isMember = dotted || (bracketed && endsValue(tokens, i - 1));
+      if (isAssigned(tokens, next) || (isMember && patterns[findOpeningDelim(tokens, i)] === true) || (kind === "str" && !bracketed && tokens[next]?.kind !== "colon")) setsHtml = true;
       // `{ innerHTML: ... }` is usually output; Object.assign can write it to an element.
       if (tokens[next]?.kind === "colon") namesHtmlKey = true;
     } else if (word === "execCommand") {
@@ -311,5 +362,5 @@ export function reachesGuardedSink(tokens: ReadonlyArray<EvalTok>, aliases: Sens
       return true;
     }
   }
-  return (enumeratorValue && hostHandedOver) || ((setsHtml || (namesHtmlKey && assignsKeys)) && hidesText);
+  return (enumeratorValue && handsOverHost(tokens, hosts())) || ((setsHtml || (namesHtmlKey && assignsKeys)) && hidesText);
 }

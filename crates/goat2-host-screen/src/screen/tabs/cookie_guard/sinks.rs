@@ -4,10 +4,10 @@
 //! packages/secret-redaction/src/evaluateGuardSinks.ts rule for rule.
 
 use super::aliases::{
-    HostKind, SensitiveAliases, Toks, classify_spreadable_host, find_expr_end,
+    HostKind, SensitiveAliases, Toks, classify_spreadable_host, ends_value, find_expr_end,
     find_matching_brace_end, find_matching_bracket_end, find_matching_paren_end,
-    find_opening_delim, is_dot, is_member_name, is_type_tested, match_simple_member_name,
-    skip_opt_dot, split_top_level, split_top_level_args, walk_host_chain,
+    find_opening_delim, is_dot, is_type_tested, match_simple_member_name, skip_opt_dot,
+    split_top_level, split_top_level_args, walk_host_chain,
 };
 use super::ident_at;
 use super::tokenizer::EvalTok;
@@ -20,7 +20,7 @@ const CONSTRUCTOR_ENUMERATORS: &[&str] = &["entries", "values", "getOwnPropertyN
 /// Its replacer sees every key and value.
 const JSON_ENUMERATORS: &[&str] = &["stringify"];
 /// Methods that call the function they are read from.
-pub(super) const FUNCTION_CALLERS: &[&str] = &["call", "apply", "bind"];
+const FUNCTION_CALLERS: &[&str] = &["call", "apply", "bind"];
 /// Document calls that parse their text as HTML and run the scripts in it.
 const HTML_WRITERS: &[&str] = &["write", "writeln", "parseHTMLUnsafe"];
 /// HTML setters: a `<script>` in them stays inert, an inline handler runs.
@@ -121,6 +121,20 @@ fn names_script_url(lower: &str) -> bool {
     decoded.contains("javascript:")
 }
 
+/// Whether the function ending before `next` is called: `f(...)`, `f?.(...)`, or through `call`, `apply` or `bind`.
+pub(super) fn calls_function(tokens: &Toks, next: usize) -> bool {
+    call_paren_at(tokens, next).is_some()
+        || match_simple_member_name(tokens, next)
+            .is_some_and(|(name, _)| FUNCTION_CALLERS.contains(&name))
+}
+
+/// Whether `x.constructor` ending before `next` runs text as `Function` does; a computed key may name a caller.
+pub(super) fn calls_constructor(tokens: &Toks, next: usize) -> bool {
+    calls_function(tokens, next)
+        || (tokens.get(skip_opt_dot(tokens, next)) == Some(&EvalTok::LBracket)
+            && match_simple_member_name(tokens, next).is_none())
+}
+
 /// Whether HTML text runs code once parsed: a script element, a nested document, a `javascript:` URL or
 /// an inline handler.
 pub(super) fn has_active_html(text: &str) -> bool {
@@ -204,6 +218,54 @@ fn takes_host(tokens: &Toks, paren: usize, first: usize, aliases: &SensitiveAlia
     })
 }
 
+/// Prefix counts of the places where a window or a document stands as a value, whatever is around it.
+fn count_hosts(tokens: &Toks, aliases: &SensitiveAliases) -> Vec<u32> {
+    let reads_on = |pos: usize| {
+        is_dot(tokens.get(pos))
+            || matches!(tokens.get(pos), Some(EvalTok::LBracket | EvalTok::LParen))
+    };
+    let mut prefix = vec![0u32; tokens.len() + 1];
+    for i in 0..tokens.len() {
+        let before = i.checked_sub(1).map(|p| &tokens[p]);
+        let is_key = tokens.get(i + 1) == Some(&EvalTok::Colon)
+            && matches!(before, Some(EvalTok::LBrace | EvalTok::Comma));
+        let host = match ident_at(tokens, i) {
+            Some(name) if is_dot(before) => {
+                (aliases.doc_props.contains(name) || aliases.global_props.contains(name))
+                    && !reads_on(i + 1)
+            }
+            Some(_) if !is_key => {
+                let walk = walk_host_chain(tokens, i, tokens.len(), aliases, None, None);
+                is_host(walk.kind) && !reads_on(walk.cur)
+            }
+            _ => false,
+        };
+        prefix[i + 1] = prefix[i] + u32::from(host);
+    }
+    prefix
+}
+
+/// Whether `JSON.stringify` at `paren` hands a window or a document to a replacer, which sees every key and value in
+/// it.
+fn stringifies_host(tokens: &Toks, paren: usize, hosts: &dyn Fn(usize, usize) -> bool) -> bool {
+    let Some(args) = split_top_level_args(tokens, paren) else {
+        return true;
+    };
+    let (Some(&value), Some(&last)) = (args.first(), args.last()) else {
+        return false;
+    };
+    let spread = args
+        .iter()
+        .any(|&(s, _)| tokens.get(s) == Some(&EvalTok::Dot));
+    let inert = args.get(1).is_none_or(|&(s, e)| {
+        e == s + 1 && matches!(ident_at(tokens, s), Some("null" | "undefined"))
+    });
+    if inert && !spread {
+        return false;
+    }
+    hosts(value.0, if spread { last.1 } else { value.1 })
+}
+
 /// How the `Object` or `Reflect` at `i`, ending before `next`, is used.
 fn enumerator_use(
     tokens: &Toks,
@@ -211,6 +273,7 @@ fn enumerator_use(
     next: usize,
     enumerators: &[&str],
     aliases: &SensitiveAliases,
+    hosts: &dyn Fn(usize, usize) -> bool,
 ) -> EnumeratorUse {
     let Some((name, next)) = match_simple_member_name(tokens, next) else {
         // `Object[name]`, whatever stands before it.
@@ -240,7 +303,12 @@ fn enumerator_use(
     }
     if let Some(paren) = call_paren_at(tokens, next) {
         // `Object.assign(window, {...})` writes to the window; only its sources are read.
-        return if takes_host(tokens, paren, usize::from(name == "assign"), aliases) {
+        let reads_host = if enumerators == JSON_ENUMERATORS {
+            stringifies_host(tokens, paren, hosts)
+        } else {
+            takes_host(tokens, paren, usize::from(name == "assign"), aliases)
+        };
+        return if reads_host {
             EnumeratorUse::Host
         } else {
             EnumeratorUse::Neither
@@ -257,23 +325,15 @@ fn enumerator_use(
     }
 }
 
-/// Whether a window or document stands alone as an argument or an array element: `e(window)`, `[window]`.
-fn hands_over_host(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
-    let led = i.checked_sub(1).is_some_and(|p| {
-        matches!(
-            tokens[p],
-            EvalTok::LParen | EvalTok::LBracket | EvalTok::Comma
-        )
-    });
-    if !led {
-        return false;
-    }
-    let walk = walk_host_chain(tokens, i, tokens.len(), aliases, None, None);
-    is_host(walk.kind)
-        && matches!(
-            tokens.get(walk.cur),
-            Some(EvalTok::RParen | EvalTok::RBracket | EvalTok::Comma)
-        )
+/// Whether a window or a document stands anywhere in an argument, a group or an array: `e(window)`,
+/// `e(c ? window : 0)`.
+fn hands_over_host(tokens: &Toks, hosts: &dyn Fn(usize, usize) -> bool) -> bool {
+    (0..tokens.len()).any(|i| {
+        hosts(i, i + 1)
+            && find_opening_delim(tokens, i)
+                .is_some_and(|o| matches!(tokens[o], EvalTok::LParen | EvalTok::LBracket))
+            && i.checked_sub(1).and_then(|p| ident_at(tokens, p)) != Some("typeof")
+    })
 }
 
 /// Whether the object literal at `open` copies a window's own properties: `{ ...window }`.
@@ -301,6 +361,21 @@ fn find_patterns(tokens: &Toks) -> Vec<bool> {
         let end = match tokens[i] {
             EvalTok::LBracket => find_matching_bracket_end(tokens, i),
             EvalTok::LBrace => find_matching_brace_end(tokens, i),
+            EvalTok::LParen => {
+                // `[(a.b)] = list`; after a value or `=` the parenthesis is a call or a default.
+                let target = i.checked_sub(1).is_some_and(|p| {
+                    matches!(
+                        tokens[p],
+                        EvalTok::LBracket
+                            | EvalTok::Comma
+                            | EvalTok::Colon
+                            | EvalTok::Dot
+                            | EvalTok::LParen
+                    )
+                });
+                patterns[i] = target && find_opening_delim(tokens, i).is_some_and(|o| patterns[o]);
+                continue;
+            }
             _ => continue,
         };
         patterns[i] = end
@@ -310,8 +385,14 @@ fn find_patterns(tokens: &Toks) -> Vec<bool> {
     patterns
 }
 
-/// Whether the member name ending before `next` is assigned to (`=`, `+=`, `||=`).
-fn is_assigned(tokens: &Toks, next: usize) -> bool {
+/// Whether the member name ending before `name_end` is assigned to (`=`, `+=`, `||=`).
+fn is_assigned(tokens: &Toks, name_end: usize) -> bool {
+    // `(a.b) = x`.
+    let parens = tokens[name_end.min(tokens.len())..]
+        .iter()
+        .take_while(|tok| **tok == EvalTok::RParen)
+        .count();
+    let next = name_end + parens;
     if is_loop_target(tokens, next) {
         return true;
     }
@@ -346,7 +427,8 @@ fn hides_proxy(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
     }
 }
 
-/// Whether `eval` at `i` names a method being defined in an object literal or a class body, so no code runs.
+/// Whether `eval` at `i` names a method being defined in an object literal, so no code runs. A class body
+/// is not told from a block.
 pub(super) fn defines_eval_method(tokens: &Toks, i: usize) -> bool {
     if tokens.get(i + 1) != Some(&EvalTok::LParen)
         || !find_matching_paren_end(tokens, i + 1)
@@ -357,14 +439,6 @@ pub(super) fn defines_eval_method(tokens: &Toks, i: usize) -> bool {
     let Some(open) = find_opening_delim(tokens, i).filter(|&o| tokens[o] == EvalTok::LBrace) else {
         return false;
     };
-    let word_before = |back: usize| open.checked_sub(back).and_then(|p| ident_at(tokens, p));
-    // The keyword only: after `o.class` and a line break the brace opens a block.
-    if word_before(1) == Some("class") {
-        return !is_member_name(tokens, open - 1);
-    }
-    if word_before(2) == Some("class") && word_before(1).is_some() {
-        return !is_member_name(tokens, open - 2);
-    }
     // A block's `{ eval(x)` + line break + `{} }` reads the same; only a literal in value position is certain.
     let in_value_position = open
         .checked_sub(1)
@@ -393,10 +467,12 @@ pub(super) fn takes_only_arithmetic(tokens: &Toks, next: usize) -> bool {
 
 /// Whether code reaches a guarded value by enumeration or an untracked Proxy, or has the page run script text.
 pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) -> bool {
-    let (mut enumerator_value, mut host_handed_over) = (false, false);
+    let mut enumerator_value = false;
     let (mut sets_html, mut hides_text) = (false, false);
     let (mut names_html_key, mut assigns_keys) = (false, false);
     let patterns = find_patterns(tokens);
+    let host_counts = std::cell::LazyCell::new(|| count_hosts(tokens, aliases));
+    let hosts = |start: usize, end: usize| host_counts[end] > host_counts[start];
     let html_writer_at = |pos: usize, kind: HostKind| {
         kind == HostKind::Doc
             && match_simple_member_name(tokens, pos).is_some_and(|(name, next)| {
@@ -422,7 +498,6 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
             if walk.blocked {
                 return true;
             }
-            host_handed_over = host_handed_over || hands_over_host(tokens, i, aliases);
         }
         let (word, is_ident) = match tok {
             EvalTok::Ident(word) => (word.as_str(), true),
@@ -447,7 +522,7 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
             _ => None,
         };
         if let Some(enumerators) = enumerators {
-            match enumerator_use(tokens, i, next, enumerators, aliases) {
+            match enumerator_use(tokens, i, next, enumerators, aliases, &hosts) {
                 EnumeratorUse::Host => return true,
                 // `map(JSON.stringify)` is common beside a call that takes the document, so only a direct call counts.
                 EnumeratorUse::Value => enumerator_value |= word != "JSON",
@@ -472,8 +547,10 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
             }
             _ if HTML_SETTERS.contains(&word) => {
                 let is_key = tokens.get(next) == Some(&EvalTok::Colon);
+                // `[a.innerHTML] = list` writes it, `const { innerHTML } = a` reads it.
+                let is_member = dotted || (bracketed && ends_value(tokens, i - 1));
                 sets_html |= is_assigned(tokens, next)
-                    || find_opening_delim(tokens, i).is_some_and(|o| patterns[o])
+                    || (is_member && find_opening_delim(tokens, i).is_some_and(|o| patterns[o]))
                     || (!is_ident && !bracketed && !is_key);
                 // `{ innerHTML: ... }` is usually output; `Object.assign` can write it to an element.
                 names_html_key |= is_key;
@@ -512,5 +589,5 @@ pub(super) fn reaches_guarded_sink(tokens: &Toks, aliases: &SensitiveAliases) ->
         }
     }
     let writes_html = sets_html || (names_html_key && assigns_keys);
-    (enumerator_value && host_handed_over) || (writes_html && hides_text)
+    (enumerator_value && hands_over_host(tokens, &hosts)) || (writes_html && hides_text)
 }

@@ -497,12 +497,34 @@ pub(super) fn slice_mentions_sensitive_target(prefix: &[u32], start: usize, end:
     hi > start && prefix[hi] > prefix[start]
 }
 
-/// End of the expression starting at start: the first top-level , ; : = => or closer, jumping nested
-/// groups.
+/// Whether a new statement starts at `pos`: a value and then another one stand side by side only where a line
+/// break ends the first (`const d = document`, then `d[k]` on the next line).
+fn starts_statement(tokens: &Toks, pos: usize) -> bool {
+    let starts_value = match tokens.get(pos) {
+        Some(EvalTok::Ident(word)) => !matches!(word.as_str(), "in" | "instanceof" | "of"),
+        Some(EvalTok::Str(_) | EvalTok::Num | EvalTok::LBrace) => true,
+        _ => false,
+    };
+    starts_value
+        && (ends_value(tokens, pos)
+            || pos
+                .checked_sub(1)
+                .is_some_and(|p| tokens[p] == EvalTok::RBrace))
+}
+
+/// End of the expression starting at start: the first top-level , ; : = => or closer, or the next statement,
+/// jumping nested groups.
 pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
+    let definition = matches!(
+        tokens.get(start),
+        Some(EvalTok::Ident(word)) if matches!(word.as_str(), "function" | "async" | "class")
+    );
     let mut i = start;
     while i < tokens.len() {
         let tok = tokens.get(i);
+        if i > start && !definition && starts_statement(tokens, i) {
+            break;
+        }
         if is_opener(tok) {
             match tokens.end_of(i) {
                 Some(e) => {

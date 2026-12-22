@@ -255,7 +255,7 @@ export function matchSimpleMemberName(
   if (isDot(tokens[pos])) {
     const m = tokens[pos + 1];
     if (m?.kind === "ident") return { name: m.value, next: pos + 2 };
-    return null;
+    if (tokens[pos]?.kind === "dot") return null;
   }
   const p = skipOptDot(tokens, pos);
   if (tokens[p]?.kind === "lBracket" && tokens[p + 1]?.kind === "str" && tokens[p + 2]?.kind === "rBracket") {
@@ -309,12 +309,25 @@ export function sliceMentionsSensitiveTarget(prefix: Int32Array, start: number, 
   return hi > start && (prefix[hi] as number) - (prefix[start] as number) > 0;
 }
 
-/** End of the expression starting at start: the first top-level , ; : = => or closer, jumping nested groups. */
+/**
+ * Whether a new statement starts at pos: a value and then another one stand side by side only where a line break ends
+ * the first (`const d = document`, then `d[k]` on the next line).
+ */
+function startsStatement(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  const tok = tokens[pos];
+  if (tok?.kind === "ident" ? tok.value === "in" || tok.value === "instanceof" || tok.value === "of" : tok?.kind !== "str" && tok?.kind !== "num" && tok?.kind !== "lBrace") return false;
+  return endsValue(tokens, pos) || tokens[pos - 1]?.kind === "rBrace";
+}
+
+/** End of the expression starting at start: the first top-level , ; : = => or closer, or the next statement, jumping nested groups. */
 export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): number {
   const ends = delimIndex(tokens).end;
+  const first = tokens[start];
+  const definition = isIdent(first, "function") || isIdent(first, "async") || isIdent(first, "class");
   let i = start;
   while (i < tokens.length) {
     const tok = tokens[i];
+    if (i > start && !definition && startsStatement(tokens, i)) break;
     if (isOpener(tok)) {
       const e = ends[i] as number;
       if (e === -1) return tokens.length;

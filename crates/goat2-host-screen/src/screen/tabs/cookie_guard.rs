@@ -20,7 +20,8 @@ use self::aliases::{
     skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
 use self::sinks::{
-    FUNCTION_CALLERS, defines_eval_method, reaches_guarded_sink, takes_only_arithmetic,
+    calls_constructor, calls_function, defines_eval_method, reaches_guarded_sink,
+    takes_only_arithmetic,
 };
 use self::timers::{timer_callbacks, timer_runs_text};
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
@@ -351,11 +352,6 @@ fn is_method_named_eval(tokens: &Toks, i: usize) -> bool {
         && takes_only_arithmetic(tokens, i + 1)
 }
 
-/// Whether the member at `pos` calls the function it is read from (`call`, `apply`, `bind`).
-fn names_function_caller(tokens: &Toks, pos: usize) -> bool {
-    ident_at(tokens, pos).is_some_and(|name| FUNCTION_CALLERS.contains(&name))
-}
-
 /// Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12). In code
 /// (`depth` 0):
 /// - a blocked store (`cookie`, `cookieStore`, `localStorage`, `sessionStorage`, `indexedDB`, `caches`)
@@ -432,11 +428,10 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                     && id == "Function"
                     && tokens.get(i + 1) != Some(&EvalTok::Colon)
                     && (preceded_by_dot
-                        || if is_dot(tokens.get(i + 1)) {
-                            names_function_caller(tokens, i + 2)
-                        } else {
-                            !is_type_tested(tokens, i, i + 1)
-                        }) =>
+                        || calls_function(tokens, i + 1)
+                        || !((is_dot(tokens.get(i + 1))
+                            && match_simple_member_name(tokens, i + 1).is_some())
+                            || is_type_tested(tokens, i, i + 1))) =>
             {
                 return true;
             }
@@ -445,8 +440,7 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                 if !in_string
                     && id == "constructor"
                     && preceded_by_dot
-                    && is_dot(tokens.get(i + 1))
-                    && names_function_caller(tokens, i + 2) =>
+                    && calls_constructor(tokens, i + 1) =>
             {
                 return true;
             }
@@ -483,6 +477,13 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
             EvalTok::Str(text) => {
                 if BLOCKED_REFLECT_PROPS.contains(&text.as_str()) {
                     reflect_name = true;
+                }
+                let is_key = i > 0
+                    && tokens[i - 1] == EvalTok::LBracket
+                    && tokens.get(i + 1) == Some(&EvalTok::RBracket);
+                if !in_string && is_key && text == "constructor" && calls_constructor(tokens, i + 2)
+                {
+                    return true;
                 }
                 if !in_string && is_javascript_url(text) {
                     return true;

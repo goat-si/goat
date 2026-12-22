@@ -27,7 +27,7 @@ import {
   walkHostChain,
   type HostKind,
 } from "./evaluateGuardAliases.ts";
-import { FUNCTION_CALLERS, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
+import { callsConstructor, callsFunction, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -492,12 +492,12 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
         !inString &&
         tok.value === "Function" &&
         tokens[i + 1]?.kind !== "colon" &&
-        (precededByDot || (isDot(tokens[i + 1]) ? FUNCTION_CALLERS.has(identAt(tokens, i + 2) ?? "") : !isTypeTested(tokens, i, i + 1)))
+        (precededByDot || callsFunction(tokens, i + 1) || !((isDot(tokens[i + 1]) && matchSimpleMemberName(tokens, i + 1) !== null) || isTypeTested(tokens, i, i + 1)))
       ) {
         return true;
       }
       // `f.constructor.call(null, text)` is `Function(text)`.
-      if (!inString && tok.value === "constructor" && precededByDot && isDot(tokens[i + 1]) && FUNCTION_CALLERS.has(identAt(tokens, i + 2) ?? "")) return true;
+      if (!inString && tok.value === "constructor" && precededByDot && callsConstructor(tokens, i + 1)) return true;
       if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
       // A PerformanceObserver hands back the entries performance.getEntries* is refused for.
       if (!inString && tok.value === "PerformanceObserver") return true;
@@ -521,6 +521,8 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       }
     } else if (tok.kind === "str") {
       if (BLOCKED_REFLECT_PROPS.has(tok.value)) reflectName = true;
+      const isKey = tokens[i - 1]?.kind === "lBracket" && tokens[i + 1]?.kind === "rBracket";
+      if (!inString && isKey && tok.value === "constructor" && callsConstructor(tokens, i + 2)) return true;
       if (!inString && isJavascriptUrl(tok.value)) return true;
       if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1, regexDepth)) return true;
     }

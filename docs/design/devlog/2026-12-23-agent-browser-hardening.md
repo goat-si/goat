@@ -8,8 +8,8 @@ where the browser knows the reason. A person's tabs behave as before.
 ## Baseline & Audit Evidence
 Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084f57a0`).
 
-- Observed: 114 of the 153 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
-  and 9 of its allowed ones (methods named `eval`) were refused.
+- Observed: 137 of the 179 refused expressions in `packages/secret-redaction/test/evaluateGuardSinks.json` passed the baseline guard,
+  and 7 of its allowed ones (methods named `eval`) were refused.
 - Observed: the guard exists twice, in `packages/secret-redaction/src` and in
   `crates/goat2-host-screen/src/screen/tabs/cookie_guard`. Both changed, and both now run that one case file.
 - Observed (Electron 45.7.0, Chromium 156, scratch probes with a local server):
@@ -27,8 +27,11 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
   zero-padded `\u{...}` passed both guards.
 - (lane) A tagged template is judged by its decoded text and by its raw text, because the tag can use either
   (`String.raw` gives the raw one).
-- (lane) A keyword only counts as one when it is no member name (`o.class`), and a value only counts as compared or type-tested
-  when nothing calls or indexes it (`1 === Object[k](window)`).
+- (lane) A value only counts as compared or type-tested when nothing calls or indexes it (`1 === Object[k](window)`).
+- (lane) A method named `eval` may be defined in an object literal only. In a class body the guard cannot tell a definition from a
+  call before a block (a field named `class`, then `static {`), so that stays refused, as on the baseline.
+- (lane) An expression ends where two values stand side by side, which JavaScript allows only across a line break. Before,
+  `const d = document` with `d[k]` on the next line hid the alias.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
   copy buttons in a person's embedded frames keep working unless an agent's tab shows the same embedding site.
@@ -54,16 +57,19 @@ Linux x64, 2026-12-22, on the reviewed tree:
   `node --test src/preview/*.test.ts src/preview/automation/*.test.ts src/screen/*.test.ts`: 865 passed, 0 failed, 1 skipped,
   2 cancelled. The cancelled two (`reclaims after an abandoned admission expires` and
   `forgets in-memory certificate approvals and clears session hooks on release`) are cancelled on the baseline too.
-- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 18 ms at 4K characters, 64 ms at 15K, 70 ms at 60K, 141 ms at 180K.
-- 2,761 evaluate expressions found in this repository, old guard against new: 11 newly refused, 1 newly allowed (an object that
-  defines methods named `eval`, on purpose).
-- Scratch fuzz (mutations of the shared cases, 450,000 expressions): the two guards never differed. Each of the 60,237 valid
-  expressions they allowed ran in an empty context with fake secrets, and none read one or ran hidden text. On 60,000 expressions
-  the same run found 268 leaks in the baseline guard and 80 in `68712bd555`.
+- Guard cost on `"({" + "a(){},eval(){},".repeat(n) + "})"`: 30 ms at 4K characters, 154 ms at 15K, 156 ms at 60K, 264 ms at 180K, with a build
+  running beside it.
+- 2,769 evaluate expressions and code spans found in this repository, old guard against new: 13 newly refused, 1 newly allowed (an
+  object that defines methods named `eval`, on purpose).
+- Scratch fuzz (300,000 mutations of the shared cases): the two guards never differed. The 40,346 valid expressions they allowed ran
+  in an empty context with fake secrets. None that the baseline refuses read one or ran hidden text. 14 that the baseline allows
+  too did: 12 cannot in a browser (`JSON.stringify(window)` without a replacer throws there, and a real document keeps `cookie`
+  on its prototype), and the others are listed under Open Gaps. The same run finds the reviewers' P1 forms in the earlier commits.
 - One existing expectation changed: `evaluateGuardTokenizer.test.ts` held that `'a\'b'` keeps its backslash. Its value is `a'b`.
 - First independent review: 0 P0, 1 P1 (`x.eval('document')[k]` read cookies). The P1 is fixed, and its seven expressions are cases.
 - Second independent review (`68712bd555`): 0 P0, 3 P1 (`o.class` before a block, `Object[k](window)` after `;` or `?`, raw text of tagged
   templates). All three are fixed in both guards, and their expressions are cases.
+- Its second round (`f0d376ba33`): 0 P0, 1 P1 (`eval` in a static block after a field named `class`). Fixed by the decision above.
 
 NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 
@@ -77,6 +83,7 @@ NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN:
   Electron names only the origins for that check, and both tabs give the same ones.
 - The evaluate guard remains a static check. It cannot see values that arrive from the page itself, nor text built at run time.
   Still allowed, as on the baseline: active HTML in pieces (`[...].join('')`, or around a value it cannot read), nodes moved in from a
-  `DOMParser` document, and `Object` or `Function` stored from `x.constructor` under another name. Some harmless expressions
+  `DOMParser` document, `Object` or `Function` stored from `x.constructor` under another name,
+  and an alias set through a condition or a parenthesised target (`const o = c ? document : 0; o[k]`). Some harmless expressions
   stay refused: a computed tag name, and a constant `innerHTML` write beside a decoder such as `decodeURIComponent`. The refusal
   now names the rules, so the expression can be changed.
