@@ -1116,8 +1116,10 @@ fn sanitize_options_reads_a_session_mode_saved_by_an_earlier_build() {
     // A pick saved under the current id wins, whatever the order.
     let old = pick("_t3/session-mode", "_t3/empty");
     let new = pick("_goat2/session-mode", "plan");
-    assert_eq!(read(&[old.clone(), new.clone()]), Some(vec![new.clone()]));
-    assert_eq!(read(&[new.clone(), old]), Some(vec![new]));
+    for options in [[old.clone(), new.clone()], [new.clone(), old]] {
+        assert_eq!(read(&options), Some(vec![new.clone()]));
+        assert!(dropped_options(Some(&options), &descriptors).is_empty());
+    }
 }
 
 #[test]
