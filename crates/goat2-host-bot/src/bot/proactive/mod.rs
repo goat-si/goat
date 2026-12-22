@@ -7,6 +7,7 @@ pub mod engine;
 #[cfg(test)]
 mod engine_tests;
 pub mod harvester;
+pub(crate) mod hub_copy;
 pub mod memory_sync;
 pub(crate) mod migrate;
 pub mod quiet_tool;
@@ -24,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{ProactiveAction, ProactiveStatusSnapshot, ThreadId};
+use goat2_contracts::{ProactiveAction, ProactiveBotSettings, ProactiveStatusSnapshot, ThreadId};
 use goat2_host_core::core::Host;
 use tokio::sync::Notify;
 
@@ -42,6 +43,7 @@ pub struct ProactiveState {
     status: Mutex<Option<Arc<ProactiveStatusSnapshot>>>,
     /// The last log line each bot session was given proactive messages up to.
     seen: Mutex<HashMap<ThreadId, u64>>,
+    copied: Mutex<Option<ProactiveBotSettings>>,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -64,6 +66,14 @@ impl ProactiveState {
 
     pub(crate) fn opened(&self) -> Option<store::ProactiveStore> {
         lock(&self.store).clone()
+    }
+
+    /// Records the settings the Hub's copy is about to hold. False when it holds them already.
+    pub(crate) fn note_copied(&self, settings: &ProactiveBotSettings) -> bool {
+        let mut copied = lock(&self.copied);
+        let changed = copied.as_ref() != Some(settings);
+        *copied = Some(settings.clone());
+        changed
     }
 
     pub(crate) fn seen(&self, thread: &ThreadId) -> Option<u64> {

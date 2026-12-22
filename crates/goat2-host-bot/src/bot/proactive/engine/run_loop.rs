@@ -2,6 +2,7 @@
 //! sleeps until the next thing is due, with a 15-minute guard for a clock that jumped.
 
 use super::super::harvester::{HarvestScope, seed_first_run};
+use super::super::hub_copy::follow_settings;
 use super::cycle::{self, Request};
 use super::*;
 
@@ -176,6 +177,8 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
         ready: false,
     };
 
+    // What the Hub's copy already holds; only a change from here on needs a new one.
+    state.note_copied(&settings_rx.borrow().proactive_bot.clone());
     while !shutdown.load(Ordering::Acquire) {
         // Only changed() marks a version seen. A card winning select at the same time as an
         // unmute must not consume the settings wake and lose the rebuild.
@@ -190,6 +193,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
                 _ = wake.notified() => {}
                 res = settings_rx.changed() => {
                     if res.is_err() { break; }
+                    follow_settings(&host, &settings_rx.borrow().proactive_bot.clone());
                     // Only a store some client already opened has a status to correct.
                     if let Some(store) = state.opened() {
                         publish_status_change(&host, &store);
@@ -371,6 +375,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             res = settings_rx.changed() => {
                 if res.is_err() { break; }
                 rebuild_deadlines = true;
+                follow_settings(&host, &settings_rx.borrow().proactive_bot.clone());
                 publish_status_change(&host, &store);
             }
             card = cards_rx.recv() => {

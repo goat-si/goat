@@ -35,6 +35,11 @@ pub(super) enum Request {
         digest: String,
         data: Option<Vec<u8>>,
     },
+    /// Proactive settings and history of the main bot, for a peer that advertises them.
+    Proactive {
+        operation: String,
+        state: String,
+    },
     Acknowledge {
         digest: String,
     },

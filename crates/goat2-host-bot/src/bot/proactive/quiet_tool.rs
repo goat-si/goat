@@ -239,6 +239,7 @@ pub async fn proactive_quiet(
     };
     // This machine is quiet now, also while a Hub move holds other writes back. The Hub's copy
     // learns of it next, or a later move could undo the stop.
+    host.bot_services().proactive.note_copied(&saved);
     let hub_copied = !crate::bot::pool::automatic(host)
         || match host.bot_runtime().begin_bot_write(host).await {
             Ok(write) => write.seal(host).await.is_ok(),

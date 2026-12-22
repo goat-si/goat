@@ -101,7 +101,7 @@ pub(super) async fn bench(main_on: &str) -> Bench {
 }
 
 impl Bench {
-    fn store(&self) -> ProactiveStore {
+    pub(super) fn store(&self) -> ProactiveStore {
         self.host
             .bot_services()
             .proactive
@@ -109,7 +109,7 @@ impl Bench {
             .unwrap()
     }
 
-    fn found(&self, items: &[ProactiveBriefingItem]) {
+    pub(super) fn found(&self, items: &[ProactiveBriefingItem]) {
         self.store()
             .commit_harvest_batch_atomic(items, &[], &[], DedupStatus::Active, now_ms())
             .unwrap();
@@ -135,7 +135,12 @@ impl Bench {
         task.expect("the host's loop").abort();
     }
 
-    async fn cycle(&self, kind: ProactiveBriefingKind, id: &str, at: i64) -> ProactiveAuditOutcome {
+    pub(super) async fn cycle(
+        &self,
+        kind: ProactiveBriefingKind,
+        id: &str,
+        at: i64,
+    ) -> ProactiveAuditOutcome {
         run_proactive_cycle_at(
             &self.host,
             &self.store(),
@@ -151,7 +156,7 @@ impl Bench {
         .0
     }
 
-    fn said(&self) -> Vec<String> {
+    pub(super) fn said(&self) -> Vec<String> {
         self.host
             .store()
             .read_after(&self.chat, 0)

@@ -96,6 +96,31 @@ impl ProactiveStore {
             .map_err(|e| format!("settle delivery failed: {e}"))
     }
 
+    /// Cursors that mean the same on every machine: forge repositories and channels. Thread cursors
+    /// belong to one machine's log, and a waiting forge host to its login.
+    pub(crate) fn portable_watermarks(&self, limit: usize) -> Result<Vec<SourceWatermark>, String> {
+        let ids: Vec<(String, String)> = {
+            let conn = self.connect()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT source_kind, source_id FROM proactive_watermarks
+                     WHERE source_kind IN ('github_repo', 'slack_channel', 'discord_channel')
+                     ORDER BY updated_at_ms DESC LIMIT ?1",
+                )
+                .map_err(|e| format!("prepare watermarks failed: {e}"))?;
+            let rows = stmt
+                .query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("query watermarks failed: {e}"))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|e| format!("decode watermark failed: {e}"))?
+        };
+        let mut marks = Vec::with_capacity(ids.len());
+        for (kind, id) in ids {
+            marks.extend(self.get_watermark(&kind, &id)?);
+        }
+        Ok(marks)
+    }
+
     /// When this store was first armed. Nothing older than a day before it is ever surfaced.
     pub(crate) fn baseline_ms(&self) -> Result<Option<i64>, String> {
         Ok(self

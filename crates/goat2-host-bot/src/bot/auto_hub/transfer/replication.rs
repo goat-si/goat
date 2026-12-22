@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) const OUT: &str = "sender";
 pub(super) const COPY: &str = "replica";
+/// The latest proactive settings and history received beside a copy.
+pub(super) const PROACTIVE: &str = "proactive";
 
 pub(super) async fn spool<T: Send + 'static>(
     host: &Host,
@@ -85,7 +87,10 @@ pub(super) async fn probe(
 ) -> Outcome<super::super::FleetHubFeatures> {
     require(v.online.contains(peer), "Hub target not caught up")?;
     if peer == v.me {
-        return Ok(super::super::FleetHubFeatures { boards: true });
+        return Ok(super::super::FleetHubFeatures {
+            boards: true,
+            proactive: true,
+        });
     }
     let (reply, features) = call_with_features(host, v, peer, Request::Probe {}).await?;
     expect_ok(reply)?;
@@ -371,6 +376,15 @@ pub(super) async fn incoming(
             })
             .await
         }
+        Request::Proactive { operation, state } => {
+            require(key == operation, "wrong Hub stream")?;
+            crate::bot::proactive::hub_copy::check(state.as_bytes())?;
+            spool(host, move |db| {
+                db.replace(PROACTIVE, PROACTIVE, b"1", state.as_bytes())
+            })
+            .await?;
+            Ok(Reply::Ok {})
+        }
         _ => Err("unsupported Hub transfer request".into()),
     }
 }
@@ -440,6 +454,15 @@ async fn current(host: &Host, v: &View, m: &Manifest, to: Option<&str>) -> Outco
     )
 }
 
+async fn proactive_state(host: &Host) -> Outcome<String> {
+    let host = host.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::bot::proactive::hub_copy::capture(&host, |copy| archive::clean(&host, copy))
+    })
+    .await
+    .map_err(|_| "proactive Hub copy interrupted")?
+}
+
 async fn send_copy(
     host: &Host,
     v: &View,
@@ -470,6 +493,15 @@ async fn send_copy(
         start <= body.len().div_ceil(CHUNK),
         "invalid Hub resume offset",
     )?;
+    // Before the blocks, so no replica holds a whole copy without the person's last word on it.
+    if features.proactive {
+        let state = proactive_state(host).await?;
+        let request = Request::Proactive {
+            operation: operation.clone(),
+            state,
+        };
+        expect_ok(call(host, v, to, request).await?)?;
+    }
     for (index, bytes) in body.chunks(CHUNK).enumerate().skip(start) {
         current(host, v, manifest, Some(to)).await?;
         let digest = hash(bytes);

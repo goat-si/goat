@@ -29,7 +29,8 @@ const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const APPROVAL_NONCE_TTL_MS: i64 = 15 * 60 * 1000;
 
 /// Persisted incremental watermark for one harvest source.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceWatermark {
     pub source_kind: String,
     pub source_id: String,

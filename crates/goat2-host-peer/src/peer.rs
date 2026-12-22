@@ -529,6 +529,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_BOARD,
     MESH_CAP_BOARD_V2,
     MESH_CAP_BOARD_RESOLVE,
+    MESH_CAP_HUB_PROACTIVE,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -542,6 +543,28 @@ pub const MESH_CAP_BOARD_V2: &str = "board/2";
 /// Peer's board store reads the person's resolutions (`person_resolved` journal records). A board is
 /// replicated to a Hub only when it advertises this: an older store would open the copy read-only.
 pub const MESH_CAP_BOARD_RESOLVE: &str = "board/resolve";
+
+/// Peer keeps the proactive settings and history sent beside a Hub copy. An older peer refuses the
+/// request, so it is not sent one and its own settings apply.
+pub const MESH_CAP_HUB_PROACTIVE: &str = "hub/proactive";
+
+/// What a Hub peer's hello says it can receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HubFeatures {
+    /// It reads an archive with thread boards. A board store that predates a journal record kind
+    /// would open the copy read-only, so all three board capabilities are needed.
+    pub boards: bool,
+    pub proactive: bool,
+}
+
+pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
+    HubFeatures {
+        boards: [MESH_CAP_BOARD, MESH_CAP_BOARD_V2, MESH_CAP_BOARD_RESOLVE]
+            .into_iter()
+            .all(&supports),
+        proactive: supports(MESH_CAP_HUB_PROACTIVE),
+    }
+}
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
