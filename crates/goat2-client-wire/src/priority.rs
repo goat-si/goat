@@ -340,14 +340,14 @@ fn list_status(
     if request == Some(UsageLimit) {
         return ThreadListStatus::Limited;
     }
-    let held = match runtime {
-        Some(ThreadRuntimeStatus::Running) => candidate.blocked_on_thread_wait,
-        Some(ThreadRuntimeStatus::Starting) => {
-            candidate.start_hold || candidate.latest_run_start_held
-        }
-        Some(ThreadRuntimeStatus::Preparing | ThreadRuntimeStatus::Queued) => candidate.start_hold,
-        _ => false,
-    };
+    // The host starts the run before its turn, so a held start reads `Running`; the hold is cleared
+    // when the turn begins.
+    let held = candidate.start_hold
+        || match runtime {
+            Some(ThreadRuntimeStatus::Running) => candidate.blocked_on_thread_wait,
+            Some(ThreadRuntimeStatus::Starting) => candidate.latest_run_start_held,
+            _ => false,
+        };
     match runtime {
         Some(
             ThreadRuntimeStatus::Preparing
@@ -401,7 +401,11 @@ pub fn resolve_thread_card_status(
     {
         None
     } else {
-        candidate.woke_at_ms
+        // An expired snooze woke the thread even before the host records `wokeAt`.
+        candidate
+            .snoozed_until_ms
+            .filter(|until| *until <= now_ms)
+            .or(candidate.woke_at_ms)
     };
     ThreadCardStatus {
         status,
@@ -893,7 +897,8 @@ mod tests {
 {"runtimeStatus":"failed","activityRunStatus":"running"} | working | false
 {"hasActiveRun":true} | working | false
 {"runtimeStatus":"queued","startHold":true} | waiting | false
-{"runtimeStatus":"running","startHold":true} | working | false
+{"runtimeStatus":"running","startHold":true} | waiting | false
+{"runtimeStatus":"completed","startHold":true} | ready | false
 {"runtimeStatus":"running","providerWaiting":true} | waiting | false
 {"providerWaiting":true} | ready | false
 {"runtimeStatus":"failed"} | failed | false

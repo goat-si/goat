@@ -334,7 +334,8 @@ fn candidate_from_card(
             || matches!(card_status.as_deref(), Some("limited" | "usage_limit")),
         blocked_on_thread_wait: flag(card, "blockedOnThreadWait"),
         latest_run_start_held: flag(card, "latestRunStartHeld"),
-        latest_run_completed_at_ms: at("latestRunCompletedAt"),
+        // Web falls back to `updatedAt` too, so a failure without its own time can end a snooze.
+        latest_run_completed_at_ms: at("latestRunCompletedAt").or_else(|| at("updatedAt")),
         notification_completed_at_ms: Some(None),
         marked_unread_completion_at_ms: unread.then_some(updated_at_ms),
         server_last_visited_at_ms: Some(Some(last_visited_at_ms)),
@@ -355,7 +356,9 @@ fn candidate_from_card(
         has_active_run: has_active_run && !failed_before_start,
         provider_waiting: part("providerWait").is_object()
             && word(part("providerWait"), "state").as_deref() != Some("exhausted"),
-        start_hold: part("startHold").is_object(),
+        start_hold: part("startHold").is_object()
+            && text(part("startHold"), "runId")
+                .is_none_or(|held| text(card, "activeRunId").is_none_or(|active| active == held)),
         pending_background_tasks,
         fenced: part("fenced").is_object(),
         archived: text(card, "archivedAt").is_some(),
@@ -902,7 +905,11 @@ archived | {"runtimeStatus":"running","archived":true} | archived |
 {"activityRunStatus":"preparing"} | working | "Working" | priority
 {"status":"queued","workspace":{"preparation":"preparing"}} | working | "Working" | priority
 {"status":"queued","workspace":{"preparation":"failed"}} | failed | null | active
-{"status":"queued","startHold":{"reason":"native_turn"}} | waiting | "Working" | priority
+{"status":"running","activeRunId":"r","startHold":{"runId":"r","reason":"unowned_turn"}} | waiting | "Working" | priority
+{"status":"running","activeRunId":"r2","startHold":{"runId":"r1","reason":"unowned_turn"}} | working | "Working" | priority
+{"snoozedAt":"2026-12-20T12:00:00Z","snoozedUntil":"2026-12-20T12:30:00Z"} | ready | "Unread" | priority
+{"status":"failed","snoozedAt":"2026-12-20T11:00:00Z","snoozedUntil":"2026-12-21T00:00:00Z"} | failed | null | active
+{"status":"failed","snoozedAt":"2026-12-20T12:00:00Z","snoozedUntil":"2026-12-21T00:00:00Z"} | failed | null | snoozed
 {"status":"running","activeRunId":"r","providerWait":{"state":"silent"}} | waiting | "Working" | priority
 {"status":"failed","providerWait":{"state":"exhausted"}} | failed | null | active
 {"runtime":{"status":"failed","lastErrorClass":"usage_limit"}} | limited | null | active
