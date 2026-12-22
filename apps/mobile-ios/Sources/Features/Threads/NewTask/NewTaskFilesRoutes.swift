@@ -517,22 +517,21 @@ extension NewTaskFlowStore {
     func addDraftFile(name: String, mimeType: String, data: Data) async -> String? {
         guard let draftId = activeDraftId, store.record(draftId) != nil else { return "This draft is no longer open." }
         let limit = context?.maxAttachments ?? NewTaskDraftViewModel.defaultMaxAttachments
-        let isImage = mimeType.lowercased().hasPrefix("image/")
-        let maxBytes = isImage ? ThreadDetailViewModel.maxImageAttachmentBytes : ThreadDetailViewModel.maxFileAttachmentBytes
-        guard Int64(data.count) <= Int64(maxBytes) else {
-            return isImage
-                ? ThreadDetailViewModel.imageSizeLimitErrorMessage(fileName: name, isKorean: GoatL10n.isKoreanLocale(GoatL10n.activeLocale))
-                : ThreadDetailViewModel.fileSizeLimitErrorMessage(fileName: name, isKorean: GoatL10n.isKoreanLocale(GoatL10n.activeLocale))
+        if !mimeType.lowercased().hasPrefix("image/"), Int64(data.count) > ThreadDetailViewModel.maxFileAttachmentBytes {
+            return ThreadDetailViewModel.fileSizeLimitErrorMessage(fileName: name, isKorean: GoatL10n.isKoreanLocale(GoatL10n.activeLocale))
         }
         do {
-            let file = try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
+            let (sent, file) = try await Task.detached(priority: .userInitiated) {
+                let sent = try ComposerImageFit.sendable(data, name: name, mimeType: mimeType)
+                return (sent, try SentAttachmentFile(data: sent.data, name: sent.name))
+            }.value
             guard let record = store.record(draftId) else { return "This draft is no longer open." }
             guard record.attachments.count < limit else {
                 return "This message already has as many attachments as it can hold."
             }
             let item = ComposerAttachmentItem(
-                id: "att-\(makeID())", fileName: name, mimeType: mimeType,
-                sizeLabel: StorageCacheBreakdown.formatBytes(Int64(data.count)), localURI: file.url.absoluteString
+                id: "att-\(makeID())", fileName: sent.name, mimeType: sent.mimeType,
+                sizeLabel: StorageCacheBreakdown.formatBytes(Int64(sent.data.count)), localURI: file.url.absoluteString
             )
             // The store copies the file into the draft folder before this returns; the staged one goes with `file`.
             store.update(draftId) { $0.attachments.append(ComposerDraftRecord.Attachment(item)) }

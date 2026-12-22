@@ -58,7 +58,7 @@ extension NewTaskDraftViewModel {
                 mode: .worktree,
                 branch: current.branch,
                 worktreePath: nil,
-                startFromOrigin: startsNewWorktreesFromRemote
+                startFromOrigin: flow.startsNewWorktreesFromRemote(record?.environmentId)
             )
         case .worktree:
             workspace = NewTaskWorkspaceSelection(
@@ -68,12 +68,6 @@ extension NewTaskDraftViewModel {
                 startFromOrigin: false
             )
         }
-    }
-
-    /// The machine's own setting for new worktrees, as far as the phone read it (RN `newWorktreesStartFromOrigin`). A
-    /// machine starts them from the remote unless its owner turned that off.
-    private var startsNewWorktreesFromRemote: Bool {
-        record?.environmentId.flatMap { ServerControlsConfirmedCache.shared.get($0)?.newWorktreesStartFromOrigin } ?? true
     }
 
     /// Resolves the initial current/default branch when entering a connected Git project draft without a branch yet.
@@ -93,7 +87,9 @@ extension NewTaskDraftViewModel {
                 cursor: nil,
                 refresh: false
             )
-            guard !Task.isCancelled, workspace.branch == nil else { return }
+            // The project, its default or the mode may have changed while the host answered; the screen then asks again.
+            guard !Task.isCancelled, let current = record, current.workspace.branch == nil, current.workspace.mode == mode,
+                  current.environmentId == project.environmentId, current.projectId == project.id else { return }
             let picked: NewTaskBranchRef?
             switch mode {
             case .local:
@@ -110,12 +106,11 @@ extension NewTaskDraftViewModel {
             } else {
                 resolvedWorktreePath = nil
             }
-            workspace = NewTaskWorkspaceSelection(
-                mode: mode,
-                branch: picked,
-                worktreePath: resolvedWorktreePath,
-                startFromOrigin: workspace.startFromOrigin
-            )
+            flow.store.update(draftId, keepsProjectDefault: true) { record in
+                record.workspace.branch = picked
+                record.workspace.worktreePath = resolvedWorktreePath
+            }
+            storeRevision &+= 1
         } catch {
             // Silent fallback: branch control shows "Choose branch" so the user can open the picker.
         }
@@ -127,11 +122,12 @@ extension NewTaskDraftViewModel {
         let scopedInputs = urls.map { url in
             DraftScopedURL(url: url, didStartScope: url.startAccessingSecurityScopedResource())
         }
-        Task { @MainActor [weak self] in
+        flow.addPastedImages(draftId: draftId) { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) {
                 Self.stagePickedFiles(scopedInputs)
             }.value
-            guard let self else { return }
+            // A draft discarded meanwhile stays gone.
+            guard let self, self.flow.store.record(self.draftId) != nil else { return }
             for item in outcome.items {
                 self.addAttachment(item)
             }
@@ -148,21 +144,23 @@ extension NewTaskDraftViewModel {
     public func importPickedData(_ data: Data, fileExtension: String) {
         let ext = fileExtension.isEmpty ? "jpg" : fileExtension
         let fileID = makeID()
-        Task { @MainActor [weak self] in
+        flow.addPastedImages(draftId: draftId) { [weak self] in
             let result = await Task.detached(priority: .userInitiated) { () -> Result<ComposerAttachmentItem, any Error> in
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent("goat-newtask-picks", isDirectory: true)
                 do {
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let fileName = "photo-\(fileID.prefix(8)).\(ext)"
-                    let url = dir.appendingPathComponent("\(fileID)-\(fileName)")
-                    try data.write(to: url, options: .atomic)
-                    let mimeType = UTType(filenameExtension: ext)?.preferredMIMEType ?? "image/jpeg"
+                    let picked = try ComposerImageFit.sendable(
+                        data, name: "photo-\(fileID.prefix(8)).\(ext)",
+                        mimeType: UTType(filenameExtension: ext)?.preferredMIMEType ?? "image/jpeg"
+                    )
+                    let url = dir.appendingPathComponent("\(fileID)-\(picked.name)")
+                    try picked.data.write(to: url, options: .atomic)
                     let item = ComposerAttachmentItem(
                         id: "att-\(fileID)",
-                        fileName: fileName,
-                        mimeType: mimeType,
-                        sizeLabel: StorageCacheBreakdown.formatBytes(Int64(data.count)),
+                        fileName: picked.name,
+                        mimeType: picked.mimeType,
+                        sizeLabel: StorageCacheBreakdown.formatBytes(Int64(picked.data.count)),
                         localURI: url.absoluteString
                     )
                     return .success(item)
@@ -170,7 +168,7 @@ extension NewTaskDraftViewModel {
                     return .failure(error)
                 }
             }.value
-            guard let self else { return }
+            guard let self, self.flow.store.record(self.draftId) != nil else { return }
             switch result {
             case .success(let item):
                 self.addAttachment(item)
@@ -225,12 +223,17 @@ extension NewTaskDraftViewModel {
                     lastError = "Folders cannot be attached directly."
                     continue
                 }
-                let sanitized = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+                var sanitized = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+                var mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+                let resized = try ComposerImageFit.resizedIfTooLarge(url, name: sanitized, mimeType: mimeType)
+                if let resized { (sanitized, mimeType) = (resized.name, resized.mimeType) }
                 let uniqueID = UUID().uuidString.lowercased()
                 let destination = dir.appendingPathComponent("\(uniqueID.prefix(8))-\(sanitized)")
-                try fm.copyItem(at: url, to: destination)
+                if let resized { try resized.data.write(to: destination, options: .atomic) } else { try fm.copyItem(at: url, to: destination) }
                 let sizeBytes: Int64
-                if let size = values.fileSize {
+                if let resized {
+                    sizeBytes = Int64(resized.data.count)
+                } else if let size = values.fileSize {
                     sizeBytes = Int64(size)
                 } else if let attrs = try? fm.attributesOfItem(atPath: destination.path),
                           let num = attrs[.size] as? NSNumber {
@@ -238,7 +241,6 @@ extension NewTaskDraftViewModel {
                 } else {
                     sizeBytes = 0
                 }
-                let mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
                 items.append(
                     ComposerAttachmentItem(
                         id: "att-\(uniqueID)",
