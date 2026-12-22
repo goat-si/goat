@@ -116,3 +116,25 @@ fn rewritten_offsets_map_back_to_the_source() {
         );
     }
 }
+
+#[test]
+fn every_offset_maps_to_a_character_boundary_in_order() {
+    let rule = rule();
+    for markdown in [
+        format!("★ Insight {rule}"),
+        format!("★ Insight {rule}\r\nx\r\n{rule}\r\n"),
+        format!("전\n★ Insight {rule}\n한글 😀\n{rule}"),
+        format!("★ Insight {rule}\n{rule}\r★ Insight {rule}\ny"),
+    ] {
+        let insight = rewrite_assistant_insights(&markdown).expect("an insight");
+        let mut last = 0;
+        for (at, _) in insight.markdown.char_indices() {
+            let source = insight.source_offset(at as u64) as usize;
+            assert!(markdown.is_char_boundary(source), "{at} -> {source}");
+            assert!(source >= last, "{at} -> {source} after {last}");
+            last = source;
+        }
+        let end = insight.markdown.len() as u64;
+        assert!(markdown.is_char_boundary(insight.source_offset(end) as usize));
+    }
+}

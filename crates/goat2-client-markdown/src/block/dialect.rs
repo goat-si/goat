@@ -1,6 +1,6 @@
 //! The block starts that only the source-rewriting passes know, and micromark's rules around them.
 
-use super::{BlockParser, Kind, Seg};
+use super::{BlockParser, CODE_INDENT, Kind, MAX_NESTING, Seg};
 use crate::codex_directives::is_artifact_directive_line;
 use crate::html::HtmlBlock;
 use crate::inline::source::is_only_definitions;
@@ -11,7 +11,7 @@ use crate::inline::source::is_only_definitions;
 pub(crate) enum Dialect {
     /// The feed: GFM tables, no HTML blocks.
     Feed,
-    /// remark-parse with remark-gfm: GFM tables and HTML blocks.
+    /// remark-parse with remark-gfm: GFM tables, HTML blocks and footnote definitions.
     Gfm,
     /// remark-parse with remarkCodexDirectives: HTML blocks and `::artifact-template` lines, no tables.
     Codex,
@@ -34,23 +34,39 @@ impl BlockParser {
 
     /// False when the open paragraph `container` has no text for an underline to make a heading of.
     pub(super) fn can_be_heading(&self, src: &str, container: usize) -> bool {
-        self.dialect == Dialect::Feed || !is_only_definitions(&self.nodes[container], src)
+        self.dialect == Dialect::Feed
+            || !is_only_definitions(&self.nodes[container], src, self.dialect)
     }
 
-    /// Opens the HTML block or artifact directive at the line's first non-blank character. False: neither.
-    pub(super) fn start_source_block(
-        &mut self,
-        src: &str,
-        ln: &[u8],
-        container_kind: Kind,
-    ) -> bool {
+    /// False for a table header indented like code, which micromark leaves in the paragraph.
+    pub(super) fn can_be_header(&self, line: &[u8]) -> bool {
+        let indent = line.iter().take_while(|&&b| b == b' ').count();
+        self.dialect == Dialect::Feed || (indent < CODE_INDENT && line.get(indent) != Some(&b'\t'))
+    }
+
+    /// A footnote goes on through blank lines and lines indented by four columns.
+    pub(super) fn continue_footnote(&mut self, ln: &[u8]) -> u8 {
+        if self.blank {
+            self.advance_next_nonspace();
+        } else if self.indented {
+            self.advance_offset(ln, CODE_INDENT, true);
+        } else {
+            return 1;
+        }
+        0
+    }
+
+    /// Opens the HTML block, artifact directive or footnote at the line's first non-blank character. The result
+    /// is that of [Self::try_starts].
+    pub(super) fn start_source_block(&mut self, src: &str, ln: &[u8], container: usize) -> u8 {
         let nns = self.next_nonspace.min(ln.len());
         let rest = &ln[nns..];
         match rest.first() {
             Some(b'<') => {
                 let lazy =
                     !self.all_closed && !self.blank && self.nodes[self.tip].kind == Kind::Paragraph;
-                let mut html = HtmlBlock::start(rest, lazy || container_kind == Kind::Paragraph);
+                let interrupts = lazy || self.nodes[container].kind == Kind::Paragraph;
+                let mut html = HtmlBlock::start(rest, interrupts);
                 if html.is_some() {
                     self.close_unmatched_blocks();
                 } else if lazy {
@@ -63,11 +79,11 @@ impl BlockParser {
                     }
                 }
                 if html.is_none() {
-                    return false;
+                    return 0;
                 }
                 let block = self.add_child(Kind::HtmlBlock, nns, ln);
                 self.nodes[block].html = html;
-                true
+                2
             }
             Some(b':') if self.dialect == Dialect::Codex => {
                 let line = Seg {
@@ -76,15 +92,55 @@ impl BlockParser {
                     pad: 0,
                 };
                 if !is_artifact_directive_line(&src[line.start..line.end]) {
-                    return false;
+                    return 0;
                 }
                 self.close_unmatched_blocks();
                 let block = self.add_child(Kind::ArtifactDirective, nns, ln);
                 self.nodes[block].lines.push(line);
                 self.offset = ln.len();
-                true
+                2
             }
-            _ => false,
+            Some(b'[')
+                if self.dialect == Dialect::Gfm && self.nodes[container].depth < MAX_NESTING =>
+            {
+                let Some(marker) = footnote_marker(rest) else {
+                    return 0;
+                };
+                self.close_unmatched_blocks();
+                self.add_child(Kind::Footnote, nns, ln);
+                self.advance_next_nonspace();
+                self.advance_offset(ln, marker, false);
+                // Blanks after the marker make no indented code.
+                self.find_next_nonspace(ln);
+                self.advance_next_nonspace();
+                1
+            }
+            _ => 0,
         }
     }
+}
+
+/// Length of the `[^label]:` that starts `rest`. The label holds no blank and no unescaped bracket.
+fn footnote_marker(rest: &[u8]) -> Option<usize> {
+    if !rest.starts_with(b"[^") {
+        return None;
+    }
+    let mut i = 2;
+    let mut size = 0;
+    loop {
+        // Characters, not bytes.
+        size += usize::from(rest.get(i)? & 0xC0 != 0x80);
+        match rest[i] {
+            b' ' | b'\t' | b'[' => return None,
+            _ if size > 1000 => return None,
+            b']' => break,
+            b'\\' if matches!(rest.get(i + 1), Some(b'[' | b'\\' | b']')) => {
+                size += 1;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (i > 2 && rest.get(i + 1) == Some(&b':')).then_some(i + 2)
 }

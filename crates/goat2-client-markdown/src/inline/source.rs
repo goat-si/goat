@@ -3,7 +3,8 @@
 //! raw HTML and link tails count here although the feed parser shows some of them as text.
 //!
 //! Linear like the feed parser: a failed search for a closer that is missing from the rest of the text is
-//! remembered, labels are bounded, and each bracket is tried once.
+//! remembered, labels are bounded, and each bracket is tried once. The exception is a run of directives with
+//! unfinished `{.class` attributes, each of which is read to its end.
 
 use super::autolink::{is_email, is_uri_autolink};
 use super::classify::parse_entity;
@@ -20,7 +21,8 @@ const MAX_LABEL: usize = 999;
 /// The blocks of `src` in `dialect`, all closed.
 pub(crate) fn parse_source(src: &str, dialect: Dialect) -> BlockParser {
     let mut parser = BlockParser::with_dialect(dialect);
-    let mut start = 0;
+    // A byte order mark is not text: it must not hide a fence on the first line.
+    let mut start = if src.starts_with('\u{FEFF}') { 3 } else { 0 };
     while start < src.len() {
         let end = line_end(src, start);
         parser.feed(src, start, end, false);
@@ -48,18 +50,22 @@ fn after_line(src: &str, end: usize) -> usize {
 }
 
 /// The inline text of every paragraph and heading, without link reference definitions, and those definitions.
-pub(crate) fn inline_texts(nodes: &[RawNode], src: &str) -> (Vec<InlineText>, Definitions) {
+pub(crate) fn inline_texts(
+    nodes: &[RawNode],
+    src: &str,
+    dialect: Dialect,
+) -> (Vec<InlineText>, Definitions) {
     let mut definitions = Definitions::default();
     let texts = nodes
         .iter()
         .filter(|node| matches!(node.kind, Kind::Paragraph | Kind::Heading))
-        .map(|node| inline_text(node, src, &mut definitions))
+        .map(|node| inline_text(node, src, dialect, &mut definitions))
         .collect();
     (texts, definitions)
 }
 
 /// True for a paragraph of link reference definitions alone: an underline after it makes no heading.
-pub(crate) fn is_only_definitions(paragraph: &RawNode, src: &str) -> bool {
+pub(crate) fn is_only_definitions(paragraph: &RawNode, src: &str, dialect: Dialect) -> bool {
     let first = paragraph
         .lines
         .first()
@@ -67,11 +73,16 @@ pub(crate) fn is_only_definitions(paragraph: &RawNode, src: &str) -> bool {
     if !first.trim_start_matches([' ', '\t']).starts_with('[') {
         return false;
     }
-    let text = inline_text(paragraph, src, &mut Definitions::default());
+    let text = inline_text(paragraph, src, dialect, &mut Definitions::default());
     text.start == text.content.text.len()
 }
 
-fn inline_text(node: &RawNode, src: &str, definitions: &mut Definitions) -> InlineText {
+fn inline_text(
+    node: &RawNode,
+    src: &str,
+    dialect: Dialect,
+    definitions: &mut Definitions,
+) -> InlineText {
     let mut content = Content::default();
     for (i, seg) in node.lines.iter().enumerate() {
         let mut from = seg.start;
@@ -87,7 +98,8 @@ fn inline_text(node: &RawNode, src: &str, definitions: &mut Definitions) -> Inli
     }
     let atx = node.kind == Kind::Heading && !node.setext;
     let mut start = 0;
-    while !atx && let Some((label, end)) = definition(&content.text, start) {
+    while !atx && let Some((label, end)) = definition(&content.text, start, dialect == Dialect::Gfm)
+    {
         definitions.0.insert(label);
         start = end;
     }
@@ -237,13 +249,16 @@ impl Scanner<'_> {
     }
 
     fn code_span(&mut self) {
-        let b = self.b;
+        // Only the scanned part: a label must not index the whole text before it.
+        let b = &self.b[self.start..];
         let at = self.pos;
-        let width = b[at..].iter().take_while(|&&c| c == BACKTICK).count();
-        let ticks = self
+        let width = self.b[at..].iter().take_while(|&&c| c == BACKTICK).count();
+        let close = self
             .ticks
-            .get_or_insert_with(|| RunsByLength::build(b, BACKTICK));
-        let Some(close) = ticks.closer(width, at + width) else {
+            .get_or_insert_with(|| RunsByLength::build(b, BACKTICK))
+            .closer(width, at + width - self.start)
+            .map(|close| self.start + close);
+        let Some(close) = close else {
             self.shown += 1;
             self.pos += width;
             return;
@@ -501,7 +516,8 @@ fn reference_label(t: &str, at: usize) -> Option<(&str, usize)> {
 }
 
 /// The link reference definition at the start of a line at `at`: its normalized label and the start of the next line.
-fn definition(t: &str, at: usize) -> Option<(String, usize)> {
+/// `footnotes`: `[^a]: b` is a footnote.
+fn definition(t: &str, at: usize, footnotes: bool) -> Option<(String, usize)> {
     let b = t.as_bytes();
     let mut i = at;
     while matches!(b.get(i), Some(b' ' | b'\t')) {
@@ -511,6 +527,9 @@ fn definition(t: &str, at: usize) -> Option<(String, usize)> {
         return None;
     }
     let (label, end) = reference_label(t, i)?;
+    if footnotes && label.starts_with('^') {
+        return None;
+    }
     if b.get(end) != Some(&b':') {
         return None;
     }

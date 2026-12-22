@@ -32,6 +32,8 @@ pub(crate) enum Kind {
     HtmlBlock,
     /// Only in [Dialect::Codex].
     ArtifactDirective,
+    /// A footnote definition. Only in [Dialect::Gfm].
+    Footnote,
 }
 
 /// A slice of one source line that belongs to a leaf, with virtual leading spaces from a split tab.
@@ -125,7 +127,7 @@ fn accepts_lines(kind: Kind) -> bool {
 
 fn can_contain(parent: Kind, child: Kind) -> bool {
     match parent {
-        Kind::Document | Kind::BlockQuote | Kind::Item => child != Kind::Item,
+        Kind::Document | Kind::BlockQuote | Kind::Item | Kind::Footnote => child != Kind::Item,
         Kind::List => child == Kind::Item,
         _ => false,
     }
@@ -342,6 +344,7 @@ impl BlockParser {
                         | b'|'
                         | b':'
                         | b'<'
+                        | b'['
                         | b'0'..=b'9'
                 )
             );
@@ -599,6 +602,7 @@ impl BlockParser {
                 }
             }
             Kind::Heading | Kind::ThematicBreak | Kind::ArtifactDirective => 1,
+            Kind::Footnote => self.continue_footnote(ln),
             Kind::HtmlBlock => u8::from(self.blank && node.html == Some(HtmlBlock::BlankLine)),
             Kind::Paragraph | Kind::Table => u8::from(self.blank),
             Kind::CodeBlock if node.fenced => {
@@ -717,11 +721,11 @@ impl BlockParser {
             }
         }
 
-        if self.dialect != Dialect::Feed
-            && !self.indented
-            && self.start_source_block(src, ln, container_kind)
-        {
-            return 2;
+        if self.dialect != Dialect::Feed && !self.indented {
+            let started = self.start_source_block(src, ln, container);
+            if started != 0 {
+                return started;
+            }
         }
 
         // Setext heading underline (only under a matched, non-lazy paragraph).
@@ -791,11 +795,11 @@ impl BlockParser {
             && self.dialect != Dialect::Codex
             && container_kind == Kind::Paragraph
             && container == self.tip
-            && let Some(aligns) = delimiter_row(rest)
+            && let Some(aligns) = delimiter_row(rest, self.dialect == Dialect::Gfm)
             && let Some(&header) = self.nodes[container].lines.last()
         {
             let header_text = &src.as_bytes()[header.start..header.end];
-            if split_row(header_text).len() == aligns.len() {
+            if split_row(header_text).len() == aligns.len() && self.can_be_header(header_text) {
                 self.start_table(src, ln, container, header, aligns);
                 return 2;
             }

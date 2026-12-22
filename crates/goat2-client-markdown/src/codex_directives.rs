@@ -319,7 +319,7 @@ pub fn find_codex_directives(markdown: &str) -> Vec<CodexDirective> {
     let mut utf16 = Utf16Index::default();
     utf16.extend(markdown);
     let parser = parse_source(markdown, Dialect::Codex);
-    let (texts, definitions) = inline_texts(&parser.nodes, markdown);
+    let (texts, definitions) = inline_texts(&parser.nodes, markdown, Dialect::Codex);
     let mut found = Vec::new();
     for text in &texts {
         let content = &text.content;
@@ -367,11 +367,18 @@ fn shown_as(
         return CodexFileCitation::from_attributes(attributes)
             .map(CodexDirectiveKind::FileCitation);
     }
-    let (from, to) = directive.tail.label?;
+    let (mut from, to) = directive.tail.label?;
     if !directive.label_shows || js_trim(attributes.get("prompt")?).is_empty() {
         return None;
     }
-    // Indentation at the start of a last, blank line is not part of the label.
+    // Blanks that end an empty first line are not part of the label, unless they make a hard break.
+    let label = &text[from..to];
+    let rest = label.trim_start_matches([' ', '\t']);
+    let blanks = &label[..label.len() - rest.len()];
+    if rest.starts_with(['\n', '\r']) && (blanks.contains('\t') || blanks.len() < 2) {
+        from += blanks.len();
+    }
+    // Neither is the indentation of a blank last line.
     let label = &text[from..to];
     let last_line = label.trim_end_matches([' ', '\t']);
     let to = if last_line.ends_with(['\n', '\r']) {

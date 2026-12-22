@@ -230,6 +230,15 @@ fn artifact_cards_split_the_surrounding_markdown() {
 }
 
 #[test]
+fn a_byte_order_mark_does_not_hide_a_fence() {
+    is_unchanged(&format!("\u{feff}```\n{FILE_CITATION}\n```"));
+    assert_eq!(
+        inline(&format!("\u{feff}{FILE_CITATION}")),
+        format!("\u{feff}{FILE_LINK}")
+    );
+}
+
+#[test]
 fn copying_uses_the_text_shown_by_chips_and_cards() {
     assert_eq!(
         copy(&format!(
@@ -247,6 +256,8 @@ fn adversarial_input_stays_linear() {
     for unit in [
         ":codex-followup[",
         ":codex-followup{a=\"",
+        ":codex-followup[`a`]{prompt=p} ",
+        ":codex-file-citation[`a`]{path=p} ",
         ":codex-file-citation{a ",
         "[a](b (",
         "[a](<b",

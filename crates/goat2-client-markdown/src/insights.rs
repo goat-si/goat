@@ -35,7 +35,8 @@ pub struct AssistantInsights {
 
 impl AssistantInsights {
     /// The source byte offset of a byte offset in [AssistantInsights::markdown], for task checkboxes and
-    /// selections. An offset inside an added `> ` maps to the start of its line.
+    /// selections. An offset inside an added `> ` maps to the start of its line, and the end of a `>` that
+    /// replaced an opening line to the end of that line's text.
     pub fn source_offset(&self, rewritten: u64) -> u64 {
         let after = self
             .lines
@@ -43,8 +44,17 @@ impl AssistantInsights {
         let Some(line) = after.checked_sub(1).and_then(|at| self.lines.get(at)) else {
             return rewritten;
         };
-        let within = (rewritten - line.rewritten.byte_start).saturating_sub(line.prefix.into());
-        (line.source.byte_start + within).min(line.source.byte_end)
+        let within = rewritten - line.rewritten.byte_start;
+        let kept = line.rewritten.byte_len() == line.source.byte_len() + u64::from(line.prefix);
+        if kept {
+            let within = within.saturating_sub(line.prefix.into());
+            (line.source.byte_start + within).min(line.source.byte_end)
+        } else if within == 0 {
+            line.source.byte_start
+        } else {
+            // Only the line ending is left of a marker line.
+            line.source.byte_end - line.rewritten.byte_end.saturating_sub(rewritten)
+        }
     }
 }
 
@@ -202,7 +212,7 @@ impl Protected {
                 _ => {}
             }
         }
-        let (texts, definitions) = inline_texts(&parser.nodes, markdown);
+        let (texts, definitions) = inline_texts(&parser.nodes, markdown, Dialect::Gfm);
         for text in &texts {
             for (from, to) in scan(&text.content.text, text.start, &definitions, &[]).literal {
                 let (from, to) = (text.content.map_start(from), text.content.map_end(to));
