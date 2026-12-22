@@ -3,6 +3,7 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -107,8 +108,27 @@ func TestIsTemporary(t *testing.T) {
 	if !IsTemporary(filepath.Join(root, "a", "b")) {
 		t.Errorf("%s is not temporary", root)
 	}
-	if IsTemporary(os.TempDir()) {
-		t.Error("the temporary folder is inside itself")
+	// Only what is inside a temporary folder counts, not that folder: a TMPDIR of the home itself makes no home
+	// temporary. One nested in a usual folder (CI's /tmp/t, macOS's /var/folders/x/T) is inside that one.
+	if runtime.GOOS != "windows" {
+		for _, c := range []struct {
+			tmpdir, dir string
+			want        bool
+		}{
+			{"/tmp", "/tmp", false},
+			{"/tmp", "/tmp/t", true},
+			{"/tmp/t", "/tmp", false},
+			{"/tmp/t", "/tmp/t", true},
+			{"/tmp/t", "/tmp/other", true},
+			{"/home/owner", "/home/owner", false},
+			{"/home/owner", "/home/owner/pen", true},
+			{"/home/owner/tmp", "/home/owner", false},
+		} {
+			t.Setenv("TMPDIR", c.tmpdir)
+			if got := IsTemporary(c.dir); got != c.want {
+				t.Errorf("with TMPDIR=%s, IsTemporary(%s) = %v", c.tmpdir, c.dir, got)
+			}
+		}
 	}
 	t.Setenv("TMPDIR", sep)
 	t.Setenv("TMP", filepath.VolumeName(root)+sep)

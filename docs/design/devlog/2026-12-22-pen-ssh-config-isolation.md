@@ -160,7 +160,11 @@ comparison only), Windows PowerShell 5.1, the full Rust workspace suite, and CI 
 
 ## Remaining Work
 
-- CI with `ci:rust-test` and `ci:pen` on the pushed head.
+- Pull request #7024: CI on its current head. The first Pen run (reported, head `f3d5c22e7`) failed in `TestIsTemporary`: it
+  took the process's temporary folder for one that is in no other, which a `TMPDIR` nested in `/tmp` or `/var/folders` is
+  not. The rule was right and the assertion wrong, in Go and in `crates/goat2-pen-store/tests/ssh_files.rs`. Both now cover
+  plain, nested and unusual `TMPDIR` values. The new Go, Rust Pen, testkit, join and `goat2-host` tests pass with `TMPDIR`
+  nested in `/tmp` and with one reached through a symlink, as on macOS.
 - A node on a lasting custom Pen home no longer refreshes `~/.ssh/goat2-pen`. Someone who installed the ssh config for such a
   node runs `ssh-config --install` again once, and after a machine joins.
 - `pen_node_owner.rs` `default_home` still compares text only when it looks for an installed service.

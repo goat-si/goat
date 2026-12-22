@@ -76,6 +76,44 @@ fn the_default_node_is_found_through_a_symlink() {
 fn temporary_folders() {
     let root = tempfile::tempdir().unwrap();
     assert!(is_temporary(&root.path().join("a").join("b")));
-    assert!(!is_temporary(&std::env::temp_dir()));
     assert!(!is_temporary(&owner()));
+}
+
+/// Only what is inside a temporary folder counts, not that folder. A TMPDIR nested in a usual one (CI's /tmp/t, macOS's
+/// /var/folders/x/T) is inside that one. This test runs itself again per TMPDIR: the variable is the whole process's.
+#[cfg(unix)]
+#[test]
+fn a_temporary_folder_is_not_inside_itself_but_a_nested_one_is_inside_its_parent() {
+    const PROBE: &str = "GOAT2_TEST_TEMPORARY_PROBE";
+    if let Ok(case) = std::env::var(PROBE) {
+        let (dir, want) = case.split_once('=').unwrap();
+        assert_eq!(is_temporary(Path::new(dir)).to_string(), want, "{dir}");
+        return;
+    }
+    for (tmpdir, case) in [
+        ("/tmp", "/tmp=false"),
+        ("/tmp", "/tmp/t=true"),
+        ("/tmp/t", "/tmp=false"),
+        ("/tmp/t", "/tmp/t=true"),
+        ("/tmp/t", "/tmp/other=true"),
+        ("/home/owner", "/home/owner=false"),
+        ("/home/owner", "/home/owner/pen=true"),
+        ("/home/owner/tmp", "/home/owner=false"),
+        ("/", "/home/owner=false"),
+    ] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_temporary_folder_is_not_inside_itself_but_a_nested_one_is_inside_its_parent",
+            ])
+            .env(PROBE, case)
+            .env("TMPDIR", tmpdir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "TMPDIR={tmpdir} {case}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }
