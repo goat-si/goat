@@ -910,8 +910,7 @@ final class FeedMarkdownView: UIView {
         .paragraphStyle: paragraph,
       ]
       for (index, item) in items.enumerated() {
-        let marker = ordered ? "\(start + index).\t" : "•\t"
-        result.append(NSAttributedString(string: marker, attributes: markerAttrs))
+        result.append(NSAttributedString(string: ordered ? "\(start + index).\t" : "•\t", attributes: markerAttrs))
         result.append(FeedAttributed.runs(item, font: theme.styles.bodyFont, line: theme.body.line,
                                           palette: palette, theme: theme, links: &links,
                                           paragraphStyle: paragraph, formulas: &formulas))
