@@ -102,25 +102,35 @@ The sign-out test was checked by removing the code it guards.
 
 ## Verification Proofs
 
-Observed on 2026-12-23 on macOS, on the commit that carries this entry.
+Observed on 2026-12-23 on macOS at `de50014c14`. The commit after it changes only this entry. Pull request #7067.
 
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` -> exit 0. `cargo fmt --check` -> clean.
 - `cargo test -p goat2-contracts -p goat2-engine-api -p goat2-engine-codex -p goat2-engine-claude
-  -p goat2-engine-opencode -p goat2-host-engines -p goat2-host-ports` -> exit 0, with `rc3_forward_compat` 22
-  passed and `generated` 7 passed.
+  -p goat2-engine-opencode -p goat2-host-engines -p goat2-host-ports` -> 3,489 passed, 0 failed, with
+  `rc3_forward_compat` and `generated`.
+- `cargo test -p goat2-engine-acp -p goat2-engine-cursor -p goat2-engine-sdk -p goat2-fleet` -> 1,704 passed,
+  2 failed (below), `timeout_kills_grandchild_process_group` left out.
+- `cargo test --lib` for `goat2-host-core`, `goat2-host-kit`, `goat2-host-ws`, `goat2-host-mcp-dispatch` and
+  `goat2-host-cli` -> 2,511 passed, 1 failed (below).
 - `cargo test -p goat2-host-ws --test wire_budget` -> 6 passed. The account settings test checks that the
   eight settings add no bytes at their defaults.
-- `goat2-host`: `account_health` 2, `core_behaviour` 360, `acp_registry` 38, `provider_switch` 20,
-  `remote_settings` 14, `worktree_restore` 13, `remote_settings_mcp` 9, `fleet_work` 5, `mcp_provider` 3,
-  `provider_skills` 2, all passed.
+- `goat2-host`: `account_health`, `core_behaviour`, `acp_registry`, `provider_switch`, `remote_settings`,
+  `worktree_restore`, `remote_settings_mcp`, `fleet_work`, `mcp_provider`, `provider_skills` -> 466 passed.
 - Mutation check of the sign-out test: without the promotion it fails on the default account, without the
   generation bump it fails on the old cooldown.
-- `pnpm -r typecheck`, `pnpm check:ratchets`, `check-layers.py --manifests`, `check-discipline.ts` -> pass.
-- Two existing tests with a fake child and a short deadline failed while other lanes built on the same Mac and
-  passed when it was quiet: `grok_sign_in::tests::timeout_kills_grandchild_process_group` (hangs when the
-  child is killed before it writes its pid) and
-  `pi::probe::tests::version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout`. This branch
-  changes neither file.
+- `pnpm check:ratchets`, `check-layers.py --manifests` -> pass. `pnpm -r typecheck` passed at `8cfa74e941`. No
+  TypeScript changed after it.
+
+Three existing tests fail on this Mac on the base commit `0d6a765007c` too:
+
+| Test | This branch | Base |
+|---|---|---|
+| `antigravity_sign_in::tests::code_login_rejects_huge_no_newline_stdout_boundedly` | failed in the full suite, passed 3 of 3 alone | failed 1 of 2 full suites |
+| `pi::probe::tests::version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout` | failed in the full suite, passed 3 of 3 alone | failed 2 of 2 full suites |
+| `mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` | failed 15 of 15 runs of its group, passed 5 of 5 alone | failed 15 of 15 runs of its group |
+
+`grok_sign_in::tests::timeout_kills_grandchild_process_group` can hang when its child is killed before it writes
+its pid. It passed alone and was not compared with the base.
 
 NOT RUN: independent plan audit and code review (the lane may not start child tasks), live provider accounts,
 the packaged app, Linux and Windows, the full `ci:full` suite.
