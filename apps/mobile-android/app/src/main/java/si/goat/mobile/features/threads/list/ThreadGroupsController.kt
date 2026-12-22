@@ -17,8 +17,11 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 data class ThreadGroupsUiState(
     val groups: List<ThreadGroupRecord> = emptyList(),
     val live: Boolean = false,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
     val collapsedGroupIds: Set<String> = emptySet(),
     val activeBoardGroupId: String? = null,
+    val creatingGroup: Boolean = false,
     val busyGroupIds: Set<String> = emptySet(),
     val stoppingThreadIds: Set<String> = emptySet(),
     val errorMessage: String? = null,
@@ -104,16 +107,41 @@ internal class ThreadGroupsAndAttentionController(
         _attentionState.update { it.copy(live = false) }
     }
 
-    /** Ingests `HostFrame::ThreadGroups` and `HostFrame::Attention` frames from the host frame bus. */
+    /**
+     * Ingests `HostFrame::ThreadGroups` and `HostFrame::Attention` frames with strict `subId`
+     * isolation and cursor-aware page merging (`cursor == null` replaces; `cursor != null` merges).
+     */
     fun onHostFrame(root: JSONObject): Boolean {
         when (root.optString("type", "")) {
             "thread_groups" -> {
                 val parsed = ThreadGroupsWireCodec.parseThreadGroupsFrame(root) ?: return false
-                _groupsState.update { it.copy(groups = parsed.groups, live = true, errorMessage = null) }
+                val expectedSub = groupsSubId
+                if (expectedSub != null && parsed.subId != expectedSub) return false
+                _groupsState.update { current ->
+                    val merged = if (parsed.cursor == null) {
+                        parsed.groups
+                    } else {
+                        val byId = LinkedHashMap<String, ThreadGroupRecord>()
+                        current.groups.forEach { byId[it.groupId] = it }
+                        parsed.groups.forEach { byId[it.groupId] = it }
+                        byId.values.sortedWith(
+                            compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt }.thenBy { it.groupId },
+                        )
+                    }
+                    current.copy(
+                        groups = merged,
+                        nextCursor = parsed.nextCursor,
+                        hasMore = parsed.hasMore,
+                        live = true,
+                        errorMessage = null,
+                    )
+                }
                 return true
             }
             "attention" -> {
                 val parsed = ThreadGroupsWireCodec.parseAttentionFrame(root) ?: return false
+                val expectedSub = attentionSubId
+                if (expectedSub != null && parsed.subId != expectedSub) return false
                 _attentionState.update { current ->
                     val mergedById = LinkedHashMap<String, ChannelAttentionEventRecord>()
                     current.events.forEach { mergedById[it.eventId] = it }
@@ -121,10 +149,15 @@ internal class ThreadGroupsAndAttentionController(
                     val ordered = mergedById.values
                         .sortedWith(compareByDescending<ChannelAttentionEventRecord> { it.sequence }.thenByDescending { it.occurredAt })
                         .take(MAX_ATTENTION_EVENTS)
-                    val maxSeq = ordered.maxOfOrNull { it.sequence } ?: current.lastSequence
+                    val seqCandidates = listOfNotNull(
+                        current.lastSequence,
+                        ordered.maxOfOrNull { it.sequence },
+                        parsed.gap?.to,
+                    )
+                    val nextSeq = seqCandidates.maxOrNull()
                     current.copy(
                         events = ordered,
-                        lastSequence = maxSeq,
+                        lastSequence = nextSeq,
                         gap = parsed.gap ?: current.gap,
                         live = true,
                     )
@@ -163,6 +196,7 @@ internal class ThreadGroupsAndAttentionController(
         projectId: String? = null,
         members: List<ThreadGroupMemberInputSpec> = emptyList(),
     ) {
+        if (_groupsState.value.creatingGroup) return
         val params = ThreadGroupsWireCodec.createGroupParams(
             title = title,
             projectId = projectId,
@@ -174,12 +208,13 @@ internal class ThreadGroupsAndAttentionController(
             }
             return
         }
-        dispatchOrchestration(busyKey = null, params = params) { root ->
+        _groupsState.update { it.copy(creatingGroup = true, errorMessage = null) }
+        dispatchOrchestration(busyKey = null, isCreate = true, params = params) { root ->
             val groupObj = root.optJSONObject("threadGroup") ?: root.optJSONObject("value")?.optJSONObject("threadGroup")
             val created = groupObj?.let(ThreadGroupsWireCodec::parseThreadGroup) ?: return@dispatchOrchestration
             _groupsState.update { current ->
                 val merged = (current.groups.filterNot { it.groupId == created.groupId } + created)
-                    .sortedWith(compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt })
+                    .sortedWith(compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt }.thenBy { it.groupId })
                 current.copy(groups = merged, errorMessage = null)
             }
         }
@@ -196,7 +231,7 @@ internal class ThreadGroupsAndAttentionController(
             }
             return
         }
-        dispatchOrchestration(busyKey = groupId, params = params, onSuccess = ::applyUpdatedGroup)
+        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params, onSuccess = ::applyUpdatedGroup)
     }
 
     fun moveGroup(groupId: String, targetPosition: Int) {
@@ -204,7 +239,7 @@ internal class ThreadGroupsAndAttentionController(
             groupId = groupId,
             position = targetPosition,
         ) ?: return
-        dispatchOrchestration(busyKey = groupId, params = params, onSuccess = ::applyUpdatedGroup)
+        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params, onSuccess = ::applyUpdatedGroup)
     }
 
     fun addMember(groupId: String, member: ThreadGroupMemberInputSpec, expectedRevision: Long?) {
@@ -213,7 +248,7 @@ internal class ThreadGroupsAndAttentionController(
             expectedRevision = expectedRevision,
             addMembers = listOf(member),
         ) ?: return
-        dispatchOrchestration(busyKey = groupId, params = params, onSuccess = ::applyUpdatedGroup)
+        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params, onSuccess = ::applyUpdatedGroup)
     }
 
     fun removeMember(groupId: String, member: ThreadGroupMemberRefSpec, expectedRevision: Long?) {
@@ -222,12 +257,12 @@ internal class ThreadGroupsAndAttentionController(
             expectedRevision = expectedRevision,
             removeMembers = listOf(member),
         ) ?: return
-        dispatchOrchestration(busyKey = groupId, params = params, onSuccess = ::applyUpdatedGroup)
+        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params, onSuccess = ::applyUpdatedGroup)
     }
 
     fun deleteGroup(groupId: String, expectedRevision: Long?) {
         val params = ThreadGroupsWireCodec.deleteGroupParams(groupId, expectedRevision) ?: return
-        dispatchOrchestration(busyKey = groupId, params = params) { _ ->
+        dispatchOrchestration(busyKey = groupId, isCreate = false, params = params) { _ ->
             _groupsState.update { current ->
                 current.copy(
                     groups = current.groups.filterNot { it.groupId == groupId },
@@ -246,6 +281,7 @@ internal class ThreadGroupsAndAttentionController(
         reason: String = "Stopped from Android Orchestration Board",
     ) {
         val live = rpc ?: return
+        if (threadId in _groupsState.value.stoppingThreadIds) return
         val remoteHost = machineId?.trim()?.takeIf { it.isNotEmpty() && it != ownerMachine }
         val params = ThreadGroupsWireCodec.forceStopParams(
             threadId = threadId,
@@ -289,21 +325,24 @@ internal class ThreadGroupsAndAttentionController(
         val updated = groupObj?.let(ThreadGroupsWireCodec::parseThreadGroup) ?: return
         _groupsState.update { current ->
             val merged = (current.groups.filterNot { it.groupId == updated.groupId } + updated)
-                .sortedWith(compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt })
+                .sortedWith(compareBy<ThreadGroupRecord> { it.position }.thenBy { it.createdAt }.thenBy { it.groupId })
             current.copy(groups = merged, errorMessage = null)
         }
     }
 
     private fun dispatchOrchestration(
         busyKey: String?,
+        isCreate: Boolean,
         params: JSONObject,
         onSuccess: (JSONObject) -> Unit,
     ) {
-        val live = rpc ?: return
+        val live = rpc ?: run {
+            if (isCreate) _groupsState.update { it.copy(creatingGroup = false) }
+            return
+        }
         if (busyKey != null) {
+            if (busyKey in _groupsState.value.busyGroupIds) return
             _groupsState.update { it.copy(busyGroupIds = it.busyGroupIds + busyKey, errorMessage = null) }
-        } else {
-            _groupsState.update { it.copy(errorMessage = null) }
         }
         scope.launch {
             try {
@@ -315,15 +354,29 @@ internal class ThreadGroupsAndAttentionController(
                 )
                 when (res) {
                     is CoreValueResult.Success -> {
-                        val json = runCatching { JSONObject(res.value) }.getOrElse { JSONObject() }
+                        val json = runCatching { JSONObject(res.value) }.getOrNull()
+                        if (json == null) {
+                            _groupsState.update { current ->
+                                current.copy(
+                                    creatingGroup = if (isCreate) false else current.creatingGroup,
+                                    busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
+                                    errorMessage = if (isKo()) "스레드 그룹 응답을 파싱하지 못했습니다." else "Malformed thread group response.",
+                                )
+                            }
+                            return@launch
+                        }
                         onSuccess(json)
-                        if (busyKey != null) {
-                            _groupsState.update { it.copy(busyGroupIds = it.busyGroupIds - busyKey) }
+                        _groupsState.update { current ->
+                            current.copy(
+                                creatingGroup = if (isCreate) false else current.creatingGroup,
+                                busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
+                            )
                         }
                     }
                     is CoreValueResult.Failure -> {
                         _groupsState.update { current ->
                             current.copy(
+                                creatingGroup = if (isCreate) false else current.creatingGroup,
                                 busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
                                 errorMessage = res.message.ifBlank {
                                     if (isKo()) "스레드 그룹을 변경하지 못했습니다." else "Could not update thread group."
@@ -337,6 +390,7 @@ internal class ThreadGroupsAndAttentionController(
             } catch (_: Throwable) {
                 _groupsState.update { current ->
                     current.copy(
+                        creatingGroup = if (isCreate) false else current.creatingGroup,
                         busyGroupIds = if (busyKey != null) current.busyGroupIds - busyKey else current.busyGroupIds,
                         errorMessage = if (isKo()) "스레드 그룹을 변경하지 못했습니다." else "Could not update thread group.",
                     )

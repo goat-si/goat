@@ -109,9 +109,10 @@ data class ChannelAttentionEventRecord(
     val botName: String,
 )
 
+/** Matches Rust `AttentionGap { from: u64, to: u64 }` (`crates/goat2-contracts/src/subscribe/cursors.rs:387-397`). */
 data class AttentionGapNotice(
-    val droppedBeforeSequence: Long,
-    val reason: String?,
+    val from: Long,
+    val to: Long,
 )
 
 data class AttentionFramePayload(
@@ -121,9 +122,9 @@ data class AttentionFramePayload(
 )
 
 /**
- * Pure closed-schema JSON builders & parsers matching `crates/goat2-contracts/src/thread_group.rs`
- * and `crates/goat2-contracts/src/attention.rs` for `subscribe_thread_groups`, `orchestration_change`,
- * and `subscribe_attention` (`U-P0-13`, `phone_policy.rs:226,228,303`).
+ * Pure closed-schema JSON builders & parsers matching `crates/goat2-contracts/src/thread_group.rs`,
+ * `attention.rs`, and `cursors.rs` for `subscribe_thread_groups`, `orchestration_change`, and
+ * `subscribe_attention` (`U-P0-13`, `phone_policy.rs:226,228,303`).
  */
 object ThreadGroupsWireCodec {
     const val MAX_TITLE_CHARS = 120
@@ -132,10 +133,13 @@ object ThreadGroupsWireCodec {
     private const val MAX_ID_LEN = 256
     private const val MAX_SAFE_WIRE_INT = 9_007_199_254_740_991L
 
+    private fun hasDisallowedControl(text: String): Boolean =
+        text.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+
     private fun validId(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_ID_LEN) return null
-        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\u2028' || it == '\u2029' }) return null
         return trimmed
     }
 
@@ -155,7 +159,7 @@ object ThreadGroupsWireCodec {
         clientRequestId: String? = null,
     ): JSONObject? {
         val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanTitle != null && (cleanTitle.length > MAX_TITLE_CHARS || cleanTitle.any(Char::isISOControl))) return null
+        if (cleanTitle != null && (cleanTitle.length > MAX_TITLE_CHARS || hasDisallowedControl(cleanTitle))) return null
         val cleanProject = if (projectId != null) (validId(projectId) ?: return null) else null
         if (members.size > MAX_MEMBERS) return null
         val memberArr = JSONArray()
@@ -190,7 +194,7 @@ object ThreadGroupsWireCodec {
     ): JSONObject? {
         val gid = validId(groupId) ?: return null
         if (expectedRevision != null && (expectedRevision < 0L || expectedRevision > MAX_SAFE_WIRE_INT)) return null
-        if (title != null && (title.trim().length > MAX_TITLE_CHARS || title.any(Char::isISOControl))) return null
+        if (title != null && (title.trim().length > MAX_TITLE_CHARS || hasDisallowedControl(title))) return null
         if (position != null && position < 0) return null
         if (addMembers.size > MAX_MEMBERS || removeMembers.size > MAX_MEMBERS) return null
 
@@ -242,7 +246,7 @@ object ThreadGroupsWireCodec {
         val cleanHost = if (host != null) (validId(host) ?: return null) else null
         val cleanRun = if (runId != null) (validId(runId) ?: return null) else null
         val cleanReason = reason?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanReason != null && (cleanReason.length > MAX_FORCE_STOP_REASON_CHARS || cleanReason.any(Char::isISOControl))) {
+        if (cleanReason != null && (cleanReason.length > MAX_FORCE_STOP_REASON_CHARS || hasDisallowedControl(cleanReason))) {
             return null
         }
         val input = JSONObject().put("threadId", tid).apply {
@@ -333,11 +337,14 @@ object ThreadGroupsWireCodec {
             }
         }
         val gapObj = root.optJSONObject("gap")
-        val gap = if (gapObj != null) {
-            AttentionGapNotice(
-                droppedBeforeSequence = gapObj.optLong("droppedBeforeSequence", gapObj.optLong("beforeSequence", 0L)),
-                reason = gapObj.optStringOrNull("reason"),
-            )
+        val gap = if (gapObj != null && gapObj.has("from") && gapObj.has("to") && !gapObj.isNull("from") && !gapObj.isNull("to")) {
+            val from = gapObj.optLong("from", -1L)
+            val to = gapObj.optLong("to", -1L)
+            if (from in 0L..MAX_SAFE_WIRE_INT && to in from..MAX_SAFE_WIRE_INT) {
+                AttentionGapNotice(from = from, to = to)
+            } else {
+                return null
+            }
         } else null
         return AttentionFramePayload(subId = subId, events = events, gap = gap)
     }

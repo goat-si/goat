@@ -18,6 +18,7 @@ import si.goat.mobile.features.threads.ExtendedThreadOperationsClient
 import si.goat.mobile.features.threads.WorktreeRemoveTarget
 
 data class StorageCleanupReportSummary(
+    val subId: String = "",
     val trigger: String,
     val startedAt: String,
     val finishedAt: String,
@@ -30,6 +31,7 @@ data class StorageCleanupReportSummary(
 )
 
 data class StorageCleanupRunSummary(
+    val subId: String = "",
     val runId: String,
     val number: Long,
     val state: String,
@@ -66,10 +68,13 @@ data class HostStorageCleanupUiState(
     val activeRun: StorageCleanupRunSummary? = null,
     val devImportReport: DevImportReportSummary? = null,
     val devImportDismissed: Boolean = false,
-    val busy: Boolean = false,
+    val activeOps: Int = 0,
+    val inFlightOps: Set<String> = emptySet(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-)
+) {
+    val busy: Boolean get() = activeOps > 0
+}
 
 /**
  * Pure closed-schema JSON codecs for `storage_cleanup_report`/`storage_cleanup_run` frames and
@@ -84,15 +89,18 @@ object HostStorageCleanupCodec {
      */
     fun openProjectFolderParams(workspaceRoot: String): JSONObject? {
         val clean = workspaceRoot.trim()
-        if (clean.isEmpty() || clean.length > MAX_PATH_LEN || clean.any(Char::isISOControl)) return null
+        if (clean.isEmpty() || clean.length > MAX_PATH_LEN) return null
+        if (clean.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }) return null
         return JSONObject().put("workspaceRoot", clean)
     }
 
     fun parseStorageCleanupReportFrame(root: JSONObject): StorageCleanupReportSummary? {
         if (root.optString("type", "") != "storage_cleanup_report") return null
+        val subId = root.optString("subId", "").trim()
         val report = root.optJSONObject("report") ?: return null
         val counts = report.optJSONObject("counts") ?: JSONObject()
         return StorageCleanupReportSummary(
+            subId = subId,
             trigger = report.optString("trigger", "manual"),
             startedAt = report.optString("startedAt", ""),
             finishedAt = report.optString("finishedAt", ""),
@@ -107,9 +115,11 @@ object HostStorageCleanupCodec {
 
     fun parseStorageCleanupRunFrame(root: JSONObject): StorageCleanupRunSummary? {
         if (root.optString("type", "") != "storage_cleanup_run") return null
+        val subId = root.optString("subId", "").trim()
         val run = root.optJSONObject("run") ?: return null
         val runId = run.optString("runId", "").trim().ifEmpty { return null }
         return StorageCleanupRunSummary(
+            subId = subId,
             runId = runId,
             number = run.optLong("number", 0L),
             state = run.optString("state", "running"),
@@ -140,7 +150,8 @@ object HostStorageCleanupCodec {
 /**
  * Controller wiring `U-P0-8` storage/worktree/clone/machine RPCs (`subscribe_storage_cleanup`,
  * `run_storage_cleanup`, `remove_worktree`, `cancel_project_clone`, `open_machine`) and
- * `U-P1-6` (`import_from_dev`, `dismiss_dev_import_offer`, `open_project_folder`).
+ * `U-P1-6` (`import_from_dev`, `dismiss_dev_import_offer`, `open_project_folder`) with
+ * `subId` isolation, duplicate-op guards, fail-closed JSON parsing, and EN/KO `local_ui_only` copy.
  */
 internal class HostStorageCleanupController(
     private val environmentId: String?,
@@ -180,14 +191,17 @@ internal class HostStorageCleanupController(
     }
 
     fun onHostFrame(root: JSONObject): Boolean {
+        val expectedSub = cleanupSubId
         return when (root.optString("type", "")) {
             "storage_cleanup_report" -> {
                 val report = HostStorageCleanupCodec.parseStorageCleanupReportFrame(root) ?: return false
+                if (expectedSub != null && report.subId != expectedSub) return false
                 _state.update { it.copy(latestReport = report, errorMessage = null) }
                 true
             }
             "storage_cleanup_run" -> {
                 val run = HostStorageCleanupCodec.parseStorageCleanupRunFrame(root) ?: return false
+                if (expectedSub != null && run.subId != expectedSub) return false
                 _state.update { it.copy(activeRun = run, errorMessage = run.error) }
                 true
             }
@@ -197,7 +211,7 @@ internal class HostStorageCleanupController(
 
     fun runCleanup(background: Boolean = false) {
         val ops = extendedOps ?: return
-        runOp {
+        runOp("run_storage_cleanup") {
             when (val res = ops.runStorageCleanup(environmentId, background)) {
                 is CoreValueResult.Success -> _state.update {
                     it.copy(
@@ -205,7 +219,7 @@ internal class HostStorageCleanupController(
                         errorMessage = null,
                     )
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
@@ -217,7 +231,8 @@ internal class HostStorageCleanupController(
         deleteUnsavedBranch: Boolean = false,
     ) {
         val ops = extendedOps ?: return
-        runOp {
+        val opKey = "remove_worktree:$target"
+        runOp(opKey) {
             when (val res = ops.removeWorktree(environmentId, target, force, deleteBranch, deleteUnsavedBranch)) {
                 is CoreValueResult.Success -> _state.update {
                     it.copy(
@@ -225,49 +240,57 @@ internal class HostStorageCleanupController(
                         errorMessage = null,
                     )
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
 
     fun cancelProjectClone(cloneId: String) {
         val ops = extendedOps ?: return
-        runOp { applyActionResult(ops.cancelProjectClone(environmentId, cloneId), "Project clone cancelled.", "프로젝트 복제를 취소했습니다.") }
+        if (cloneId.trim().isEmpty()) return
+        runOp("cancel_project_clone:$cloneId") {
+            applyActionResult(ops.cancelProjectClone(environmentId, cloneId), "Project clone cancelled.", "프로젝트 복제를 취소했습니다.")
+        }
     }
 
     fun openMachine(machineNodeId: String, machineName: String) {
         val ops = extendedOps ?: return
-        runOp { applyActionResult(ops.openMachine(environmentId, machineNodeId, machineName), "Opened $machineName.", "$machineName 머신을 열었습니다.") }
+        if (machineNodeId.trim().isEmpty()) return
+        runOp("open_machine:$machineNodeId") {
+            applyActionResult(ops.openMachine(environmentId, machineNodeId, machineName), "Opened $machineName.", "$machineName 머신을 열었습니다.")
+        }
     }
 
     fun importFromDev() {
         val rpc = liveRpc ?: return
-        runOp {
+        runOp("import_from_dev") {
             when (val res = rpc.performLiveViewRpc(environmentId, "import_from_dev", JSONObject(), "crq-${UUID.randomUUID()}")) {
                 is CoreValueResult.Success -> {
-                    val json = runCatching { JSONObject(res.value) }.getOrElse { JSONObject() }
-                    val report = HostStorageCleanupCodec.parseDevImportReport(json)
-                    _state.update {
-                        it.copy(
-                            devImportReport = report,
-                            statusMessage = if (isKo()) "GOAT 2 (Dev) 설정을 가져왔습니다." else "Imported settings from GOAT 2 (Dev).",
-                            errorMessage = null,
-                        )
+                    val json = runCatching { JSONObject(res.value) }.getOrNull()
+                    val report = json?.let(HostStorageCleanupCodec::parseDevImportReport)
+                    if (report == null) {
+                        setError(if (isKo()) "Dev 설정 가져오기 응답을 파싱하지 못했습니다." else "Malformed Dev import response.")
+                    } else {
+                        _state.update {
+                            it.copy(
+                                devImportReport = report,
+                                statusMessage = if (isKo()) "GOAT 2 (Dev) 설정을 가져왔습니다." else "Imported settings from GOAT 2 (Dev).",
+                                errorMessage = null,
+                            )
+                        }
                     }
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
 
     fun dismissDevImportOffer() {
         val rpc = liveRpc ?: return
-        runOp {
+        runOp("dismiss_dev_import_offer") {
             when (val res = rpc.performLiveViewRpc(environmentId, "dismiss_dev_import_offer", JSONObject(), "crq-${UUID.randomUUID()}")) {
-                is CoreValueResult.Success -> _state.update {
-                    it.copy(devImportDismissed = true, errorMessage = null)
-                }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Success -> _state.update { it.copy(devImportDismissed = true, errorMessage = null) }
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
@@ -278,7 +301,7 @@ internal class HostStorageCleanupController(
             setError(if (isKo()) "유효하지 않은 프로젝트 경로입니다." else "Invalid project folder path.")
             return
         }
-        runOp {
+        runOp("open_project_folder") {
             when (val res = rpc.performLiveViewRpc(environmentId, "open_project_folder", params, "crq-${UUID.randomUUID()}")) {
                 is CoreValueResult.Success -> _state.update {
                     it.copy(
@@ -286,9 +309,20 @@ internal class HostStorageCleanupController(
                         errorMessage = null,
                     )
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
+    }
+
+    private fun setFailure(failure: CoreValueResult.Failure) {
+        if (failure.errorCode == "local_ui_only") {
+            setError(
+                if (isKo()) "이 작업은 호스트 데스크톱 앱에서만 실행할 수 있습니다."
+                else "This action is only available on the host desktop app.",
+            )
+            return
+        }
+        setError(failure.message)
     }
 
     private fun applyActionResult(result: CoreActionResult, enOk: String, koOk: String) {
@@ -296,7 +330,13 @@ internal class HostStorageCleanupController(
             CoreActionResult.Accepted -> _state.update { it.copy(statusMessage = if (isKo()) koOk else enOk, errorMessage = null) }
             is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = result.message, errorMessage = null) }
             is CoreActionResult.Unavailable -> setError(result.reason)
-            is CoreActionResult.Rejected -> setError(result.message)
+            is CoreActionResult.Rejected -> {
+                if (result.reason == "local_ui_only") {
+                    setError(if (isKo()) "이 작업은 호스트 데스크톱 앱에서만 실행할 수 있습니다." else "This action is only available on the host desktop app.")
+                } else {
+                    setError(result.message)
+                }
+            }
         }
     }
 
@@ -306,8 +346,9 @@ internal class HostStorageCleanupController(
         }
     }
 
-    private fun runOp(block: suspend () -> Unit) {
-        _state.update { it.copy(busy = true, errorMessage = null) }
+    private fun runOp(opKey: String, block: suspend () -> Unit) {
+        if (opKey in _state.value.inFlightOps) return
+        _state.update { it.copy(activeOps = it.activeOps + 1, inFlightOps = it.inFlightOps + opKey, errorMessage = null) }
         scope.launch {
             try {
                 block()
@@ -316,7 +357,9 @@ internal class HostStorageCleanupController(
             } catch (_: Throwable) {
                 setError("")
             } finally {
-                _state.update { it.copy(busy = false) }
+                _state.update {
+                    it.copy(activeOps = (it.activeOps - 1).coerceAtLeast(0), inFlightOps = it.inFlightOps - opKey)
+                }
             }
         }
     }

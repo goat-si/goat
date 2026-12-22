@@ -154,14 +154,42 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         )
         var hooksResult: CoreValueResult<JSONObject> = CoreValueResult.Success(
             JSONObject().put(
-                "hooks",
-                JSONArray().put(
-                    JSONObject()
-                        .put("hookId", "hook_lint")
-                        .put("name", "Pre-commit lint")
-                        .put("enabled", true)
-                        .put("trustedHash", "sha256_abc"),
-                ),
+                "codexHooks",
+                JSONObject()
+                    .put("status", "ok")
+                    .put("bypassHookTrust", false)
+                    .put(
+                        "entries",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("cwd", "/Users/jun/Developer/goat")
+                                .put(
+                                    "hooks",
+                                    JSONArray()
+                                        .put(
+                                            JSONObject()
+                                                .put("hookId", "codex_hook_lint")
+                                                .put("eventName", "preToolUse")
+                                                .put("matcher", "Bash")
+                                                .put("sourcePath", ".codex/hooks.json")
+                                                .put("enabled", true)
+                                                .put("isManaged", false)
+                                                .put("currentHash", "sha256_abc")
+                                                .put("trustStatus", "trusted"),
+                                        )
+                                        .put(
+                                            JSONObject()
+                                                .put("hookId", "codex_hook_managed")
+                                                .put("eventName", "stop")
+                                                .put("sourcePath", "/etc/codex/hooks.json")
+                                                .put("enabled", true)
+                                                .put("isManaged", true)
+                                                .put("currentHash", "sha256_mng")
+                                                .put("trustStatus", "trusted"),
+                                        ),
+                                ),
+                        ),
+                    ),
             ),
         )
         var locateResult: CoreValueResult<ThreadLocationResult> = CoreValueResult.Success(
@@ -491,7 +519,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         val attentionFrame = JSONObject()
             .put("type", "attention")
             .put("subId", "sub_2")
-            .put("gap", JSONObject().put("droppedBeforeSequence", 10).put("reason", "buffer_overflow"))
+            .put("gap", JSONObject().put("from", 5).put("to", 10))
             .put(
                 "events",
                 JSONArray().put(
@@ -508,9 +536,18 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             )
         val parsedAttention = ThreadGroupsWireCodec.parseAttentionFrame(attentionFrame)
         assertNotNull(parsedAttention)
-        assertEquals(10L, parsedAttention!!.gap?.droppedBeforeSequence)
+        assertEquals(5L, parsedAttention!!.gap?.from)
+        assertEquals(10L, parsedAttention.gap?.to)
         assertEquals(ChannelAttentionKind.APPROVAL, parsedAttention.events.first().kind)
         assertEquals("Deploy Bot", parsedAttention.events.first().botName)
+
+        // Invalid AttentionGap (from > to) must fail closed.
+        val badGap = JSONObject()
+            .put("type", "attention")
+            .put("subId", "sub_2")
+            .put("gap", JSONObject().put("from", 12).put("to", 10))
+            .put("events", JSONArray())
+        assertNull(ThreadGroupsWireCodec.parseAttentionFrame(badGap))
     }
 
     @Test
@@ -594,24 +631,109 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         advanceUntilIdle()
         assertTrue(controller.groupsState.value.groups.isEmpty())
 
-        controller.onHostFrame(
-            JSONObject()
-                .put("type", "attention")
-                .put("subId", rpc.subscriptions[1].subId)
-                .put(
-                    "events",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("botId", "bot_qa")
-                            .put("threadId", "thr_qa")
-                            .put("eventId", "evt_1")
-                            .put("sequence", 7)
-                            .put("kind", "question")
-                            .put("generation", 1)
-                            .put("occurredAt", "2026-12-22T01:00:00Z")
-                            .put("botName", "QA Bot"),
+        // Verify subId isolation & multi-page cursor merge on HostFrame::ThreadGroups.
+        val groupsSubId = rpc.subscriptions[0].subId
+        val attentionSubId = rpc.subscriptions[1].subId
+        assertFalse(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "thread_groups")
+                    .put("subId", "foreign_sub")
+                    .put("groups", JSONArray()),
+            ),
+        )
+        assertTrue(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "thread_groups")
+                    .put("subId", groupsSubId)
+                    .put("hasMore", true)
+                    .put("nextCursor", "cur_p2")
+                    .put(
+                        "groups",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("groupId", "tg_p1")
+                                .put("title", "Page 1")
+                                .put("ownerMachine", "node_local")
+                                .put("createdBy", "person")
+                                .put("rollbackOnEmpty", false)
+                                .put("position", 0)
+                                .put("revision", 1)
+                                .put("createdAt", "2026-12-22T00:00:00Z")
+                                .put("updatedAt", "2026-12-22T00:00:00Z")
+                                .put("members", JSONArray()),
+                        ),
                     ),
-                ),
+            ),
+        )
+        assertTrue(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "thread_groups")
+                    .put("subId", groupsSubId)
+                    .put("cursor", "cur_p2")
+                    .put("hasMore", false)
+                    .put(
+                        "groups",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("groupId", "tg_p2")
+                                .put("title", "Page 2")
+                                .put("ownerMachine", "node_local")
+                                .put("createdBy", "person")
+                                .put("rollbackOnEmpty", false)
+                                .put("position", 1)
+                                .put("revision", 1)
+                                .put("createdAt", "2026-12-22T00:01:00Z")
+                                .put("updatedAt", "2026-12-22T00:01:00Z")
+                                .put("members", JSONArray()),
+                        ),
+                    ),
+            ),
+        )
+        assertEquals(listOf("tg_p1", "tg_p2"), controller.groupsState.value.groups.map { it.groupId })
+
+        // Gap-only attention frame must advance lastSequence past gap.to and reject foreign subId.
+        assertFalse(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "attention")
+                    .put("subId", "foreign_att")
+                    .put("events", JSONArray()),
+            ),
+        )
+        assertTrue(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "attention")
+                    .put("subId", attentionSubId)
+                    .put("gap", JSONObject().put("from", 1).put("to", 5))
+                    .put("events", JSONArray()),
+            ),
+        )
+        assertEquals(5L, controller.attentionState.value.lastSequence)
+
+        assertTrue(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "attention")
+                    .put("subId", attentionSubId)
+                    .put(
+                        "events",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("botId", "bot_qa")
+                                .put("threadId", "thr_qa")
+                                .put("eventId", "evt_1")
+                                .put("sequence", 7)
+                                .put("kind", "question")
+                                .put("generation", 1)
+                                .put("occurredAt", "2026-12-22T01:00:00Z")
+                                .put("botName", "QA Bot"),
+                        ),
+                    ),
+            ),
         )
         assertEquals(1, controller.attentionState.value.events.size)
         assertEquals(7L, controller.attentionState.value.lastSequence)
@@ -757,15 +879,21 @@ class Beta20DeadRpcsRecoveryGroupsTest {
                     ).toString(),
                 )
                 "surface_icon_url" -> CoreValueResult.Success(
-                    JSONObject().put("assetUrl", "/api/assets/tok_icon/icon.png").toString(),
+                    JSONObject().put(
+                        "assetUrl",
+                        JSONObject()
+                            .put("relativeUrl", "/api/assets/tok_icon/icon.png")
+                            .put("expiresAt", 1799999999000L),
+                    ).toString(),
                 )
                 else -> CoreValueResult.Failure("unexpected $method")
             }
         }
 
-        // Fail-closed surface_icon_url validation (must be 64-char lowercase hex).
+        // Fail-closed surface_icon_url & artifactId validation.
         assertNull(ThreadExtendedControlsCodec.surfaceIconUrlParams("not_a_sha256"))
         assertNotNull(ThreadExtendedControlsCodec.surfaceIconUrlParams(validIconHash))
+        assertNull(ThreadExtendedControlsCodec.artifactRenderOpenParams("bad_artifact_id"))
 
         // ArtifactRenderOpen must send shell.kind = "mobile" without origin.
         val artifactParams = ThreadExtendedControlsCodec.artifactRenderOpenParams("art_${"a".repeat(32)}", version = 2, storageBridge = true)
@@ -797,8 +925,14 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         controller.loadCodexHooks()
         advanceUntilIdle()
-        assertEquals(1, controller.state.value.codexHooks.size)
-        controller.toggleCodexHook("hook_lint", enabled = false)
+        assertEquals(2, controller.state.value.codexHooks.size)
+        assertEquals("preToolUse (Bash)", controller.state.value.codexHooks.first().displayName)
+        // Managed hook toggle must fail closed without dispatching update RPC.
+        controller.toggleCodexHook("codex_hook_managed", enabled = false)
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.errorMessage)
+        assertFalse(extOps.calls.any { it == "codex_hooks:Update" })
+        controller.toggleCodexHook("codex_hook_lint", enabled = false)
         advanceUntilIdle()
 
         controller.rewindBranch("run_5", "Updated prompt")
@@ -860,15 +994,32 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             when (method) {
                 "list_bot_work" -> CoreValueResult.Success(
                     JSONObject().put(
-                        "rows",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("threadId", "thr_w1")
-                                .put("runId", "run_w1")
-                                .put("title", "Nightly indexer")
-                                .put("status", "stalled")
-                                .put("lastActivityAt", "2026-12-22T00:00:00Z"),
-                        ),
+                        "botWork",
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("workKey", "nightly_indexer")
+                                    .put("threadId", "thr_w1")
+                                    .put("title", "Nightly indexer")
+                                    .put("state", "no_progress")
+                                    .put("since", "2026-12-22T00:00:00Z"),
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("workKey", "no_run_id_row")
+                                    .put("threadId", "thr_w2")
+                                    .put("title", "Stalled without runId")
+                                    .put("state", "no_progress")
+                                    .put("since", "2026-12-22T00:05:00Z"),
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("workKey", "healthy_row")
+                                    .put("threadId", "thr_w3")
+                                    .put("title", "Healthy worker")
+                                    .put("state", "working")
+                                    .put("since", "2026-12-22T00:10:00Z"),
+                            ),
                     ).toString(),
                 )
                 "bot_api" -> {
@@ -930,15 +1081,25 @@ class Beta20DeadRpcsRecoveryGroupsTest {
             extendedActions = extActions,
             liveRpc = rpc,
             scope = this,
+            runIdLookup = { tid -> if (tid == "thr_w1") "run_w1" else null },
         )
         controller.refreshAll()
         advanceUntilIdle()
-        assertEquals(1, controller.state.value.stalledItems.size)
+        assertEquals(2, controller.state.value.stalledItems.size)
+        assertEquals("run_w1", controller.state.value.stalledItems[0].runId)
+        assertNull(controller.state.value.stalledItems[1].runId)
         assertEquals("gbak_9f2a", controller.state.value.apiStatus?.keyHint)
         assertEquals(1, controller.state.value.apiAttempts.size)
 
+        // Row without runId must not fire RPC and must surface error cleanly.
+        controller.stopStalledWork(controller.state.value.stalledItems[1])
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.errorMessage)
+        assertTrue(extActions.calls.isEmpty())
+
         val item = controller.state.value.stalledItems.first()
         controller.waitOnStalledWork(item)
+        advanceUntilIdle()
         controller.stopStalledWork(item)
         advanceUntilIdle()
         assertTrue(extActions.calls.any { it.startsWith("work_stall_wait:thr_w1:run_w1") })
@@ -1007,21 +1168,44 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         controller.startSubscription()
         assertEquals(listOf("subscribe_storage_cleanup"), rpc.subscriptions.map { it.topic })
 
-        controller.onHostFrame(
-            JSONObject()
-                .put("type", "storage_cleanup_report")
-                .put("subId", rpc.subscriptions.first().subId)
-                .put(
-                    "report",
-                    JSONObject()
-                        .put("trigger", "manual")
-                        .put("startedAt", "2026-12-22T00:00:00Z")
-                        .put("finishedAt", "2026-12-22T00:01:00Z")
-                        .put("counts", JSONObject().put("removed", 4).put("kept", 2).put("failed", 0))
-                        .put("omittedCount", 0)
-                        .put("bytesFreed", 1048576L)
-                        .put("entries", JSONArray()),
-                ),
+        // Foreign subId storage_cleanup_report must be ignored.
+        assertFalse(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "storage_cleanup_report")
+                    .put("subId", "foreign_cleanup_sub")
+                    .put(
+                        "report",
+                        JSONObject()
+                            .put("trigger", "manual")
+                            .put("startedAt", "2026-12-22T00:00:00Z")
+                            .put("finishedAt", "2026-12-22T00:01:00Z")
+                            .put("counts", JSONObject().put("removed", 99).put("kept", 0).put("failed", 0))
+                            .put("omittedCount", 0)
+                            .put("bytesFreed", 999L)
+                            .put("entries", JSONArray()),
+                    ),
+            ),
+        )
+        assertNull(controller.state.value.latestReport)
+
+        assertTrue(
+            controller.onHostFrame(
+                JSONObject()
+                    .put("type", "storage_cleanup_report")
+                    .put("subId", rpc.subscriptions.first().subId)
+                    .put(
+                        "report",
+                        JSONObject()
+                            .put("trigger", "manual")
+                            .put("startedAt", "2026-12-22T00:00:00Z")
+                            .put("finishedAt", "2026-12-22T00:01:00Z")
+                            .put("counts", JSONObject().put("removed", 4).put("kept", 2).put("failed", 0))
+                            .put("omittedCount", 0)
+                            .put("bytesFreed", 1048576L)
+                            .put("entries", JSONArray()),
+                    ),
+            ),
         )
         assertEquals(4L, controller.state.value.latestReport?.removedCount)
         assertEquals(1048576L, controller.state.value.latestReport?.bytesFreed)

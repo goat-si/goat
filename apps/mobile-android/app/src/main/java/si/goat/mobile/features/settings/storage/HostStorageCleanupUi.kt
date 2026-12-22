@@ -3,6 +3,8 @@ package si.goat.mobile.features.settings.storage
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -53,6 +55,7 @@ private fun formatBytes(bytes: Long): String {
  * Host Storage Cleanup, Worktree Removal, Clone Cancellation, Dev Import, and Project Folder
  * actions (`U-P0-8` & `U-P1-6`).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HostStorageCleanupUi(
     state: HostStorageCleanupUiState,
@@ -71,17 +74,12 @@ internal fun HostStorageCleanupUi(
     val colors = GoatTheme.colors
     val ko = rememberStorageKorean()
     var confirmRemoveWorktree by remember { mutableStateOf<WorktreeRemovalCandidate?>(null) }
+    var confirmCancelClone by remember { mutableStateOf<ActiveProjectCloneItem?>(null) }
+    val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        state.errorMessage?.let { err ->
-            Text(text = err, style = MaterialTheme.typography.bodySmall, color = colors.danger)
-        }
-        state.statusMessage?.let { msg ->
-            Text(text = msg, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-        }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        state.errorMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        state.statusMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
 
         // 1. Host Storage Cleanup
         Surface(
@@ -89,6 +87,8 @@ internal fun HostStorageCleanupUi(
             shape = RoundedCornerShape(GoatTokens.CardRadius),
             color = colors.card,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -116,15 +116,20 @@ internal fun HostStorageCleanupUi(
                         color = colors.foregroundMuted,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AutomationPillButton(
                         label = if (ko) "지금 정리" else "Run cleanup",
+                        modifier = pillMinTouch,
                         primary = true,
                         enabled = !state.busy,
                         onClick = { onRunCleanup(false) },
                     )
                     AutomationPillButton(
                         label = if (ko) "백그라운드 정리" else "Run in background",
+                        modifier = pillMinTouch,
                         enabled = !state.busy,
                         onClick = { onRunCleanup(true) },
                     )
@@ -139,6 +144,8 @@ internal fun HostStorageCleanupUi(
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                 color = colors.card,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -151,9 +158,7 @@ internal fun HostStorageCleanupUi(
                     worktrees.forEachIndexed { idx, wt ->
                         if (idx > 0) HorizontalDivider(color = colors.divider)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = GoatTokens.MinTouchTarget),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -175,6 +180,7 @@ internal fun HostStorageCleanupUi(
                             }
                             AutomationPillButton(
                                 label = if (ko) "제거" else "Remove",
+                                modifier = pillMinTouch,
                                 destructive = true,
                                 enabled = !state.busy,
                                 onClick = { confirmRemoveWorktree = wt },
@@ -184,9 +190,7 @@ internal fun HostStorageCleanupUi(
                     activeClones.forEach { clone ->
                         HorizontalDivider(color = colors.divider)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = GoatTokens.MinTouchTarget),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -200,9 +204,10 @@ internal fun HostStorageCleanupUi(
                             )
                             AutomationPillButton(
                                 label = if (ko) "복제 취소" else "Cancel clone",
+                                modifier = pillMinTouch,
                                 destructive = true,
                                 enabled = !state.busy,
-                                onClick = { onCancelClone(clone.cloneId) },
+                                onClick = { confirmCancelClone = clone },
                             )
                         }
                     }
@@ -223,6 +228,7 @@ internal fun HostStorageCleanupUi(
                             )
                             AutomationPillButton(
                                 label = if (ko) "폴더 열기" else "Open folder",
+                                modifier = pillMinTouch,
                                 enabled = !state.busy,
                                 onClick = { onOpenProjectFolder(projectRootPath) },
                             )
@@ -239,6 +245,8 @@ internal fun HostStorageCleanupUi(
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                 color = colors.card,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -268,15 +276,20 @@ internal fun HostStorageCleanupUi(
                             color = colors.foregroundMuted,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         AutomationPillButton(
                             label = if (ko) "가져오기" else "Import",
+                            modifier = pillMinTouch,
                             primary = true,
                             enabled = !state.busy,
                             onClick = onImportFromDev,
                         )
                         AutomationPillButton(
                             label = if (ko) "닫기" else "Dismiss",
+                            modifier = pillMinTouch,
                             enabled = !state.busy,
                             onClick = onDismissDevImport,
                         )
@@ -290,6 +303,7 @@ internal fun HostStorageCleanupUi(
         AlertDialog(
             onDismissRequest = { confirmRemoveWorktree = null },
             containerColor = colors.card,
+            tonalElevation = 0.dp,
             titleContentColor = colors.foreground,
             textContentColor = colors.foregroundMuted,
             title = { Text(if (ko) "워크트리를 제거할까요?" else "Remove worktree?") },
@@ -300,22 +314,56 @@ internal fun HostStorageCleanupUi(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmRemoveWorktree = null
-                    val removeTarget = if (!target.threadId.isNullOrBlank()) {
-                        WorktreeRemoveTarget.Thread(target.threadId)
-                    } else {
-                        WorktreeRemoveTarget.Path(target.path)
-                    }
-                    onRemoveWorktree(removeTarget, false, false)
-                }) {
-                    Text(if (ko) "제거" else "Remove", color = colors.danger)
-                }
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = {
+                        confirmRemoveWorktree = null
+                        val removeTarget = if (!target.threadId.isNullOrBlank()) {
+                            WorktreeRemoveTarget.Thread(target.threadId)
+                        } else {
+                            WorktreeRemoveTarget.Path(target.path)
+                        }
+                        onRemoveWorktree(removeTarget, false, false)
+                    },
+                ) { Text(if (ko) "제거" else "Remove", color = colors.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemoveWorktree = null }) {
-                    Text(if (ko) "취소" else "Cancel", color = colors.foreground)
-                }
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = { confirmRemoveWorktree = null },
+                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+            },
+        )
+    }
+
+    confirmCancelClone?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmCancelClone = null },
+            containerColor = colors.card,
+            tonalElevation = 0.dp,
+            titleContentColor = colors.foreground,
+            textContentColor = colors.foregroundMuted,
+            title = { Text(if (ko) "프로젝트 복제를 취소할까요?" else "Cancel project clone?") },
+            text = {
+                Text(
+                    if (ko) "\"${target.label}\" 복제 작업을 중단합니다."
+                    else "Cancel the active clone for \"${target.label}\"?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = {
+                        confirmCancelClone = null
+                        onCancelClone(target.cloneId)
+                    },
+                ) { Text(if (ko) "복제 취소" else "Cancel clone", color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = { confirmCancelClone = null },
+                ) { Text(if (ko) "계속" else "Keep cloning", color = colors.foreground) }
             },
         )
     }

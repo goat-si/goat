@@ -62,7 +62,7 @@ object DeletedThreadRecoveryCodec {
     fun validReceiptId(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_ID_LEN) return null
-        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\u2028' || it == '\u2029' }) return null
         return trimmed
     }
 
@@ -153,7 +153,21 @@ internal class DeletedThreadRecoveryController(
                 if (gen != loadGeneration) return@launch
                 when (res) {
                     is CoreValueResult.Success -> {
-                        val json = runCatching { JSONObject(res.value) }.getOrElse { JSONObject() }
+                        val json = runCatching { JSONObject(res.value) }.getOrNull()
+                        if (json == null) {
+                            _state.update {
+                                it.copy(
+                                    isLoading = false,
+                                    hasLoaded = true,
+                                    errorMessage = if (isKo()) {
+                                        "삭제된 스레드 응답을 파싱하지 못했습니다."
+                                    } else {
+                                        "Malformed delete receipts response."
+                                    },
+                                )
+                            }
+                            return@launch
+                        }
                         val receipts = DeletedThreadRecoveryCodec.parseDeleteReceipts(json)
                         _state.update {
                             it.copy(

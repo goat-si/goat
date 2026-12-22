@@ -70,6 +70,13 @@ private fun localizeAttentionKind(kind: ChannelAttentionKind, ko: Boolean): Stri
     ChannelAttentionKind.UNKNOWN -> if (ko) "알림" else "Notice"
 }
 
+private data class ForceStopTarget(
+    val threadId: String,
+    val title: String,
+    val machineId: String,
+    val ownerMachine: String,
+)
+
 /**
  * Compact live bot attention strip backed by `subscribe_attention` (`U-P0-13`).
  * Mount point: top of the Threads list container (`ThreadsListV2Partition.kt` / `ThreadsListScreen.kt`,
@@ -111,9 +118,9 @@ internal fun LiveAttentionStrip(
             state.gap?.let { gap ->
                 Text(
                     text = if (ko) {
-                        "이전 알림 일부가 생략되었습니다 (#${gap.droppedBeforeSequence} 이전)."
+                        "이전 알림 일부가 생략되었습니다 (#${gap.from}–#${gap.to})."
                     } else {
-                        "Some earlier attention events were dropped (before #${gap.droppedBeforeSequence})."
+                        "Earlier attention events were dropped (#${gap.from}–#${gap.to})."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.warning,
@@ -162,7 +169,7 @@ internal fun LiveAttentionStrip(
 
 /**
  * Phase 3A Manual Thread Groups section with collapsible sections, folded urgent rows,
- * inline Orchestration Board with Force Stop, and Create / Rename / Move / Delete actions
+ * inline Orchestration Board with confirmed Force Stop, and Create / Rename / Move / Delete actions
  * (`U-P0-13`, mirroring Web `ThreadGroupSections.tsx` & RN `MobileThreadGroupsSection.tsx`).
  *
  * Mount point: inside the Threads list container (`ThreadsListV2Partition.kt` / `ThreadsListScreen.kt`,
@@ -187,6 +194,7 @@ internal fun ThreadGroupsSection(
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<ThreadGroupRecord?>(null) }
     var deletingGroup by remember { mutableStateOf<ThreadGroupRecord?>(null) }
+    var confirmForceStop by remember { mutableStateOf<ForceStopTarget?>(null) }
 
     val cardLookup = remember(cards) {
         buildMap<String, ThreadGroupCardInfo> {
@@ -215,6 +223,7 @@ internal fun ThreadGroupsSection(
             )
             TextButton(
                 onClick = { showCreateDialog = true },
+                enabled = !state.creatingGroup,
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(16.dp))
@@ -241,6 +250,8 @@ internal fun ThreadGroupsSection(
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                 color = colors.card,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
                 Text(
                     text = if (ko) "아직 만든 스레드 그룹이 없습니다." else "No thread groups yet.",
@@ -268,7 +279,9 @@ internal fun ThreadGroupsSection(
                     onMoveUp = { if (index > 0) onMoveGroup(group.groupId, state.groups[index - 1].position) },
                     onMoveDown = { if (index < state.groups.lastIndex) onMoveGroup(group.groupId, state.groups[index + 1].position) },
                     onRequestDelete = { deletingGroup = group },
-                    onForceStop = { tid, mid -> onForceStop(tid, mid, group.ownerMachine) },
+                    onRequestForceStop = { tid, title, mid ->
+                        confirmForceStop = ForceStopTarget(tid, title, mid, group.ownerMachine)
+                    },
                 )
             }
         }
@@ -309,6 +322,7 @@ internal fun ThreadGroupsSection(
         AlertDialog(
             onDismissRequest = { deletingGroup = null },
             containerColor = colors.card,
+            tonalElevation = 0.dp,
             titleContentColor = colors.foreground,
             textContentColor = colors.foregroundMuted,
             title = { Text(if (ko) "그룹 삭제" else "Delete group") },
@@ -319,17 +333,51 @@ internal fun ThreadGroupsSection(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    deletingGroup = null
-                    onDeleteGroup(target.groupId, target.revision)
-                }) {
-                    Text(if (ko) "삭제" else "Delete", color = colors.danger)
-                }
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = {
+                        deletingGroup = null
+                        onDeleteGroup(target.groupId, target.revision)
+                    },
+                ) { Text(if (ko) "삭제" else "Delete", color = colors.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { deletingGroup = null }) {
-                    Text(if (ko) "취소" else "Cancel", color = colors.foreground)
-                }
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = { deletingGroup = null },
+                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+            },
+        )
+    }
+
+    confirmForceStop?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmForceStop = null },
+            containerColor = colors.card,
+            tonalElevation = 0.dp,
+            titleContentColor = colors.foreground,
+            textContentColor = colors.foregroundMuted,
+            title = { Text(if (ko) "스레드를 강제 중지할까요?" else "Force stop thread?") },
+            text = {
+                Text(
+                    if (ko) "\"${target.title}\" 실행을 즉시 중지하고 대기열을 보류합니다."
+                    else "Immediately stop \"${target.title}\" and hold its queue?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = {
+                        confirmForceStop = null
+                        onForceStop(target.threadId, target.machineId, target.ownerMachine)
+                    },
+                ) { Text(if (ko) "강제 중지" else "Force stop", color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = { confirmForceStop = null },
+                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
             },
         )
     }
@@ -353,7 +401,7 @@ private fun ThreadGroupCardSection(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onRequestDelete: () -> Unit,
-    onForceStop: (threadId: String, machineId: String) -> Unit,
+    onRequestForceStop: (threadId: String, title: String, machineId: String) -> Unit,
 ) {
     val colors = GoatTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
@@ -424,6 +472,7 @@ private fun ThreadGroupCardSection(
                 }
                 AutomationPillButton(
                     label = if (ko) "보드" else "Board",
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     primary = boardOpen,
                     enabled = !busy,
                     selectedState = boardOpen,
@@ -437,7 +486,13 @@ private fun ThreadGroupCardSection(
                             tint = colors.foregroundMuted,
                         )
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        containerColor = colors.card,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
+                    ) {
                         DropdownMenuItem(
                             text = { Text(if (ko) "이름 변경" else "Rename") },
                             onClick = { menuOpen = false; onRequestRename() },
@@ -503,9 +558,10 @@ private fun ThreadGroupCardSection(
                                     stopping -> if (ko) "중지 중…" else "Stopping…"
                                     else -> if (ko) "강제 중지" else "Force stop"
                                 },
+                                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                 destructive = true,
                                 enabled = !stopping,
-                                onClick = { onForceStop(member.threadId, member.machineId) },
+                                onClick = { onRequestForceStop(member.threadId, memberTitle, member.machineId) },
                             )
                         }
                     }
@@ -537,6 +593,7 @@ private fun GroupTitleInputDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
+        tonalElevation = 0.dp,
         titleContentColor = colors.foreground,
         textContentColor = colors.foreground,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
@@ -550,14 +607,17 @@ private fun GroupTitleInputDialog(
             )
         },
         confirmButton = {
-            TextButton(enabled = valid, onClick = { onConfirm(text.trim()) }) {
-                Text(confirmLabel, color = if (valid) colors.foreground else colors.foregroundMuted)
-            }
+            TextButton(
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                enabled = valid,
+                onClick = { onConfirm(text.trim()) },
+            ) { Text(confirmLabel, color = if (valid) colors.foreground else colors.foregroundMuted) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(cancelLabel, color = colors.foregroundMuted)
-            }
+            TextButton(
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                onClick = onDismiss,
+            ) { Text(cancelLabel, color = colors.foregroundMuted) }
         },
     )
 }

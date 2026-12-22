@@ -3,17 +3,26 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -50,9 +59,22 @@ import si.goat.mobile.features.threads.ThreadLocationResult
 
 data class CodexHookItem(
     val hookId: String,
-    val name: String,
+    val eventName: String,
+    val matcher: String? = null,
+    val sourcePath: String = "",
     val enabled: Boolean,
-    val trustedHash: String? = null,
+    val isManaged: Boolean = false,
+    val currentHash: String = "",
+    val trustStatus: String = "trusted",
+) {
+    val displayName: String get() = if (!matcher.isNullOrBlank()) "$eventName ($matcher)" else eventName
+}
+
+data class CodexHooksParsedResult(
+    val status: String,
+    val bypassHookTrust: Boolean,
+    val hooks: List<CodexHookItem>,
+    val message: String? = null,
 )
 
 data class ArtifactRenderSession(
@@ -77,40 +99,38 @@ data class ThreadExtendedControlsUiState(
     val checkpointPlan: CheckpointRestoreResult? = null,
     val lastRedoId: String? = null,
     val codexHooks: List<CodexHookItem> = emptyList(),
+    val codexHooksStatus: String? = null,
+    val codexHooksMessage: String? = null,
     val locatedMachine: ThreadLocationResult? = null,
     val lastArtifactRender: ArtifactRenderSession? = null,
     val desktopApps: List<DesktopAppSummary> = emptyList(),
     val desktopAppsUnavailableReason: String? = null,
     val resolvedSurfaceIcons: Map<String, String> = emptyMap(),
-    val busy: Boolean = false,
+    val activeOps: Int = 0,
+    val inFlightOps: Set<String> = emptySet(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-)
+) {
+    val busy: Boolean get() = activeOps > 0
+}
 
-/**
- * Pure closed-schema wire codecs for `U-P1-6` phone-allowed thread-context RPCs:
- * `artifact_render_open`, `list_desktop_apps`, and `surface_icon_url`
- * (`crates/goat2-contracts/src/artifact.rs:297-335`, `desktop_apps.rs`, `client_frame_workspace_turns.rs:327`).
- */
+/** Pure closed-schema wire codecs matching `crates/goat2-contracts/src/`. */
 object ThreadExtendedControlsCodec {
     private val ICON_HASH_REGEX = Regex("^[0-9a-f]{64}$")
+    private val ARTIFACT_ID_REGEX = Regex("^art_[0-9a-f]{32}$")
     private const val MAX_ID_LEN = 256
 
     private fun validId(raw: String?): String? {
         val t = raw?.trim().orEmpty()
         if (t.isEmpty() || t.length > MAX_ID_LEN) return null
-        if (t.any { it.isISOControl() || it.isWhitespace() }) return null
+        if (t.any { it.isISOControl() || it.isWhitespace() || it == '\u2028' || it == '\u2029' }) return null
         return t
     }
 
     /** Mobile shells always pass `shell: { kind: "mobile" }` with NO `origin` (`artifact.rs:297-304`). */
-    fun artifactRenderOpenParams(
-        artifactId: String,
-        version: Int? = null,
-        storageBridge: Boolean = false,
-    ): JSONObject? {
-        val aid = validId(artifactId) ?: return null
-        if (version != null && version <= 0) return null
+    fun artifactRenderOpenParams(artifactId: String, version: Int? = null, storageBridge: Boolean = false): JSONObject? {
+        val aid = artifactId.trim()
+        if (!ARTIFACT_ID_REGEX.matches(aid) || (version != null && version <= 0)) return null
         return JSONObject()
             .put("artifactId", aid)
             .put("shell", JSONObject().put("kind", "mobile"))
@@ -121,72 +141,78 @@ object ThreadExtendedControlsCodec {
     }
 
     fun listDesktopAppsParams(threadId: String? = null): JSONObject {
-        val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }
-            ?.let { validId(HostScopedThreadId.parse(it).threadId) }
+        val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { validId(HostScopedThreadId.parse(it).threadId) }
         return JSONObject().apply { cleanTid?.let { put("threadId", it) } }
     }
 
     fun surfaceIconUrlParams(iconHash: String): JSONObject? {
         val clean = iconHash.trim().lowercase()
-        if (!ICON_HASH_REGEX.matches(clean)) return null
-        return JSONObject().put("iconHash", clean)
+        return if (ICON_HASH_REGEX.matches(clean)) JSONObject().put("iconHash", clean) else null
     }
 
-    fun parseCodexHooks(root: JSONObject): List<CodexHookItem> {
-        val container = root.optJSONObject("codexHooks") ?: root.optJSONObject("value") ?: root
-        val arr = container.optJSONArray("hooks") ?: JSONArray()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("hookId", "").trim().ifEmpty { obj.optString("id", "").trim() }
-                if (id.isEmpty()) continue
-                add(
-                    CodexHookItem(
-                        hookId = id,
-                        name = obj.optString("name", "").trim().ifEmpty { id },
-                        enabled = obj.optBoolean("enabled", false),
-                        trustedHash = obj.optString("trustedHash", "").trim().ifEmpty { null },
-                    ),
-                )
+    /** Parses Rust `CommandValue.codexHooks` (`CodexHooksResult { status, bypassHookTrust, entries[].hooks[], message }`). */
+    fun parseCodexHooksResult(root: JSONObject): CodexHooksParsedResult {
+        val container = root.optJSONObject("codexHooks") ?: root.optJSONObject("value")?.optJSONObject("codexHooks") ?: root
+        val status = container.optString("status", "ok").trim().ifEmpty { "ok" }
+        val bypass = container.optBoolean("bypassHookTrust", false)
+        val message = container.optString("message", "").trim().ifEmpty { null }
+        val entries = container.optJSONArray("entries")
+        val hooks = buildList {
+            if (entries != null) {
+                for (i in 0 until entries.length()) {
+                    val arr = entries.optJSONObject(i)?.optJSONArray("hooks") ?: continue
+                    for (j in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(j) ?: continue
+                        val id = obj.optString("hookId", "").trim().ifEmpty { continue }
+                        add(
+                            CodexHookItem(
+                                hookId = id,
+                                eventName = obj.optString("eventName", "").trim().ifEmpty { id },
+                                matcher = obj.optString("matcher", "").trim().ifEmpty { null },
+                                sourcePath = obj.optString("sourcePath", "").trim(),
+                                enabled = obj.optBoolean("enabled", false),
+                                isManaged = obj.optBoolean("isManaged", false),
+                                currentHash = obj.optString("currentHash", "").trim(),
+                                trustStatus = obj.optString("trustStatus", "trusted").trim().ifEmpty { "trusted" },
+                            ),
+                        )
+                    }
+                }
             }
         }
+        return CodexHooksParsedResult(status, bypass, hooks, message)
     }
 
     fun parseArtifactRender(root: JSONObject): ArtifactRenderSession? {
-        val container = root.optJSONObject("artifactRender")
-            ?: root.optJSONObject("value")?.optJSONObject("artifactRender")
-            ?: root
-        val url = container.optString("renderUrl", "").trim().ifEmpty { return null }
-        val aid = container.optString("artifactId", "").trim().ifEmpty { return null }
+        val c = root.optJSONObject("artifactRender") ?: root.optJSONObject("value")?.optJSONObject("artifactRender") ?: root
+        val url = c.optString("renderUrl", "").trim().ifEmpty { return null }
+        val aid = c.optString("artifactId", "").trim().ifEmpty { return null }
         return ArtifactRenderSession(
             renderUrl = url,
-            expiresAt = container.optLong("expiresAt", 0L),
+            expiresAt = c.optLong("expiresAt", 0L),
             artifactId = aid,
-            version = container.optInt("version", 1),
-            frameGeneration = container.optLong("frameGeneration", 0L),
-            bridgeHandle = container.optString("bridgeHandle", "").trim().ifEmpty { null },
+            version = c.optInt("version", 1),
+            frameGeneration = c.optLong("frameGeneration", 0L),
+            bridgeHandle = c.optString("bridgeHandle", "").trim().ifEmpty { null },
         )
     }
 
     fun parseDesktopApps(root: JSONObject): Pair<List<DesktopAppSummary>, String?> {
-        val container = root.optJSONObject("desktopApps")
-            ?: root.optJSONObject("value")?.optJSONObject("desktopApps")
-            ?: root
-        val reason = container.optString("unavailableReason", "").trim().ifEmpty { null }
-        val arr = container.optJSONArray("apps") ?: JSONArray()
+        val c = root.optJSONObject("desktopApps") ?: root.optJSONObject("value")?.optJSONObject("desktopApps") ?: root
+        val reason = c.optString("unavailableReason", "").trim().ifEmpty { null }
+        val arr = c.optJSONArray("apps") ?: JSONArray()
         val apps = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "").trim().ifEmpty { continue }
-                val name = obj.optString("name", "").trim().ifEmpty { id }
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim().ifEmpty { continue }
                 add(
                     DesktopAppSummary(
                         id = id,
-                        name = name,
-                        running = obj.optBoolean("running", false),
-                        frontmost = obj.optBoolean("frontmost", false),
-                        alwaysAllowed = obj.optBoolean("alwaysAllowed", false),
-                        iconUrl = obj.optString("iconUrl", "").trim().ifEmpty { null },
+                        name = o.optString("name", "").trim().ifEmpty { id },
+                        running = o.optBoolean("running", false),
+                        frontmost = o.optBoolean("frontmost", false),
+                        alwaysAllowed = o.optBoolean("alwaysAllowed", false),
+                        iconUrl = o.optString("iconUrl", "").trim().ifEmpty { null },
                     ),
                 )
             }
@@ -194,20 +220,16 @@ object ThreadExtendedControlsCodec {
         return apps to reason
     }
 
+    /** Parses `CommandValue.assetUrl` (`AssetUrl { relativeUrl, expiresAt }`, `mcp_app.rs:110-125`). */
     fun parseSurfaceIconUrl(root: JSONObject): String? {
-        val container = root.optJSONObject("value") ?: root
-        return container.optString("assetUrl", "").trim()
-            .ifEmpty { container.optString("iconUrl", "").trim() }
-            .ifEmpty { container.optString("url", "").trim() }
-            .ifEmpty { null }
+        val c = root.optJSONObject("value") ?: root
+        c.optJSONObject("assetUrl")?.optString("relativeUrl", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        c.optString("relativeUrl", "").trim().takeIf { it.isNotEmpty() }?.let { return it }
+        return (c.opt("assetUrl") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     }
 }
 
-/**
- * Controller wiring Beta .18 thread extended RPCs (`U-P0-8`: `checkpoint_restore`, `checkpoint_redo`,
- * `codex_hooks`, `rewind_branch`, `pre_compact_fork`, `send_chat_approval`, `locate_thread`,
- * `open_machine`) and `U-P1-6` (`artifact_render_open`, `list_desktop_apps`, `surface_icon_url`).
- */
+/** Controller wiring Beta .18 thread extended RPCs (`U-P0-8`) and `U-P1-6`. */
 internal class ThreadExtendedControlsController(
     private val threadId: String,
     private val environmentId: String?,
@@ -220,21 +242,26 @@ internal class ThreadExtendedControlsController(
 ) {
     private val _state = MutableStateFlow(ThreadExtendedControlsUiState())
     val state: StateFlow<ThreadExtendedControlsUiState> = _state.asStateFlow()
+    private var hooksGen = 0L
+    private var appsGen = 0L
+    private var locateGen = 0L
+    private var checkpointGen = 0L
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
 
     fun previewCheckpointRestore(checkpointId: String) {
         val ops = extendedOps ?: return
-        runOp {
+        val gen = ++checkpointGen
+        runOp("checkpoint_preview") {
             when (val res = ops.checkpointRestore(threadId, checkpointId, dryRun = true, expectedPlanHash = null)) {
-                is CoreValueResult.Success -> _state.update {
+                is CoreValueResult.Success -> if (gen == checkpointGen) _state.update {
                     it.copy(
                         checkpointPlan = res.value,
                         errorMessage = null,
                         statusMessage = if (isKo()) "체크포인트 복원 미리보기가 준비되었습니다." else "Checkpoint restore plan ready.",
                     )
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> if (gen == checkpointGen) setFailure(res)
             }
         }
     }
@@ -245,9 +272,10 @@ internal class ThreadExtendedControlsController(
             setError(if (isKo()) "먼저 복원 미리보기를 실행하세요." else "Run dry-run preview before restoring.")
             return
         }
-        runOp {
+        val gen = ++checkpointGen
+        runOp("checkpoint_restore") {
             when (val res = ops.checkpointRestore(threadId, checkpointId, dryRun = false, expectedPlanHash = planHash)) {
-                is CoreValueResult.Success -> _state.update {
+                is CoreValueResult.Success -> if (gen == checkpointGen) _state.update {
                     it.copy(
                         checkpointPlan = res.value,
                         lastRedoId = res.value.redoId ?: it.lastRedoId,
@@ -255,7 +283,7 @@ internal class ThreadExtendedControlsController(
                         statusMessage = if (isKo()) "체크포인트를 복원했습니다." else "Checkpoint restored.",
                     )
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> if (gen == checkpointGen) setFailure(res)
             }
         }
     }
@@ -263,7 +291,7 @@ internal class ThreadExtendedControlsController(
     fun redoLastCheckpoint() {
         val ops = extendedOps ?: return
         val redoId = _state.value.lastRedoId ?: return
-        runOp {
+        runOp("checkpoint_redo") {
             when (val res = ops.checkpointRedo(threadId, redoId)) {
                 is CoreValueResult.Success -> _state.update {
                     it.copy(
@@ -272,71 +300,96 @@ internal class ThreadExtendedControlsController(
                         statusMessage = if (isKo()) "체크포인트 복원을 다시 적용했습니다." else "Checkpoint redo applied.",
                     )
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
 
     fun loadCodexHooks(forceRefresh: Boolean = false) {
         val ops = extendedOps ?: return
-        runOp {
+        val gen = ++hooksGen
+        runOp("codex_hooks_list") {
             val req = CodexHooksRequestSpec.List(threadId = threadId, forceRefresh = forceRefresh)
             when (val res = ops.codexHooks(environmentId, req)) {
-                is CoreValueResult.Success -> _state.update {
-                    it.copy(codexHooks = ThreadExtendedControlsCodec.parseCodexHooks(res.value), errorMessage = null)
-                }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Success -> if (gen == hooksGen) applyCodexHooksParsed(res.value, null, null)
+                is CoreValueResult.Failure -> if (gen == hooksGen) setFailure(res)
             }
         }
     }
 
     fun toggleCodexHook(hookId: String, enabled: Boolean, trustedHash: String? = null) {
         val ops = extendedOps ?: return
-        runOp {
-            val update = CodexHookStateUpdateSpec(hookId = hookId, trustedHash = trustedHash, enabled = enabled)
+        val existing = _state.value.codexHooks.firstOrNull { it.hookId == hookId }
+        if (existing?.isManaged == true) {
+            setError(if (isKo()) "관리되는 Codex 훅은 변경할 수 없습니다." else "Managed Codex hooks cannot be toggled.")
+            return
+        }
+        val effectiveHash = trustedHash?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing?.currentHash?.takeIf { it.isNotEmpty() && existing.trustStatus != "trusted" }
+        val gen = ++hooksGen
+        runOp("codex_hooks_update:$hookId") {
+            val update = CodexHookStateUpdateSpec(hookId = hookId, trustedHash = effectiveHash, enabled = enabled)
             val req = CodexHooksRequestSpec.Update(threadId = threadId, updates = listOf(update))
             when (val res = ops.codexHooks(environmentId, req)) {
-                is CoreValueResult.Success -> _state.update { current ->
-                    val parsed = ThreadExtendedControlsCodec.parseCodexHooks(res.value)
-                    val next = if (parsed.isNotEmpty()) parsed else current.codexHooks.map {
-                        if (it.hookId == hookId) it.copy(enabled = enabled) else it
-                    }
-                    current.copy(codexHooks = next, errorMessage = null)
-                }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Success -> if (gen == hooksGen) applyCodexHooksParsed(res.value, hookId, enabled)
+                is CoreValueResult.Failure -> if (gen == hooksGen) setFailure(res)
             }
+        }
+    }
+
+    private fun applyCodexHooksParsed(root: JSONObject, toggledId: String?, toggledEnabled: Boolean?) {
+        val parsed = ThreadExtendedControlsCodec.parseCodexHooksResult(root)
+        val nonOkMsg = if (parsed.status != "ok") {
+            parsed.message ?: if (isKo()) "Codex 훅 상태: ${parsed.status}" else "Codex hooks status: ${parsed.status}"
+        } else null
+        _state.update { cur ->
+            val next = if (parsed.hooks.isNotEmpty() || toggledId == null || toggledEnabled == null) {
+                parsed.hooks
+            } else {
+                cur.codexHooks.map { if (it.hookId == toggledId) it.copy(enabled = toggledEnabled) else it }
+            }
+            cur.copy(codexHooks = next, codexHooksStatus = parsed.status, codexHooksMessage = parsed.message, errorMessage = nonOkMsg)
         }
     }
 
     fun rewindBranch(targetRunId: String, newText: String? = null) {
         val actions = extendedActions ?: return
-        runOp { applyActionResult(actions.rewindThreadBranch(threadId, targetRunId, newText), "Branch rewound.", "브랜치를 되돌렸습니다.") }
+        if (targetRunId.trim().isEmpty()) {
+            setError(if (isKo()) "대상 실행 ID가 필요합니다." else "Target run ID is required.")
+            return
+        }
+        runOp("rewind_branch:$targetRunId") {
+            applyActionResult(actions.rewindThreadBranch(threadId, targetRunId, newText), "Branch rewound.", "브랜치를 되돌렸습니다.")
+        }
     }
 
     fun preCompactFork() {
         val actions = extendedActions ?: return
-        runOp {
+        runOp("pre_compact_fork") {
             val (result, newThreadId) = actions.preCompactForkThread(threadId)
             applyActionResult(result, "Created pre-compact fork.", "압축 전 분기 스레드를 만들었습니다.")
-            if (result == CoreActionResult.Accepted && !newThreadId.isNullOrBlank()) {
-                onOpenThread?.invoke(newThreadId)
-            }
+            if (result == CoreActionResult.Accepted && !newThreadId.isNullOrBlank()) onOpenThread?.invoke(newThreadId)
         }
     }
 
     fun sendChatApproval(text: String, binding: ChatApprovalBinding) {
         val actions = extendedActions ?: return
-        runOp { applyActionResult(actions.sendChatApproval(threadId, text, binding), "Approval reply sent.", "승인 응답을 보냈습니다.") }
+        if (text.trim().isEmpty()) {
+            setError(if (isKo()) "승인 메시지를 입력하세요." else "Approval reply text is required.")
+            return
+        }
+        runOp("send_chat_approval:${binding.requestId}") {
+            applyActionResult(actions.sendChatApproval(threadId, text, binding), "Approval reply sent.", "승인 응답을 보냈습니다.")
+        }
     }
 
     fun locateThread() {
         val ops = extendedOps ?: return
-        runOp {
+        val gen = ++locateGen
+        runOp("locate_thread") {
             when (val res = ops.locateThread(environmentId, threadId)) {
-                is CoreValueResult.Success -> _state.update {
-                    it.copy(locatedMachine = res.value, errorMessage = null)
-                }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Success -> if (gen == locateGen) _state.update { it.copy(locatedMachine = res.value, errorMessage = null) }
+                is CoreValueResult.Failure -> if (gen == locateGen) setFailure(res)
             }
         }
     }
@@ -346,7 +399,9 @@ internal class ThreadExtendedControlsController(
         val loc = _state.value.locatedMachine ?: return
         val nodeId = loc.machineNodeId?.takeIf { it.isNotBlank() } ?: return
         val name = loc.machineName?.takeIf { it.isNotBlank() } ?: nodeId
-        runOp { applyActionResult(ops.openMachine(environmentId, nodeId, name), "Opened machine $name.", "$name 머신을 열었습니다.") }
+        runOp("open_machine:$nodeId") {
+            applyActionResult(ops.openMachine(environmentId, nodeId, name), "Opened machine $name.", "$name 머신을 열었습니다.")
+        }
     }
 
     fun openArtifactRender(artifactId: String, version: Int? = null, storageBridge: Boolean = false) {
@@ -355,36 +410,33 @@ internal class ThreadExtendedControlsController(
             setError(if (isKo()) "유효하지 않은 아티팩트 ID입니다." else "Invalid artifact ID.")
             return
         }
-        runOp {
+        runOp("artifact_render_open:$artifactId") {
             when (val res = rpc.performLiveViewRpc(environmentId, "artifact_render_open", params, "crq-${UUID.randomUUID()}")) {
                 is CoreValueResult.Success -> {
-                    val json = runCatching { JSONObject(res.value) }.getOrElse { JSONObject() }
-                    val session = ThreadExtendedControlsCodec.parseArtifactRender(json)
-                    _state.update {
-                        it.copy(
-                            lastArtifactRender = session,
-                            errorMessage = if (session == null) (if (isKo()) "렌더 세션을 파싱하지 못했습니다." else "Could not parse render session.") else null,
-                        )
-                    }
+                    val session = parseJsonOrNull(res.value)?.let(ThreadExtendedControlsCodec::parseArtifactRender)
+                    if (session == null) setError(if (isKo()) "렌더 세션을 파싱하지 못했습니다." else "Malformed artifact render response.")
+                    else _state.update { it.copy(lastArtifactRender = session, errorMessage = null) }
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
 
     fun loadDesktopApps() {
         val rpc = liveRpc ?: return
-        val params = ThreadExtendedControlsCodec.listDesktopAppsParams(threadId)
-        runOp {
+        val gen = ++appsGen
+        runOp("list_desktop_apps") {
+            val params = ThreadExtendedControlsCodec.listDesktopAppsParams(threadId)
             when (val res = rpc.performLiveViewRpc(environmentId, "list_desktop_apps", params, "crq-${UUID.randomUUID()}")) {
-                is CoreValueResult.Success -> {
-                    val json = runCatching { JSONObject(res.value) }.getOrElse { JSONObject() }
-                    val (apps, unavailable) = ThreadExtendedControlsCodec.parseDesktopApps(json)
-                    _state.update {
-                        it.copy(desktopApps = apps, desktopAppsUnavailableReason = unavailable, errorMessage = null)
+                is CoreValueResult.Success -> if (gen == appsGen) {
+                    val json = parseJsonOrNull(res.value)
+                    if (json == null) setError(if (isKo()) "데스크톱 앱 응답을 파싱하지 못했습니다." else "Malformed desktop apps response.")
+                    else {
+                        val (apps, reason) = ThreadExtendedControlsCodec.parseDesktopApps(json)
+                        _state.update { it.copy(desktopApps = apps, desktopAppsUnavailableReason = reason, errorMessage = null) }
                     }
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> if (gen == appsGen) setFailure(res)
             }
         }
     }
@@ -393,37 +445,39 @@ internal class ThreadExtendedControlsController(
         val rpc = liveRpc ?: return
         val cleanHash = iconHash.trim().lowercase()
         val params = ThreadExtendedControlsCodec.surfaceIconUrlParams(cleanHash) ?: return
-        runOp {
+        runOp("surface_icon_url:$cleanHash") {
             when (val res = rpc.performLiveViewRpc(environmentId, "surface_icon_url", params, "crq-${UUID.randomUUID()}")) {
                 is CoreValueResult.Success -> {
-                    val json = runCatching { JSONObject(res.value) }.getOrElse { JSONObject() }
-                    val url = ThreadExtendedControlsCodec.parseSurfaceIconUrl(json)
-                    if (url != null) {
-                        _state.update { it.copy(resolvedSurfaceIcons = it.resolvedSurfaceIcons + (cleanHash to url), errorMessage = null) }
-                    }
+                    val url = parseJsonOrNull(res.value)?.let(ThreadExtendedControlsCodec::parseSurfaceIconUrl)
+                    if (url == null) setError(if (isKo()) "아이콘 URL 응답을 파싱하지 못했습니다." else "Malformed surface icon URL response.")
+                    else _state.update { it.copy(resolvedSurfaceIcons = it.resolvedSurfaceIcons + (cleanHash to url), errorMessage = null) }
                 }
-                is CoreValueResult.Failure -> setError(res.message)
+                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }
 
-    private fun applyActionResult(result: CoreActionResult, enOk: String, koOk: String) {
-        when (result) {
-            CoreActionResult.Accepted -> _state.update { it.copy(statusMessage = if (isKo()) koOk else enOk, errorMessage = null) }
-            is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = result.message, errorMessage = null) }
-            is CoreActionResult.Unavailable -> setError(result.reason)
-            is CoreActionResult.Rejected -> setError(result.message)
-        }
+    private fun parseJsonOrNull(raw: String): JSONObject? = runCatching { JSONObject(raw) }.getOrNull()
+
+    private fun desktopOnlyError(): String =
+        if (isKo()) "이 작업은 호스트 데스크톱 앱에서만 실행할 수 있습니다." else "This action is only available on the host desktop app."
+
+    private fun setFailure(f: CoreValueResult.Failure) = setError(if (f.errorCode == "local_ui_only") desktopOnlyError() else f.message)
+
+    private fun applyActionResult(result: CoreActionResult, enOk: String, koOk: String) = when (result) {
+        CoreActionResult.Accepted -> _state.update { it.copy(statusMessage = if (isKo()) koOk else enOk, errorMessage = null) }
+        is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = result.message, errorMessage = null) }
+        is CoreActionResult.Unavailable -> setError(result.reason)
+        is CoreActionResult.Rejected -> setError(if (result.reason == "local_ui_only") desktopOnlyError() else result.message)
     }
 
-    private fun setError(message: String) {
-        _state.update {
-            it.copy(errorMessage = message.ifBlank { if (isKo()) "요청을 처리하지 못했습니다." else "Request failed." })
-        }
+    private fun setError(message: String) = _state.update {
+        it.copy(errorMessage = message.ifBlank { if (isKo()) "요청을 처리하지 못했습니다." else "Request failed." })
     }
 
-    private fun runOp(block: suspend () -> Unit) {
-        _state.update { it.copy(busy = true, errorMessage = null) }
+    private fun runOp(opKey: String, block: suspend () -> Unit) {
+        if (opKey in _state.value.inFlightOps) return
+        _state.update { it.copy(activeOps = it.activeOps + 1, inFlightOps = it.inFlightOps + opKey, errorMessage = null) }
         scope.launch {
             try {
                 block()
@@ -432,7 +486,7 @@ internal class ThreadExtendedControlsController(
             } catch (_: Throwable) {
                 setError("")
             } finally {
-                _state.update { it.copy(busy = false) }
+                _state.update { it.copy(activeOps = (it.activeOps - 1).coerceAtLeast(0), inFlightOps = it.inFlightOps - opKey) }
             }
         }
     }
@@ -445,12 +499,22 @@ private fun rememberThreadControlsKorean(): Boolean {
     return GoatTokens.isKoreanLocale(locale) || GoatTokens.isKoreanLocale(Locale.getDefault())
 }
 
-/**
- * Compact Recessed Precision sheet/panel surfacing extended thread controls (`U-P0-8` & `U-P1-6`):
- * checkpoints (`checkpoint_restore` / `checkpoint_redo`), Codex hooks (`codex_hooks`), branch rewind &
- * pre-compact fork (`rewind_branch` / `pre_compact_fork`), chat approval (`send_chat_approval`),
- * thread location & machine jump (`locate_thread` / `open_machine`), and desktop apps (`list_desktop_apps`).
- */
+@Composable
+private fun ExtendedControlCard(content: @Composable ColumnScope.() -> Unit) {
+    val colors = GoatTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThreadExtendedControlsUi(
     state: ThreadExtendedControlsUiState,
@@ -474,245 +538,151 @@ internal fun ThreadExtendedControlsUi(
 ) {
     val colors = GoatTheme.colors
     val ko = rememberThreadControlsKorean()
+    var confirmRestoreDialog by remember { mutableStateOf(false) }
+    val pillTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        state.errorMessage?.let { err ->
-            Text(text = err, style = MaterialTheme.typography.bodySmall, color = colors.danger)
-        }
-        state.statusMessage?.let { msg ->
-            Text(text = msg, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-        }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        state.errorMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        state.statusMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
 
-        // 1. Checkpoints & Branch controls
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ExtendedControlCard {
+            Text(
+                text = if (ko) "체크포인트 및 브랜치" else "Checkpoints & Branch",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
+                color = colors.foreground,
+                modifier = Modifier.semantics { heading() },
+            )
+            state.checkpointPlan?.let { plan ->
                 Text(
-                    text = if (ko) "체크포인트 및 브랜치" else "Checkpoints & Branch",
+                    text = if (ko) "계획 (${plan.status}): 생성 ${plan.created} · 수정 ${plan.modified} · 삭제 ${plan.deleted}"
+                    else "Plan (${plan.status}): +${plan.created} ~${plan.modified} -${plan.deleted}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AutomationPillButton(if (ko) "복원 미리보기" else "Preview restore", { onPreviewCheckpoint(checkpointId) }, pillTouch, enabled = !state.busy)
+                if (state.checkpointPlan?.planHash != null) {
+                    AutomationPillButton(if (ko) "복원 실행" else "Restore", { confirmRestoreDialog = true }, pillTouch, destructive = true, enabled = !state.busy)
+                }
+                if (state.lastRedoId != null) {
+                    AutomationPillButton(if (ko) "다시 실행" else "Redo", onRedoCheckpoint, pillTouch, enabled = !state.busy)
+                }
+                if (!targetRunId.isNullOrBlank()) {
+                    AutomationPillButton(if (ko) "브랜치 되돌리기" else "Rewind branch", { onRewindBranch(targetRunId, null) }, pillTouch, enabled = !state.busy)
+                }
+                AutomationPillButton(if (ko) "압축 전 분기" else "Pre-compact fork", onPreCompactFork, pillTouch, enabled = !state.busy)
+            }
+            if (pendingChatApproval != null) {
+                HorizontalDivider(color = colors.divider)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (ko) "채팅 승인 대기 중" else "Pending chat approval", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    AutomationPillButton(if (ko) "승인 보내기" else "Approve", { onSendChatApproval(if (ko) "승인" else "Approve", pendingChatApproval) }, pillTouch, primary = true, enabled = !state.busy)
+                }
+            }
+        }
+
+        ExtendedControlCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    text = if (ko) "Codex 훅" else "Codex hooks",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                     color = colors.foreground,
                     modifier = Modifier.semantics { heading() },
                 )
-                state.checkpointPlan?.let { plan ->
-                    Text(
-                        text = if (ko) {
-                            "계획 (${plan.status}): 생성 ${plan.created} · 수정 ${plan.modified} · 삭제 ${plan.deleted}"
-                        } else {
-                            "Plan (${plan.status}): +${plan.created} ~${plan.modified} -${plan.deleted}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AutomationPillButton(
-                        label = if (ko) "복원 미리보기" else "Preview restore",
-                        enabled = !state.busy,
-                        onClick = { onPreviewCheckpoint(checkpointId) },
-                    )
-                    if (state.checkpointPlan?.planHash != null) {
-                        AutomationPillButton(
-                            label = if (ko) "복원 실행" else "Restore",
-                            primary = true,
-                            enabled = !state.busy,
-                            onClick = { onConfirmCheckpoint(checkpointId) },
-                        )
-                    }
-                    if (state.lastRedoId != null) {
-                        AutomationPillButton(
-                            label = if (ko) "다시 실행" else "Redo",
-                            enabled = !state.busy,
-                            onClick = onRedoCheckpoint,
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!targetRunId.isNullOrBlank()) {
-                        AutomationPillButton(
-                            label = if (ko) "브랜치 되돌리기" else "Rewind branch",
-                            enabled = !state.busy,
-                            onClick = { onRewindBranch(targetRunId, null) },
-                        )
-                    }
-                    AutomationPillButton(
-                        label = if (ko) "압축 전 분기" else "Pre-compact fork",
-                        enabled = !state.busy,
-                        onClick = onPreCompactFork,
-                    )
-                }
-                if (pendingChatApproval != null) {
-                    HorizontalDivider(color = colors.divider)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (ko) "채팅 승인 대기 중" else "Pending chat approval",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                        )
-                        AutomationPillButton(
-                            label = if (ko) "승인 보내기" else "Approve",
-                            primary = true,
-                            enabled = !state.busy,
-                            onClick = { onSendChatApproval(if (ko) "승인" else "Approve", pendingChatApproval) },
-                        )
-                    }
-                }
+                AutomationPillButton(if (ko) "새로고침" else "Refresh", onRefreshHooks, pillTouch, enabled = !state.busy)
             }
-        }
-
-        // 2. Codex Hooks
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (ko) "Codex 훅" else "Codex hooks",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
-                        color = colors.foreground,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    AutomationPillButton(
-                        label = if (ko) "새로고침" else "Refresh",
-                        enabled = !state.busy,
-                        onClick = onRefreshHooks,
-                    )
-                }
-                if (state.codexHooks.isEmpty()) {
-                    Text(
-                        text = if (ko) "표시할 Codex 훅이 없습니다." else "No Codex hooks loaded.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                } else {
-                    state.codexHooks.forEach { hook ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = GoatTokens.MinTouchTarget),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = hook.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = hook.enabled,
-                                enabled = !state.busy,
-                                onCheckedChange = { onToggleHook(hook.hookId, it) },
-                            )
+            Text(
+                text = if (ko) "페어링된 폰에서는 훅 목록 조회만 지원하며, 신뢰·활성 변경은 데스크톱에서 실행됩니다."
+                else "Paired phones can inspect hooks; trust and enablement changes run on the host desktop.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+            )
+            if (state.codexHooks.isEmpty()) {
+                Text(if (ko) "표시할 Codex 훅이 없습니다." else "No Codex hooks loaded.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            } else {
+                state.codexHooks.forEach { hook ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text(hook.displayName, style = MaterialTheme.typography.bodyMedium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${hook.trustStatus}${if (hook.isManaged) " \u00b7 managed" else ""}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        Switch(checked = hook.enabled, enabled = !state.busy && !hook.isManaged, onCheckedChange = { onToggleHook(hook.hookId, it) })
                     }
                 }
             }
         }
 
-        // 3. Machine location & Desktop apps
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.card,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ExtendedControlCard {
+            Text(
+                text = if (ko) "호스트 위치 및 데스크톱 앱" else "Host location & Desktop apps",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
+                color = colors.foreground,
+                modifier = Modifier.semantics { heading() },
+            )
+            state.locatedMachine?.let { loc ->
                 Text(
-                    text = if (ko) "호스트 위치 및 데스크톱 앱" else "Host location & Desktop apps",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
-                    color = colors.foreground,
-                    modifier = Modifier.semantics { heading() },
+                    text = if (ko) "위치: ${loc.machineName ?: loc.machineNodeId ?: "-"}" else "Located on: ${loc.machineName ?: loc.machineNodeId ?: "-"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
                 )
-                state.locatedMachine?.let { loc ->
-                    Text(
-                        text = if (ko) {
-                            "위치: ${loc.machineName ?: loc.machineNodeId ?: "-"}"
-                        } else {
-                            "Located on: ${loc.machineName ?: loc.machineNodeId ?: "-"}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AutomationPillButton(if (ko) "스레드 위치 찾기" else "Locate thread", onLocateThread, pillTouch, enabled = !state.busy)
+                if (state.locatedMachine?.machineNodeId != null) {
+                    AutomationPillButton(if (ko) "머신 열기" else "Open machine", onOpenLocatedMachine, pillTouch, enabled = !state.busy)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AutomationPillButton(
-                        label = if (ko) "스레드 위치 찾기" else "Locate thread",
-                        enabled = !state.busy,
-                        onClick = onLocateThread,
-                    )
-                    if (state.locatedMachine?.machineNodeId != null) {
-                        AutomationPillButton(
-                            label = if (ko) "머신 열기" else "Open machine",
-                            enabled = !state.busy,
-                            onClick = onOpenLocatedMachine,
-                        )
-                    }
-                    AutomationPillButton(
-                        label = if (ko) "앱 목록" else "Desktop apps",
-                        enabled = !state.busy,
-                        onClick = onLoadDesktopApps,
-                    )
-                    if (!artifactIdToPreview.isNullOrBlank() && onOpenArtifactRender != null) {
-                        AutomationPillButton(
-                            label = if (ko) "아티팩트 열기" else "Open artifact",
-                            enabled = !state.busy,
-                            onClick = { onOpenArtifactRender(artifactIdToPreview) },
-                        )
-                    }
-                }
-                state.lastArtifactRender?.let { render ->
-                    Text(
-                        text = if (ko) {
-                            "렌더 세션 v${render.version}: ${render.renderUrl}"
-                        } else {
-                            "Render v${render.version}: ${render.renderUrl}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                state.desktopAppsUnavailableReason?.let { reason ->
-                    Text(
-                        text = if (ko) "데스크톱 앱 제한: $reason" else "Desktop apps unavailable: $reason",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                    )
-                }
-                state.desktopApps.take(5).forEach { app ->
-                    Text(
-                        text = "${app.name} \u00b7 ${if (app.running) (if (ko) "실행 중" else "Running") else (if (ko) "설치됨" else "Installed")}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                AutomationPillButton(if (ko) "앱 목록" else "Desktop apps", onLoadDesktopApps, pillTouch, enabled = !state.busy)
+                if (!artifactIdToPreview.isNullOrBlank() && onOpenArtifactRender != null) {
+                    AutomationPillButton(if (ko) "아티팩트 열기" else "Open artifact", { onOpenArtifactRender(artifactIdToPreview) }, pillTouch, enabled = !state.busy)
                 }
             }
+            state.lastArtifactRender?.let { render ->
+                Text(
+                    text = if (ko) "렌더 세션 v${render.version}: ${render.renderUrl}" else "Render v${render.version}: ${render.renderUrl}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            state.desktopAppsUnavailableReason?.let { reason ->
+                Text(if (ko) "데스크톱 앱 제한: $reason" else "Desktop apps unavailable: $reason", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            }
+            state.desktopApps.take(5).forEach { app ->
+                Text(
+                    text = "${app.name} \u00b7 ${if (app.running) (if (ko) "실행 중" else "Running") else (if (ko) "설치됨" else "Installed")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+    }
+
+    if (confirmRestoreDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmRestoreDialog = false },
+            containerColor = colors.card,
+            tonalElevation = 0.dp,
+            titleContentColor = colors.foreground,
+            textContentColor = colors.foregroundMuted,
+            title = { Text(if (ko) "체크포인트로 복원할까요?" else "Restore checkpoint?") },
+            text = { Text(if (ko) "작업 트리를 체크포인트 $checkpointId 상태로 되돌립니다." else "Restore workspace files to checkpoint $checkpointId?") },
+            confirmButton = {
+                TextButton(modifier = pillTouch, onClick = { confirmRestoreDialog = false; onConfirmCheckpoint(checkpointId) }) {
+                    Text(if (ko) "복원" else "Restore", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(modifier = pillTouch, onClick = { confirmRestoreDialog = false }) {
+                    Text(if (ko) "취소" else "Cancel", color = colors.foreground)
+                }
+            },
+        )
     }
 }

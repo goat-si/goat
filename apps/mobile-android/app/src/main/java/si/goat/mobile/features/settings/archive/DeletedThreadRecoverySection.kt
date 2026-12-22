@@ -3,6 +3,8 @@ package si.goat.mobile.features.settings.archive
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -135,6 +137,7 @@ internal fun DeletedThreadRecoverySection(
                             )
                             AutomationPillButton(
                                 label = if (ko) "다시 시도" else "Retry",
+                                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                 onClick = onRetry,
                             )
                         }
@@ -183,6 +186,7 @@ internal fun DeletedThreadRecoverySection(
         AlertDialog(
             onDismissRequest = { confirmPurgeReceipt = null },
             containerColor = colors.card,
+            tonalElevation = 0.dp,
             titleContentColor = colors.foreground,
             textContentColor = colors.foregroundMuted,
             title = {
@@ -234,6 +238,7 @@ internal fun DeletedThreadRecoverySection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeletedThreadReceiptRow(
     receipt: DeletedThreadReceipt,
@@ -285,16 +290,17 @@ private fun DeletedThreadReceiptRow(
                 )
             }
         }
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             AutomationPillButton(
                 label = when {
                     restoringThis -> if (ko) "복원 중…" else "Restoring…"
                     else -> if (ko) "복원" else "Restore"
                 },
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 accessibilityLabel = if (ko) "$title 복원" else "Restore $title",
                 enabled = !busy,
                 onClick = onRestore,
@@ -304,6 +310,7 @@ private fun DeletedThreadReceiptRow(
                     purgingThis -> if (ko) "삭제 중…" else "Deleting…"
                     else -> if (ko) "영구 삭제" else "Delete permanently"
                 },
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 accessibilityLabel = if (ko) "$title 영구 삭제" else "Delete $title permanently",
                 destructive = true,
                 enabled = !busy,

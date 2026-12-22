@@ -17,12 +17,19 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 
+/**
+ * Stalled bot work row parsed from Rust `CommandValue.botWork: Vec<BotWorkRow>`
+ * (`crates/goat2-contracts/src/bot.rs:644-690`). `runId` comes from the active worker card /
+ * watchdog notice (null when not yet resolved; Wait/Stop stay disabled until known).
+ */
 data class StalledBotWorkItem(
+    val workKey: String,
     val workerThreadId: String,
-    val runId: String,
+    val runId: String?,
     val title: String,
-    val status: String,
+    val state: String,
     val lastActivityAt: String,
+    val machine: String? = null,
 )
 
 /**
@@ -61,9 +68,10 @@ data class BotWorkStallAndApiUiState(
 )
 
 /**
- * Pure closed-schema JSON codecs for `list_bot_work` and read-only `bot_api` ops (`status`, `list_attempts`).
- * Per `crates/goat2-host-ws/src/ws/phone_policy.rs:848-856`, write ops (`enable`, `rotate_key`, `disable`,
- * `set_acts_as_owner`) are strictly `LocalUiOnly` and intentionally omitted from mobile phone callers.
+ * Pure closed-schema JSON codecs for `list_bot_work` (`CommandValue.botWork: Vec<BotWorkRow>`)
+ * and read-only `bot_api` ops (`status`, `list_attempts`).
+ * Per `crates/goat2-host-ws/src/ws/phone_policy.rs:848-856`, write ops (`enable`, `rotate_key`,
+ * `disable`, `set_acts_as_owner`) are strictly `LocalUiOnly` and intentionally omitted on phones.
  */
 object BotWorkStallAndApiCodec {
     private const val MAX_ID_LEN = 256
@@ -71,7 +79,7 @@ object BotWorkStallAndApiCodec {
     private fun validId(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_ID_LEN) return null
-        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\u2028' || it == '\u2029' }) return null
         return trimmed
     }
 
@@ -90,27 +98,39 @@ object BotWorkStallAndApiCodec {
         return JSONObject().put("request", JSONObject().put("op", "list_attempts").put("botId", bid))
     }
 
-    fun parseStalledBotWork(root: JSONObject): List<StalledBotWorkItem> {
-        val container = root.optJSONObject("botWork") ?: root.optJSONObject("value") ?: root
-        val arr = container.optJSONArray("rows") ?: container.optJSONArray("items") ?: JSONArray()
+    /**
+     * Parses canonical Rust `CommandValue.botWork` (`JSONArray` of `BotWorkRow`, matching
+     * `state == "no_progress"` and timestamp `since`) and `HostFrame::BotWorkChanged` (`rows[]`).
+     */
+    fun parseStalledBotWork(
+        root: JSONObject,
+        runIdLookup: (threadId: String) -> String? = { null },
+    ): List<StalledBotWorkItem> {
+        val arr = root.optJSONArray("botWork")
+            ?: root.optJSONObject("value")?.optJSONArray("botWork")
+            ?: root.optJSONArray("rows")
+            ?: JSONArray()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val state = obj.optString("state", "").trim().lowercase()
+                if (state != "no_progress") continue
                 val threadId = obj.optString("threadId", "").trim()
-                    .ifEmpty { obj.optString("workerThreadId", "").trim() }
-                val runId = obj.optString("runId", "").trim()
-                val lastActivity = obj.optString("lastActivityAt", "").trim()
-                    .ifEmpty { obj.optString("updatedAt", "").trim() }
-                val status = obj.optString("status", "").trim().lowercase()
-                if (threadId.isEmpty() || runId.isEmpty() || lastActivity.isEmpty()) continue
-                if (status != "stalled" && !obj.optBoolean("stalled", false)) continue
+                val since = obj.optString("since", "").trim()
+                if (threadId.isEmpty() || since.isEmpty()) continue
+                val workKey = obj.optString("workKey", "").trim().ifEmpty { threadId }
+                val title = obj.optString("title", "").trim().ifEmpty { workKey }
+                val resolvedRunId = obj.optString("runId", "").trim().ifEmpty { null }
+                    ?: runIdLookup(threadId)?.trim()?.takeIf { it.isNotEmpty() }
                 add(
                     StalledBotWorkItem(
+                        workKey = workKey,
                         workerThreadId = threadId,
-                        runId = runId,
-                        title = obj.optString("title", "").trim().ifEmpty { threadId },
-                        status = status.ifEmpty { "stalled" },
-                        lastActivityAt = lastActivity,
+                        runId = resolvedRunId,
+                        title = title,
+                        state = state,
+                        lastActivityAt = since,
+                        machine = obj.optString("machine", "").trim().ifEmpty { null },
                     ),
                 )
             }
@@ -158,7 +178,7 @@ object BotWorkStallAndApiCodec {
 
 /**
  * Controller wiring `work_stall_stop` & `work_stall_wait` (`U-P0-8`), `list_bot_work`, and
- * phone-allowed `bot_api` read endpoints (`U-P1-6`).
+ * phone-allowed `bot_api` read endpoints (`U-P1-6`) with stale-load guards and fail-closed parsing.
  */
 internal class BotWorkStallAndApiController(
     private val botId: String,
@@ -166,10 +186,12 @@ internal class BotWorkStallAndApiController(
     private val extendedActions: ThreadExtendedActionsClient?,
     private val liveRpc: LiveViewHostRpc?,
     private val scope: CoroutineScope,
+    private val runIdLookup: (threadId: String) -> String? = { null },
     private val localeProvider: () -> Locale = { Locale.getDefault() },
 ) {
     private val _state = MutableStateFlow(BotWorkStallAndApiUiState())
     val state: StateFlow<BotWorkStallAndApiUiState> = _state.asStateFlow()
+    private var refreshGen = 0L
 
     private fun isKo(): Boolean = GoatTokens.isKoreanLocale(localeProvider())
 
@@ -178,6 +200,7 @@ internal class BotWorkStallAndApiController(
         val workParams = BotWorkStallAndApiCodec.listBotWorkParams(botId) ?: return
         val statusParams = BotWorkStallAndApiCodec.botApiStatusParams(botId) ?: return
         val attemptsParams = BotWorkStallAndApiCodec.botApiListAttemptsParams(botId) ?: return
+        val gen = ++refreshGen
 
         _state.update { it.copy(isLoading = true, errorMessage = null) }
         scope.launch {
@@ -185,26 +208,46 @@ internal class BotWorkStallAndApiController(
                 val workRes = rpc.performLiveViewRpc(environmentId, "list_bot_work", workParams, "crq-${UUID.randomUUID()}")
                 val statusRes = rpc.performLiveViewRpc(environmentId, "bot_api", statusParams, "crq-${UUID.randomUUID()}")
                 val attemptsRes = rpc.performLiveViewRpc(environmentId, "bot_api", attemptsParams, "crq-${UUID.randomUUID()}")
+                if (gen != refreshGen) return@launch
 
+                var parseError: String? = null
                 val stalled = when (workRes) {
-                    is CoreValueResult.Success -> BotWorkStallAndApiCodec.parseStalledBotWork(
-                        runCatching { JSONObject(workRes.value) }.getOrElse { JSONObject() },
-                    )
+                    is CoreValueResult.Success -> {
+                        val json = runCatching { JSONObject(workRes.value) }.getOrNull()
+                        if (json == null) {
+                            parseError = if (isKo()) "봇 작업 응답을 파싱하지 못했습니다." else "Malformed bot work response."
+                            _state.value.stalledItems
+                        } else {
+                            BotWorkStallAndApiCodec.parseStalledBotWork(json, runIdLookup)
+                        }
+                    }
                     is CoreValueResult.Failure -> _state.value.stalledItems
                 }
                 val apiStatus = when (statusRes) {
-                    is CoreValueResult.Success -> BotWorkStallAndApiCodec.parseBotApiStatus(
-                        runCatching { JSONObject(statusRes.value) }.getOrElse { JSONObject() },
-                    )
+                    is CoreValueResult.Success -> {
+                        val json = runCatching { JSONObject(statusRes.value) }.getOrNull()
+                        if (json == null) {
+                            parseError = parseError ?: if (isKo()) "봇 API 상태 응답을 파싱하지 못했습니다." else "Malformed Bot API status response."
+                            _state.value.apiStatus
+                        } else {
+                            BotWorkStallAndApiCodec.parseBotApiStatus(json)
+                        }
+                    }
                     is CoreValueResult.Failure -> _state.value.apiStatus
                 }
                 val apiAttempts = when (attemptsRes) {
-                    is CoreValueResult.Success -> BotWorkStallAndApiCodec.parseBotApiAttempts(
-                        runCatching { JSONObject(attemptsRes.value) }.getOrElse { JSONObject() },
-                    )
+                    is CoreValueResult.Success -> {
+                        val json = runCatching { JSONObject(attemptsRes.value) }.getOrNull()
+                        if (json == null) {
+                            parseError = parseError ?: if (isKo()) "봇 API 호출 기록을 파싱하지 못했습니다." else "Malformed Bot API attempts response."
+                            _state.value.apiAttempts
+                        } else {
+                            BotWorkStallAndApiCodec.parseBotApiAttempts(json)
+                        }
+                    }
                     is CoreValueResult.Failure -> _state.value.apiAttempts
                 }
-                val firstError = listOf(workRes, statusRes, attemptsRes)
+                val rpcError = listOf(workRes, statusRes, attemptsRes)
                     .filterIsInstance<CoreValueResult.Failure>()
                     .firstOrNull { !it.isUnavailable }
                     ?.message
@@ -215,12 +258,13 @@ internal class BotWorkStallAndApiController(
                         apiStatus = apiStatus,
                         apiAttempts = apiAttempts,
                         isLoading = false,
-                        errorMessage = firstError,
+                        errorMessage = parseError ?: rpcError,
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
+                if (gen != refreshGen) return@launch
                 _state.update {
                     it.copy(
                         isLoading = false,
@@ -233,13 +277,20 @@ internal class BotWorkStallAndApiController(
 
     fun waitOnStalledWork(item: StalledBotWorkItem) {
         val actions = extendedActions ?: return
+        val runId = item.runId?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            _state.update {
+                it.copy(errorMessage = if (isKo()) "실행 ID가 없어 대기 연장을 보낼 수 없습니다." else "Active run ID is required to extend wait.")
+            }
+            return
+        }
+        if (item.workerThreadId in _state.value.busyThreadIds) return
         _state.update { it.copy(busyThreadIds = it.busyThreadIds + item.workerThreadId, errorMessage = null) }
         scope.launch {
             try {
-                when (val res = actions.waitOnStalledWork(item.workerThreadId, item.runId, item.lastActivityAt)) {
+                when (val res = actions.waitOnStalledWork(item.workerThreadId, runId, item.lastActivityAt)) {
                     CoreActionResult.Accepted -> _state.update { current ->
                         current.copy(
-                            stalledItems = current.stalledItems.filterNot { it.workerThreadId == item.workerThreadId && it.runId == item.runId },
+                            stalledItems = current.stalledItems.filterNot { it.workerThreadId == item.workerThreadId && it.workKey == item.workKey },
                             busyThreadIds = current.busyThreadIds - item.workerThreadId,
                             statusMessage = if (isKo()) "계속 기다리도록 설정했습니다." else "Continuing to wait on worker.",
                         )
@@ -269,13 +320,20 @@ internal class BotWorkStallAndApiController(
 
     fun stopStalledWork(item: StalledBotWorkItem) {
         val actions = extendedActions ?: return
+        val runId = item.runId?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            _state.update {
+                it.copy(errorMessage = if (isKo()) "실행 ID가 없어 작업을 중지할 수 없습니다." else "Active run ID is required to stop stalled work.")
+            }
+            return
+        }
+        if (item.workerThreadId in _state.value.busyThreadIds) return
         _state.update { it.copy(busyThreadIds = it.busyThreadIds + item.workerThreadId, errorMessage = null) }
         scope.launch {
             try {
-                when (val res = actions.stopStalledWork(item.workerThreadId, item.runId, item.lastActivityAt)) {
+                when (val res = actions.stopStalledWork(item.workerThreadId, runId, item.lastActivityAt)) {
                     CoreActionResult.Accepted -> _state.update { current ->
                         current.copy(
-                            stalledItems = current.stalledItems.filterNot { it.workerThreadId == item.workerThreadId && it.runId == item.runId },
+                            stalledItems = current.stalledItems.filterNot { it.workerThreadId == item.workerThreadId && it.workKey == item.workKey },
                             busyThreadIds = current.busyThreadIds - item.workerThreadId,
                             statusMessage = if (isKo()) "멈춘 작업을 중지했습니다." else "Stopped stalled work.",
                         )
