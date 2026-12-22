@@ -542,19 +542,17 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
     seal_pending(host, &v, guard).await
 }
 
-/// A computer that should hold the Hub copy now has no receipt for it. Other online computers
-/// without one are fine: they join or return without starting a copy.
+/// Fewer online computers hold the Hub copy than the quorum needs. Others without one are fine:
+/// they join, return or keep failing without starting a copy, and the next write selects again.
 fn uncovered(host: &Host, v: &View) -> bool {
+    let owner = v.me == v.hub.owner;
     let receipts = v.hub.clean.iter().flat_map(|c| &c.receipts);
-    let held: BTreeSet<&String> = receipts.map(|r| &r.replica).collect();
-    let wanted = standbys(host, v, &v.online);
-    if v.me != v.hub.owner {
-        // The owner picks its standbys, and only it knows the machines the person chose. Another
-        // leader steps in once no holder is left online.
-        return !wanted.is_empty() && !held.iter().any(|m| v.online.contains(*m));
-    }
-    // Of a longer list the person chose, a quorum is enough until the next write goes to all.
-    wanted.iter().filter(|m| held.contains(m)).count() < wanted.len().min(standby_count(v))
+    let holds = |m: &String| v.online.contains(m) && (!owner || standby::receives(host, v, m));
+    let held = receipts.filter(|r| holds(&r.replica)).count();
+    // The owner picks its standbys, and only it knows the machines the person chose. Another
+    // leader steps in once no holder is left online.
+    let enough = if owner { standby_count(v) } else { 1 };
+    held < standbys(host, v, &v.online).len().min(enough)
 }
 
 pub(super) async fn tick(host: &Host) -> Outcome<()> {

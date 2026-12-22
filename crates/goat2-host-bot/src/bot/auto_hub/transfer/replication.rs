@@ -236,8 +236,10 @@ pub(super) fn local_reservation(host: &Host, v: &View, sealed: bool) -> Outcome<
         // under the existing CAS, fencing even a delayed complete receipt.
         // Name the least likely candidate too: the next copy selects the
         // standbys again before it sends, and so keeps the current ones.
-        let spare = ranked(v, &v.members).pop();
-        if !spare.is_some_and(|m| replicas.insert(m.clone())) {
+        let ranked = ranked(v, &v.members);
+        if let Some(spare) = ranked.into_iter().rfind(|m| !replicas.contains(*m)) {
+            replicas.insert(spare.clone());
+        } else {
             // The sole voter of a two-machine fleet can also commit an
             // unprotected revision. It cannot use that revision for a move.
             require(
@@ -759,7 +761,7 @@ async fn replicate_once(
             return confirm_pending(host, v).await.map(|()| Reply::Ok {});
         }
         let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
-        if standby::chosen(host, v).is_some() {
+        if v.hub.grant.is_none() && standby::chosen(host, v).is_some() {
             // The leader reserved without knowing the person's list. Name those who answer.
             let replicas = standby::answering(host, v).await;
             if !replicas.is_empty() && replicas != dirty.replicas {
@@ -805,23 +807,28 @@ pub(super) async fn replicate(
     v: &View,
     writes: OwnedRwLockWriteGuard<()>,
 ) -> Outcome<()> {
-    let reply = replicate_once(host, v, writes).await?;
-    let Reply::Reserved { dirty, index } = reply else {
-        return expect_ok(reply);
-    };
-    // One bounded retry under the exclusive writer gate. Further churn
-    // stays pending for tick and cannot confer a clean receipt.
-    let writes = gates(host)?.drain()?;
-    let now = applied_replacement(host, v, dirty, index).await?;
-    match seal_once(host, &now, writes).await? {
-        Reply::Reserved { dirty, index } if local_owner(&now) => {
+    let mut reply = replicate_once(host, v, writes).await?;
+    let mut last: Option<View> = None;
+    // Two bounded retries, each under the exclusive writer gate: one after the receivers were
+    // selected again, one after a receiver failed. Further churn stays pending for tick and
+    // cannot confer a clean receipt.
+    for _ in 0..2 {
+        let Reply::Reserved { dirty, index } = reply else {
+            return expect_ok(reply);
+        };
+        let writes = gates(host)?.drain()?;
+        let next = applied_replacement(host, last.as_ref().unwrap_or(v), dirty, index).await?;
+        reply = seal_once(host, &next, writes).await?;
+        last = Some(next);
+    }
+    match (reply, last) {
+        (Reply::Reserved { dirty, index }, Some(now)) if local_owner(&now) => {
             let pending = applied_replacement(host, &now, dirty, index).await?;
             confirm_pending(host, &pending).await?;
-            // Two standbys in a row gave no receipt. Report it, so the caller backs off
-            // instead of exporting for the next one at once.
+            // Report it, so the caller backs off instead of exporting for the next one at once.
             Err("Hub standbys did not confirm the copy".into())
         }
-        reply => expect_ok(reply),
+        (reply, _) => expect_ok(reply),
     }
 }
 
