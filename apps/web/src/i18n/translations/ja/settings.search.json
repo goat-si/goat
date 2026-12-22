@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "SnapShot グローバルショートカット",
   "settings.search.snoozeLimited.description": "プロバイダーの使用量の上限がリセットされるまで、スレッドをスヌーズします。",
   "settings.search.snoozeOptions.description": "すべてのスヌーズメニューに表示する、クイックスヌーズの時間と時刻を設定します。",
+  "settings.search.standbyBackup.description": "ボットのコピーを別のマシンに保管します",
+  "settings.search.standbyBackup.title": "自動待機バックアップ",
   "settings.search.startFromOrigin.description": "可能な場合は、新しい Git ワークツリーをリモート追跡ブランチに基づいて作成します。",
   "settings.search.terminalFont.description": "内蔵ターミナル出力用の等幅フォントとサイズです。",
   "settings.search.terminalFont.title": "ターミナルのフォント",

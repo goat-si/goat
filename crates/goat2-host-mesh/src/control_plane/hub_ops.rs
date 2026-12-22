@@ -497,6 +497,25 @@ impl ControlPlaneHandle {
     }
 }
 
+/// Machines that hold a verified copy of the bots' current revision, sorted.
+pub fn standby_copies(node: &ControlNode) -> Vec<String> {
+    let copies = node.try_read(|state| {
+        let receipts = &state.hub.as_ref()?.clean.as_ref()?.receipts;
+        Some(
+            receipts
+                .iter()
+                .map(|r| r.replica.clone())
+                .collect::<std::collections::BTreeSet<_>>(),
+        )
+    });
+    copies
+        .flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .take(64)
+        .collect()
+}
+
 /// Machines the bots' home can move to now, sorted, at most 64. While the home is online it copies
 /// its bots to the target as part of the move, so no earlier copy is needed. An offline home can
 /// only be taken over by a voter that holds its current verified copy.

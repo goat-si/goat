@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "SnapShot 全局快捷键",
   "settings.search.snoozeLimited.description": "将线程稍后提醒至其提供方用量限额重置时。",
   "settings.search.snoozeOptions.description": "配置每个稍后提醒菜单中显示的快捷提醒时长和时间。",
+  "settings.search.standbyBackup.description": "将机器人的副本保存到另一台机器",
+  "settings.search.standbyBackup.title": "自动待机备份",
   "settings.search.startFromOrigin.description": "新建 Git 工作树时，如有远程跟踪分支，则以其为基础。",
   "settings.search.terminalFont.description": "内置终端输出的等宽字体与字号。",
   "settings.search.terminalFont.title": "终端字体",

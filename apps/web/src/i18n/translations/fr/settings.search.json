@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "Raccourci global SnapShot",
   "settings.search.snoozeLimited.description": "Met les fils en veille jusqu’à la réinitialisation des limites d’utilisation de leur fournisseur.",
   "settings.search.snoozeOptions.description": "Configurez les durées et heures de mise en veille rapide affichées dans chaque menu de mise en veille.",
+  "settings.search.standbyBackup.description": "Conserver une copie de vos bots sur une autre machine",
+  "settings.search.standbyBackup.title": "Sauvegarde de secours automatique",
   "settings.search.startFromOrigin.description": "Base les nouveaux arbres de travail Git sur la branche distante suivie lorsqu’elle existe.",
   "settings.search.terminalFont.description": "Police à chasse fixe et taille pour la sortie du terminal intégré.",
   "settings.search.terminalFont.title": "Police du terminal",

@@ -11508,6 +11508,17 @@
           "$ref": "#/$defs/FleetControlRole",
           "description": "This host's own role, while it is a member of a running record; absent otherwise (null is\ninvalid)."
         },
+        "standbyCopyNodeIds": {
+          "description": "Machines that hold a verified, current standby copy of the bots. Empty when none does; absent\non hosts that do not report it.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
         "state": {
           "$ref": "#/$defs/FleetControlPlaneState"
         },

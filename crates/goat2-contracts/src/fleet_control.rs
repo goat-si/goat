@@ -93,6 +93,16 @@ pub struct FleetControlPlane {
     #[ts(optional)]
     #[schemars(with = "Vec<String>", length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
     pub switchable_node_ids: Option<Vec<String>>,
+    /// Machines that hold a verified, current standby copy of the bots. Empty when none does; absent
+    /// on hosts that do not report it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "switch_targets_write"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>", length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
+    pub standby_copy_node_ids: Option<Vec<String>>,
     /// This host's own role, while it is a member of a running record; absent otherwise (null is
     /// invalid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +202,8 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             switchable_node_ids: Option<Vec<String>>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            standby_copy_node_ids: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             role: Option<FleetControlRole>,
             #[serde(default)]
             has_quorum: Option<bool>,
@@ -217,9 +229,10 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             || !error_ok
             || !fleet_voters_ok(&r.voter_node_ids)
             || !fleet_voters_ok(&learner_node_ids)
-            || r.switchable_node_ids
-                .as_ref()
-                .is_some_and(|ids| !fleet_voters_ok(ids))
+            || [&r.switchable_node_ids, &r.standby_copy_node_ids]
+                .into_iter()
+                .flatten()
+                .any(|ids| !fleet_voters_ok(ids))
         {
             return Err(invalid());
         }
@@ -231,6 +244,7 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             voter_node_ids: r.voter_node_ids,
             learner_node_ids,
             switchable_node_ids: r.switchable_node_ids,
+            standby_copy_node_ids: r.standby_copy_node_ids,
             role: r.role,
             has_quorum: r.has_quorum,
             raft_service_healthy: r.raft_service_healthy,

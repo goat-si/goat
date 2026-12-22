@@ -172,14 +172,16 @@ impl Host {
             (snapshot.control_plane, snapshot.home) = cp.fleet_metadata();
             if cp.is_auto() && snapshot.control_plane.is_some() {
                 // An empty list means this host coordinates moves but has no safe target.
-                let mut ready = Vec::new();
+                let (mut ready, mut copies) = (Vec::new(), Vec::new());
                 if self.fleet_hub_enabled()
                     && let Some(node) = cp.node()
                 {
                     ready = crate::control_plane::hub_ops::switch_targets(&node, &snapshot);
+                    copies = crate::control_plane::hub_ops::standby_copies(&node);
                 }
                 if let Some(control) = &mut snapshot.control_plane {
                     control.switchable_node_ids = Some(ready);
+                    control.standby_copy_node_ids = Some(copies);
                 }
             }
         }

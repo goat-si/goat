@@ -108,6 +108,8 @@
   "settings.search.snapShotShortcut.title": "Глобальная горячая клавиша SnapShot",
   "settings.search.snoozeLimited.description": "Откладывать треды до сброса лимитов использования провайдера.",
   "settings.search.snoozeOptions.description": "Настройте быстрые варианты длительности и времени откладывания во всех меню откладывания.",
+  "settings.search.standbyBackup.description": "Хранить копию ботов на другом компьютере",
+  "settings.search.standbyBackup.title": "Автоматическая резервная копия",
   "settings.search.startFromOrigin.description": "Создавать новые рабочие деревья Git на основе отслеживаемой удалённой ветки, если она есть.",
   "settings.search.terminalFont.description": "Моноширинный шрифт и размер для вывода встроенного терминала.",
   "settings.search.terminalFont.title": "Шрифт терминала",
